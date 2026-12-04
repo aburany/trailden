@@ -1,0 +1,194 @@
+"""Production and development settings, each loaded in a fresh Python with a controlled environment."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+from django.core.exceptions import ImproperlyConfigured
+
+from trailden_web import envconf
+
+SHOW = """
+import importlib, json, sys
+m = importlib.import_module(sys.argv[1])
+names = ["DEBUG", "ALLOWED_HOSTS", "CSRF_TRUSTED_ORIGINS", "CSRF_COOKIE_SECURE", "SESSION_COOKIE_SECURE",
+         "SECURE_SSL_REDIRECT", "SECURE_PROXY_SSL_HEADER", "TRAILDEN_ACCESS_TEAM_DOMAIN",
+         "TRAILDEN_ACCESS_AUD", "TRAILDEN_ALLOWED_EMAILS", "TRAILDEN_DEV_LOGIN_EMAIL", "MIDDLEWARE"]
+out = {n: getattr(m, n, "<undefined>") for n in names}
+out["DATABASE"] = {k: v for k, v in m.DATABASES["default"].items() if k != "OPTIONS"}
+out["DATA_DIR"] = str(m.TRAILDEN_DATA_DIR)
+print(json.dumps(out))
+"""
+
+GOOD_KEY = "k" * 40
+
+
+def load(module: str, **env: str) -> subprocess.CompletedProcess[str]:
+    full = {"PATH": os.environ["PATH"], **env}
+    command = [sys.executable, "-I", "-c", SHOW, module]
+    return subprocess.run(command, env=full, capture_output=True, text=True, check=False)
+
+
+def values(module: str, **env: str) -> dict[str, object]:
+    reply = load(module, **env)
+    assert reply.returncode == 0, reply.stderr
+    return json.loads(reply.stdout)  # type: ignore[no-any-return]
+
+
+# --- production -------------------------------------------------------------------------------------
+
+def test_production_defaults() -> None:
+    got = values("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY)
+    assert got["DEBUG"] is False
+    assert got["ALLOWED_HOSTS"] == ["trailden.wolfsden.zone", "127.0.0.1", "localhost"]
+    assert got["CSRF_TRUSTED_ORIGINS"] == ["https://trailden.wolfsden.zone"]
+    assert got["CSRF_COOKIE_SECURE"] is True
+    assert got["SESSION_COOKIE_SECURE"] is True
+    # Cloudflare ends TLS: no redirect, and no trust in a forwarded "https" claim.
+    assert got["SECURE_SSL_REDIRECT"] == "<undefined>" or got["SECURE_SSL_REDIRECT"] is False
+    assert got["SECURE_PROXY_SSL_HEADER"] in ("<undefined>", None)
+    assert got["DATABASE"]["NAME"] == "training"
+    assert got["DATABASE"]["USER"] == "training"
+    assert got["DATABASE"]["HOST"] == "/var/run/postgresql"
+    assert got["DATABASE"]["PORT"] == ""
+    assert got["DATA_DIR"] == "/srv/training/data"
+    assert got["TRAILDEN_ACCESS_TEAM_DOMAIN"] is None
+    assert got["TRAILDEN_ACCESS_AUD"] is None
+    assert got["TRAILDEN_ALLOWED_EMAILS"] == []
+    assert got["MIDDLEWARE"][0] == "trailden_web.access.AccessMiddleware"
+
+
+def test_production_reads_its_environment() -> None:
+    got = values(
+        "trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY,
+        TRAILDEN_ALLOWED_HOSTS="App.Example.com, localhost",
+        TRAILDEN_ACCESS_TEAM_DOMAIN="MyTeam.cloudflareaccess.com", TRAILDEN_ACCESS_AUD="a" * 64,
+        TRAILDEN_ALLOWED_EMAILS="One@Example.invalid, two@example.invalid,one@example.invalid",
+        TRAILDEN_DB_NAME="n", TRAILDEN_DB_USER="u", TRAILDEN_DB_HOST="/run/pg", TRAILDEN_DB_PORT="5433",
+        TRAILDEN_DATA_DIR="/data")
+    assert got["ALLOWED_HOSTS"] == ["app.example.com", "localhost"]
+    assert got["CSRF_TRUSTED_ORIGINS"] == ["https://app.example.com"]
+    assert got["TRAILDEN_ACCESS_TEAM_DOMAIN"] == "myteam.cloudflareaccess.com"
+    assert got["TRAILDEN_ACCESS_AUD"] == "a" * 64
+    assert got["TRAILDEN_ALLOWED_EMAILS"] == ["one@example.invalid", "two@example.invalid"]
+    assert (got["DATABASE"]["NAME"], got["DATABASE"]["USER"], got["DATABASE"]["HOST"],
+            got["DATABASE"]["PORT"]) == ("n", "u", "/run/pg", "5433")
+    assert got["DATA_DIR"] == "/data"
+
+
+def test_production_has_no_dev_login_setting() -> None:
+    got = values("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY)
+    assert got["TRAILDEN_DEV_LOGIN_EMAIL"] == "<undefined>"
+
+
+@pytest.mark.parametrize("env", [
+    {},
+    {"TRAILDEN_SECRET_KEY": ""},
+    {"TRAILDEN_SECRET_KEY": "   "},
+    {"TRAILDEN_SECRET_KEY": "too-short"},
+    {"TRAILDEN_SECRET_KEY": envconf.THROWAWAY_SECRET_KEY},
+])
+def test_production_refuses_to_start_without_a_proper_secret_key(env: dict[str, str]) -> None:
+    reply = load("trailden_web.settings", **env)
+    assert reply.returncode != 0
+    assert "ImproperlyConfigured" in reply.stderr
+    assert "TRAILDEN_SECRET_KEY" in reply.stderr
+
+
+@pytest.mark.parametrize("value", ["dev@example.invalid", "", "x"])
+def test_production_refuses_the_dev_login_even_empty(value: str) -> None:
+    reply = load("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY, TRAILDEN_DEV_LOGIN_EMAIL=value)
+    assert reply.returncode != 0
+    assert "TRAILDEN_DEV_LOGIN_EMAIL must not be set in production" in reply.stderr
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("TRAILDEN_ALLOWED_HOSTS", "*"),
+    ("TRAILDEN_ALLOWED_HOSTS", ".example.com"),
+    ("TRAILDEN_ALLOWED_HOSTS", "https://example.com"),
+    ("TRAILDEN_ALLOWED_HOSTS", " , "),
+    ("TRAILDEN_ACCESS_TEAM_DOMAIN", "myteam.example.com"),
+    ("TRAILDEN_ACCESS_TEAM_DOMAIN", "https://myteam.cloudflareaccess.com"),
+    ("TRAILDEN_ACCESS_AUD", "has space and more"),
+    ("TRAILDEN_ALLOWED_EMAILS", "not-an-email"),
+])
+def test_a_wrong_value_stops_the_app_at_start(name: str, value: str) -> None:
+    reply = load("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY, **{name: value})
+    assert reply.returncode != 0
+    assert "ImproperlyConfigured" in reply.stderr
+
+
+def test_the_console_script_runs_django_check_with_production_settings() -> None:
+    code = "from trailden_web.manage import main; main(['trailden-web', 'check'])"
+    env = {"PATH": os.environ["PATH"], "TRAILDEN_SECRET_KEY": GOOD_KEY}
+    reply = subprocess.run([sys.executable, "-I", "-c", code], env=env, capture_output=True, text=True,
+                           check=False)
+    assert reply.returncode == 0, reply.stderr
+    assert "no issues" in reply.stdout
+
+
+# --- development ------------------------------------------------------------------------------------
+
+def test_dev_settings_start_with_an_empty_environment() -> None:
+    got = values("trailden_web.settings_dev")
+    assert got["DEBUG"] is True
+    assert got["ALLOWED_HOSTS"] == ["localhost", "127.0.0.1"]
+    assert got["CSRF_TRUSTED_ORIGINS"] == []
+    assert got["TRAILDEN_DEV_LOGIN_EMAIL"] is None
+    assert got["MIDDLEWARE"][0] == "trailden_web.access.AccessMiddleware"
+
+
+def test_dev_settings_take_the_dev_login_and_ignore_other_hosts() -> None:
+    got = values("trailden_web.settings_dev", TRAILDEN_DEV_LOGIN_EMAIL="Dev@Example.invalid",
+                 TRAILDEN_ALLOWED_HOSTS="evil.example.com")
+    assert got["TRAILDEN_DEV_LOGIN_EMAIL"] == "dev@example.invalid"
+    assert got["ALLOWED_HOSTS"] == ["localhost", "127.0.0.1"]
+
+
+def test_dev_settings_refuse_a_dev_login_that_is_not_an_email() -> None:
+    reply = load("trailden_web.settings_dev", TRAILDEN_DEV_LOGIN_EMAIL="nope")
+    assert reply.returncode != 0
+    assert "ImproperlyConfigured" in reply.stderr
+
+
+# --- the parsing, in this process -------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw", [
+    "myteam.example.com", "myteam.cloudflareaccess.com.evil.com", "evilcloudflareaccess.com",
+    ".cloudflareaccess.com", "my team.cloudflareaccess.com", "myteam.cloudflareaccess.com/x",
+    "myteam.cloudflareaccess.com:443", "user@myteam.cloudflareaccess.com", "a.b.cloudflareaccess.com",
+    "-x.cloudflareaccess.com", "myteam.cloudflareaccess.com\n.evil.com",
+])
+def test_team_domain_shapes_that_are_refused(raw: str) -> None:
+    with pytest.raises(ImproperlyConfigured):
+        envconf.parse_team_domain(raw)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("myteam.cloudflareaccess.com", "myteam.cloudflareaccess.com"),
+    ("  My-Team.CloudflareAccess.com ", "my-team.cloudflareaccess.com"),
+    ("", None),
+    ("  ", None),
+])
+def test_team_domain_shapes_that_are_accepted(raw: str, expected: str | None) -> None:
+    assert envconf.parse_team_domain(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [None, 5, "", "no-at", "a@b", "a b@example.invalid",
+                                 "\u212aim@example.invalid", "a@example.invalid\n", " a@example.invalid",
+                                 "x" * 250 + "@example.invalid"])
+def test_emails_that_are_refused(raw: object) -> None:
+    assert envconf.normalize_email(raw) is None
+
+
+def test_email_is_lower_cased() -> None:
+    assert envconf.normalize_email("Akos.Test+x@Example.INVALID") == "akos.test+x@example.invalid"
+
+
+def test_emails_in_the_environment_are_trimmed() -> None:
+    assert envconf.parse_emails("  A@Example.invalid , b@example.invalid ,, ") == ("a@example.invalid",
+                                                                                 "b@example.invalid")

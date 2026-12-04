@@ -1,0 +1,26 @@
+[project]
+name = "trailden-web"
+version = "0.1.2"
+description = "The Trailden web app: Django behind Cloudflare Access. Login check, health check, home page."
+requires-python = ">=3.12"
+dependencies = [
+    "trailden-engine",
+    "trailden-connectors",
+    "django>=5.2,<5.3",
+    "django-ninja>=1.8.0",
+    "psycopg[binary]>=3,<4",
+    "gunicorn>=27.0.1",
+    "pyjwt[crypto]>=2.15.1",
+]
+
+[project.scripts]
+trailden-web = "trailden_web.manage:main"
+
+[tool.uv.sources]
+trailden-engine = { workspace = true }
+trailden-connectors = { workspace = true }
+
+[build-system]
+# uv's own build backend, bundled in the uv executable: building downloads nothing.
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"

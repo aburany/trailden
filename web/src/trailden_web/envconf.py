@@ -1,0 +1,102 @@
+"""Reads the app's settings from environment variables.
+
+Plain functions that take the values as arguments, so tests can call them directly. A wrong value
+stops the app at start with ``ImproperlyConfigured``: a mistyped login setting must never be mistaken
+for "not configured yet" or, worse, silently accepted.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+
+from django.core.exceptions import ImproperlyConfigured
+
+# Hosts that are this machine itself: no https:// origin is trusted for these.
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+DEFAULT_HOSTS = "trailden.wolfsden.zone,127.0.0.1,localhost"
+
+# Only used by settings_dev and by the check that production refuses it. Not a secret.
+THROWAWAY_SECRET_KEY = "dev-only-throwaway-key-never-use-in-production-0123456789"  # noqa: S105
+
+MIN_SECRET_KEY_CHARS = 32
+EMAIL_MAX_CHARS = 254
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+# The keys address is built from this value, so it must be exactly "<team>.cloudflareaccess.com".
+_TEAM_DOMAIN = re.compile(rf"{_LABEL}\.cloudflareaccess\.com")
+_HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}")
+_AUDIENCE = re.compile(r"[A-Za-z0-9_-]{8,128}")
+_EMAIL = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+
+
+def _split(raw: str) -> list[str]:
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def secret_key(env: Mapping[str, str]) -> str:
+    value = env.get("TRAILDEN_SECRET_KEY", "").strip()
+    if not value:
+        raise ImproperlyConfigured("TRAILDEN_SECRET_KEY is not set")
+    if len(value) < MIN_SECRET_KEY_CHARS or value == THROWAWAY_SECRET_KEY:
+        raise ImproperlyConfigured(
+            f"TRAILDEN_SECRET_KEY must be a long random value ({MIN_SECRET_KEY_CHARS} characters or more)")
+    return value
+
+
+def parse_hosts(raw: str) -> list[str]:
+    """No wildcards: a host that isn't named is not served."""
+    hosts = [part.lower() for part in _split(raw)]
+    if not hosts:
+        raise ImproperlyConfigured("TRAILDEN_ALLOWED_HOSTS has no host")
+    for host in hosts:
+        if host not in LOCAL_HOSTS and not _HOST.fullmatch(host):
+            raise ImproperlyConfigured("TRAILDEN_ALLOWED_HOSTS has an entry that is not a plain host name")
+    return hosts
+
+
+def csrf_trusted_origins(hosts: list[str]) -> list[str]:
+    """Cloudflare ends TLS, so the app sees plain http. Browsers send https origins: trust those."""
+    return [f"https://{host}" for host in hosts if host not in LOCAL_HOSTS]
+
+
+def parse_team_domain(raw: str) -> str | None:
+    value = raw.strip().lower()
+    if not value:
+        return None
+    if not _TEAM_DOMAIN.fullmatch(value):
+        raise ImproperlyConfigured("TRAILDEN_ACCESS_TEAM_DOMAIN must look like myteam.cloudflareaccess.com")
+    return value
+
+
+def parse_audience(raw: str) -> str | None:
+    value = raw.strip()
+    if not value:
+        return None
+    if not _AUDIENCE.fullmatch(value):
+        raise ImproperlyConfigured("TRAILDEN_ACCESS_AUD is not an application audience tag")
+    return value
+
+
+def normalize_email(raw: object) -> str | None:
+    """Lower-cased address, or None if it isn't a plain ASCII address.
+
+    Strict: nothing is trimmed (the caller trims what a person typed). ASCII only on purpose: some
+    non-ASCII letters lower-case to ASCII ones (the Kelvin sign becomes "k"), which would let a
+    look-alike address match.
+    """
+    if not isinstance(raw, str) or not raw.isascii() or len(raw) > EMAIL_MAX_CHARS:
+        return None
+    value = raw.lower()
+    return value if _EMAIL.fullmatch(value) else None
+
+
+def parse_emails(raw: str) -> tuple[str, ...]:
+    emails: list[str] = []
+    for part in _split(raw):
+        email = normalize_email(part)
+        if email is None:
+            raise ImproperlyConfigured("TRAILDEN_ALLOWED_EMAILS has an entry that is not an email address")
+        if email not in emails:
+            emails.append(email)
+    return tuple(emails)

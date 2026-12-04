@@ -22,9 +22,9 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
 |-----------|---------------------------------------------------------|---------|
 | `engine/` | The sports maths in plain Python, with no web code      | 1.1     |
 | `connectors/` | Outside services (Garmin first), no web code        | 1.2     |
-| `app/`    | Django, with a typed JSON API (Django Ninja)            | 1.2     |
+| `web/`    | The web app: Django, with a typed JSON API (Django Ninja) and the login check (see `web/README.md`) | 1.2 |
 | `ops/`    | Setup and update scripts for the NAS copy (see `ops/README.md`) | 1.2 |
-| `web/`    | React front end                                         | 1.5     |
+| `ui/`     | React front end; its built files are served by `web/`   | 1.5     |
 
 ## Status
 
@@ -38,7 +38,7 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
 ```
 uv sync                       # creates .venv with the system Python 3.12
 .venv/bin/pytest              # tests
-.venv/bin/ruff check engine && .venv/bin/mypy
+.venv/bin/ruff check engine connectors ops web && .venv/bin/mypy
 ```
 
 Supply chain:
