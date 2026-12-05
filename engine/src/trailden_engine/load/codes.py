@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from trailden_engine.errors import EngineError, ErrorCode, Stage
+
 
 class Method(StrEnum):
     """The ways to turn one activity into points. Not every method fits every sport."""
@@ -33,12 +35,19 @@ class Confidence(StrEnum):
 _RANK = {"low": 0, "medium": 1, "high": 2}
 
 
+def _confidences(values: tuple[object, ...]) -> None:
+    if not values or not all(isinstance(v, Confidence) for v in values):
+        raise EngineError(ErrorCode.INVALID_INPUT, Stage.POINTS)
+
+
 def lowest(*values: Confidence) -> Confidence:
     """The weakest of the given confidences (a chain is as strong as its weakest link)."""
+    _confidences(values)
     return min(values, key=lambda c: c.rank)
 
 
 def lower_by_one(value: Confidence) -> Confidence:
+    _confidences((value,))
     return {Confidence.HIGH: Confidence.MEDIUM, Confidence.MEDIUM: Confidence.LOW,
             Confidence.LOW: Confidence.LOW}[value]
 
@@ -65,6 +74,8 @@ class Reason(StrEnum):
     NOT_THE_SPORT_METHOD = "not_the_sport_method"  # `fixed` mode: the fixed method was impossible here
     FALLBACK_DEFAULT_RATE = "fallback_default_rate"  # points from a default rate, not from the data
     RPE_CALIBRATION_GUESS = "rpe_calibration_guess"  # "an hour at RPE 7 is threshold" is a guess
+    IMPLAUSIBLE_SPEED = "implausible_speed"  # a stretch too fast for the sport was cut out of the activity
+    SWIM_RESTS_UNKNOWN = "swim_rests_unknown"  # the file doesn't show the rests: pace over all active time
 
 
 class CleaningRule(StrEnum):
@@ -76,6 +87,9 @@ class CleaningRule(StrEnum):
     POWER_IMPOSSIBLE = "power_impossible"
     GRADE_CLAMPED = "grade_clamped"  # seconds whose grade was cut to Minetti's range
     GRADE_UNKNOWN = "grade_unknown"  # seconds with too little distance around them: grade 0
+    SPEED_GLITCH = "speed_glitch"  # seconds whose speed or GPS step was over the sport's top speed: dropped
+    IMPLAUSIBLE_SPEED_CUT = "implausible_speed_cut"  # seconds cut out of the training time (too fast)
+    ALTITUDE_BREAK = "altitude_break"  # altitude steps no one can climb in a second: no grade taken across
 
 
 # Order matters: `cascade` takes the first possible method in this order.
@@ -93,13 +107,20 @@ CASCADE: dict[str, tuple[Method, ...]] = {
 
 FAMILIES: tuple[str, ...] = tuple(CASCADE)
 
-# Heart-rate thresholds are kept per group: running and cycling heart rates differ.
+# Heart-rate thresholds are kept per group: running and cycling heart rates differ. Only run and ride are
+# found from their own activities; swim and other take theirs from those two when they are looked up.
 HR_GROUPS: tuple[str, ...] = ("run", "ride", "swim", "other")
+ESTIMATED_HR_GROUPS: tuple[str, ...] = ("run", "ride")
+DERIVED_HR_GROUPS: tuple[str, ...] = ("swim", "other")
 
 
 def hr_group(family: str) -> str:
+    if not isinstance(family, str):
+        raise EngineError(ErrorCode.INVALID_INPUT, Stage.POINTS)
     return family if family in ("run", "ride", "swim") else "other"
 
 
 def cascade_for(family: str) -> tuple[Method, ...]:
+    if not isinstance(family, str):
+        raise EngineError(ErrorCode.INVALID_INPUT, Stage.POINTS)
     return CASCADE.get(family, CASCADE["other"])

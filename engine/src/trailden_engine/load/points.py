@@ -5,12 +5,13 @@ One scale for every sport: **one hour at your threshold = 100 points.**
     points = hours x IF^2 x 100          (swimming: IF^3)
     IF     = normalised power / FTP      (cycling with power)
            = normalised grade-adjusted speed / critical speed   (running)
-           = average speed / CSS         (swimming)
+           = distance / moving time / CSS   (swimming; hours = the moving time, rests at the wall left out)
     heart rate: Banister TRIMP / TRIMP of one hour at threshold heart rate x 100
     strength:   minutes x RPE x 100 / (60 x RPE_at_threshold)    (session-RPE, Foster; never heart rate)
     fallback:   hours x points per hour for the sport
 
-``hours`` counts only active seconds (a paused timer is not training). Every method an activity supports is
+``hours`` counts only training seconds: a paused timer is not training, and neither is a stretch that was cut
+out because its speed was not the sport's (``implausible_speed``). Every method an activity supports is
 worked out with its own confidence and reasons. Which one is *picked* is a policy, given by the caller
 (``LoadPolicy``), because mixing methods inside one sport is an open question (see the README).
 """
@@ -35,11 +36,19 @@ from trailden_engine.load.codes import (
     cascade_for,
     lowest,
 )
+from trailden_engine.load.grade import top_speed_for
 from trailden_engine.load.prepare import PreparedActivity, prepare_activity
 from trailden_engine.load.serial import (
+    expect,
     finite,
     guard,
     guard_from_dict,
+    is_aware,
+    is_count_dict,
+    is_float_array,
+    is_number,
+    is_text_tuple,
+    is_whole,
     iso,
     opt_float,
     parse_iso,
@@ -53,6 +62,7 @@ from trailden_engine.load.thresholds import (
     KEY_CRITICAL_SPEED,
     KEY_CSS,
     KEY_FTP,
+    KEY_RESTING_HR,
     NOTE_BACK_DATED,
     ThresholdHistory,
     ThresholdSet,
@@ -67,6 +77,8 @@ NP_WINDOW_S = 30  # normalised power: 30-second rolling mean (Allen & Coggan)
 MIN_VALID_SECONDS = 60
 MIN_COVERAGE = 0.80  # share of the active seconds that must have data for a method to be used
 MISSING_NOTED_BELOW = 0.98
+# A level more than this many times the threshold says the threshold is wrong, not that the effort was huge.
+MAX_INTENSITY_FACTOR = 10.0
 
 BANISTER_MALE = (0.64, 1.92)  # recalled, not checked
 BANISTER_FEMALE = (0.86, 1.67)  # recalled, not checked
@@ -93,14 +105,14 @@ class LoadSettings:
         default_factory=lambda: dict(DEFAULT_FALLBACK_POINTS_PER_HOUR))
 
     def __post_init__(self) -> None:
-        numbers = [self.trimp_a, self.trimp_b, self.rpe_at_threshold, *self.fallback_points_per_hour.values()]
-        if (any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0
-                for v in numbers)
-                or self.rpe_at_threshold > 10 or not isinstance(self.rpe_calibrated, bool)
-                or "other" not in self.fallback_points_per_hour):
-            raise EngineError(ErrorCode.INVALID_INPUT, Stage.POINTS)
+        rates = self.fallback_points_per_hour
+        expect(isinstance(rates, dict) and all(isinstance(k, str) for k in rates), Stage.POINTS)
+        numbers = [self.trimp_a, self.trimp_b, self.rpe_at_threshold, *rates.values()]
+        expect(all(is_number(v) and v > 0 for v in numbers) and self.rpe_at_threshold <= 10
+               and isinstance(self.rpe_calibrated, bool) and "other" in rates, Stage.POINTS)
 
     def rate_for(self, family: str) -> float:
+        expect(isinstance(family, str), Stage.POINTS)
         return float(self.fallback_points_per_hour.get(family, self.fallback_points_per_hour["other"]))
 
     def to_dict(self) -> dict[str, Any]:
@@ -132,11 +144,12 @@ class LoadPolicy:
     fixed: dict[str, str] = field(default_factory=dict)  # family -> Method value
 
     def __post_init__(self) -> None:
-        if self.mode not in (MODE_CASCADE, MODE_FIXED):
-            raise EngineError(ErrorCode.INVALID_INPUT, Stage.POINTS)
+        expect(isinstance(self.mode, str) and self.mode in (MODE_CASCADE, MODE_FIXED)
+               and isinstance(self.fixed, dict)
+               and all(isinstance(k, str) and isinstance(v, str) for k, v in self.fixed.items()),
+               Stage.POINTS)
         for family, method in self.fixed.items():
-            if family not in CASCADE or method not in {m.value for m in CASCADE[family]}:
-                raise EngineError(ErrorCode.INVALID_INPUT, Stage.POINTS)
+            expect(family in CASCADE and method in {m.value for m in CASCADE[family]}, Stage.POINTS)
 
     def to_dict(self) -> dict[str, Any]:
         return {"mode": self.mode, "fixed": dict(sorted(self.fixed.items()))}
@@ -160,6 +173,16 @@ class MethodResult:
     confidence: Confidence | None  # None when not possible
     reasons: tuple[str, ...]  # Reason values: why not possible, or why weaker
     detail: dict[str, float | None]  # the numbers behind it (normalised power, TRIMP, ...)
+
+    def __post_init__(self) -> None:
+        expect(isinstance(self.method, Method) and isinstance(self.possible, bool)
+               and (self.points is None or is_number(self.points))
+               and (self.intensity_factor is None or is_number(self.intensity_factor))
+               and is_whole(self.seconds_used) and is_whole(self.seconds_active)
+               and (self.confidence is None or isinstance(self.confidence, Confidence))
+               and is_text_tuple(self.reasons) and isinstance(self.detail, dict)
+               and all(isinstance(k, str) and (v is None or is_number(v)) for k, v in self.detail.items()),
+               Stage.POINTS)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -200,6 +223,17 @@ class ActivityLoad:
     seconds_active: int
     cleaning: dict[str, int]  # seconds removed or flagged by the cleaning rules, by CleaningRule value
     engine_version: str
+
+    def __post_init__(self) -> None:
+        expect(is_aware(self.start) and isinstance(self.family, str)
+               and isinstance(self.picked_method, Method) and is_number(self.picked_points)
+               and isinstance(self.picked_confidence, Confidence) and is_text_tuple(self.picked_reasons)
+               and isinstance(self.methods, tuple)
+               and all(isinstance(m, MethodResult) for m in self.methods)
+               and isinstance(self.policy_mode, str)
+               and (self.thresholds_valid_from is None or is_aware(self.thresholds_valid_from))
+               and is_whole(self.seconds_active) and is_count_dict(self.cleaning)
+               and isinstance(self.engine_version, str), Stage.POINTS)
 
     def method_result(self, method: Method) -> MethodResult | None:
         for m in self.methods:
@@ -246,6 +280,7 @@ def normalized(values: FloatArray, window_s: int = NP_WINDOW_S) -> float | None:
 
     ``values`` are the valid active seconds in order, paused seconds already left out. Only full windows
     count. Returns None for fewer than ``window_s`` values."""
+    expect(is_float_array(values) and is_whole(window_s) and window_s > 0, Stage.POINTS)
     if values.shape[0] < window_s:
         return None
     cs = np.concatenate(([0.0], np.cumsum(values, dtype=np.float64)))
@@ -256,6 +291,7 @@ def normalized(values: FloatArray, window_s: int = NP_WINDOW_S) -> float | None:
 @guard(Stage.POINTS)
 def trimp_per_minute(hrr: FloatArray | float, a: float, b: float) -> FloatArray:
     """Banister: HRr x a x e^(b x HRr), per minute at that heart-rate reserve."""
+    expect((is_number(hrr) or is_float_array(hrr)) and is_number(a) and is_number(b), Stage.POINTS)
     x = np.asarray(hrr, dtype=np.float64)
     out: FloatArray = x * a * np.exp(b * x)
     return out
@@ -265,13 +301,16 @@ def trimp_per_minute(hrr: FloatArray | float, a: float, b: float) -> FloatArray:
 def trimp(heart_rate: FloatArray, rest: float, maximum: float, a: float, b: float) -> float:
     """TRIMP of valid 1 Hz heart-rate seconds: each second adds (1/60) x HRr x a x e^(b x HRr), with
     HRr = (HR - rest) / (max - rest) clamped to 0..1."""
+    expect(is_float_array(heart_rate) and all(is_number(v) for v in (rest, maximum, a, b)), Stage.POINTS)
     if not maximum > rest:
         raise EngineError(ErrorCode.INVALID_INPUT, Stage.POINTS)
     hrr = np.clip((heart_rate - rest) / (maximum - rest), 0.0, 1.0)
     return float(trimp_per_minute(hrr, a, b).sum() / 60.0)
 
 
+@guard(Stage.POINTS)
 def points_from_intensity(hours: float, intensity_factor: float, exponent: int = 2) -> float:
+    expect(is_number(hours) and is_number(intensity_factor) and is_whole(exponent), Stage.POINTS)
     return hours * intensity_factor**exponent * 100.0
 
 
@@ -327,6 +366,8 @@ def _intensity_method(
     if level is None or threshold.value <= 0:
         return _impossible(method, active, [Reason.TOO_FEW_VALID_SECONDS.value], used)
     factor = level / threshold.value
+    if not math.isfinite(factor) or factor > MAX_INTENSITY_FACTOR:
+        return _impossible(method, active, [Reason.INVALID_THRESHOLD.value], used)
     points = points_from_intensity(active / 3600.0, factor, exponent)
     reasons = [*data_reasons, *_threshold_reasons([threshold], prepared.start)]
     if used < MISSING_NOTED_BELOW * active:
@@ -361,15 +402,71 @@ def _gap_method(prepared: PreparedActivity, th: ThresholdSet) -> MethodResult:
 
 
 def _swim_method(prepared: PreparedActivity, th: ThresholdSet) -> MethodResult:
-    return _intensity_method(
-        Method.SWIM_PACE, prepared, prepared.speed, th.get(KEY_CSS), no_data=Reason.NO_SPEED_DATA, exponent=3,
-        mean_only=True, data_confidence=Confidence.HIGH, data_reasons=())
+    """Swim pace = distance over the seconds the swimmer was **moving**, and the hours are those seconds too:
+    a rest at the wall is neither slow swimming nor swimming at an interpolated speed.
+
+    Moving: the distance grew in that second, when the file has a distance. A pool length that the file
+    counts in one jump (the distance stands still, then gains a whole length) took time too: it is taken to
+    have been swum at the pace of the other lengths, so its metres add ``metres / pace`` seconds. If growing
+    distance leaves hardly any second, or gives a pace no swimmer has (every length comes as a jump), the
+    speed is asked instead: moving is a speed above 0. If the speed never drops to 0 either, the file does
+    not show the rests: the mean speed over the whole active time is used, with low confidence and
+    ``swim_rests_unknown``."""
+    method, active, threshold = Method.SWIM_PACE, prepared.seconds_active, th.get(KEY_CSS)
+    reasons: list[str] = []
+    if prepared.speed is None:
+        reasons.append(Reason.NO_SPEED_DATA.value)
+    if threshold is None:
+        reasons.append(Reason.MISSING_THRESHOLD.value)
+    if prepared.speed is None or threshold is None:
+        return _impossible(method, active, reasons)
+    speed, steps = prepared.speed, prepared.steps
+    with_speed = prepared.active & np.isfinite(speed)
+    with_steps = prepared.active & np.isfinite(steps) if steps is not None else None
+    by_distance = with_steps is not None and int(with_steps.sum()) >= MIN_COVERAGE * active
+    known = with_steps if by_distance and with_steps is not None else with_speed
+    used = int(known.sum())
+    if not _enough(used, active) or threshold.value <= 0:
+        return _impossible(method, active, [Reason.TOO_FEW_VALID_SECONDS.value], used)
+
+    confidence = Confidence.HIGH
+    pace: float | None = None
+    seconds = 0
+    if by_distance and steps is not None:
+        moving = known & (steps > 0)
+        seconds = int(moving.sum())
+        if seconds >= MIN_VALID_SECONDS and float(steps[moving].sum()) / seconds <= top_speed_for("swim"):
+            pace = float(steps[moving].sum()) / seconds
+            if prepared.indoor and prepared.jump_metres > 0:  # pool lengths that came in one jump
+                seconds = min(active, seconds + round(prepared.jump_metres / pace))
+    if pace is None:  # no distance, or one that comes in jumps: ask the speed
+        if not _enough(int(with_speed.sum()), active):
+            return _impossible(method, active, [Reason.TOO_FEW_VALID_SECONDS.value], used)
+        moving = with_speed & (speed > 0)
+        seconds = int(moving.sum())
+        if seconds < MIN_VALID_SECONDS:
+            return _impossible(method, active, [Reason.TOO_FEW_VALID_SECONDS.value], used)
+        pace = float(speed[moving].mean())
+        if by_distance and seconds == int(with_speed.sum()):  # neither distance nor speed shows a rest
+            confidence = Confidence.LOW
+            reasons.append(Reason.SWIM_RESTS_UNKNOWN.value)
+    factor = pace / threshold.value
+    if not math.isfinite(factor) or factor > MAX_INTENSITY_FACTOR:
+        return _impossible(method, active, [Reason.INVALID_THRESHOLD.value], used)
+    reasons += _threshold_reasons([threshold], prepared.start)
+    if used < MISSING_NOTED_BELOW * active:
+        reasons.append(Reason.SOME_SECONDS_MISSING.value)
+    return MethodResult(
+        method, True, points_from_intensity(seconds / 3600.0, factor, 3), factor, used, active,
+        lowest(confidence, threshold.confidence), _unique(reasons),
+        {"mean": pace, "moving_seconds": float(seconds)})
 
 
 def _heart_rate_method(prepared: PreparedActivity, th: ThresholdSet, settings: LoadSettings) -> MethodResult:
     active = prepared.seconds_active
     group = prepared.hr_group
-    thr, top, rest = (th.get(hr_key(group, kind)) for kind in ("threshold_hr", "max_hr", "resting_hr"))
+    thr, top, rest = th.get(hr_key(group, "threshold_hr")), th.get(hr_key(group, "max_hr")), th.get(
+        KEY_RESTING_HR)
     reasons: list[str] = []
     if prepared.hr is None:
         reasons.append(Reason.NO_HEART_RATE_DATA.value)
@@ -404,7 +501,7 @@ def _heart_rate_method(prepared: PreparedActivity, th: ThresholdSet, settings: L
 
 def _rpe_method(prepared: PreparedActivity, settings: LoadSettings, rpe: float | None) -> MethodResult:
     active = prepared.seconds_active
-    if rpe is None or isinstance(rpe, bool):
+    if rpe is None:
         return _impossible(Method.RPE, active, [Reason.NO_RPE.value])
     if not math.isfinite(rpe) or not 0 < rpe <= 10:
         return _impossible(Method.RPE, active, [Reason.RPE_OUT_OF_RANGE.value])
@@ -452,7 +549,23 @@ def compute_load(
     rpe: float | None = None,
 ) -> ActivityLoad:
     """Every supported method's points for one prepared activity, and the picked one."""
+    expect(isinstance(prepared, PreparedActivity) and isinstance(thresholds, ThresholdSet)
+           and (settings is None or isinstance(settings, LoadSettings))
+           and (policy is None or isinstance(policy, LoadPolicy))
+           and (rpe is None or (isinstance(rpe, (int, float)) and not isinstance(rpe, bool))), Stage.POINTS)
     return _compute(prepared, thresholds, settings or LoadSettings(), policy or LoadPolicy(), rpe)
+
+
+def _flag_implausible_speed(result: MethodResult) -> MethodResult:
+    """A stretch of the activity was cut out for its speed. Every method lost those seconds, so every
+    possible one says so; the pace methods also drop to low, as the rest of the speed is in doubt."""
+    if not result.possible:
+        return result
+    pace = result.method in (Method.GRADE_ADJUSTED_PACE, Method.SWIM_PACE)
+    return MethodResult(
+        result.method, True, result.points, result.intensity_factor, result.seconds_used,
+        result.seconds_active, Confidence.LOW if pace else result.confidence,
+        _unique([*result.reasons, Reason.IMPLAUSIBLE_SPEED.value]), result.detail)
 
 
 @guard(Stage.POINTS)
@@ -469,6 +582,8 @@ def _compute(prepared: PreparedActivity, thresholds: ThresholdSet, settings: Loa
     }
     order = cascade_for(family)
     results = {method: builders[method]() for method in order}
+    if prepared.implausible_speed:
+        results = {method: _flag_implausible_speed(result) for method, result in results.items()}
     picked, not_sport_method = _pick(family, results, policy)
     chosen = results[picked]
     reasons = list(chosen.reasons)
@@ -494,6 +609,7 @@ def load_for_activity(
     rpe: float | None = None,
 ) -> ActivityLoad:
     """Prepare an activity, look up the thresholds valid at its start, and work out its load."""
+    expect(isinstance(activity, Activity) and isinstance(history, ThresholdHistory), Stage.POINTS)
     prepared = prepare_activity(activity)
     return compute_load(prepared, thresholds_at(history, prepared.start), settings, policy, rpe=rpe)
 
@@ -508,6 +624,10 @@ class MethodCoverage:
     possible: dict[str, int]
     picked: dict[str, int]
     not_the_sport_method: int
+
+    def __post_init__(self) -> None:
+        expect(isinstance(self.family, str) and is_whole(self.activities) and is_count_dict(self.possible)
+               and is_count_dict(self.picked) and is_whole(self.not_the_sport_method), Stage.POINTS)
 
     def to_dict(self) -> dict[str, Any]:
         return {"family": self.family, "activities": int(self.activities),
@@ -527,6 +647,8 @@ class MethodCoverage:
 @guard(Stage.POINTS)
 def method_coverage(results: Sequence[ActivityLoad], family: str) -> MethodCoverage:
     """Count, over the given results of one family, how many activities each method covers."""
+    expect(isinstance(results, (list, tuple)) and all(isinstance(r, ActivityLoad) for r in results)
+           and isinstance(family, str), Stage.POINTS)
     mine = [r for r in results if r.family == family]
     possible: Counter[str] = Counter({m.value: 0 for m in cascade_for(family)})
     picked: Counter[str] = Counter({m.value: 0 for m in cascade_for(family)})

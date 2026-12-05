@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from load_helpers import CS, manual_set
 
-from trailden_engine.load import Confidence, Method, Reason, compute_load, cost_ratio, prepare_activity
+from trailden_engine.load import Confidence, Method, Reason, compute_load, prepare_activity
 from trailden_engine.load.grade import (
     SOURCE_ALTITUDE,
     SOURCE_FLAT_INDOOR,
@@ -59,7 +59,10 @@ def test_a_grade_over_the_limit_is_clamped_and_counted() -> None:
     result = grade_adjusted_speed(speed, distance, altitude, np.ones(300, dtype=bool), indoor=False)
     assert result.clamped_seconds == 300
     assert np.allclose(result.grade, 0.45)
-    assert np.allclose(result.gas, 1.0 * float(cost_ratio(0.45)))
+    # C(0.45) by hand (the sum is written out in test_load_known_answers): 19.4260145625 J/kg/m, so the
+    # grade-adjusted speed is 1.0 x 19.4260145625 / 3.6 = 5.3961 m/s
+    assert np.allclose(result.gas, 1.0 * 19.4260145625 / 3.6, atol=1e-9)
+    assert result.gas[150] == pytest.approx(5.3961, abs=1e-4)
 
 
 def test_standing_still_has_no_grade() -> None:

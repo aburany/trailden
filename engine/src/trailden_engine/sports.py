@@ -12,7 +12,9 @@ _FAMILY = {
     "rowing": "row", "paddling": "row", "kayaking": "row", "stand_up_paddleboarding": "row",
     "multisport": "multisport", "transition": "multisport",
 }
-_STRENGTH_SUB = {"strength_training", "cardio_training", "hiit", "yoga", "pilates"}
+# Strength is measured by a rating, never by heart rate. Cardio classes and HIIT are heart-rate work, so they
+# are not here: they fall to "other" (heart rate) unless their sport says more.
+_STRENGTH_SUB = {"strength_training", "yoga", "pilates"}
 _INDOOR_SUB = {
     "treadmill", "indoor_cycling", "spin", "virtual_activity", "indoor_running", "lap_swimming",
     "indoor_rowing", "indoor_walking", "indoor_skiing", "elliptical", "stair_climbing",

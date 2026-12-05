@@ -12,6 +12,8 @@ The steps (see the README, "Load and thresholds"):
 
 from trailden_engine.load.codes import (
     CASCADE,
+    DERIVED_HR_GROUPS,
+    ESTIMATED_HR_GROUPS,
     FAMILIES,
     HR_GROUPS,
     CleaningRule,
@@ -31,9 +33,17 @@ from trailden_engine.load.curves import (
     CurvePoint,
     MeanMaximalCurve,
     curves_of,
+    fill_short_holes,
     mean_maximal,
 )
-from trailden_engine.load.grade import cost_ratio, grade_adjusted_speed, minetti_cost
+from trailden_engine.load.grade import (
+    MAX_VERTICAL_SPEED_MPS,
+    PLAUSIBLE_TOP_SPEED_MPS,
+    checked_speed,
+    cost_ratio,
+    grade_adjusted_speed,
+    minetti_cost,
+)
 from trailden_engine.load.heart_rate import HeartRateReport, clean_heart_rate
 from trailden_engine.load.points import (
     BANISTER_FEMALE,
@@ -53,6 +63,7 @@ from trailden_engine.load.points import (
 from trailden_engine.load.prepare import PreparedActivity, prepare_activity
 from trailden_engine.load.thresholds import (
     ALL_KEYS,
+    KEY_RESTING_HR,
     ManualEntry,
     ManualThresholds,
     ThresholdHistory,
@@ -68,12 +79,14 @@ from trailden_engine.load.thresholds import (
 
 __all__ = [
     "ALL_KEYS", "BANISTER_FEMALE", "BANISTER_MALE", "CASCADE", "CHANNEL_GAS", "CHANNEL_HR", "CHANNEL_POWER",
-    "CHANNEL_SWIM", "DEFAULT_FALLBACK_POINTS_PER_HOUR", "DURATIONS_S", "FAMILIES", "HR_GROUPS",
-    "ActivityCurves", "ActivityLoad", "CleaningRule", "Confidence", "CurvePoint", "HeartRateReport",
-    "LoadPolicy", "LoadSettings", "ManualEntry", "ManualThresholds", "MeanMaximalCurve", "Method",
-    "MethodCoverage", "MethodResult", "PreparedActivity", "Reason", "ThresholdHistory", "ThresholdSet",
-    "ThresholdSettings", "ThresholdValue", "build_history", "cascade_for", "clean_heart_rate", "compute_load",
-    "cost_ratio", "curves_of", "estimate_thresholds", "fit_critical_speed", "grade_adjusted_speed",
-    "hr_group", "hr_key", "load_for_activity", "mean_maximal", "method_coverage", "minetti_cost",
-    "normalized", "prepare_activity", "thresholds_at", "trimp",
+    "CHANNEL_SWIM", "DEFAULT_FALLBACK_POINTS_PER_HOUR", "DERIVED_HR_GROUPS", "DURATIONS_S",
+    "ESTIMATED_HR_GROUPS", "FAMILIES", "HR_GROUPS", "KEY_RESTING_HR", "MAX_VERTICAL_SPEED_MPS",
+    "PLAUSIBLE_TOP_SPEED_MPS", "ActivityCurves", "ActivityLoad", "CleaningRule", "Confidence", "CurvePoint",
+    "HeartRateReport", "LoadPolicy", "LoadSettings", "ManualEntry", "ManualThresholds", "MeanMaximalCurve",
+    "Method", "MethodCoverage", "MethodResult", "PreparedActivity", "Reason", "ThresholdHistory",
+    "ThresholdSet", "ThresholdSettings", "ThresholdValue", "build_history", "cascade_for", "checked_speed",
+    "clean_heart_rate", "compute_load", "cost_ratio", "curves_of", "estimate_thresholds",
+    "fill_short_holes", "fit_critical_speed", "grade_adjusted_speed", "hr_group", "hr_key",
+    "load_for_activity", "mean_maximal", "method_coverage", "minetti_cost", "normalized",
+    "prepare_activity", "thresholds_at", "trimp",
 ]

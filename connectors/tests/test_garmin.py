@@ -110,7 +110,9 @@ def run_check(fake: FakeGarmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setenv(garmin_check.KEY_VARIABLE, KEY)
     monkeypatch.setenv("HOME", str(tmp_path))
     lines: list[str] = []
-    code = garmin_check.main(argv or [], transport=fake, today=TODAY, out=lines.append)
+    # The fake's tokens expire relative to NOW, so the check must run on that clock, not the real one
+    # (with the real clock every test here failed once 5 Dec 2026 12:00 UTC had passed).
+    code = garmin_check.main(argv or [], transport=fake, today=TODAY, out=lines.append, clock=lambda: NOW)
     return code, "\n".join(lines)
 
 

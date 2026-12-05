@@ -72,7 +72,7 @@ def season() -> list[Activity]:
 def all_results() -> dict[str, dict[str, Any]]:
     activities = season()
     curves = [curves_of(prepare_activity(a)) for a in activities]
-    history = build_history(curves, ManualThresholds((ManualEntry("ride.resting_hr", 52.0, day(0)),)))
+    history = build_history(curves, ManualThresholds((ManualEntry("athlete.resting_hr", 52.0, day(0)),)))
     load = load_for_activity(
         activities[40], history, LoadSettings(), LoadPolicy("fixed", {"ride": "heart_rate"})
     )
@@ -119,7 +119,7 @@ def test_results_round_trip_through_from_dict() -> None:
         == thresholds_at(ThresholdHistory.from_dict(results["history"]), when).to_dict()
     )
     assert MethodResult.from_dict(load.methods[0].to_dict()) == load.methods[0]
-    assert ThresholdValue.from_dict(thresholds_at(history, day(40)).values["ride.resting_hr"].to_dict())
+    assert ThresholdValue.from_dict(thresholds_at(history, day(40)).values["athlete.resting_hr"].to_dict())
     assert MeanMaximalCurve.from_dict(curves.curves["power"].to_dict()) == curves.curves["power"]
 
 

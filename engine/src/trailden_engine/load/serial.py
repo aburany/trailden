@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from functools import wraps
 from typing import Any, TypeVar, cast
 
+import numpy as np
+
 from trailden_engine.errors import EngineError, ErrorCode, Stage
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -61,6 +63,45 @@ def require_aware(moment: object, stage: Stage) -> datetime:
 
 def invalid(stage: Stage, cause: BaseException | None = None) -> EngineError:
     return EngineError(ErrorCode.INVALID_INPUT, stage, cause=cause)
+
+
+def expect(condition: object, stage: Stage) -> None:
+    """A caller's argument must be what the code needs; anything else is ``invalid_input``."""
+    if not condition:
+        raise EngineError(ErrorCode.INVALID_INPUT, stage)
+
+
+def is_number(value: object) -> bool:
+    """A real, finite number (a bool is not a number here)."""
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def is_whole(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int)
+
+
+def is_text_tuple(value: object) -> bool:
+    return isinstance(value, tuple) and all(isinstance(item, str) for item in value)
+
+
+def is_count_dict(value: object) -> bool:
+    """A dict of text -> whole number (cleaning counts and the like)."""
+    return isinstance(value, dict) and all(isinstance(k, str) and is_whole(v) for k, v in value.items())
+
+
+def is_aware(value: object) -> bool:
+    return isinstance(value, datetime) and value.tzinfo is not None
+
+
+def is_float_array(value: object, length: int | None = None) -> bool:
+    """A one-dimensional numpy array of numbers (optionally of a given length)."""
+    return (isinstance(value, np.ndarray) and value.ndim == 1 and value.dtype.kind in "fiu"
+            and (length is None or value.shape[0] == length))
+
+
+def is_bool_array(value: object, length: int | None = None) -> bool:
+    return (isinstance(value, np.ndarray) and value.ndim == 1 and value.dtype.kind == "b"
+            and (length is None or value.shape[0] == length))
 
 
 def guard(stage: Stage) -> Callable[[F], F]:

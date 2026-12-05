@@ -32,10 +32,10 @@ def manual_set(values: Mapping[str, float] | None = None, *, with_hr: bool = Tru
     """A threshold set from manual values only (the default athlete above, for every group)."""
     given: dict[str, float] = {"ride.ftp": FTP, "run.critical_speed": CS, "swim.css": CSS}
     if with_hr:
+        given["athlete.resting_hr"] = HR_REST
         for group in ("run", "ride", "swim", "other"):
             given[f"{group}.threshold_hr"] = HR_THRESHOLD
             given[f"{group}.max_hr"] = HR_MAX
-            given[f"{group}.resting_hr"] = HR_REST
     given.update(values or {})
     manual = ManualThresholds(tuple(ManualEntry(key, value, LONG_AGO) for key, value in given.items()))
     return thresholds_at(build_history([], manual), START)
@@ -74,13 +74,14 @@ def steady(
     )
 
 
-def day(index: int) -> datetime:
-    """The start of the ride on day ``index`` of a made-up season."""
+def day(index: float) -> datetime:
+    """The start of the ride on day ``index`` of a made-up season. Day 0 is Monday 5 January 2026, 08:00 UTC;
+    the weekly estimates are made on Mondays at 00:00 UTC, so "the Monday after day d" is day 7k - 1/3."""
     return START + timedelta(days=index)
 
 
 def ride_day(
-    index: int,
+    index: float,
     *,
     hard_w: float | None = None,
     hard_hr: float | None = None,

@@ -87,10 +87,10 @@ def test_heart_rate_windows_with_a_pause_are_void() -> None:
 
 
 def test_speed_counts_a_pause_as_zero_like_power() -> None:
-    parts = [(600, 4.0), (300, None), (600, 4.0)]
+    parts = [(600, 1.0), (300, None), (600, 1.0)]  # 1 m/s: a speed a swimmer has (the top speed is 2.5)
     activity = make_activity(sport="swimming", speed=blocks(parts), active=active_of(parts))
     curve = curves_of(prepare_activity(activity)).curves[CHANNEL_SWIM]
-    assert curve.value_at(1200) == pytest.approx(900 * 4.0 / 1200)
+    assert curve.value_at(1200) == pytest.approx(900 * 1.0 / 1200)  # 0.75 m/s
 
 
 def test_a_window_is_a_run_of_consecutive_seconds_and_the_curve_says_where_it_starts() -> None:

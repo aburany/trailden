@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import time
 import zipfile
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -51,7 +52,7 @@ Out = Callable[[str], None]
 
 
 def main(argv: list[str] | None = None, *, transport: Transport = urllib_transport,
-         today: date | None = None, out: Out = print) -> int:
+         today: date | None = None, out: Out = print, clock: Callable[[], float] = time.time) -> int:
     parser = argparse.ArgumentParser(prog="trailden-garmin-check", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--details", action="store_true",
@@ -65,7 +66,7 @@ def main(argv: list[str] | None = None, *, transport: Transport = urllib_transpo
         return 2
     cache = Path(os.environ.get("HOME") or ".") / TOKEN_CACHE_NAME
     try:
-        client = GarminClient(key, token_cache=cache, transport=transport)
+        client = GarminClient(key, token_cache=cache, transport=transport, clock=clock)
         return _check(client, today or date.today(), out, details=args.details)
     except ConnectorError as error:
         out(f"FAILED: {error}")

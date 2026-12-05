@@ -11,7 +11,8 @@ Three rules, in this order. Each one leaves a count (seconds) under a fixed reas
    minute = 2 x cadence. A 60-second window is locked when at least 90 % of its seconds have heart rate
    within 2 bpm of the step rate **and** the heart rate moves (range of at least 6 bpm): a steady heart rate
    that happens to sit near a steady step rate is not a lock. An activity is flagged when at least 180
-   seconds are locked and they are at least 10 % of the seconds that have both values.
+   seconds are locked and they are at least 10 % of the seconds that have both values, **or** at least 600
+   seconds are locked whatever the share (a 25-minute lock in a 5-hour run is under 10 %).
 
 A flagged activity's heart rate is kept in the stream, but the load code does not use it for thresholds and
 gives the heart-rate load of that activity low confidence.
@@ -25,7 +26,7 @@ import numpy as np
 
 from trailden_engine.errors import Stage
 from trailden_engine.load.codes import CleaningRule
-from trailden_engine.load.serial import guard
+from trailden_engine.load.serial import expect, guard, is_bool_array, is_count_dict, is_float_array
 from trailden_engine.model import BoolArray, FloatArray
 
 HR_MIN_BPM = 30.0
@@ -43,6 +44,7 @@ LOCK_MATCH_SHARE = 0.9
 LOCK_MIN_RANGE_BPM = 6.0
 LOCK_MIN_SECONDS = 180
 LOCK_MIN_SHARE = 0.10
+LOCK_ABSOLUTE_SECONDS = 600  # this much locked time flags the activity whatever its share
 # A cadence over this per leg is not a running cadence per leg (it would be over 250 steps a minute):
 # the source gave steps already, so it is not doubled.
 CADENCE_PER_LEG_MAX = 125.0
@@ -56,12 +58,19 @@ class HeartRateReport:
     cadence_lock_checked: bool  # a run with both heart rate and cadence
     cadence_lock_suspected: bool
 
+    def __post_init__(self) -> None:
+        expect(is_count_dict(self.counts) and isinstance(self.cadence_lock_checked, bool)
+               and isinstance(self.cadence_lock_suspected, bool), Stage.PREPARE)
+
 
 @guard(Stage.PREPARE)
 def clean_heart_rate(
     heart_rate: FloatArray, active: BoolArray, cadence: FloatArray | None, family: str
 ) -> tuple[FloatArray, HeartRateReport]:
     """Returns the cleaned heart rate (NaN where a rule removed a second) and what was done."""
+    expect(is_float_array(heart_rate) and is_bool_array(active, int(heart_rate.shape[0]))
+           and (cadence is None or is_float_array(cadence, int(heart_rate.shape[0])))
+           and isinstance(family, str), Stage.PREPARE)
     hr = heart_rate.astype(np.float64, copy=True)
     hr[~active] = np.nan
     counts: dict[str, int] = {}
@@ -108,6 +117,7 @@ def _cold_start_spike(hr: FloatArray, active: BoolArray) -> BoolArray | None:
 @guard(Stage.PREPARE)
 def step_rate(cadence: FloatArray) -> FloatArray:
     """Steps per minute from running cadence (strides per minute per leg x 2), unless it is steps already."""
+    expect(is_float_array(cadence), Stage.PREPARE)
     valid = cadence[np.isfinite(cadence) & (cadence > 0)]
     if valid.shape[0] and float(np.median(valid)) > CADENCE_PER_LEG_MAX:
         return cadence.astype(np.float64, copy=False)
@@ -142,5 +152,6 @@ def _cadence_lock(hr: FloatArray, cadence: FloatArray, active: BoolArray) -> tup
     np.add.at(cover, starts, 1)
     np.add.at(cover, starts + w, -1)
     locked = int(np.count_nonzero(np.cumsum(cover)[:n] > 0))
-    suspected = locked >= LOCK_MIN_SECONDS and locked >= LOCK_MIN_SHARE * both_count
+    suspected = locked >= LOCK_MIN_SECONDS and (
+        locked >= LOCK_MIN_SHARE * both_count or locked >= LOCK_ABSOLUTE_SECONDS)
     return locked, bool(suspected)

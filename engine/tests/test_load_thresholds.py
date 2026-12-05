@@ -36,6 +36,7 @@ from trailden_engine.load.thresholds import (
     NOTE_BACK_DATED,
     NOTE_COPIED_FROM_RIDE,
     NOTE_NO_HARD_EFFORT,
+    NOTE_NOT_ESTABLISHED,
 )
 from trailden_engine.model import Activity
 from trailden_engine.testing.arrays import make_activity
@@ -102,14 +103,17 @@ def test_a_load_that_uses_a_back_dated_threshold_says_so() -> None:
 
 
 def test_a_ride_on_day_10_and_one_on_day_100_use_the_sets_valid_on_those_days() -> None:
-    hard = {2: 280.0, 32: 280.0, 62: 300.0, 92: 300.0, 122: 300.0}
+    # 290 W is 3.6 % over 280 W: the 280 W efforts still in the window are its second witness (within 5 %),
+    # so the rise is taken at once. (A bigger jump from one ride is capped: see test_load_review_cases.)
+    hard = {2: 280.0, 32: 280.0, 62: 290.0, 92: 290.0, 122: 290.0}
     history = build_history(curves(season(hard, 150)))
     assert len(history.sets) == 2
     early, late = history.sets
     assert early.get(FTP_KEY).value == pytest.approx(266.0)  # type: ignore[union-attr]
-    assert late.get(FTP_KEY).value == pytest.approx(285.0)  # type: ignore[union-attr]
-    assert late.valid_from is not None
-    assert day(62) < late.valid_from <= day(70)  # the first weekly evaluation after the 300 W effort
+    assert late.get(FTP_KEY).value == pytest.approx(275.5)  # type: ignore[union-attr]  # 0.95 x 290
+    # the first Monday 00:00 UTC after the 290 W effort of day 62 (day 0 is Monday 5 January 2026, 08:00)
+    assert late.valid_from == datetime(2026, 3, 9, tzinfo=UTC)
+    assert day(62) < late.valid_from <= day(70)
     ride10 = load_for_activity(ride_day(10, hard_w=250.0), history)
     ride100 = load_for_activity(ride_day(100, hard_w=250.0), history)
     assert ride10.thresholds_valid_from == early.valid_from
@@ -135,29 +139,32 @@ def test_a_window_without_a_hard_effort_keeps_the_last_value() -> None:
     assert ftp_at(history, day(200)) == pytest.approx(
         266.0
     )  # day 200: the hard efforts are out of the window
-    # what the estimate itself says on that day: the easy 150 W gives 142.5 W, so low confidence
+    # what the estimate itself says on that day: the easy 150 W gives 142.5 W, with nothing hard behind it
     found = estimate_thresholds(all_curves, day(200), reference={FTP_KEY: 266.0})[FTP_KEY]
     assert found.value == pytest.approx(0.95 * 150.0)
     assert found.confidence is Confidence.LOW
     assert NOTE_NO_HARD_EFFORT in found.notes
-    # with the rule off, the same season falls to 142.5 W: the rule is what holds the value
-    off = ThresholdSettings(hard_effort_fraction=0.001)
-    assert ftp_at(build_history(all_curves, settings=off), day(200)) == pytest.approx(0.95 * 150.0)
+    # It is the lack of a hard effort that holds the value: the same months with two hard 20-minute efforts
+    # at 230 W (which agree with each other) come down to 0.95 x 230 = 218.5 W.
+    with_efforts = curves(season({**hard, 150: 230.0, 164: 230.0}, 220))
+    assert ftp_at(build_history(with_efforts), day(200)) == pytest.approx(218.5)
 
 
-def test_known_limit_one_outlier_is_held_until_a_manual_value_replaces_it() -> None:
-    """A rise is taken at once (a high power can't be faked by resting). So one wrong high value, say from
-    someone else's bike, is held: every later honest estimate is more than 10 % under it. How to bound
-    that is for the owner to decide; for now a manual value is the way out."""
+def test_a_wrong_high_first_value_is_let_go_when_it_has_left_the_window() -> None:
+    """The first value may come from one hard effort (there is nothing yet to protect). If that effort was
+    wrong (someone else's bike, 330 W), it is held only while it is in the 90-day window: after that the
+    honest efforts, which agree with each other, take over. A manual value ends it at once."""
     hard = {2: 330.0, 32: 280.0, 62: 280.0, 92: 280.0, 122: 280.0, 152: 280.0}
     all_curves = curves(season(hard, 180))
     history = build_history(all_curves)
     assert ftp_at(history, day(20)) == pytest.approx(0.95 * 330.0)  # 313.5 W
-    assert ftp_at(history, day(175)) == pytest.approx(
-        0.95 * 330.0
-    )  # the 330 W ride is long out of the window
-    released = build_history(all_curves, ManualThresholds((ManualEntry(FTP_KEY, 266.0, day(100)),)))
-    assert ftp_at(released, day(175)) == 266.0
+    assert ftp_at(history, day(90)) == pytest.approx(0.95 * 330.0)  # day 2 is still inside the 90 days
+    # Monday 13 April (day 97.67): the window starts on day 7.67, the 330 W ride is out, and the 280 W
+    # efforts of days 32, 62 and 92 agree: 266 W
+    assert ftp_at(history, datetime(2026, 4, 13, tzinfo=UTC)) == pytest.approx(266.0)
+    assert ftp_at(history, day(175)) == pytest.approx(266.0)
+    released = build_history(all_curves, ManualThresholds((ManualEntry(FTP_KEY, 266.0, day(10)),)))
+    assert ftp_at(released, day(20)) == 266.0
 
 
 def test_a_real_but_small_fall_is_followed() -> None:
@@ -264,11 +271,11 @@ def test_thresholds_at_uses_the_instant_to_the_second() -> None:
 def test_before_any_entry_only_the_assumed_resting_heart_rate_exists() -> None:
     empty = thresholds_at(build_history([]), day(5))
     assert empty.valid_from is None
-    assert set(empty.values) == {hr_key(g, "resting_hr") for g in ("run", "ride", "swim", "other")}
-    for value in empty.values.values():
-        assert value.value == 60.0
-        assert value.basis == BASIS_ASSUMED
-        assert value.confidence is Confidence.LOW
+    assert set(empty.values) == {"athlete.resting_hr"}  # one value for the athlete, not one per group
+    value = empty.values["athlete.resting_hr"]
+    assert value.value == 60.0
+    assert value.basis == BASIS_ASSUMED
+    assert value.confidence is Confidence.LOW
 
 
 def test_resting_heart_rate_is_assumed_until_it_is_entered_by_hand() -> None:
@@ -283,7 +290,9 @@ def test_resting_heart_rate_is_assumed_until_it_is_entered_by_hand() -> None:
     assert hr is not None
     assert Reason.ASSUMED_RESTING_HR.value in hr.reasons
     assert hr.confidence is Confidence.LOW
-    entered = ManualThresholds((*manual_without_rest.entries, ManualEntry("ride.resting_hr", 50.0, day(0))))
+    entered = ManualThresholds(
+        (*manual_without_rest.entries, ManualEntry("athlete.resting_hr", 50.0, day(0)))
+    )
     result = compute_load(prepare_activity(activity), thresholds_at(build_history([], entered), day(1)))
     hr = result.method_result(Method.HEART_RATE)
     assert hr is not None
@@ -313,14 +322,18 @@ def test_max_heart_rate_and_threshold_heart_rate_come_from_the_hard_efforts() ->
     assert top.value == pytest.approx(175.0)  # the second highest 5-second mean of the year
     assert thr.value == pytest.approx(0.95 * 175.0)  # the best 20 minutes of the last 90 days
     assert thr.confidence in (Confidence.MEDIUM, Confidence.HIGH)
-    # swimming and hiking heart rates take the ride values (there are no runs), one level less sure
-    found = estimate_thresholds(curves(activities), day(99))
-    copied, source = found[hr_key("other", "max_hr")], found[hr_key("ride", "max_hr")]
+    # swimming and hiking heart rates take the ride values in force (there are no runs), one level less sure.
+    # They are worked out when the set is looked up; an estimate holds only run and ride values.
+    copied = final.get(hr_key("other", "max_hr"))
+    assert copied is not None
     assert copied.value == pytest.approx(175.0)
     assert NOTE_COPIED_FROM_RIDE in copied.notes
-    assert copied.confidence.rank == source.confidence.rank - 1
-    assert found[hr_key("swim", "threshold_hr")].value == found[hr_key("ride", "threshold_hr")].value
-    assert thresholds_at(history, day(99)).get(hr_key("other", "max_hr")) is not None
+    assert copied.confidence.rank == top.confidence.rank - 1
+    swim = final.get(hr_key("swim", "threshold_hr"))
+    assert swim is not None
+    assert swim.value == thr.value
+    found = estimate_thresholds(curves(activities), day(99))
+    assert not [key for key in found if key.startswith(("swim.", "other.", "athlete."))]
 
 
 def test_one_wild_peak_does_not_set_the_maximum() -> None:
@@ -348,11 +361,13 @@ def test_a_maximum_is_high_confidence_only_when_the_top_three_agree() -> None:
     agree = estimate_thresholds(curves(rides((178.0, 176.0, 175.0, 120.0))), day(10))[key]
     assert agree.value == pytest.approx(176.0)
     assert agree.confidence is Confidence.HIGH
-    # A single true maximum among easy rides is ignored, with no more than medium confidence: with this little
-    # data it can't be told from a wild reading. The value is then too low (README, "What it cannot follow").
+    # A single true maximum among easy rides is ignored: with this little data it can't be told from a wild
+    # reading. The value (120) is then the level of every ride, which no maximum is: low confidence, so it
+    # never enters the history.
     thin = estimate_thresholds(curves(rides((175.0, 120.0, 120.0))), day(10))[key]
     assert thin.value == pytest.approx(120.0)
-    assert thin.confidence is Confidence.MEDIUM
+    assert thin.confidence is Confidence.LOW
+    assert NOTE_NOT_ESTABLISHED in thin.notes
 
 
 def test_an_easy_window_gives_no_threshold_heart_rate_it_can_trust() -> None:
@@ -405,7 +420,9 @@ def test_critical_speed_is_found_from_efforts_of_3_to_20_minutes() -> None:
     found = estimate_thresholds(curves(runs), day(20))["run.critical_speed"]
     assert found.value == pytest.approx(3.5, abs=1e-6)
     assert found.basis == BASIS_CS_FIT
-    assert found.confidence is Confidence.HIGH
+    # Each best hangs on one run: without the 20-minute run the fit is refused and 95 % of the next best 20
+    # minutes is 3.01 m/s, 14 % lower. So it is medium, not high: there is no second witness.
+    assert found.confidence is Confidence.MEDIUM
     assert found.activities_used == 4
 
 
