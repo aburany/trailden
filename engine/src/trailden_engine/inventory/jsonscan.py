@@ -3,33 +3,36 @@
 What is reported: the key paths (``$.items[].distance``), the types found at each path and, for arrays, the
 range of their lengths. Never a value.
 
-A key is shown only when it is identifier-shaped (``^[A-Za-z_][A-Za-z0-9_]{0,39}$``) and holds no run of
-4 or more digits and no run of 8 or more hex characters. Every other key (dates, ids, text) is ``<key>``.
-Besides, an object with 4 or more keys whose values all have the same shape (the same type, or objects with
-the same keys) is treated as a map keyed by data, and all its keys are ``<key>``: that is how a list of
-gear or places keyed by name would look. What can still show: a plain one-word key in a small map, or in an
-object whose values differ in type.
+A key is shown only when every word in it is in a fixed list of generic field words
+(``vocabulary.is_generic_key``: ``distance``, ``avgHr``, ``summarizedActivitiesExport``) and holds no digit;
+every other key (names, dates, ids, text, e-mail addresses, ``hr_219``) is ``<key>``. A key that is a person's
+value (a gear item, a city, a name) cannot be told from a field name by its shape, so there is no shape rule
+any more: a word that is not in the list is masked. Besides, an object whose keys are mostly not generic words
+(more than half) is treated as a map keyed by data, and ALL its keys are ``<key>``, whatever the values are:
+that is how a list of gear or places keyed by name would look, with a missing entry, an optional field or
+values of different types. What can still show: a key made only of generic words that is a value anyway (a
+gear item called ``Bike``), in an object whose other keys are generic words as well.
+
+The walk is bounded: depth 12, 400 distinct paths per file, 2,000,000 values per file (a larger file is read
+up to there and marked as truncated), and a file over ``MAX_JSON_BYTES`` is counted, not read.
 """
 
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import BinaryIO
 
 from trailden_engine.inventory.skip import ScanSkip
+from trailden_engine.inventory.vocabulary import is_generic_key
 
-MAX_JSON_BYTES = 128 * 1024 * 1024
+MAX_JSON_BYTES = 48 * 1024 * 1024  # parsing takes up to 36 times the size: see engine/README.md
 MAX_DEPTH = 12
 MAX_PATHS = 400
-MAP_MIN_KEYS = 4
-
-_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
-_LONG_DIGITS = re.compile(r"\d{4,}")
-_LONG_HEX = re.compile(r"[0-9A-Fa-f]{8,}")
+MAX_NODES = 2_000_000
+MAP_MIN_KEYS = 2
 
 
 @dataclass
@@ -54,22 +57,23 @@ class PathStat:
 @dataclass
 class JsonShape:
     paths: dict[str, PathStat]
-    truncated: bool  # more than MAX_PATHS distinct paths: the rest are not listed
+    truncated: bool  # more than MAX_PATHS paths or MAX_NODES values: the rest is not listed
     depth_capped: bool
     maps_collapsed: int  # objects whose keys were masked as data-keyed maps
+    nodes_capped: bool = False  # the MAX_NODES budget was used up
 
 
 @dataclass
 class _State:
     truncated: bool = False
     depth_capped: bool = False
+    nodes_capped: bool = False
     maps: int = 0
+    nodes: int = 0
 
 
 def shown_key(key: str) -> str:
-    if _KEY.fullmatch(key) and not _LONG_DIGITS.search(key) and not _LONG_HEX.search(key):
-        return key
-    return "<key>"
+    return key if is_generic_key(key) else "<key>"
 
 
 def _type_name(value: object) -> str:
@@ -84,18 +88,26 @@ def _type_name(value: object) -> str:
     return "array" if isinstance(value, list) else "object"
 
 
-def _shape(value: object) -> object:
-    if isinstance(value, dict):
-        return ("object", tuple(sorted(value)))
-    return _type_name(value)
-
-
 def _is_data_keyed(value: dict[str, object]) -> bool:
+    """More than half of the keys are not generic field words: the keys are data, so all are masked."""
     if len(value) < MAP_MIN_KEYS:
         return False
-    iterator = iter(value.values())
-    first = _shape(next(iterator))
-    return all(_shape(item) == first for item in iterator)
+    unknown = sum(not is_generic_key(str(key)) for key in value)
+    return unknown * 2 > len(value)
+
+
+def _children(path: str, value: dict[str, object] | list[object],
+              state: _State) -> Iterator[tuple[str, object]]:
+    if isinstance(value, list):
+        item_path = f"{path}[]"
+        for item in value:
+            yield item_path, item
+        return
+    collapsed = _is_data_keyed(value)
+    if collapsed:
+        state.maps += 1
+    for key, item in value.items():
+        yield f"{path}.{'<key>' if collapsed else shown_key(str(key))}", item
 
 
 def shape_of(document: object) -> JsonShape:
@@ -103,6 +115,7 @@ def shape_of(document: object) -> JsonShape:
     state = _State()
 
     def record(path: str, value: object) -> PathStat | None:
+        state.nodes += 1
         stat = paths.get(path)
         if stat is None:
             if len(paths) >= MAX_PATHS:
@@ -112,30 +125,32 @@ def shape_of(document: object) -> JsonShape:
         stat.types[_type_name(value)] += 1
         return stat
 
-    stack: list[tuple[str, object, int]] = [("$", document, 0)]
-    while stack:
-        path, value, depth = stack.pop()
-        stat = record(path, value)
+    # An explicit stack of iterators (no recursion, and the children of a long list are never built at once).
+    stack: list[tuple[int, Iterator[tuple[str, object]]]] = []
+
+    def descend(path: str, value: object, depth: int, stat: PathStat | None) -> None:
         if stat is None or not isinstance(value, dict | list):
-            continue
+            return
         if depth >= MAX_DEPTH:
             state.depth_capped = True
-            continue
+            return
         if isinstance(value, list):
             stat.add_array(len(value))
-            children = [(f"{path}[]", item) for item in value]
-        else:
-            collapsed = _is_data_keyed(value)
-            if collapsed:
-                state.maps += 1
-            children = [(f"{path}.{'<key>' if collapsed else shown_key(str(key))}", item)
-                        for key, item in value.items()]
-        for child_path, item in children:
-            if isinstance(item, dict | list):
-                stack.append((child_path, item, depth + 1))
-            else:
-                record(child_path, item)
-    return JsonShape(paths, state.truncated, state.depth_capped, state.maps)
+        stack.append((depth, _children(path, value, state)))
+
+    descend("$", document, 0, record("$", document))
+    while stack:
+        depth, children = stack[-1]
+        if state.nodes >= MAX_NODES:
+            state.nodes_capped = state.truncated = True
+            break
+        try:
+            path, item = next(children)
+        except StopIteration:
+            stack.pop()
+            continue
+        descend(path, item, depth + 1, record(path, item))
+    return JsonShape(paths, state.truncated, state.depth_capped, state.maps, state.nodes_capped)
 
 
 def scan_json(opener: Callable[[], BinaryIO]) -> JsonShape:

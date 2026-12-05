@@ -7,6 +7,7 @@ text and a JSON rendering (``report.py``); name patterns come from ``masking.py`
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from trailden_engine.archive import DEFAULT_LIMITS, ArchiveError, ArchiveErrorCode, ArchiveLimits, unpack
@@ -17,15 +18,19 @@ __all__ = ["Inventory", "build_inventory", "inventory_archive", "report_paths"]
 
 
 def inventory_archive(archive: Path, into: Path, *, number: int = 1, limits: ArchiveLimits = DEFAULT_LIMITS,
-                      lenient_headers: bool = False) -> Inventory:
-    """Unpack ``archive`` into the new, empty folder ``into`` and describe it. Raises ``ArchiveError``."""
+                      after_unpack: Callable[[], None] | None = None) -> Inventory:
+    """Unpack ``archive`` into the new, empty folder ``into`` and describe it. Raises ``ArchiveError``.
+
+    ``after_unpack`` is called once the unpacked tree is in place, before it is described: a caller that wants
+    to say "the files were kept" when the description then fails (or the run is stopped) sets a flag there."""
     try:
         size = archive.stat().st_size
     except OSError as exc:
         raise ArchiveError(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
     unpacked = unpack(archive, into, limits)
-    return build_inventory(into, number=number, archive_size=size, unpacked=unpacked, limits=limits,
-                           lenient_headers=lenient_headers)
+    if after_unpack is not None:
+        after_unpack()
+    return build_inventory(into, number=number, archive_size=size, unpacked=unpacked, limits=limits)
 
 
 def report_paths(into: Path) -> tuple[Path, Path]:

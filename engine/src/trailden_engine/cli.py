@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import signal
 import sys
+import threading
 import traceback
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import NoReturn
+from types import FrameType
+from typing import Any, NoReturn
 
-from trailden_engine.archive import DEFAULT_LIMITS, ArchiveError
+from trailden_engine.archive import DEFAULT_LIMITS, ArchiveError, ArchiveLimits
 from trailden_engine.errors import EngineError
 from trailden_engine.inventory import inventory_archive, report_paths
 from trailden_engine.loading import load_path
@@ -64,14 +68,59 @@ def _whole_number(text: str) -> int:
     return int(text)
 
 
+# The folder names ops/inventory.sh gives: a UTC time, no one's name.
+_STAMP_NAME = re.compile(r"\d{8}T\d{6}Z")
+_KEPT_MESSAGE = "the unpacked files were kept; delete the folder when you no longer need it"
+
+
+def _stop(signum: int, _frame: FrameType | None) -> None:
+    """SIGTERM (systemd stopping the unit) and SIGHUP end the run the way Ctrl-C does, so the unpacking
+    removes its hidden ``.partial-*`` folder on the way out instead of leaving it."""
+    raise SystemExit(128 + signum)
+
+
+def _kept(into: Path) -> dict[str, object]:
+    """What to say when the unpacked tree is in place but the run did not finish: the folder's name when it is
+    a time stamp (never a name someone chose), and a fixed sentence."""
+    return {"unpacked_files_kept": True,
+            "unpacked_folder": into.name if _STAMP_NAME.fullmatch(into.name) else None,
+            "unpacked_files_note": _KEPT_MESSAGE}
+
+
 def _inventory(args: argparse.Namespace) -> int:
     limits = DEFAULT_LIMITS.with_overrides(members=args.max_members, total_gb=args.max_total_gb,
                                            member_gb=args.max_member_gb, ratio=args.max_ratio)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    previous: dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():  # a handler can only be set there
+        previous = {number: signal.signal(number, _stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+    kept: list[bool] = []  # not empty once the unpacked tree is in place
+    try:
+        return _run_inventory(args, limits, kept)
+    except KeyboardInterrupt:
+        _print_interrupted(args, kept)
+        return 130
+    except SystemExit as stop:
+        _print_interrupted(args, kept)
+        return int(stop.code) if isinstance(stop.code, int) else 1
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def _print_interrupted(args: argparse.Namespace, kept: list[bool]) -> None:
+    report: dict[str, object] = {"archive": args.number, "error": "interrupted",
+                                 "engine_version": ENGINE_VERSION}
+    if kept:
+        report.update(_kept(args.into))
+    print(json.dumps(report, indent=2))
+
+
+def _run_inventory(args: argparse.Namespace, limits: ArchiveLimits, kept: list[bool]) -> int:
     try:
         inventory = inventory_archive(args.archive, args.into, number=args.number, limits=limits,
-                                      lenient_headers=args.lenient_headers)
+                                      after_unpack=lambda: kept.append(True))
         text = inventory.to_text()
         saved = True
         try:
@@ -81,13 +130,14 @@ def _inventory(args: argparse.Namespace) -> int:
         except OSError:
             saved = False
     except ArchiveError as error:
-        print(json.dumps({"archive": args.number, **error.report()}, indent=2))
+        print(json.dumps({"archive": args.number, **error.report(), **(_kept(args.into) if kept else {})},
+                         indent=2))
         if args.debug:
             traceback.print_exception(error, file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001 - the last line of defence: a fixed code and the class name
         print(json.dumps({"archive": args.number, "error": "internal_error", "cause_type": type(exc).__name__,
-                          "engine_version": ENGINE_VERSION}, indent=2))
+                          "engine_version": ENGINE_VERSION, **(_kept(args.into) if kept else {})}, indent=2))
         if args.debug:
             traceback.print_exception(exc, file=sys.stderr)
         return 2
@@ -120,8 +170,6 @@ def main(argv: list[str] | None = None) -> int:
     inventory.add_argument("--max-member-gb", type=_whole_number, help="limit on one member, GB (default 8)")
     inventory.add_argument("--max-ratio", type=_whole_number, help="limit on unpacked bytes per compressed "
                            "byte (default 200)")
-    inventory.add_argument("--lenient-headers", action="store_true",
-                           help="confirm a CSV header when 90 %% of its cells are name-shaped, not all")
     args = parser.parse_args(argv)
     if args.command == "inventory":
         return _inventory(args)

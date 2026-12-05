@@ -187,10 +187,11 @@ def build_strava_archive(path: Path, persona: Persona = PERSONA) -> Built:
         f"{persona.first_name}_{persona.last_name}_contacts.csv": _csv_text(
             [[persona.first_name, persona.last_name, persona.city]] * 3
             + [["Anna", "Berg", persona.city]]).encode(),
-        # Headerless, but names in the first row and a number in the second column of the rows below.
+        # Headerless, two columns: names in the first row, and a number in the second column of the rows
+        # below. Two columns is the shape the first header rule could not tell from a real header.
         "gear_list.csv": _csv_text([
-            [persona.gear[0], persona.gear[1], persona.gear[2]],
-            ["Cube", "1200", "Giant"], ["Trek", "800", "Scott"], ["Canyon", "1500", "Specialized"],
+            [persona.gear[0], persona.gear[1]],
+            ["Cube", "1200"], ["Trek", "800"], ["Canyon", "1500"],
         ]).encode(),
         "logins_cp1252.csv": _csv_text([["Datum", "Gewicht (kg)", "Gr\u00f6\u00dfe"],
                                         ["15.07.2031", "81,5", "1,80"], ["16.07.2031", "81,0", "1,80"],
@@ -243,8 +244,8 @@ def build_garmin_archive(path: Path, persona: Persona = PERSONA, small_fit_files
         f"{uploaded}/UploadedFiles_0-_Part2.zip": small_zip,
         f"DI_CONNECT/DI-Connect-Wellness/{persona.date}_{persona.date}_{persona.serial}_sleepData.json":
             _json(sleep),
-        f"DI_CONNECT/DI-Connect-Wellness/{persona.date}_{persona.date}_{persona.serial}_byDate.json":
-            _json({"days": by_date}),
+        f"DI_CONNECT/DI-Connect-Wellness/{persona.date}_{persona.date}_{persona.serial}_dailyData.json":
+            _json({"entries": by_date}),
         "DI_CONNECT/DI-Connect-User/gear.json": _json({"gear": gear_map}),
         "DI_CONNECT/DI-Connect-User/user_profile.json": _json(profile),
         f"DI_CONNECT/DI-Connect-Metrics/MetricsMaxMetData_{persona.date_compact}.json":
@@ -377,6 +378,29 @@ def _lying_packed_size_hides_a_bomb(path: Path) -> None:
         archive.writestr(_member("after.txt"), b"fine")
     raw = bytearray(buffer.getvalue())
     path.write_bytes(_patch_directory(raw, csize=real_size + padding))
+
+
+def with_zip64_end(raw: bytes, *, entries: int | None = None, directory_bytes: int | None = None,
+                   sentinels: bool = False) -> bytes:
+    """A ZIP with a ZIP64 end record and locator put in front of its plain end record.
+
+    By default the ZIP64 record repeats the real numbers (a valid ZIP64 file). ``entries`` and
+    ``directory_bytes`` make it claim something else, to see what is believed before the directory is read;
+    ``sentinels`` sets the plain end record's numbers to 0xFFFF / 0xFFFFFFFF as writers do for big ZIPs."""
+    data = bytearray(raw)
+    end = data.rfind(b"PK\x05\x06")
+    count, size, offset = struct.unpack("<HII", data[end + 10:end + 20])
+    record_at = end  # the ZIP64 record takes the place where the plain end record was
+    record = struct.pack("<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0,
+                         count if entries is None else entries, count if entries is None else entries,
+                         size if directory_bytes is None else directory_bytes, offset)
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, record_at, 1)
+    plain = bytearray(data[end:])
+    if sentinels:
+        plain[10:12] = struct.pack("<H", 0xFFFF)
+        plain[8:10] = struct.pack("<H", 0xFFFF)
+        plain[12:20] = struct.pack("<II", 0xFFFFFFFF, 0xFFFFFFFF)
+    return bytes(data[:end]) + record + locator + bytes(plain)
 
 
 def _set_flags(raw: bytes, bits: int) -> bytes:

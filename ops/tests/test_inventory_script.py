@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -61,7 +62,8 @@ def test_the_script_is_there_and_is_root_only() -> None:
     assert "require_root" in text
     for sandbox_line in ("--property=NoNewPrivileges=yes", "--property=ProtectSystem=strict",
                          '--property=ReadWritePaths="$UNPACKED_DIR"', '--property=ReadOnlyPaths="$INBOX_DIR"',
-                         "--property=PrivateNetwork=yes", '--uid="$APP_UID" --gid="$APP_UID"'):
+                         "--property=PrivateNetwork=yes", '--uid="$APP_UID" --gid="$APP_UID"',
+                         '--property=MemoryMax="${memory_gb}G"', "--property=TasksMax=64"):
         assert sandbox_line in text.replace("\\\n        ", " "), sandbox_line
 
 
@@ -125,7 +127,10 @@ def test_anything_but_a_plain_file_directly_in_the_inbox_is_refused(box: Box, ar
 @pytest.mark.parametrize("flags", [
     ["--max-ratio"], ["--max-ratio", "abc"], ["--max-ratio", "0"], ["--max-ratio", "-5"],
     ["--max-ratio", "1000000000"], ["--max-total-gb", "1.5"], ["--unknown", "1"], ["--max-ratio", "5", "x"],
-    ["--max-members", "5; rm -rf /"],
+    ["--max-members", "5; rm -rf /"], ["--lenient-headers"],  # the flag is gone
+    ["--memory-gb"], ["--memory-gb", "0"], ["--memory-gb", "1000"], ["--memory-gb", "abc"],
+    ["--memory-gb", "-3"],
+    ["--memory-gb", "2G"], ["--memory-gb", "3", "4"],
 ])
 def test_a_limit_flag_must_be_a_whole_number(box: Box, flags: list[str]) -> None:
     box.put("one.zip")
@@ -134,13 +139,19 @@ def test_a_limit_flag_must_be_a_whole_number(box: Box, flags: list[str]) -> None
     assert not box.calls()
 
 
-def test_the_lenient_header_flag_is_passed_on_and_takes_no_value(box: Box) -> None:
+def test_the_memory_flag_is_for_the_script_alone_and_defaults_to_three_gigabytes(box: Box) -> None:
     archives.build_strava_archive(box.inbox / "export.zip")
-    assert box.run("1", "--lenient-headers", "--max-ratio", "300").returncode == 0
-    assert box.calls()[0].endswith(" --lenient-headers --max-ratio 300")
+    assert box.run("1", "--max-ratio", "300").returncode == 0
+    default = box.calls()[0]
+    assert "--property=MemoryMax=3G" in default.split()
+    assert "--property=TasksMax=64" in default.split()
     box.sandbox.clear_calls()
-    assert box.run("1", "--lenient-headers", "yes").returncode == 2
-    assert not box.calls()
+    shutil.rmtree(box.unpacked)  # the next run unpacks into a new folder anyway; keep the listing short
+    assert box.run("1", "--memory-gb", "6", "--max-ratio", "300").returncode == 0
+    call = box.calls()[0]
+    assert "--property=MemoryMax=6G" in call.split()
+    assert "--memory-gb" not in call.split("trailden-engine")[1]  # not passed on to the program
+    assert call.endswith(" --max-ratio 300")
 
 
 def test_no_selection_with_flags_only_is_a_usage_error(box: Box) -> None:
@@ -164,6 +175,7 @@ def test_a_run_asks_for_the_sandbox_and_saves_the_report(box: Box) -> None:
     assert result.stderr == ""
     call = box.calls()[0]
     for part in ("--uid=568", "--gid=568", "--unit=trailden-inventory", "--property=NoNewPrivileges=yes",
+                 "--property=MemoryMax=3G", "--property=TasksMax=64",
                  "--property=ProtectSystem=strict", f"--property=ReadWritePaths={box.unpacked}",
                  f"--property=ReadOnlyPaths={box.inbox}", "--property=PrivateNetwork=yes",
                  "--property=PrivateTmp=yes", "--property=ProtectHome=yes", "--wait", "--pipe"):
@@ -194,6 +206,34 @@ def test_a_refusal_is_shown_in_fixed_words_and_leaves_nothing(box: Box) -> None:
     assert "--max-total-gb" in result.stdout  # tells which flag raises a limit
     assert "Zorbald" not in result.stdout + result.stderr
     assert [path.name for path in box.unpacked.iterdir()] == []
+
+
+KILLED_AFTER_UNPACKING = """#!/bin/bash
+echo "systemd-run $*" >>"$FAKE_STATE/calls"
+while [[ $# -gt 0 ]]; do
+    [[ $1 == --into ]] && mkdir -p "$2"
+    shift
+done
+exit 137
+"""
+
+
+def test_a_run_killed_after_unpacking_says_where_the_files_are_and_how_to_delete_them(box: Box) -> None:
+    make_archive(box, "export_Zorbald.zip")
+    write_script(box.sandbox.bin / "systemd-run", KILLED_AFTER_UNPACKING)
+    result = box.run("1")
+    assert result.returncode == 137
+    [stamp] = [path for path in box.unpacked.iterdir() if re.fullmatch(r"\d{8}T\d{6}Z", path.name)]
+    assert f"still in {stamp}: delete them when you are done: rm -r {stamp}" in result.stdout
+    assert "--memory-gb 6" in result.stdout  # the way to give a run more memory
+    assert "Zorbald" not in result.stdout + result.stderr
+
+
+def test_a_refusal_before_anything_is_unpacked_has_no_files_to_delete(box: Box) -> None:
+    archives.HOSTILE["traversal"](box.inbox / "evil.zip")
+    result = box.run("1")
+    assert result.returncode == 2
+    assert "still in" not in result.stdout
 
 
 def test_a_run_that_systemd_cannot_start_is_a_failure(box: Box) -> None:

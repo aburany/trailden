@@ -12,8 +12,11 @@ command line override them. Sizes are counted three ways, because a ZIP's own he
 
 - before anything is written, from the headers (a plain "this will not fit" answer);
 - while streaming, bytes actually written, shared by the ZIP and every ZIP nested in it;
-- the compression ratio, as bytes written over compressed bytes actually *read from the file* (not the
-  header's ``compress_size``), checked once a member passed ``ratio_floor_bytes``.
+- the compression ratio of one member, as bytes written over compressed bytes actually *read from the file*
+  (not the header's ``compress_size``), checked once the member passed ``ratio_floor_bytes``;
+- the compression ratio of the whole archive, as the bytes of the files written (nested ZIPs' own scratch
+  copies left out) over the size of the ZIP on disk, which a header can't lie about, checked once the total
+  passed ``total_ratio_floor_bytes``. Many members that each stay under the per-member floor add up to this.
 
 ``.gz`` members are NOT unpacked: ``open_binary`` reads them through gzip with the same caps when they are
 inspected.
@@ -162,6 +165,7 @@ class ArchiveLimits:
     max_member_bytes: int = 8 * GIB  # one member, unpacked (also the cap for reading one .gz)
     max_ratio: int = 200  # unpacked bytes per compressed byte actually read
     ratio_floor_bytes: int = 16 * MIB  # the ratio is only judged for members above this size
+    total_ratio_floor_bytes: int = 256 * MIB  # ... and for the whole archive once it wrote this much
     max_depth: int = 3  # ZIPs inside ZIPs: the export, and 3 levels inside it
     max_component_bytes: int = 255  # one name part, UTF-8 (the usual filesystem limit)
     max_path_bytes: int = 1024
@@ -213,6 +217,8 @@ class _Context:
     declared_bytes: int = 0
     scratch: Path | None = None
     scratch_counter: int = 0
+    archive_bytes: int = 0  # the size of the ZIP on disk (the outermost one)
+    scratch_written: int = 0  # bytes written to scratch copies of nested ZIPs (not files of the export)
 
     def error(self, code: ArchiveErrorCode, counts: Mapping[str, int] | None = None,
               cause: BaseException | None = None) -> ArchiveError:
@@ -240,8 +246,8 @@ def unpack(archive: Path, into: Path, limits: ArchiveLimits = DEFAULT_LIMITS) ->
         scratch.mkdir(mode=0o750)
         context = _Context(limits, scratch=scratch)
         _unpack_zip(archive, tree, context)
-        if into.exists():
-            into.rmdir()  # an empty folder: made by the caller, replaced by the finished tree
+        # Renaming a folder onto an empty folder replaces it in one step, so when the rename fails the
+        # caller's empty folder is still there, exactly as it was.
         os.rename(tree, into)
         shutil.rmtree(workspace, ignore_errors=True)
         return context.result
@@ -284,6 +290,11 @@ def _check_target(into: Path) -> None:
 
 def _unpack_zip(path: Path, dest: Path, context: _Context) -> None:
     _precheck_central_directory(path, context)
+    if context.depth == 0:
+        try:
+            context.archive_bytes = path.stat().st_size
+        except OSError as exc:
+            raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
     zf = _open_zip(path, context)
     with zf:
         entries = _plan(zf, context)
@@ -315,36 +326,62 @@ def _open_zip(path: Path, context: _Context) -> zipfile.ZipFile:
         raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
 
 
+_EOCD = struct.Struct("<4sHHHHIIH")  # the end-of-central-directory record
+_ZIP64_LOCATOR = struct.Struct("<4sLQL")
+_ZIP64_RECORD_SIZE = 56
+_ENTRY_BYTES = 300  # what a directory entry may take on average (46 bytes of header and a name of ~100)
+
+
+def _read_end_claims(handle: BinaryIO, size: int) -> tuple[int, int]:
+    """The number of entries and the bytes of central directory a ZIP claims, read the way ``zipfile`` reads
+    them (``zipfile._EndRecData``): the last end record in the final 64 KB, then, whenever the ZIP64 locator
+    stands right before it (not only when the plain record says 0xFFFF), the ZIP64 end record, which
+    overrides the plain one. Where ``zipfile`` would look in more than one place, every place is read and the
+    larger claim wins. Nothing is validated here: ``zipfile`` does that, and refuses what is wrong."""
+    tail_size = min(size, _EOCD.size + 65536)
+    handle.seek(size - tail_size)
+    tail = handle.read(tail_size)
+    position = tail.rfind(b"PK\x05\x06")
+    if position < 0 or len(tail) - position < _EOCD.size:
+        raise ValueError("no end record")
+    end_at = size - tail_size + position
+    _, _, _, _, entries, directory_bytes, _, _ = _EOCD.unpack(tail[position:position + _EOCD.size])
+    records: list[tuple[int, int]] = []
+    locator_at = end_at - _ZIP64_LOCATOR.size
+    if locator_at >= 0:
+        handle.seek(locator_at)
+        locator = handle.read(_ZIP64_LOCATOR.size)
+        if len(locator) == _ZIP64_LOCATOR.size and locator[:4] == b"PK\x06\x07":
+            _, _, record_at, _ = _ZIP64_LOCATOR.unpack(locator)
+            # where the locator says the record is, and where zipfile falls back to look for it
+            for at in (record_at, locator_at - _ZIP64_RECORD_SIZE):
+                if not 0 <= at <= size - _ZIP64_RECORD_SIZE:
+                    continue
+                handle.seek(at)
+                record = handle.read(_ZIP64_RECORD_SIZE)
+                if len(record) == _ZIP64_RECORD_SIZE and record[:4] == b"PK\x06\x06":
+                    records.append(struct.unpack("<QQ", record[32:48]))
+    # A plain number that is all ones means "see the ZIP64 record": it is not a claim in itself.
+    plain_entries = 0 if entries == 0xFFFF and records else entries
+    plain_bytes = 0 if directory_bytes == 0xFFFFFFFF and records else directory_bytes
+    entries = max([plain_entries, *(count for count, _ in records)])
+    return entries, max([plain_bytes, *(raw for _, raw in records)])
+
+
 def _precheck_central_directory(path: Path, context: _Context) -> None:
     """Refuse a ZIP that claims too many members before Python parses its (possibly huge) directory."""
     limits = context.limits
     try:
         size = path.stat().st_size
         with path.open("rb") as handle:
-            tail_size = min(size, 22 + 65535)
-            handle.seek(size - tail_size)
-            tail = handle.read(tail_size)
-            position = tail.rfind(b"PK\x05\x06")
-            if position < 0 or len(tail) - position < 22:
-                raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE)
-            _, _, _, _, total, directory_size, directory_offset, _ = struct.unpack(
-                "<4sHHHHIIH", tail[position:position + 22])
-            if total == 0xFFFF or directory_size == 0xFFFFFFFF or directory_offset == 0xFFFFFFFF:
-                locator = tail[max(0, position - 20):position]
-                if len(locator) == 20 and locator[:4] == b"PK\x06\x07":
-                    record_offset = struct.unpack("<Q", locator[8:16])[0]
-                    handle.seek(record_offset)
-                    record = handle.read(56)
-                    if len(record) == 56 and record[:4] == b"PK\x06\x06":
-                        total, directory_size = struct.unpack("<QQ", record[32:48])
-    except OSError as exc:
-        raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
-    except struct.error as exc:
+            total, directory_size = _read_end_claims(handle, size)
+    except (OSError, ValueError, struct.error) as exc:
         raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
     if context.result.members + total > limits.max_members \
-            or directory_size > limits.max_members * 512 + MIB:
-        raise context.error(ArchiveErrorCode.TOO_MANY_MEMBERS, {"limit": limits.max_members,
-                                                                "claimed": min(total, 2**31)})
+            or directory_size > limits.max_members * _ENTRY_BYTES + MIB:
+        raise context.error(ArchiveErrorCode.TOO_MANY_MEMBERS, {
+            "limit": limits.max_members, "claimed": min(total, 2**31),
+            "directory_mb": min(directory_size // 1_000_000, 2**31)})
 
 
 # ------------------------------------------------------------------ checking every entry first
@@ -353,13 +390,10 @@ def _precheck_central_directory(path: Path, context: _Context) -> None:
 def _plan(zf: zipfile.ZipFile, context: _Context) -> list[_Entry]:
     """Check every entry of one ZIP (names, types, sizes) before anything is written."""
     limits, result = context.limits, context.result
-    registry: dict[str, tuple[str, str]] = {}
+    registry: dict[tuple[int, str], _Node] = {}
     entries: list[_Entry] = []
     declared = 0
     for info in zf.infolist():
-        result.members += 1
-        if result.members > limits.max_members:
-            raise context.error(ArchiveErrorCode.TOO_MANY_MEMBERS, {"limit": limits.max_members})
         name, not_utf8 = _decoded_name(info)
         if not_utf8:
             result.names_not_utf8 += 1
@@ -457,31 +491,44 @@ def _check_type(info: zipfile.ZipInfo, context: _Context) -> None:
         raise context.error(ArchiveErrorCode.ENTRY_SPECIAL)
 
 
-def _claim(registry: dict[str, tuple[str, str]], parts: tuple[str, ...], kind: str,
+@dataclass
+class _Node:
+    """One folder or file of the tree the ZIP's names make: its own spelling and kind, no path."""
+
+    spelling: str
+    kind: str  # "dir", "file" or "nested"
+    ident: int
+
+
+def _claim(registry: dict[tuple[int, str], _Node], parts: tuple[str, ...], kind: str,
            context: _Context) -> None:
-    """Record every parent folder and the entry itself; refuse names that collide on a filesystem that
-    ignores case or Unicode form (the NAS dataset may be one), and a name used as a file and as a folder."""
-    for depth in range(1, len(parts)):
-        _register(registry, parts[:depth], "dir", context)
-    _register(registry, parts, kind, context)
+    """Walk the names of one entry down the tree of everything seen so far, making what is new.
 
-
-def _register(registry: dict[str, tuple[str, str]], parts: tuple[str, ...], kind: str,
-              context: _Context) -> None:
-    key = "/".join(unicodedata.normalize("NFC", part).casefold() for part in parts)
-    spelling = "/".join(parts)
-    known = registry.get(key)
-    if known is None:
-        registry[key] = (spelling, kind)
-        return
-    known_spelling, known_kind = known
-    if known_spelling != spelling:
-        raise context.error(ArchiveErrorCode.ENTRY_CASE_COLLISION)
-    if known_kind == "dir" and kind == "dir":
-        return
-    if known_kind != "dir" and kind != "dir":
-        raise context.error(ArchiveErrorCode.ENTRY_DUPLICATE)
-    raise context.error(ArchiveErrorCode.ENTRY_CONFLICT)
+    A name is looked up by its parent folder and its own normalised part (NFC + case folding), so the tree
+    holds each folder once however many entries it has, and refuses names that collide on a filesystem that
+    ignores case or Unicode form (the NAS dataset may be one), and a name used as a file and as a folder.
+    Every path that is new counts as a member of the ZIP, a folder the ZIP only implies too."""
+    result, limit = context.result, context.limits.max_members
+    parent = 0
+    for depth, part in enumerate(parts):
+        last = depth == len(parts) - 1
+        part_kind = kind if last else "dir"
+        key = (parent, unicodedata.normalize("NFC", part).casefold())
+        node = registry.get(key)
+        if node is None:
+            node = registry[key] = _Node(part, part_kind, len(registry) + 1)
+            result.members += 1
+            if result.members > limit:
+                raise context.error(ArchiveErrorCode.TOO_MANY_MEMBERS, {"limit": limit})
+        elif node.spelling != part:
+            raise context.error(ArchiveErrorCode.ENTRY_CASE_COLLISION)
+        elif node.kind == "dir" and part_kind == "dir":
+            pass
+        elif node.kind != "dir" and part_kind != "dir":
+            raise context.error(ArchiveErrorCode.ENTRY_DUPLICATE)
+        else:
+            raise context.error(ArchiveErrorCode.ENTRY_CONFLICT)
+        parent = node.ident
 
 
 def _check_space(dest: Path, context: _Context, declared: int) -> None:
@@ -501,7 +548,8 @@ def _make_dirs(path: Path, context: _Context) -> None:
         raise context.error(ArchiveErrorCode.WRITE_FAILED, cause=exc) from exc
 
 
-def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path, context: _Context) -> None:
+def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path, context: _Context,
+                 scratch: bool = False) -> None:
     limits, result = context.limits, context.result
     written = 0
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -517,6 +565,8 @@ def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path, conte
                     break
                 written += len(chunk)
                 result.bytes_written += len(chunk)
+                if scratch:
+                    context.scratch_written += len(chunk)
                 if result.bytes_written > limits.max_total_bytes:
                     raise context.error(ArchiveErrorCode.TOTAL_TOO_LARGE, {
                         "limit_mb": _mb(limits.max_total_bytes), "written_mb": _mb(result.bytes_written)})
@@ -527,6 +577,7 @@ def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path, conte
                     raise context.error(ArchiveErrorCode.SIZE_MISMATCH)
                 if written >= limits.ratio_floor_bytes:
                     _judge_ratio(zf, info, written, context)
+                _judge_total_ratio(context)
                 out.write(chunk)
             _note_ratio(zf, info, written, context)
     except ArchiveError:
@@ -561,6 +612,18 @@ def _judge_ratio(zf: zipfile.ZipFile, info: zipfile.ZipInfo, written: int, conte
             "limit": context.limits.max_ratio, "ratio": min(ratio, 10**9), "member_mb": _mb(written)})
 
 
+def _judge_total_ratio(context: _Context) -> None:
+    """The ratio of the whole archive: the files written so far (not the scratch copies of nested ZIPs) over
+    the size of the ZIP on disk. Many members that each stay under the per-member floor add up here."""
+    limits = context.limits
+    written = context.result.bytes_written - context.scratch_written
+    if written >= limits.total_ratio_floor_bytes:
+        ratio = written // max(context.archive_bytes, 1)
+        if ratio > limits.max_ratio:
+            raise context.error(ArchiveErrorCode.RATIO_TOO_HIGH, {
+                "limit": limits.max_ratio, "ratio": min(ratio, 10**9), "total_mb": _mb(written)})
+
+
 def _note_ratio(zf: zipfile.ZipFile, info: zipfile.ZipInfo, written: int, context: _Context) -> None:
     if written >= 64 * KIB:
         context.result.highest_ratio = max(context.result.highest_ratio, written // _consumed(zf, info))
@@ -573,11 +636,12 @@ def _unpack_nested(zf: zipfile.ZipFile, entry: _Entry, target: Path, context: _C
     assert context.scratch is not None
     context.scratch_counter += 1
     scratch_file = context.scratch / f"nested-{context.scratch_counter}.zip"
-    _copy_member(zf, entry.info, scratch_file, context)
+    _copy_member(zf, entry.info, scratch_file, context, scratch=True)
     with scratch_file.open("rb") as handle:
         magic = handle.read(2)
     if magic != _ZIP_MAGIC:  # a file called .zip that is not one: kept as an ordinary file
         os.replace(scratch_file, target)
+        context.scratch_written -= entry.info.file_size  # it is a file of the export after all
         context.result.files += 1
         return
     if context.depth + 1 > context.limits.max_depth:

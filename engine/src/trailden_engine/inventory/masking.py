@@ -11,13 +11,16 @@ it is. Each part of a path (a file or folder name) is read left to right and eve
 - punctuation                -> kept if it is plain ASCII, else ``?``  (``@`` is also ``?``)
 
 A letter run is first split on case changes (``summarizedActivities`` = ``summarized`` + ``activities``),
-every piece is lower-cased and looked up. The vocabulary holds only generic file and folder words: never
-a name, and nothing that is also a common first name (so ``max`` is not in it, but ``Max`` stays readable
-in ``MetricsMaxMetData`` through the explicit pairs in ``PHRASES``). A pair is kept only when both words are
-next to each other. Only the file endings in ``EXTENSIONS`` are shown as they are. When in doubt a piece is
-masked: seeing ``<word>`` too often is cheap, showing a name is not.
+every piece is lower-cased and looked up, **in ASCII only**: a piece with any character outside ASCII is
+never a known word (the Kelvin sign lower-cases to a plain ``k``, which must not turn it into the word it
+spells). The vocabulary holds only generic file and folder words: never a name, and nothing that is also a
+first name, a surname or a place (so ``max`` is not in it, but ``Max`` stays readable in ``MetricsMaxMetData``
+through the explicit pairs in ``PHRASES``; ``best``, ``pool``, ``post``, ``day``... are not in it either). A
+pair is kept only when both words are next to each other. Only the file endings in ``EXTENSIONS`` are shown as
+they are. When in doubt a piece is masked: seeing ``<word>`` too often is cheap, showing a name is not.
 
-``pattern_is_safe`` re-checks a finished pattern with a second, simpler reading, as a last guard.
+``pattern_is_safe`` re-checks a finished pattern with a second, simpler reading, as a last guard. It holds
+the pairs to the same rule: a phrase word alone is not accepted.
 """
 
 from __future__ import annotations
@@ -25,28 +28,32 @@ from __future__ import annotations
 import itertools
 import re
 
+# Words that may stand in a file or folder name. A word is here only if it is generic and is neither a first
+# name, a surname, a place nor a brand (the tests check the list against a list of such names, also for every
+# two or three words written together). That rules out everyday words that are also names: best, post, pool,
+# block, day, star, race, mass, bone, walk, fat, new, old, split, meta, list, ride, legend, friend, weeks...
 _WORDS = """
 activities activity all and app application applications apps archive archives audio audit award awards
-backup backups badge badges battery best bests bike bikes block blocked bmi body bone by calories challenge
+backup backups badge badges battery bests bike bikes blocked bmi body calories challenge
 challenges chronic club clubs comment comments component components composition config configuration
-connect connected contact contacts course courses custom daily data date dates day days default defaults
-device devices directory directories doc docs download downloads end endurance entries entry event events
-exercise exercises export exports fat favorite favorites favourite favourites file files fitness flag flags
-folder folders follow follower followers following for friend friends from gear global goal goals group
+connect connected contact contacts course courses custom daily data date dates
+default defaults device devices directory directories doc docs download downloads endurance entries entry
+event events exercise exercises export exports favorite favorites favourite favourites file files fitness flag
+flags folder folders follow follower followers following for friends from gear global goal goals group
 groups health heart height history hrv hydration image images in index info information intensity interval
-intervals item items kudos lactate lap laps legend legends lifetime list lists load local log login logins
-logout logs mass media member members membership memberships meta metadata metric metrics minutes misc month
-months monthly muscle mute muted new note notes of old on opt order orders other others out outs oxygen
-part parts partner personal photo photos picture pictures pool post posts predictions prediction preference
-preferences private privacy profile profiles public pulse race rate ratio reaction reactions readiness
-readme recovery record records recovery report reports respiration ride rides route routes run running runs
-saved score scores segment segments sensor sensors session sessions set sets setting settings shoe shoes sleep
-social split splits spo sport sports star starred start stat statistics stats status step steps stress
+intervals item items kudos lactate lap laps legends lifetime lists load local log login logins
+logout logs media member members membership memberships metadata metric metrics minutes misc month
+months monthly muscle mute muted note notes of on opt order orders other others out outs oxygen
+part parts partner personal photo photos picture pictures posts predictions prediction preference
+preferences private privacy profile profiles public pulse rate ratio reaction reactions readiness
+readme recovery record records report reports respiration rides route routes run running runs
+saved score scores segment segments sensor sensors session set sets setting settings shoe shoes sleep
+social splits spo sport sports starred start stat statistics stats status step steps stress
 summarized summaries summary support swim swimming swims temperature the threshold thresholds ticket tickets
-time times to total totals track tracks training trainings type types uds unknown upload uploaded uploads
-user users variability video videos visibility walk walking walks water week weekly weeks weight wellness
+time times total totals track tracks training trainings type types uds unknown upload uploaded uploads
+user users variability video videos visibility walking walks water week weekly weight wellness
 with workout workouts year years yearly yoga zone zones
-aggregated aggregator annual acute age activities
+aggregated aggregator annual acute age
 """.split()  # noqa: SIM905 - a readable block of words, not code
 
 # File endings that may be shown as they are (also usable as words in a name, e.g. "fit_files").
@@ -69,7 +76,6 @@ PHRASES: frozenset[tuple[str, str]] = frozenset({
     ("di", "connect"),  # Garmin: DI_CONNECT, DI-Connect-Fitness
     ("max", "met"),  # Garmin: MetricsMaxMetData
 })
-_PHRASE_WORDS = frozenset(word for pair in PHRASES for word in pair)
 
 _PLACEHOLDERS = ("<email>", "<uuid>", "<hex>", "<n>", "<word>", "<long name>")
 LONG_NAME = "<long name>"
@@ -85,6 +91,12 @@ _TOKEN = re.compile(
     r"|(?P<other>.)",
     re.DOTALL,
 )
+
+
+def is_known_word(piece: str) -> bool:
+    """A piece of a letter run is a known word only if it is plain ASCII and, lower-cased, in the vocabulary.
+    (``str.lower()`` maps the Kelvin sign to ``k``: the ASCII test comes first.)"""
+    return piece.isascii() and piece.lower() in VOCABULARY
 
 
 def split_camel(run: str) -> list[str]:
@@ -108,7 +120,8 @@ def split_endings(name: str) -> tuple[str, str]:
     ending = ""
     for _ in range(2):
         dot = name.rfind(".")
-        if dot <= 0 or name[dot + 1:].lower() not in EXTENSIONS:
+        tail = name[dot + 1:]
+        if dot <= 0 or not tail.isascii() or tail.lower() not in EXTENSIONS:
             break
         ending = name[dot:] + ending
         name = name[:dot]
@@ -159,7 +172,7 @@ def _kept_words(tokens: list[tuple[str, str, int]]) -> dict[int, bool]:
     keep: dict[int, bool] = {}
     word_positions = [index for index, token in enumerate(tokens) if token[0] == "word"]
     for index in word_positions:
-        keep[index] = tokens[index][1].lower() in VOCABULARY
+        keep[index] = is_known_word(tokens[index][1])
     for first, second in itertools.pairwise(word_positions):
         between = tokens[first + 1:second]
         if any(kind != "sep" for kind, _, _ in between):
@@ -184,22 +197,50 @@ def safe_ending(name: str) -> str:
 
 # ------------------------------------------------------------------ the second, simpler reading
 
-_PLACEHOLDER_TEXT = re.compile(r"<(?:email|uuid|hex|n|word|long name)>")
-_LETTER_RUN = re.compile(r"[^\W\d_]+")
+_PATTERN_TOKEN = re.compile(
+    r"(?P<placeholder><(?:email|uuid|hex|n|word|long name)>)|(?P<run>[^\W\d_]+)|(?P<other>.)", re.DOTALL)
 
 
 def pattern_is_safe(pattern: str) -> bool:
-    """True when every letter run left after taking out the placeholders is made of known words.
+    """True when every letter run left after taking out the placeholders is made of known words, and every
+    phrase word (``max``, ``di``, ``met``) stands right next to its partner.
 
-    This is a different, deliberately plain check of ``mask_component``'s result (it does not look at
-    pairs: a phrase word alone is accepted here, a looser rule than the masking itself)."""
-    if "@" in pattern:
+    This is a different, deliberately plain reading of ``mask_component``'s result: it works on the finished
+    text, not on the pieces the masking made."""
+    if "@" in pattern or not pattern.isascii():
         return False
     for component in pattern.split("/"):
-        rest = _PLACEHOLDER_TEXT.sub(" ", split_endings(component)[0])
-        for run in _LETTER_RUN.findall(rest):
-            for piece in split_camel(run):
-                lowered = piece.lower()
-                if lowered not in VOCABULARY and lowered not in _PHRASE_WORDS:
-                    return False
+        pieces: list[tuple[str, str]] = []  # ("word", text), or ("sep", text) for anything else
+        for match in _PATTERN_TOKEN.finditer(split_endings(component)[0]):
+            if match.lastgroup == "run":
+                pieces.extend(("word", piece) for piece in split_camel(match.group()))
+            elif match.lastgroup == "other":
+                pieces.append(("sep", match.group()))
+            else:
+                pieces.append(("placeholder", match.group()))
+        for index, (kind, text) in enumerate(pieces):
+            if kind == "word" and not is_known_word(text) and not _has_phrase_partner(pieces, index):
+                return False
     return True
+
+
+def _has_phrase_partner(pieces: list[tuple[str, str]], index: int) -> bool:
+    word = pieces[index][1].lower()
+    before = _neighbour(pieces, index, -1)
+    after = _neighbour(pieces, index, 1)
+    if before is not None and (before, word) in PHRASES:
+        return True
+    return after is not None and (word, after) in PHRASES
+
+
+def _neighbour(pieces: list[tuple[str, str]], index: int, step: int) -> str | None:
+    """The next word in a direction, if only separators lie between (a placeholder or the end stops it)."""
+    position = index + step
+    while 0 <= position < len(pieces):
+        kind, text = pieces[position]
+        if kind == "word":
+            return text.lower()
+        if kind != "sep":
+            return None
+        position += step
+    return None

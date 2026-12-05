@@ -59,19 +59,41 @@ def integrity_ok(data: bytes) -> bool:
     return files > 0
 
 
-def decode_fit(data: bytes) -> dict[str, list[dict[str, Any]]]:
-    """Decode a FIT file into Garmin's message dictionary, after the header and CRC checks."""
+class _TooManyMessages(Exception):
+    """Raised from the decoder's message listener to stop a decode that passed ``max_messages``."""
+
+
+class _MessageCounter:
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.count = 0
+
+    def __call__(self, _number: int, _message: object) -> None:
+        self.count += 1
+        if self.count > self.limit:
+            raise _TooManyMessages
+
+
+def decode_fit(data: bytes, max_messages: int | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Decode a FIT file into Garmin's message dictionary, after the header and CRC checks.
+
+    ``max_messages`` (off by default) stops the decode as soon as a file holds more messages than that and
+    raises ``FIT_TOO_MANY_MESSAGES``: the decoder keeps every message as a Python dict, so a huge file would
+    otherwise fill the memory. The inventory uses it; an ordinary read of one workout does not."""
+    counter = _MessageCounter(max_messages) if max_messages is not None else None
     try:
         if not _decoder(data).is_fit():
             raise EngineError(ErrorCode.FIT_HEADER_INVALID, Stage.FIT)
         if not integrity_ok(data):
             raise EngineError(ErrorCode.FIT_INTEGRITY_FAILED, Stage.FIT)
-        messages, errors = _decoder(data).read(enable_crc_check=False)  # checked above
+        messages, errors = _decoder(data).read(enable_crc_check=False, mesg_listener=counter)  # CRC: above
     except EngineError:
         raise
     except Exception as exc:
         # Every library failure becomes our own code; its message could quote a value from the file.
         raise EngineError(ErrorCode.FIT_DECODE_FAILED, Stage.FIT, cause=exc) from exc
+    if errors and isinstance(errors[0], _TooManyMessages):
+        raise EngineError(ErrorCode.FIT_TOO_MANY_MESSAGES, Stage.FIT, {"limit_messages": max_messages or 0})
     if errors:
         # The SDK's text is only used to pick a code here; it never leaves this function.
         unsupported = any("compressed timestamp" in str(error).lower() for error in errors)

@@ -90,7 +90,7 @@ def test_every_letter_run_in_a_name_pattern_is_a_generic_word_or_a_placeholder(
 def test_the_first_row_of_a_headerless_table_is_not_shown(strava: Described) -> None:
     """A gear list (names first, a number in one column below) and a contacts list: both stay masked."""
     groups = {group.pattern: group for group in strava.inventory.csv}
-    for pattern in ("gear_list.csv", "<word>_<word>_contacts.csv", "bikes.csv"):
+    for pattern in ("gear_<word>.csv", "<word>_<word>_contacts.csv", "bikes.csv"):
         assert not groups[pattern].header_confirmed
     assert_clean(json.dumps([groups[p].header for p in groups if not groups[p].header_confirmed]), "headers")
 
@@ -99,7 +99,7 @@ def test_json_keys_that_are_names_or_dates_are_masked(garmin: Described) -> None
     paths = {row.path for group in garmin.inventory.json for row in group.paths}
     for path in paths:
         assert_clean(path, "a JSON key path")
-    assert "$.days.<key>.steps" in paths
+    assert "$.entries.<key>.steps" in paths
     assert "$.gear.<key>.odometer" in paths
 
 

@@ -1,8 +1,8 @@
 """The inventory report: plain data, rendered as text (lines of at most 100 characters) and as JSON.
 
 Both renderings come from the same data, and the data holds only whole numbers, fixed words, masked path
-patterns, CSV column names the header rule confirmed, JSON keys the key rule allows and Garmin's own FIT
-message and field names. Nothing else can get into a report.
+patterns, CSV column names that are generic words (in a header the structure rules confirmed), JSON keys that
+are generic words and Garmin's own FIT message and field names. Nothing else can get into a report.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import textwrap
 from dataclasses import asdict, dataclass, field
 
 LINE_WIDTH = 100
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 # The text report is cut to what can be pasted; the data (and the saved JSON) hold everything.
 TEXT_PATTERNS = 150
 TEXT_GROUPS = 60
@@ -105,7 +105,7 @@ class CsvGroup:
     repeated_names: list[RepeatedName]
     header_failed: list[str]  # fixed words: the header rules that were not met
     header_cells: int
-    header_cells_not_names: int
+    header_cells_not_generic: int  # filled cells of the first row that are not generic column words
 
 
 @dataclass
@@ -125,6 +125,8 @@ class JsonGroup:
     paths_capped_in_some_file: bool  # a file had more than 400 distinct paths: the rest were not followed
     maps_collapsed: int
     depth_capped: bool
+    nodes_capped_in_some_file: bool = False  # a file had more values than are read (2,000,000)
+    merged_over_group_cap: bool = False  # files beyond the group cap of the pattern were merged into this one
 
 
 @dataclass
@@ -137,7 +139,6 @@ class Duplicates:
 class Inventory:
     engine_version: str
     archive: ArchiveFacts
-    header_rule: str  # "strict", or "lenient" (--lenient-headers)
     patterns: list[PatternRow]
     types: list[TypeRow]
     fit: FitReport
@@ -148,6 +149,8 @@ class Inventory:
     other_files_look_like: dict[str, int]
     duplicates: Duplicates
     problems: dict[str, int]
+    csv_files_over_group_cap: int = 0  # CSV files of shapes beyond the cap on groups: counted, not listed
+    json_files_over_group_cap: int = 0
     format_version: int = FORMAT_VERSION
 
     def to_json(self) -> str:
@@ -216,9 +219,9 @@ def render_text(inventory: Inventory) -> str:
     archive = inventory.archive
     text.add(f"TRAILDEN INVENTORY (engine {inventory.engine_version}, report format "
              f"{inventory.format_version})")
-    text.add("Built from counts, fixed words and masked name patterns. Shown as they are: column names of "
-             f"CSV files whose first row passed the header rule ({inventory.header_rule}), and JSON keys "
-             "that are plain identifiers.")
+    text.add("Built from counts, fixed words and masked name patterns. Shown as they are: CSV column names "
+             "and JSON keys that are made only of generic English words from a fixed list (a header that is "
+             "not confirmed, and any other word, shows as <cell N-M chars> or <key>).")
     text.add()
     text.add(f"archive #{archive.number}, {_mb(archive.size_mb)}, {_n(archive.files)} files")
     text.add(f"{_n(archive.files)} files in {_n(archive.folders)} folders, {_mb(archive.unpacked_mb)} "
@@ -321,17 +324,16 @@ def _render_csv(text: _Text, inventory: Inventory) -> None:
                  + (" (some rows differ)" if group.other_widths else "")
                  + f", delimiter {group.delimiter}, encoding "
                  + ", ".join(sorted(group.encodings)), indent=4)
-        if group.header_confirmed and group.header_cells_not_names:
-            text.add(f"first row is a header (lenient rule: {_n(group.header_cells_not_names)} of "
-                     f"{_n(group.header_cells)} cells are not name-shaped, masked); in order:", indent=4)
-        elif group.header_confirmed:
-            text.add("first row is a header; column names, in order:", indent=4)
+        if group.header_confirmed:
+            text.add("first row is a header; generic column names are shown, other cells as "
+                     f"<cell N-M chars> ({_n(group.header_cells_not_generic)} of {_n(group.header_cells)} "
+                     "cells are not generic words); in order:", indent=4)
         else:
             reasons = ", ".join(
-                f"{word} {_n(group.header_cells_not_names)} of {_n(group.header_cells)} cells"
-                if word == "cells_not_names" else word for word in group.header_failed)
+                f"{word} {_n(group.header_cells_not_generic)} of {_n(group.header_cells)} cells"
+                if word == "few_generic_words" else word for word in group.header_failed)
             text.add(f"first row is not confirmed as a header (not met: {reasons}); each cell by its "
-                     "length:", indent=4)
+                     "length range:", indent=4)
         text.add_list([f"{index}:{name}" for index, name in enumerate(group.header, start=1)], indent=6,
                       separator=" | ")
         if group.columns_not_shown:
@@ -342,6 +344,9 @@ def _render_csv(text: _Text, inventory: Inventory) -> None:
             text.add("repeated names: " + repeated, indent=6)
     if left_out:
         text.add(f"... and {_n(left_out)} more groups (all of them are in the saved .json)", indent=2)
+    if inventory.csv_files_over_group_cap:
+        text.add(f"... and {_n(inventory.csv_files_over_group_cap)} more CSV files of shapes beyond the "
+                 "limit of 2,000 groups (counted, not listed)", indent=2)
 
 
 def _path_types(row: JsonPathRow) -> str:
@@ -369,11 +374,18 @@ def _render_json(text: _Text, inventory: Inventory) -> None:
             text.add(f"... {_n(len(group.paths) - TEXT_JSON_PATHS)} more paths (all are in the saved .json)",
                      indent=4)
         if group.paths_capped_in_some_file:
-            text.add("a file had more paths than are followed (400)", indent=4)
+            text.add("a file had more paths than are followed (400), or more values than are read "
+                     "(2,000,000)", indent=4)
         if group.maps_collapsed:
-            text.add(f"{_n(group.maps_collapsed)} objects had keys that look like data: shown as <key>",
+            text.add(f"{_n(group.maps_collapsed)} objects had mostly keys that are not generic words: all "
+                     "their keys are shown as <key>", indent=4)
+        if group.merged_over_group_cap:
+            text.add("files that did not fit the group limit of this name were merged into this group",
                      indent=4)
         if group.depth_capped:
             text.add("deeper levels are not followed", indent=4)
     if left_out:
         text.add(f"... and {_n(left_out)} more groups (all of them are in the saved .json)", indent=2)
+    if inventory.json_files_over_group_cap:
+        text.add(f"... and {_n(inventory.json_files_over_group_cap)} more JSON files beyond the limit of "
+                 "1,000 groups (counted, not listed)", indent=2)

@@ -23,7 +23,7 @@ from trailden_engine.archive import (
     UnpackResult,
     open_binary,
 )
-from trailden_engine.errors import EngineError
+from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.inventory.csvscan import CsvShape, scan_csv
 from trailden_engine.inventory.jsonscan import JsonShape, PathStat, scan_json
 from trailden_engine.inventory.masking import mask_path, pattern_is_safe, safe_ending
@@ -51,6 +51,18 @@ from trailden_engine.version import ENGINE_VERSION
 
 _SAME_SHAPE = 0.8  # JSON files whose key paths overlap this much are one group
 _HASH_CHUNK = 1024 * 1024
+
+# What a FIT file may be to be decoded. A real activity is some hundred KB (an ultra at 1 Hz a few MB); the
+# decoder keeps every message as a Python dict, so a bigger file is counted as "too_large", not decoded.
+FIT_MAX_BYTES = 32 * 1024 * 1024
+FIT_MAX_MESSAGES = 500_000
+XML_MAX_BYTES = 64 * 1024 * 1024  # a GPX or TCX is held as a tree of about 8 times its size (61 MB: 0.5 GB)
+TOO_LARGE = "too_large"
+
+# Groups are capped so that an archive of odd files cannot make the report (or the grouping) grow without end.
+MAX_JSON_GROUPS_PER_PATTERN = 16
+MAX_JSON_GROUPS = 1_000
+MAX_CSV_GROUPS = 2_000
 
 _FIT = {"fit", "fit.gz"}
 _GPX = {"gpx", "gpx.gz"}
@@ -105,7 +117,19 @@ class _JsonAgg:
     paths: dict[str, PathStat] = field(default_factory=dict)
     truncated: bool = False
     depth_capped: bool = False
+    nodes_capped: bool = False
     maps: int = 0
+    merged_over_cap: bool = False  # files beyond the per-pattern group cap were merged into this group
+    keys: set[str] = field(default_factory=set)  # the paths, kept as a set for the comparisons
+
+
+@dataclass
+class _JsonGroups:
+    """The groups of one name pattern, found by the exact set of key paths first, and compared only with the
+    few groups of the same pattern."""
+
+    groups: list[_JsonAgg] = field(default_factory=list)
+    by_signature: dict[bytes, _JsonAgg] = field(default_factory=dict)
 
 
 def _round_mb(size: int) -> int:
@@ -113,9 +137,8 @@ def _round_mb(size: int) -> int:
 
 
 class _Collector:
-    def __init__(self, limits: ArchiveLimits, lenient_headers: bool) -> None:
+    def __init__(self, limits: ArchiveLimits) -> None:
         self.limits = limits
-        self.lenient_headers = lenient_headers
         self.patterns: Counter[str] = Counter()
         self.type_files: Counter[str] = Counter()
         self.type_bytes: Counter[str] = Counter()
@@ -130,7 +153,10 @@ class _Collector:
         self.gpx = XmlReport()
         self.tcx = XmlReport()
         self.csv: dict[tuple[str, int, str, tuple[str, ...]], _CsvAgg] = {}
-        self.json: dict[str, list[_JsonAgg]] = {}  # by name pattern, then by shape
+        self.csv_files_over_cap = 0  # CSV files of shapes beyond MAX_CSV_GROUPS: counted, not listed
+        self.json: dict[str, _JsonGroups] = {}  # by name pattern, then by shape
+        self.json_group_count = 0
+        self.json_files_over_cap = 0  # JSON files of patterns beyond MAX_JSON_GROUPS: counted, not listed
 
     # -------------------------------------------------------------- the walk
 
@@ -185,15 +211,15 @@ class _Collector:
         fit.files += 1
         fit.gzipped += ending.endswith(".gz")
         try:
-            loaded = load_path(path)
+            loaded = load_path(path, max_bytes=FIT_MAX_BYTES, max_decompressed=FIT_MAX_BYTES)
         except EngineError as error:
-            _bump(fit.not_readable, error.code.value)
+            _bump(fit.not_readable, _load_code(error))
             return None
         digest = bytes.fromhex(loaded.sha256)
         try:
-            messages = decode_fit(loaded.data)
+            messages = decode_fit(loaded.data, max_messages=FIT_MAX_MESSAGES)
         except EngineError as error:
-            _bump(fit.not_readable, error.code.value)
+            _bump(fit.not_readable, _load_code(error))
             return digest
         label = fit_type_label(fit_file_type(messages))
         aggregate = self.fit_types.setdefault(label, _FitTypeAgg())
@@ -225,9 +251,9 @@ class _Collector:
         report.files += 1
         report.gzipped += ending.endswith(".gz")
         try:
-            loaded = load_path(path)
+            loaded = load_path(path, max_bytes=XML_MAX_BYTES, max_decompressed=XML_MAX_BYTES)
         except EngineError as error:
-            _bump(report.not_read, error.code.value)
+            _bump(report.not_read, _load_code(error))
             return None
         digest = bytes.fromhex(loaded.sha256)
         try:
@@ -240,14 +266,18 @@ class _Collector:
 
     def read_csv(self, path: Path, pattern: str) -> bool:
         try:
-            shape = scan_csv(lambda: open_binary(path, self.limits), lenient=self.lenient_headers)
+            shape = scan_csv(lambda: open_binary(path, self.limits))
         except (ScanSkip, ArchiveError, OSError, MemoryError) as exc:
             self.problems[_code_of(exc)] += 1
             return True
         key = (pattern, shape.columns, shape.delimiter, shape.header)
-        group = self.csv.setdefault(key, _CsvAgg(
-            rows_min=shape.rows, rows_max=shape.rows, columns=shape.columns, delimiter=shape.delimiter,
-            shape=shape))
+        group = self.csv.get(key)
+        if group is None:
+            if len(self.csv) >= MAX_CSV_GROUPS:
+                self.csv_files_over_cap += 1
+                return False
+            group = self.csv[key] = _CsvAgg(rows_min=shape.rows, rows_max=shape.rows, columns=shape.columns,
+                                            delimiter=shape.delimiter, shape=shape)
         group.files += 1
         group.rows_min = min(group.rows_min, shape.rows)
         group.rows_max = max(group.rows_max, shape.rows)
@@ -261,12 +291,23 @@ class _Collector:
         except (ScanSkip, ArchiveError, OSError, MemoryError) as exc:
             self.problems[_code_of(exc)] += 1
             return True
-        group = _closest_group(self.json.setdefault(pattern, []), shape)
+        groups = self.json.get(pattern)
+        if groups is None:
+            if self.json_group_count >= MAX_JSON_GROUPS:
+                self.json_files_over_cap += 1
+                return False
+            groups = self.json[pattern] = _JsonGroups()
+        group = _place_json(groups, shape, self)
+        if group is None:
+            self.json_files_over_cap += 1
+            return False
         group.files += 1
         for key, stat in shape.paths.items():
             group.paths.setdefault(key, PathStat()).merge(replace(stat, files=1))
+        group.keys.update(shape.paths)
         group.truncated = group.truncated or shape.truncated
         group.depth_capped = group.depth_capped or shape.depth_capped
+        group.nodes_capped = group.nodes_capped or shape.nodes_capped
         group.maps += shape.maps_collapsed
         return False
 
@@ -309,12 +350,11 @@ class _Collector:
             names_not_utf8=unpacked.names_not_utf8 if unpacked else None,
         )
         csv_groups = sorted(self.csv.items(), key=lambda item: (item[0][0], -item[1].files, item[0][1:]))
-        json_groups = sorted(((pattern, group) for pattern, groups in self.json.items() for group in groups),
-                             key=lambda item: (item[0], -item[1].files))
+        json_groups = sorted(((pattern, group) for pattern, groups in self.json.items()
+                              for group in groups.groups), key=lambda item: (item[0], -item[1].files))
         return Inventory(
             engine_version=ENGINE_VERSION,
             archive=archive,
-            header_rule="lenient" if self.lenient_headers else "strict",
             patterns=[PatternRow(pattern, count) for pattern, count in ranked],
             types=[TypeRow(ending, files, _round_mb(self.type_bytes[ending]))
                    for ending, files in sorted(self.type_files.items(),
@@ -324,6 +364,8 @@ class _Collector:
             tcx=self.tcx,
             csv=[self._csv_group(key[0], group) for key, group in csv_groups],
             json=[self._json_group(pattern, group) for pattern, group in json_groups],
+            csv_files_over_group_cap=self.csv_files_over_cap,
+            json_files_over_group_cap=self.json_files_over_cap,
             other_files_look_like=dict(self.looks_like),
             duplicates=Duplicates(groups=len(copies), extra_files=sum(count - 1 for count in copies)),
             problems=dict(self.problems),
@@ -349,7 +391,7 @@ class _Collector:
         positions: dict[str, list[int]] = {}
         if shape.header_confirmed:
             for index, name in enumerate(header, start=1):
-                if name != "<empty>" and not name.startswith("<cell,"):
+                if name != "<empty>" and not name.startswith("<cell "):
                     positions.setdefault(name, []).append(index)
         return CsvGroup(
             pattern=pattern, files=group.files, rows_min=group.rows_min, rows_max=group.rows_max,
@@ -358,7 +400,7 @@ class _Collector:
             columns_not_shown=max(0, group.columns - len(header)),
             repeated_names=[RepeatedName(name, found) for name, found in positions.items() if len(found) > 1],
             header_failed=list(shape.header_failed), header_cells=shape.header_cells,
-            header_cells_not_names=shape.header_cells_not_names,
+            header_cells_not_generic=shape.header_cells_not_generic,
         )
 
     @staticmethod
@@ -371,6 +413,7 @@ class _Collector:
                    for path in paths],
             paths_capped_in_some_file=group.truncated,
             maps_collapsed=group.maps, depth_capped=group.depth_capped,
+            nodes_capped_in_some_file=group.nodes_capped, merged_over_group_cap=group.merged_over_cap,
         )
 
 
@@ -403,20 +446,48 @@ def _walk(root: Path, problems: Counter[str]) -> Iterator[_Level]:
         stack.extend((*directory, name) for name in reversed(folders))
 
 
-def _closest_group(groups: list[_JsonAgg], shape: JsonShape) -> _JsonAgg:
-    """The group this file's key paths fit best (they overlap by 80 % or more), or a new one."""
+def _signature(shape: JsonShape) -> bytes:
+    digest = hashlib.blake2b(digest_size=16)
+    for path in sorted(shape.paths):
+        digest.update(path.encode())
+        digest.update(b"\0")
+    return digest.digest()
+
+
+def _place_json(groups: _JsonGroups, shape: JsonShape, collector: _Collector) -> _JsonAgg | None:
+    """The group a file's key paths belong to: the one with exactly the same paths, else the best one that
+    overlaps by 80 % or more, else a new one. A pattern has at most ``MAX_JSON_GROUPS_PER_PATTERN`` groups;
+    past that the file joins the closest one however little it overlaps."""
+    signature = _signature(shape)
+    exact = groups.by_signature.get(signature)
+    if exact is not None:
+        return exact
     paths = set(shape.paths)
     best: _JsonAgg | None = None
-    best_score = _SAME_SHAPE
-    for group in groups:
-        known = set(group.paths)
-        score = len(paths & known) / max(len(paths | known), 1)
-        if score >= best_score:
+    best_score = -1.0
+    for group in groups.groups:
+        score = len(paths & group.keys) / max(len(paths | group.keys), 1)
+        if score > best_score:
             best, best_score = group, score
-    if best is None:
-        best = _JsonAgg()
-        groups.append(best)
+    if best is not None and (best_score >= _SAME_SHAPE or len(groups.groups) >= MAX_JSON_GROUPS_PER_PATTERN):
+        best.merged_over_cap = best.merged_over_cap or best_score < _SAME_SHAPE
+        groups.by_signature[signature] = best
+        return best
+    if collector.json_group_count >= MAX_JSON_GROUPS:
+        return None
+    best = _JsonAgg()
+    groups.groups.append(best)
+    collector.json_group_count += 1
+    groups.by_signature[signature] = best
     return best
+
+
+def _load_code(error: EngineError) -> str:
+    """The code a FIT, GPX or TCX file is counted under; a file that is too big to read is "too_large"."""
+    too_large = (ErrorCode.FILE_TOO_LARGE, ErrorCode.DECOMPRESSED_TOO_LARGE, ErrorCode.FIT_TOO_MANY_MESSAGES)
+    if error.code in too_large:
+        return TOO_LARGE
+    return error.code.value
 
 
 def _bump(counts: dict[str, int], code: str) -> None:
@@ -455,10 +526,9 @@ def _looks_like(head: bytes) -> str:
 
 
 def build_inventory(root: Path, *, number: int = 1, archive_size: int = 0,
-                    unpacked: UnpackResult | None = None, limits: ArchiveLimits = DEFAULT_LIMITS,
-                    lenient_headers: bool = False) -> Inventory:
-    """The inventory of an unpacked folder. ``archive_size`` is the size of the ZIP it came from.
-    ``lenient_headers`` loosens one CSV header rule (see ``csvscan``)."""
-    collector = _Collector(limits, lenient_headers)
+                    unpacked: UnpackResult | None = None,
+                    limits: ArchiveLimits = DEFAULT_LIMITS) -> Inventory:
+    """The inventory of an unpacked folder. ``archive_size`` is the size of the ZIP it came from."""
+    collector = _Collector(limits)
     collector.walk(root)
     return collector.inventory(number, archive_size, unpacked)

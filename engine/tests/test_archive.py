@@ -153,7 +153,8 @@ def test_the_unpacked_tree_has_the_files_and_no_executable_bits(tmp_path: Path) 
     assert (tmp_path / "out/dir/sub/deep.txt").read_bytes() == b"two"
     assert (tmp_path / "out/empty").is_dir()
     assert not (tmp_path / "out/top.txt").stat().st_mode & stat.S_IXUSR  # the ZIP's mode bits are ignored
-    assert (result.files, result.folders, result.members) == (2, 1, 3)
+    # members: two files, the folder entry, and the two folders "dir" and "dir/sub" that only deep.txt implies
+    assert (result.files, result.folders, result.members) == (2, 1, 5)
     assert sorted(path.name for path in tmp_path.iterdir()) == ["in.zip", "out"]  # no temporary folder
 
 

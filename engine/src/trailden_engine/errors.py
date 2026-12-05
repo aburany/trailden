@@ -27,6 +27,7 @@ class ErrorCode(StrEnum):
     FIT_INTEGRITY_FAILED = "fit_integrity_failed"
     FIT_DECODE_FAILED = "fit_decode_failed"
     FIT_UNSUPPORTED_FEATURE = "fit_unsupported_feature"
+    FIT_TOO_MANY_MESSAGES = "fit_too_many_messages"
     NOT_AN_ACTIVITY = "not_an_activity"
     XML_UNSAFE = "xml_unsafe"
     XML_MALFORMED = "xml_malformed"

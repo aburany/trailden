@@ -56,7 +56,7 @@ without showing a personal value, so the report can be pasted into the chat. On 
 `ops/inventory.sh` (see `ops/README.md`, "Describing an export").
 
 ```
-trailden-engine inventory ARCHIVE --into FOLDER [--number N] [--lenient-headers]
+trailden-engine inventory ARCHIVE --into FOLDER [--number N]
                           [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N]
 ```
 
@@ -66,12 +66,20 @@ a path, a file name or a library's message: usage errors, refusals and crashes a
 class name (`tests/test_inventory_privacy.py` drives the command with markers in the archive's name and the target's
 path, for good runs, refusals, bad arguments and crashes, and checks stdout and stderr).
 
+**When a run stops after the files were unpacked** (a crash, the memory limit, SIGTERM, Ctrl-C) the unpacked folder is
+kept, and the failure report says so: `unpacked_files_kept: true` and, only when the target's name is a UTC time stamp
+(`ops/inventory.sh` names it so; a name somebody chose is never printed), `unpacked_folder`. A stop by SIGTERM or SIGHUP
+(systemd stopping the unit) is turned into a normal exit (143 / 129), so the hidden `.partial-*` folder of an unpacking
+that was still running is removed on the way out; after SIGKILL or the kernel's memory killer nothing can be printed,
+and `ops/inventory.sh` says where the files are and how to delete them.
+
 ### Unpacking (`trailden_engine.archive`)
 
 Plain Python (`zipfile`, `gzip`); nothing from the ZIP is ever run, imported or evaluated. The target must not exist
-or be empty. The ZIP is unpacked into a hidden `.partial-*` folder next to it and renamed into place at the very end,
-so a refusal leaves exactly what was there before (a killed run leaves a `.partial-*`; `ops/inventory.sh` removes
-those). Every entry of a ZIP is checked before the first byte is written. A refusal is `ArchiveError` with a fixed code
+or be empty. The ZIP is unpacked into a hidden `.partial-*` folder next to it and renamed into place at the very end
+(a rename onto an empty folder replaces it in one step, so a failed rename leaves the caller's empty folder as it was),
+so a refusal leaves exactly what was there before (a run killed by SIGKILL leaves a `.partial-*`; `ops/inventory.sh`
+removes those). Every entry of a ZIP is checked before the first byte is written. A refusal is `ArchiveError` with a fixed code
 (the report also says in words which rule it is, and which flag raises the limit, if it is one):
 
 | Code | When |
@@ -95,15 +103,24 @@ unpacked: `open_binary()` reads them through gzip when the inventory looks into 
 
 | Limit (default) | Flag | What it bounds |
 |---|---|---|
-| members 250,000 | `--max-members` | entries of the ZIP and of every ZIP inside it, folders included (also checked from the end-of-directory record, before Python parses a huge directory) |
+| members 250,000 | `--max-members` | paths of the ZIP and of every ZIP inside it: its entries **and the folders it only implies** (`a/b/c.txt` is three members), counted once each. Also checked from the end records, before Python parses a huge directory (see below) |
 | total 64 GB | `--max-total-gb` | bytes written to disk over the whole unpacking, nested ZIPs included. Counted twice: from the headers before anything is written, and as bytes actually written |
 | one member 8 GB | `--max-member-gb` | one member unpacked (also one `.gz` read through gzip) |
-| ratio 200 | `--max-ratio` | unpacked bytes per compressed byte, for members over 16 MB |
+| ratio 200 | `--max-ratio` | unpacked bytes per compressed byte, for one member over 16 MB, and for the whole archive once it wrote 256 MB (see below) |
 | nesting 3 | (fixed) | the export, and three ZIPs inside it |
 | free space | (fixed) | declared size of each ZIP + 1 GB must be free before it is unpacked |
 
-The ratio is worked out from the compressed bytes **actually read from the file** (the file position), not from the
-header's `compress_size`, which a hostile ZIP can lie about. What `zipfile` does with lying headers was tried first: a
+The ratio of one member is worked out from the compressed bytes **actually read from the file** (the file position), not
+from the header's `compress_size`, which a hostile ZIP can lie about. Members that each stay under 16 MB do not escape: the
+whole archive is judged too, as the bytes of the files written (the scratch copies of nested ZIPs left out) over the size of
+the ZIP on disk, which no header can lie about, once 256 MB were written (`total_ratio_floor_bytes`; a test uses the real
+floor with a synthetic stream, 18 x 15 MiB from a 1 MiB archive).
+
+**The end records.** `zipfile` believes the ZIP64 end record whenever the ZIP64 locator stands right before the plain end
+record, not only when the plain one holds 0xFFFF, so the pre-check reads it the same way (and both places `zipfile` may look
+in; the larger claim wins; `tests/test_archive_limits.py` compares it with `zipfile._EndRecData` on plain, commented,
+ZIP64, ZIP64-with-sentinels and prepended-data files). A ZIP that claims more entries than the limit, or a central directory
+bigger than `max_members x 300 bytes + 1 MiB`, is refused (`too_many_members`) before `zipfile` reads the directory. What `zipfile` does with lying headers was tried first: a
 header that says the data is smaller than it is gives `archive_corrupt` (bad CRC), a header that says it is larger
 gives `size_mismatch` (the stream ends early; `zipfile` itself does not notice), a compressed size that hides a bomb
 inside padding is stopped by the ratio while streaming. Pieces of the test archives that make these are in
@@ -120,57 +137,115 @@ on. The text report has lines of at most 100 characters. It is cut to what can b
 JSON groups, 200 key paths per JSON group, each saying how many were left out); the data and the saved `.json` file
 hold everything.
 
+**Three word lists decide what a report may show of a name.** Anything in an export can be a person's value that merely
+looks like a name of something: a file name, a first CSV row, a JSON key. So there is no shape rule that lets a word
+through ("it looks like an identifier"): a word is shown only if it is in a fixed list of generic words, and everything
+else is masked. The lists are English, ASCII, lower case, and hold no first name, no surname, no place and no brand:
+`tests/test_vocabulary.py` checks every list against a list of several hundred such names (also the reviewer's: `best`,
+`pool`, `post`, `day`, `star`, `race`, `mass`, `bone`, `walk`, `fat`, `new`, `old`, `split`, `list`, `ride`, `meta`, device
+and bike brands), **and against every two words written together and every three short words** (`to` + `by` is Toby,
+which is why `to` and `by` are not in the path list). Each list contains the one before it:
+
+| List | Words | Used for |
+|---|---|---|
+| path words (`masking.VOCABULARY`) | 296 | file and folder names |
+| column words (`vocabulary.COLUMN_STRONG` + `COLUMN_WEAK`) | 411 + 29 | CSV header cells |
+| key words (`KEY_STRONG` + `KEY_WEAK`) | 469 + 33 | JSON keys |
+
+A **weak** word is generic but also somebody's name or a place: `max`, `min`, `pace`, `power`, `watts`, `cadence`, `low`, `high`,
+`pool`, `long`, `wind`, `cloud`, `best`, `day`, `sessions`, `fat`, `mass`, `rem` (and for JSON keys `key`, `parent`,
+`rule`, `list`)... It is shown only when a strong word stands right beside it in
+the same cell or key (`Max Heart Rate`, `Pool Length`, `Elevation Low`), or as one of eleven fixed pairs (`Max Watts`,
+`Fat mass`, `Max Cadence`). Alone, or next to another weak word (`Best Pool`, `Day Post`, `bestPool`), it is masked; the path list has no
+weak words at all. Everything is compared **in ASCII only**: a piece with any other character is never a word (the Kelvin
+sign lower-cases to a plain `k`, and must not turn into the word it spells), and a cell or key with a digit, `@` or any
+non-ASCII character is masked whole. **The words are English.** A column or key in another language shows as `<cell ...>` or
+`<key>`; column and key names are not personal, so Ákos can tell Claude what they are, and the lists can be extended.
+
 **Name patterns.** Every part of a path is read left to right and replaced piece by piece: an e-mail address is
 `<email>`, a UUID `<uuid>`, a run of 8 or more hex characters that is not only digits `<hex>`, a run of digits `<n>`,
-and a run of letters stays only if it is made of words from a fixed vocabulary of generic file and folder words
-(`activities`, `media`, `uploaded`, `files`, `part`, `summarized`, `fitness`, `connect`, ...), else it is `<word>`.
-A run is split on case changes and lower-cased before the look-up, so `summarizedActivities` stays readable. The
-vocabulary holds no name and no word that is also a common first name (`max` and `di` are only kept next to each
-other as `MaxMet` and `DI_CONNECT`). Only the file endings in a fixed list (`fit`, `gz`, `csv`, `json`, `jpg`,
-...) are shown; an unknown ending is `<word>`. Non-ASCII punctuation and `@` become `?`. A name over 120 characters, or with
-over 12 placeholders, is `<long name>`. A second, plainer check (`pattern_is_safe`) re-reads every finished pattern, and
-the tests do the same with a third reading on thousands of random names. When in doubt a piece is masked.
+and a run of letters stays only if it is made of words from the path list (`activities`, `media`, `uploaded`, `files`,
+`part`, `summarized`, `fitness`, `connect`, ...), else it is `<word>`. A run is split on case changes and lower-cased
+before the look-up, so `summarizedActivities` stays readable. `max`, `di` and `met` are only kept as the exact adjacent
+pairs `MaxMet` and `DI_CONNECT` (both second readings, `pattern_is_safe` and the test's own checker, hold a phrase word to
+its partner). Only the file endings in a fixed list (`fit`, `gz`, `csv`, `json`, `jpg`, ...) are shown; an unknown ending
+is `<word>`. Non-ASCII punctuation and `@` become `?`. A name over 120 characters, or with over 12 placeholders, is
+`<long name>`. A second, plainer check (`pattern_is_safe`) re-reads every finished pattern, and the tests do the same with
+a third reading on thousands of random names. When in doubt a piece is masked.
 
 **CSV.** Per file pattern and shape: rows, columns, delimiter (comma, semicolon, tab, pipe), an encoding guess
-(ascii, utf-8, utf-8 with BOM, utf-16, "not utf-8", read as windows-1252). The first row is shown as column names only
-when ALL of this holds, else each cell is `<cell, N chars>`:
+(ascii, utf-8, utf-8 with BOM, utf-16, "not utf-8", read as windows-1252). The first row can be a person's data that only
+looks like a header (a list of names, gear, a pivot table), so two things must hold before a cell is shown. First, the
+first row is **confirmed as a header**, by structure:
 
 1. there are at least two data rows, and the first two rows have the same number of cells;
-2. every cell is name-shaped: 1 to 48 characters, starting with a letter (any alphabet, accents too), then letters,
-   spaces and `_ - . / ( ) % : ' & +` only, at most five words; no digit, no `@` (an empty cell is shown as `<empty>`,
-   at least one cell is not empty);
+2. at least 60 % of the filled cells of the first row are generic column words (see above), and at least one is;
 3. at least 80 % of the data rows (of the first 200) have that many cells;
 4. the data below looks like data, column by column: among the columns that have any value, at least half have
-   digits in at least 60 % of their cells. A first row of words over columns of words fails this; so does a list of
-   names with a number in only one column.
+   digits in at least 60 % of their cells (also fractions and circled digits). A first row of words over columns of words
+   fails this; so does a list of names with a number in only one column.
 
-Repeated column names are shown as repeated (Strava's `activities.csv` repeats `Elapsed Time` and `Distance`). A masked
-first row says which rules it did not meet, in fixed words: `too_few_rows`, `row_widths_differ`, `cells_not_names` (with
-"3 of 91 cells") and `data_not_numeric`. **`--lenient-headers`** (off by default) changes only rule 2: the header is
-confirmed when at least 90 % of its filled cells are name-shaped, and each cell that is not is shown as `<cell, N chars>`.
-It is for a real header with a few odd cells that the strict rule would hide whole; `Name,5,300` still fails it. **Not
-caught:** a table with no header at all whose first row is words and whose other rows have digits in most columns.
-There is a test that says so (`test_known_gap_...`).
+Second, **each cell** of a confirmed header is shown only if every word in it is a generic column word (or a weak word
+with a strong one beside it). Every other cell, and every cell of a row that is not confirmed, is `<cell 4-8 chars>`: a
+length *range* (1-3, 4-8, 9-16, 17-32, 33+), never the exact length. Repeated column names are shown as repeated
+(Strava's `activities.csv` repeats `Elapsed Time` and `Distance`). A masked first row says which rules it did not meet, in
+fixed words: `too_few_rows`, `row_widths_differ`, `few_generic_words` (with "3 of 91 cells") and `data_not_numeric`.
+**Changed from the first version:** the row-wide veto "every cell is name-shaped" and the `--lenient-headers` flag are
+gone. They protected nothing once each cell is checked against the list, and they hid a whole real header for one odd
+cell (a digit, a long cell). **Not caught:** a table with no header at all whose first row is made only of generic column
+words and whose other rows hold digits (`Distance,Elapsed Time` over numbers): it is shown, and it holds nothing personal
+(`test_known_gap_...`). A line over 1 MiB makes the file unreadable (`csv_unreadable`); of each sampled row only the first
+400 cells are kept (its real width is still counted).
 
 **JSON.** Key paths (`$.items[].distance`) with the types found (`string`, `number`, `boolean`, `null`, `object`,
 `array`) and counts, arrays as the range of their lengths, and for a group of files how many of them have each path. A key
-is shown only if it matches `^[A-Za-z_][A-Za-z0-9_]{0,39}$` and holds no run of 4 digits or 8 hex characters; every other
-key (dates, ids, text, e-mail addresses) is `<key>`. An object with 4 or more keys whose values all have the same shape
-(the same type, or objects with the same keys) is taken for a map keyed by data, and all its keys are `<key>`. Files of
-one name pattern are one group when their key paths overlap by 80 % or more. Depth is capped at 12, paths at 400 per
-file, size at 128 MB (a larger file is counted, not read). **Not caught:** a plain one-word name used as a key in a
-small map (up to 3 keys) or in an object whose values differ in type. Values are never read into the report.
+is shown only if every word in it (split on `_` and case changes) is a key word and it has no digit and is at most 40
+characters long; every other key is `<key>` (`hr_219`, `Anna2`, `_15_07_31`, `vO2Max`, names, dates, e-mail addresses:
+**keys with a digit are masked, also real ones such as `vO2MaxValue`**). An object whose keys are **mostly (more than
+half) not key words** is taken for a map keyed by data, and ALL its keys are `<key>`, whatever the values are (a gear map
+with a missing entry, an optional field, values of different types, two keys); a list of one-key objects with unknown
+keys comes out as `[].<key>`. Files of one name pattern are one group when their key paths overlap by 80 % or more: files
+with exactly the same paths are found by a hash of the paths, the rest are compared with the (at most 16) groups of the
+same name pattern, and past 16 a file joins the closest one and the group says so; at most 1,000 JSON groups and 2,000 CSV
+groups are listed, the files beyond are counted. Depth is capped at 12, paths at 400 per file, **values at 2,000,000 per
+file** (the walk stops there and the report says so), size at 48 MiB (a larger file is counted as `json_too_large`, not
+read). **Not caught:** a key made only of generic words that is a value anyway (a gear item called `Bike`), in an object
+whose other keys are generic words as well. Values are never read into the report.
 
 **FIT.** Every FIT file (plain or `.gz`) is decoded once; its `file_id.type` is the class (`activity`, `monitoring_b`,
 `settings`, ...). A type Garmin's profile does not name is shown as its number (`type 49`): that number is the thing to
 learn about a new kind of file. For each type: the message types with the number of files and messages, and the field
 names with how many messages carry each (names come from Garmin's profile, or are numbers; developer fields are only
 counted). Activity files are also run through the engine's real reader: how many it reads, the rest by our error code.
-Never times, serials, positions or values.
+Never times, serials, positions or values. **A file over 32 MiB (decompressed), or with more than 500,000 messages (the
+decode is stopped at the 500,001st), is not decoded: it is counted as `too_large`** next to the error codes. A GPX or TCX
+over 64 MiB (decompressed) is counted the same way.
 
-**Time and memory.** About 0.1 s per one-hour activity FIT (the Garmin decoder is the cost: ~1 MB/s of FIT) and 4 ms per
-tiny FIT, so ~2,000 activities and ~10,000 small files take 4 to 6 minutes; the unpacking is limited by the disk.
-Peak memory was ~40 MB on a 3,000-file archive; a JSON file is held in memory whole (up to 128 MB).
+**Time and memory.** Measured on the dev box (Python 3.12, one core used), each in a fresh process:
+
+| What | Peak memory | Time |
+|---|---|---|
+| a Garmin-shaped export, 3,013 files (3,000 small FIT) | 35 MB | 1.3 s |
+| unpacking a ZIP of 221,202 members (220,000 files, `max_members` is 250,000) | 339 MB | 26 s (the disk) |
+| the inventory of those 220,000 unpacked files | 58 MB | 34 s |
+| the collision registry alone, 250,000 entries 8 folders deep | about 100 MB | 3 s |
+| decoding a FIT of 200,000 messages (5 MB) | about 180 MB (about 1 KB a message: the 500,000 cap is about 0.5 GB) | 4.3 s (about 1 MB/s of FIT) |
+| a GPX of 61 MB (240,000 points), read by the engine | about 0.5 GB | 4 s |
+| a CSV of 105 MB with 3.2 million rows | 30 MB | 1.5 s |
+| a CSV of 105 MB made of 100 lines of 524,000 cells | 42 MB | 0.7 s |
+| a JSON of 63 MB of records (8 keys each) | 0.36 GB | 2 s |
+| a JSON of 63 MB of empty `{}` or `[]` | 1.7 GB | 3-4 s |
+| a JSON of 63 MB of one-key objects `{"":0}`, or of two-character strings | 2.0 GB, 1.8 GB | 3 s |
+| a JSON of 63 MB of `[[]]` (the worst shape found: millions of nested small containers) | **2.3 GB** | 5 s |
+
+A JSON file is held in memory whole while it is parsed, and that is the largest memory use there is: up to 36 times the
+file in the worst shape found. So the size cap is 48 MiB (1.7 GB at that worst shape; the old 128 MiB would have needed
+4.5 GB, and 64 MiB leaves only 0.7 GB under the limit), and `ops/inventory.sh` runs the program with `MemoryMax=3G`
+(`--memory-gb N` changes it) and `TasksMax=64`. The memory limit also counts the page cache of the files read, which the
+kernel can drop; what that does to a real run is for the NAS to show. About 0.1 s per one-hour activity FIT and 4 ms
+per tiny one is the old estimate; the measured speed of the decoder is about 1 MB/s of FIT, so ~2,000 activities and ~10,000
+small files take 4 to 6 minutes; the unpacking is limited by the disk. What only a real export can show: how much a real
+2 GB Garmin export takes, and what its largest JSON file is.
 
 ## Tests
 

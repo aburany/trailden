@@ -472,22 +472,30 @@ value from your files**, so you can paste it into the chat. The files never leav
    `/srv/training/data/unpacked/<UTC time>.inventory.txt` and `.json`.
 4. If it says a limit was reached (`total_too_large`, `member_too_large`, `ratio_too_high`, `too_many_members`) it names
    the flag that raises it, for example `ops/inventory.sh 1 --max-total-gb 200`. Any other refusal is a rule (an odd
-   name, a link, an encrypted member): paste the lines, nothing was written. If a CSV's column names are hidden and the
-   report says `cells_not_names` with a few cells of many, run it again with `--lenient-headers`.
+   name, a link, an encrypted member): paste the lines, nothing was written. If it stops with no message at all (exit
+   137: the memory limit of 3 GB), run it again with `--memory-gb 6`. If it stops after the unpacking, the script says where
+   the files are (`rm -r` that folder when you are done).
+   Column names and JSON keys are shown only when they are generic English words from a fixed list (`Elapsed Time`,
+   `avgHr`); a column in another language, or any name with a digit, shows as `<cell 4-8 chars>` or `<key>`. Column names
+   are not personal: tell Claude the ones you want to know about and the list can be extended.
 5. When done, delete the unpacked copy: `rm -r /srv/training/data/unpacked/<UTC time>` (and the two report files).
 
 What the script does: reads the inbox as the app user, takes a lock (one at a time), removes any `.partial-*` folder a
 killed run left, and starts `trailden-engine inventory` as uid 568 with `systemd-run` in a sandbox: `ProtectSystem=strict`
 with only `/srv/training/data/unpacked` writable, the inbox `ReadOnlyPaths`, `PrivateNetwork=yes`, `NoNewPrivileges=yes`,
-`PrivateTmp`, `PrivateDevices`, `ProtectHome`, `LockPersonality`, and a 4-hour limit, under the unit name
-`trailden-inventory`. It never prints the ZIP's name after the list. The rules of the unpacking and of the report are in
+`PrivateTmp`, `PrivateDevices`, `ProtectHome`, `LockPersonality`, `MemoryMax=3G` (`--memory-gb N`), `TasksMax=64` and a 4-hour
+limit, under the unit name `trailden-inventory`. When systemd stops the unit (the script's Ctrl-C or SIGTERM, or the 4-hour
+limit) the program turns the SIGTERM into a normal exit, so a half-made `.partial-*` folder is removed; only a kill by force
+(or the memory limit) leaves one, and the next run removes it. It never prints the ZIP's name after the list. The rules of the unpacking and of the report are in
 `engine/README.md`, "Archives and the inventory". Even so, read the report before you paste it: it shows CSV column names
-the header rule confirmed, and JSON keys that are plain identifiers (see the "not caught" notes there).
+and JSON keys that are generic English words from a fixed list (see the "not caught" notes there).
 
 What only the NAS can prove: that every sandbox property is accepted inside the Incus container (the web and worker units
 already use most of them; `ReadOnlyPaths` and `PrivateNetwork` are new here, and the tests only check that the script asks for
 them: if systemd refuses one, the script says `inventory (#N): FAILED` and the exit code, and that property is the first
-suspect); that uid 568 can read the
+suspect); that `MemoryMax` and `TasksMax` are enforced inside the Incus container (cgroup v2 limits can need the container's
+delegation; if not, the script still runs, without the limit, and says nothing: check with `systemctl show trailden-inventory`
+during a run); that uid 568 can read the
 inbox files through the NAS ACL and write the `unpacked` folder; that `systemd-run --wait` returns the program's exit code
 (the script relies on it to tell success from a refusal); how long a real export takes; and what the two real exports hold.
 

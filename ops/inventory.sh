@@ -7,13 +7,14 @@
 #   ops/inventory.sh NAME.zip       the same, by file name (a plain file directly in the inbox, not a link)
 # Optional limits (whole numbers), when the report says an archive was refused for being too big:
 #   --max-members N   --max-total-gb N   --max-member-gb N   --max-ratio N
-# Optional, when a CSV header was masked only because of a few odd cells ("cells_not_names 3 of 91" in the report):
-#   --lenient-headers   confirm a header when 90 % of its cells are name-shaped (the odd cells stay masked)
+# Optional, the memory the run may use (the default is 3 GB; a run that goes over is stopped by systemd):
+#   --memory-gb N
 #
 # The ZIP is unpacked into /srv/training/data/unpacked/<UTC yyyymmddTHHMMSSZ>/ and described by
 # "trailden-engine inventory", which runs as the app user inside a systemd sandbox: no network, the inbox
-# read-only, and the only place it can write is the unpacked folder. The report (text and JSON) is saved next
-# to the unpacked folder. The ZIP's own file name is never printed by this script after the listing.
+# read-only, the only place it can write is the unpacked folder, at most MEMORY_GB of memory and 64 tasks.
+# The report (text and JSON) is saved next to the unpacked folder. The ZIP's own file name is never printed by
+# this script after the listing.
 set -euo pipefail
 umask 027
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -23,11 +24,12 @@ source "$here/lib.sh"
 [[ -n ${TRAINING_CONF_DIR:-} ]] || require_root
 
 readonly UNIT=trailden-inventory.service
+readonly DEFAULT_MEMORY_GB=3
 NAMES=()
 SIZES=()
 
 usage() {
-    echo "Usage: ops/inventory.sh [NUMBER | FILE-NAME] [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N] [--lenient-headers]"
+    echo "Usage: ops/inventory.sh [NUMBER | FILE-NAME] [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N] [--memory-gb N]"
 }
 
 # read_inbox: NAMES and SIZES (bytes), the plain files directly in the inbox, sorted by name. Read as the app
@@ -118,7 +120,7 @@ select_archive() {
 }
 
 main() {
-    local selection="" target stamp status=0
+    local selection="" target stamp status=0 memory_gb=$DEFAULT_MEMORY_GB
     local -a limits=()
     if (($# == 0)); then
         show_list
@@ -145,9 +147,13 @@ main() {
                 limits+=("$1" "$2")
                 shift 2
                 ;;
-            --lenient-headers)
-                limits+=("$1")
-                shift
+            --memory-gb)
+                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,2}$ ]]; then
+                    usage
+                    exit 2
+                fi
+                memory_gb=$2
+                shift 2
                 ;;
             *)
                 usage
@@ -190,7 +196,8 @@ main() {
     trap 'systemctl stop "$UNIT" >/dev/null 2>&1 || true' INT TERM
     echo "Unpacking and describing archive #$NUMBER (this can take a while for a big export)..."
     # The sandbox: no network, the inbox read-only, nothing writable but the unpacked folder, no new
-    # privileges. The ZIP's name goes to the program as an argument; it never prints it.
+    # privileges, a memory limit (a file that would need more stops the run instead of the container) and at
+    # most 64 tasks. The ZIP's name goes to the program as an argument; it never prints it.
     systemd-run --quiet --pipe --wait --collect --unit="${UNIT%.service}" \
         --uid="$APP_UID" --gid="$APP_UID" \
         --working-directory="$APP_HOME" \
@@ -204,6 +211,8 @@ main() {
         --property=PrivateDevices=yes \
         --property=ProtectHome=yes \
         --property=LockPersonality=yes \
+        --property=MemoryMax="${memory_gb}G" \
+        --property=TasksMax=64 \
         --property=RuntimeMaxSec=14400 \
         "$VENV/bin/trailden-engine" inventory "$INBOX_DIR/$NAME" --into "$target" --number "$NUMBER" \
         "${limits[@]}" || status=$?
@@ -218,6 +227,11 @@ main() {
     else
         failed "inventory (#$NUMBER)" "exit $status. The lines above say why, in fixed words and numbers; paste them."
         echo "If it says a limit was reached, run it again with the flag it names, for example: ops/inventory.sh $NUMBER --max-total-gb 200"
+        echo "If it was stopped without a message (the memory limit, exit 137, or a kill), run it again with more memory: ops/inventory.sh $NUMBER --memory-gb 6"
+        # A run that stops after the files were unpacked (a crash, the memory limit, a kill) leaves them: say so.
+        if as_app test -d "$target" </dev/null; then
+            echo "The unpacked files of this run are still in $target: delete them when you are done: rm -r $target"
+        fi
     fi
     return "$status"
 }
