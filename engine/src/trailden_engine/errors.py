@@ -34,6 +34,7 @@ class ErrorCode(StrEnum):
     XML_UNEXPECTED_ROOT = "xml_unexpected_root"
     NO_SAMPLES = "no_samples"
     ACTIVITY_TOO_LONG = "activity_too_long"
+    INVALID_INPUT = "invalid_input"  # a caller of the load code passed something it must not
     INTERNAL = "internal_error"
 
 
@@ -45,6 +46,10 @@ class Stage(StrEnum):
     TRACK = "track"
     RESAMPLE = "resample"
     SUMMARY = "summary"
+    PREPARE = "prepare"  # load code: cleaning heart rate, speed and grade
+    CURVES = "curves"  # load code: mean-maximal curves
+    THRESHOLDS = "thresholds"  # load code: thresholds and their history
+    POINTS = "points"  # load code: points per activity
 
 
 class EngineError(Exception):
