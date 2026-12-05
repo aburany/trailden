@@ -139,12 +139,16 @@ step_user() {
 
 step_python() {
     log "uv sync"
+    # Our own three packages are always reinstalled: uv keeps an installed local package whose version
+    # hasn't changed, so without this a new release with the same version numbers would keep the old code.
     if ! (cd "$CODE_DIR" && UV_PROJECT_ENVIRONMENT="$VENV" UV_CACHE_DIR=/var/cache/training/uv \
         UV_PYTHON_DOWNLOADS=never UV_NO_PROGRESS=1 \
-        /usr/local/bin/uv sync --locked --no-dev --no-editable --compile-bytecode) </dev/null >>"$LOG" 2>&1; then
+        /usr/local/bin/uv sync --locked --no-dev --no-editable --compile-bytecode \
+        --reinstall-package trailden-engine --reinstall-package trailden-connectors \
+        --reinstall-package trailden-web) </dev/null >>"$LOG" 2>&1; then
         failed "python packages" "uv sync failed, see $LOG"; return 1
     fi
-    if ! as_app env HOME="$APP_HOME" "$VENV/bin/python" -c "import trailden_engine, trailden_connectors" </dev/null >>"$LOG" 2>&1; then
+    if ! as_app env HOME="$APP_HOME" "$VENV/bin/python" -c "import trailden_engine, trailden_connectors, trailden_web" </dev/null >>"$LOG" 2>&1; then
         failed "python packages" "the app user can't load them"; return 1
     fi
     ok "python packages"

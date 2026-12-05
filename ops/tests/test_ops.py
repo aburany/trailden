@@ -457,3 +457,26 @@ def test_systemd_accepts_the_units() -> None:
     unexpected = [line for line in (result.stdout + result.stderr).splitlines()
                   if line.strip() and "is not executable: No such file or directory" not in line]
     assert unexpected == []
+
+
+def _workspace_package_names() -> list[str]:
+    import tomllib
+
+    root = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    names = []
+    for member in root["tool"]["uv"]["workspace"]["members"]:
+        project = tomllib.loads((ROOT / member / "pyproject.toml").read_text())
+        names.append(project["project"]["name"])
+    return names
+
+
+def test_bootstrap_reinstalls_every_own_package() -> None:
+    # uv keeps an installed local package whose version is unchanged, even when its code changed
+    # (checked on 5 Dec 2026). Without --reinstall-package an update would keep the old code.
+    text = (OPS / "bootstrap.sh").read_text()
+    sync = text[text.index("uv sync --locked"):]
+    sync = sync[:sync.index(")")]
+    names = _workspace_package_names()
+    assert len(names) >= 3
+    for name in names:
+        assert f"--reinstall-package {name}" in sync, name
