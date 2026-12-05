@@ -28,16 +28,21 @@ OPS = Path(__file__).resolve().parents[1]
 ROOT = OPS.parent
 PG_BIN = Path("/usr/lib/postgresql/16/bin")
 
-# Neither of these needs a real user: the command just runs as whoever runs the test.
+# Neither of these needs a real user: the command just runs as whoever runs the test. What they do stand in
+# for is the database login: a PostgreSQL client started as the postgres user connects as the role
+# "postgres" (the superuser), one started as the app user connects as the role "training" (peer login on the
+# real machine), so PGUSER says which.
 RUNUSER = """#!/bin/bash
 echo "runuser $*" >>"$FAKE_STATE/calls-runuser"
 while [[ $1 != -- ]]; do shift; done
 shift
+export PGUSER=postgres
 exec "$@"
 """
 SETPRIV = """#!/bin/bash
 while [[ $1 != -- ]]; do shift; done
 shift
+export PGUSER=training
 exec "$@"
 """
 # Records every call. Files in $FAKE_STATE are the switches:
@@ -91,7 +96,7 @@ class Sandbox:
     extra_env: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        for name in ("bin", "fake", "conf", "state", "backups", "locks", "units"):
+        for name in ("bin", "fake", "conf", "state", "app-state", "backups", "locks", "units"):
             (self.root / name).mkdir(exist_ok=True)
         for name, text in STAND_INS.items():
             write_script(self.bin / name, text)
@@ -111,7 +116,13 @@ class Sandbox:
 
     @property
     def state(self) -> Path:
+        """The folder root writes the status page's files into (the real one is root's own)."""
         return self.root / "state"
+
+    @property
+    def app_state(self) -> Path:
+        """The app user's own folder: only update-request is in it."""
+        return self.root / "app-state"
 
     @property
     def backups(self) -> Path:
@@ -131,7 +142,8 @@ class Sandbox:
         env.update(
             {
                 "TRAINING_CONF_DIR": str(self.conf),
-                "TRAINING_STATE_DIR": str(self.state),
+                "TRAINING_STATE_DIR": str(self.app_state),
+                "TRAINING_RESULT_DIR": str(self.state),
                 "TRAINING_BACKUP_DIR": str(self.backups),
                 "TRAINING_LOCK_DIR": str(self.locks),
                 "TRAINING_LOCK_WAIT": "1",

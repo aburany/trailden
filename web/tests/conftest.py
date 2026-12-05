@@ -20,6 +20,12 @@ from access_helpers import FakeCloudflare, KeyPair, keys_reply, make_key, token_
 from trailden_web import access, status
 
 PG_USER = "trailden"
+TRUSTED_ORIGIN = "https://trailden.wolfsden.zone"  # the one origin web_test_settings.py trusts
+
+
+class RealNetworkAttempt(BaseException):
+    """Raised when a test reaches for the real network."""
+
 PG_BIN_CANDIDATES = (Path("/usr/lib/postgresql/16/bin"),)
 
 
@@ -82,7 +88,9 @@ def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """The login check never reaches Cloudflare in a test, and starts every test with no cached keys."""
 
     def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("a test tried to fetch Cloudflare's keys for real")
+        # A BaseException on purpose: the login check turns every ordinary exception of a key download into
+        # a 503, which would hide this one.
+        raise RealNetworkAttempt("a test tried to fetch Cloudflare's keys for real")
 
     monkeypatch.setattr(access, "urllib_transport", refuse)
     access.clear_verifiers()
@@ -110,4 +118,5 @@ def key_b() -> KeyPair:
 def signed_in(monkeypatch: pytest.MonkeyPatch, key_a: KeyPair) -> dict[str, str]:
     """The headers of a signed-in owner. Cloudflare's keys come from a fake: nothing goes out."""
     monkeypatch.setattr(access, "urllib_transport", FakeCloudflare(body=keys_reply(key_a)))
-    return {"Cf-Access-Jwt-Assertion": token_for(key_a)}
+    # A browser sends its Origin with every POST; the origin check (origin.py) wants the real site's.
+    return {"Cf-Access-Jwt-Assertion": token_for(key_a), "Origin": TRUSTED_ORIGIN}

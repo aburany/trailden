@@ -61,5 +61,6 @@ def test_only_that_exact_path_is_open(client: Client, path: str) -> None:
 def test_other_methods_with_a_login_get_405_from_the_view(client: Client, monkeypatch: pytest.MonkeyPatch,
                                                           key_a: KeyPair) -> None:
     monkeypatch.setattr(access, "urllib_transport", FakeCloudflare(body=keys_reply(key_a)))
-    response = client.post("/healthz", headers={"Cf-Access-Jwt-Assertion": token_for(key_a)})
+    response = client.post("/healthz", headers={"Cf-Access-Jwt-Assertion": token_for(key_a),
+                                                "Origin": "https://trailden.wolfsden.zone"})
     assert response.status_code == 405

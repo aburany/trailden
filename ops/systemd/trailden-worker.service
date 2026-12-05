@@ -36,6 +36,13 @@ MemoryDenyWriteExecute=yes
 RestrictSUIDSGID=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
+# Check on the NAS: these five were tried on the dev machine only (see "What only the NAS can prove" in ops/README.md).
+# If the unit is killed at once (SIGSYS) or fails to start, remove the line SystemCallFilter first, then the others.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+SystemCallFilter=@system-service
 UMask=0027
 
 [Install]

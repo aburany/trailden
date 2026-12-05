@@ -28,7 +28,7 @@ def state(tmp_path: Path, settings: Settings) -> Path:
 
 def announce(state: Path, tag: str = "v0.2.0") -> None:
     (state / "update-available").write_text(tag + "\n")
-    (state / "update-check").write_text(f"time={stamp()}\noutcome=ok\n")
+    (state / "update-check").write_text(f"time={stamp()}\noutcome=ok\nstep=none\n")
 
 
 def write_result(

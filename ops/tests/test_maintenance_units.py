@@ -376,12 +376,26 @@ def test_the_readme_describes_the_new_scripts_units_and_files() -> None:
         "trailden-backup.timer",
         "trailden-restore-test.timer",
         "/var/lib/training/update-request",
-        "/var/lib/training/update-result",
-        "/var/lib/training/backup-result",
+        "/var/lib/trailden-state",
+        "/var/lib/trailden-state/update-result",
+        "/var/lib/trailden-state/backup-result",
+        "/var/lib/trailden-state/backups",
+        "/run/trailden",
         "/srv/training/data/backups",
+        "## If a release tag was moved",
+        "updated_with_warning",
+        "unlisted_files",
+        "--unlisted",
+        "no_space",
+        "tag_moved",
         "/var/log/training-update.log",
         "## After a disaster",
         "--non-interactive",
         "timers",
     ):
         assert part in text, part
+    # The files root writes are not in the app's home any more.
+    # (The one place the old path is named is the note about the first update to this release.)
+    assert "| `/var/lib/training/update-result`" not in text
+    assert "/var/lib/training/backup-result" not in text
+    assert "/run/lock/" not in text

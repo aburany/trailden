@@ -166,8 +166,8 @@ main() {
     # One inventory at a time. The lock is held until this shell ends. A still-running unit (a run whose
     # terminal was closed) counts too: it may be writing into a ".partial-*" folder.
     take_lock inventory 0 || {
-        echo "inventory: another inventory is running, nothing done"
-        exit 75
+        lock_failure $? "inventory: another inventory"
+        exit $?
     }
     if systemctl is-active --quiet "$UNIT"; then
         echo "inventory: a previous inventory is still running ($UNIT), nothing done"

@@ -1,11 +1,12 @@
 """The small files ops/ leaves for the status page, read strictly, and the one file the update buttons write.
 
-Root writes ``update-available``, ``update-check``, ``update-result``, ``backup-result`` and
-``restore-test-result`` in the app's home (ops/update.sh, backup.sh, restore-test.sh). The app only reads
-them, and believes nothing it has not checked: a file is read at most 512 bytes, only if it is a plain file
-(never through a link), as ASCII, with exactly the expected keys in order and every value of exactly the
-expected shape. A file that isn't there reads as "never"; anything else that is wrong reads as "unknown". No
-error text is kept.
+Root writes ``update-available``, ``update-check``, ``update-result``, ``backup-result``,
+``restore-test-result`` and the backup manifest ``backups`` in a folder only root can write
+(``TRAILDEN_RESULT_DIR``, /var/lib/trailden-state; ops/update.sh, backup.sh, restore-test.sh). The app
+only reads them, and believes nothing it has not checked: a file is read at most 512 bytes, only if it is
+a plain file (never through a link, never a pipe or a device: it is opened without blocking), as ASCII,
+with exactly the expected keys in order and every value of exactly the expected shape. A file that isn't
+there reads as "never"; anything else that is wrong reads as "unknown". No error text is kept.
 
 The one file the app writes is ``update-request``: one line, ``check`` or ``update vN.N.N``, written to a
 temporary name and renamed into place, so root never sees half a line. Root treats it as input from a less
@@ -25,6 +26,7 @@ from pathlib import Path
 from trailden_web.report import (
     BACKUP_OUTCOMES,
     CHECK_OUTCOMES,
+    CHECK_STEPS,
     NEVER,
     NONE,
     RESTORE_TEST_OUTCOMES,
@@ -37,9 +39,12 @@ from trailden_web.report import (
 )
 
 MAX_BYTES = 512
+# 31 dumps at most are kept (14 + 12 + 5); a line is about 130 bytes.
+MANIFEST_MAX_BYTES = 16384
 _TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
-_TAG_OR_UNKNOWN = r"unknown|v[0-9]+\.[0-9]+\.[0-9]+"
-_TAG_OR_NONE = r"none|v[0-9]+\.[0-9]+\.[0-9]+"
+_TAG = r"v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}"
+_TAG_OR_UNKNOWN = rf"unknown|{_TAG}"
+_TAG_OR_NONE = rf"none|{_TAG}"
 _COUNT = r"[0-9]{1,9}"
 _TABLE = r"[a-z0-9_]{1,63}"
 
@@ -49,23 +54,29 @@ def _words(words: frozenset[str]) -> str:
 
 
 # The exact shape of each file: the keys in order, and what each value must look like.
-UPDATE_CHECK_SHAPE = {"time": _TIME, "outcome": _words(CHECK_OUTCOMES)}
+UPDATE_CHECK_SHAPE = {"time": _TIME, "outcome": _words(CHECK_OUTCOMES), "step": _words(CHECK_STEPS)}
 UPDATE_RESULT_SHAPE = {"time": _TIME, "from": _TAG_OR_UNKNOWN, "to": _TAG_OR_NONE,
                        "outcome": _words(UPDATE_OUTCOMES), "step": _words(UPDATE_STEPS), "restored": "yes|no"}
 BACKUP_RESULT_SHAPE = {"time": _TIME, "outcome": _words(BACKUP_OUTCOMES), "kind": "nightly|pre-update",
-                       "size_mb": _COUNT, "kept": _COUNT}
+                       "size_mb": _COUNT, "kept": _COUNT, "unlisted_files": _COUNT}
 RESTORE_TEST_SHAPE = {"time": _TIME, "outcome": _words(RESTORE_TEST_OUTCOMES), "tables": _COUNT,
                       "mismatched": _COUNT, "mismatched_tables": rf"none|{_TABLE}(,{_TABLE}){{0,19}}",
-                      "migrations": "same|differ|unknown"}
+                      "migrations": "same|differ|unknown", "unlisted_files": _COUNT}
 
 # ops/backup.sh's file names. Only names of exactly this shape are ever counted; none is ever shown.
 _BACKUP_NAME = re.compile(r"trailden-[0-9]{8}T[0-9]{6}Z(-pre-update)?\.dump", re.ASCII)
-_UPDATE_REQUEST = re.compile(r"update v[0-9]+\.[0-9]+\.[0-9]+", re.ASCII)
+_UPDATE_REQUEST = re.compile(rf"update {_TAG}", re.ASCII)
+# One line of the backup manifest (ops/lib.sh, RE_MANIFEST_LINE): name, size, sha256, kind, time.
+_MANIFEST_LINE = re.compile(
+    r"(trailden-[0-9]{8}T[0-9]{6}Z(?:-pre-update)?\.dump) [0-9]{1,15} [0-9a-f]{64} "
+    r"(?:nightly|pre-update) " + _TIME,
+    re.ASCII)
 
 
-def _read_text(path: Path) -> str | None:
+def read_plain_text(path: Path, limit: int = MAX_BYTES) -> str | None:
     """The file's text, or None when it is missing (the caller says "never"). Raises ValueError for anything
-    unexpected: a link, a folder, a pipe, a big file, a byte that isn't ASCII."""
+    unexpected: a link, a folder, a pipe or a device (never waited for: the file is opened without blocking),
+    a file longer than ``limit`` bytes, a byte that isn't ASCII."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -75,12 +86,12 @@ def _read_text(path: Path) -> str | None:
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise ValueError("not a plain file")
-        raw = os.read(descriptor, MAX_BYTES + 1)
+        raw = os.read(descriptor, limit + 1)
     except OSError:
         raise ValueError("unreadable") from None
     finally:
         os.close(descriptor)
-    if len(raw) > MAX_BYTES:
+    if len(raw) > limit:
         raise ValueError("too big")
     try:
         return raw.decode("ascii")
@@ -91,7 +102,7 @@ def _read_text(path: Path) -> str | None:
 def read_pairs(path: Path, shape: Mapping[str, str]) -> dict[str, str] | str:
     """The ``key=value`` lines of a state file as a dict; "never" if there is no file; "unknown" if off."""
     try:
-        text = _read_text(path)
+        text = read_plain_text(path)
     except ValueError:
         return UNKNOWN
     if text is None:
@@ -122,7 +133,8 @@ def _stamped(path: Path, shape: Mapping[str, str], outcomes: frozenset[str], now
     minutes = _minutes_ago(found["time"], now)
     if minutes is None or found["outcome"] not in outcomes:
         return UNKNOWN
-    return Stamped(minutes, found["outcome"])
+    return Stamped(minutes, found["outcome"], found.get("step", "none"),
+                   int(found.get("unlisted_files", "0")))
 
 
 def read_update_check(path: Path, *, now: datetime) -> Stamped | str:
@@ -151,7 +163,7 @@ def read_update_result(path: Path, *, now: datetime) -> UpdateResult | str:
 def read_update_available(path: Path) -> str:
     """The release tag in ``update-available`` (one line, ``vN.N.N``); "never" if no file; else "unknown"."""
     try:
-        text = _read_text(path)
+        text = read_plain_text(path)
     except ValueError:
         return UNKNOWN
     if text is None:
@@ -169,13 +181,36 @@ def newest_release(available: str, check: Stamped | str) -> str:
     return UNKNOWN
 
 
-def count_backups(folder: Path) -> int | None:
-    """How many dumps are in the folder: plain files named exactly as ops/backup.sh names them. A folder that
-    isn't there holds none; one that can't be read is None. Names are counted, never kept."""
+def manifest_names(manifest: Path) -> frozenset[str] | None:
+    """The dump names ops/backup.sh's manifest lists (root writes it; see ops/lib.sh). No manifest: none.
+    A manifest
+    that can't be read is None. A line that isn't exactly of the manifest's shape is skipped."""
+    try:
+        text = read_plain_text(manifest, MANIFEST_MAX_BYTES)
+    except ValueError:
+        return None
+    if text is None:
+        return frozenset()
+    names = set()
+    for line in text.split("\n"):
+        found = _MANIFEST_LINE.fullmatch(line)
+        if found:
+            names.add(found.group(1))
+    return frozenset(names)
+
+
+def count_backups(folder: Path, manifest: Path) -> int | None:
+    """How many backups there are: plain files in the folder named exactly as ops/backup.sh names them AND
+    listed in its manifest (a file the app user, or anybody else, put in the folder is no backup). A folder
+    that isn't there holds none; one that can't be read, or a manifest that can't, is None. Names are
+    counted, never kept."""
+    listed = manifest_names(manifest)
+    if listed is None:
+        return None
     try:
         with os.scandir(folder) as entries:
-            return sum(1 for entry in entries
-                       if _BACKUP_NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False))
+            return sum(1 for entry in entries if entry.name in listed
+                       and _BACKUP_NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False))
     except FileNotFoundError:
         return 0
     except OSError:

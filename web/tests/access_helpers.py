@@ -95,6 +95,8 @@ class FakeCloudflare:
     body: bytes = b""
     status: int = 200
     fail: bool = False
+    # Whatever should be raised instead of an answer (an error nobody planned for).
+    raises: BaseException | None = None
     calls: list[str] = field(default_factory=list)
 
     def __call__(self, method: str, url: str, headers: Mapping[str, str], *, stage: str, max_bytes: int,
@@ -103,6 +105,8 @@ class FakeCloudflare:
         assert url == KEYS_URL.format(team=TEAM)
         assert timeout <= 10
         self.calls.append(url)
+        if self.raises is not None:
+            raise self.raises
         if self.fail:
             raise ConnectorError(ErrorCode.NETWORK, stage=stage)
         return Response(status=self.status, body=self.body if self.status == 200 else b"")

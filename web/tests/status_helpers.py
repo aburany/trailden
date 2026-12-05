@@ -16,7 +16,7 @@ _CODES = "|".join(problem.value for problem in Problem)
 VALUE_SHAPES = {
     "status": r"ok|not ok",
     "version": r"unknown|[0-9][0-9A-Za-z.+!-]{0,31}",
-    "release": r"unknown|v[0-9]+\.[0-9]+\.[0-9]+",
+    "release": r"unknown|v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}",
     "time_utc": r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}",
     "database": r"ok|not ok",
     "migrations_unapplied": r"unknown|[0-9]+",
@@ -26,13 +26,14 @@ VALUE_SHAPES = {
     "data_free_gb": r"unknown|[0-9]+",
     "login_configured": r"yes|no",
     "tunnel": r"running|not running|not set up|unknown",
-    "update_available": r"none|unknown|v[0-9]+\.[0-9]+\.[0-9]+",
-    "last_update": (r"never|unknown|running|updated|rolled_back|rollback_failed|refused|bad_request|busy"
-                    r"|current"),
+    "update_available": r"none|unknown|v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}",
+    "last_update": (r"never|unknown|running|updated|updated_with_warning|rolled_back|rollback_failed|refused"
+                    r"|bad_request|busy|current"),
     "last_check_age": r"never|unknown|[0-9]+ h ago",
     "last_backup": r"never|unknown|[0-9]+ h ago \((?:ok|dump_failed|write_failed)\)",
     "backups_kept": r"unknown|[0-9]+",
-    "last_restore_test": r"never|unknown|[0-9]+ d ago \((?:ok|count_mismatch|restore_failed|no_backup)\)",
+    "last_restore_test": (r"never|unknown|[0-9]+ d ago "
+                          r"\((?:ok|count_mismatch|restore_failed|no_backup|no_space)\)"),
     "problems": rf"none|(?:{_CODES})(?:, (?:{_CODES}))*",
 }
 
@@ -67,12 +68,17 @@ def plant_state(folder: Path, settings: Settings) -> Path:
     state.mkdir()
     backups.mkdir()
     (backups / "trailden-20261204T033112Z.dump").write_bytes(b"made up")
-    (state / "backup-result").write_text(f"time={stamp()}\noutcome=ok\nkind=nightly\nsize_mb=1\nkept=1\n")
+    # The manifest root keeps: only a dump it lists is a backup.
+    (state / "backups").write_text(f"trailden-20261204T033112Z.dump 7 {'a' * 64} nightly {stamp()}\n")
+    (state / "backup-result").write_text(
+        f"time={stamp()}\noutcome=ok\nkind=nightly\nsize_mb=1\nkept=1\nunlisted_files=0\n")
     (state / "restore-test-result").write_text(
-        f"time={stamp()}\noutcome=ok\ntables=2\nmismatched=0\nmismatched_tables=none\nmigrations=same\n")
+        f"time={stamp()}\noutcome=ok\ntables=2\nmismatched=0\nmismatched_tables=none\nmigrations=same\n"
+        "unlisted_files=0\n")
     for name in ("REQUEST_FILE", "AVAILABLE_FILE", "CHECK_FILE", "RESULT_FILE"):
         setattr(settings, f"TRAILDEN_UPDATE_{name}", state / f"update-{name.split('_')[0].lower()}")
     settings.TRAILDEN_BACKUP_RESULT_FILE = state / "backup-result"
     settings.TRAILDEN_RESTORE_TEST_FILE = state / "restore-test-result"
     settings.TRAILDEN_BACKUP_DIR = backups
+    settings.TRAILDEN_BACKUP_MANIFEST = state / "backups"
     return state

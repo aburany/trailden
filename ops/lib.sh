@@ -19,27 +19,39 @@ readonly UNPACKED_DIR=${TRAINING_UNPACKED_DIR:-$SRV/data/unpacked}
 readonly CONF_DIR=${TRAINING_CONF_DIR:-/etc/training}
 readonly SECRETS=$CONF_DIR/secrets.env
 readonly APP_ENV=$CONF_DIR/app.env        # settings that are not secret: host names, the Cloudflare Access values
-# One line, the release tag; the status page shows it. Tests point this at a temporary file.
-readonly RELEASE_FILE=${TRAINING_RELEASE_FILE:-$APP_HOME/release}
 readonly UNIT_DIR=${TRAINING_UNIT_DIR:-/etc/systemd/system}
-# Small files the scripts write for the status page (root writes them, the app user only reads them), and the one
-# the app user writes to ask for a check or an update. All in the app's home. Tests point TRAINING_STATE_DIR
-# at a temporary folder.
+# The app's own folder. Only one file is in it that matters here: update-request, which the web app writes and root
+# only reads and deletes. Tests point TRAINING_STATE_DIR at a temporary folder.
 readonly STATE_DIR=${TRAINING_STATE_DIR:-$APP_HOME}
 readonly UPDATE_REQUEST_FILE=$STATE_DIR/update-request    # written by the web app: "check" or "update vN.N.N"
-readonly UPDATE_AVAILABLE_FILE=$STATE_DIR/update-available  # one line: the newest release tag the last check found
-readonly UPDATE_CHECK_FILE=$STATE_DIR/update-check        # when the last check ran, and how it went
-readonly UPDATE_RESULT_FILE=$STATE_DIR/update-result      # the last update: from, to, outcome, step
-readonly BACKUP_RESULT_FILE=$STATE_DIR/backup-result
-readonly RESTORE_TEST_FILE=$STATE_DIR/restore-test-result
+# Everything root writes for the status page is in a folder of its own that only root can write (root:root, 755),
+# so the app user, which could be compromised, can read it and can never change or replace a file in it. Root
+# writes there with plain "write to a temporary name, rename" (ensure_result_dir makes sure it is what it should
+# be first). Tests point TRAINING_RESULT_DIR at a temporary folder.
+readonly RESULT_DIR=${TRAINING_RESULT_DIR:-/var/lib/trailden-state}
+# One line, the release tag; the status page shows it. Tests point this at a temporary file.
+readonly RELEASE_FILE=${TRAINING_RELEASE_FILE:-$RESULT_DIR/release}
+readonly UPDATE_AVAILABLE_FILE=$RESULT_DIR/update-available  # one line: the newest release tag the last check found
+readonly UPDATE_CHECK_FILE=$RESULT_DIR/update-check        # when the last check ran, and how it went
+readonly UPDATE_RESULT_FILE=$RESULT_DIR/update-result      # the last update: from, to, outcome, step
+readonly BACKUP_RESULT_FILE=$RESULT_DIR/backup-result
+readonly RESTORE_TEST_FILE=$RESULT_DIR/restore-test-result
+# Which dumps backup.sh made: name, size, sha256, kind, time. Only dumps listed here, with a sha256 that still matches,
+# are ever restored, tested or rotated away. The dump folder belongs to the app user, so a file in it proves nothing.
+readonly BACKUP_MANIFEST=$RESULT_DIR/backups
 # The dumps live on the NAS dataset, so they survive the loss of the container.
 readonly BACKUP_DIR=${TRAINING_BACKUP_DIR:-$SRV/data/backups}
-# flock files: one per kind of job. Tests point TRAINING_LOCK_DIR at a temporary folder.
-readonly LOCK_DIR=${TRAINING_LOCK_DIR:-/run/lock}
+# flock files: one per kind of job, in a folder only root can enter (a lock file in a shared folder such as /run/lock
+# could be a link planted by the app user). Tests point TRAINING_LOCK_DIR at a temporary folder.
+readonly LOCK_DIR=${TRAINING_LOCK_DIR:-/run/trailden}
 # How long a backup, restore or update waits for another one that is running before it gives up. Tests make it short.
 readonly LOCK_WAIT=${TRAINING_LOCK_WAIT:-900}
-# Tool output of backup.sh, restore.sh and restore-test.sh (root only, like the bootstrap log).
-readonly BACKUP_LOG=${TRAINING_BACKUP_LOG:-/var/log/training-backup.log}
+# Tool output of backup.sh, restore.sh and restore-test.sh (root only, like the bootstrap log). Not readonly: a script
+# that can't write to it points it at /dev/null (choose_log).
+BACKUP_LOG=${TRAINING_BACKUP_LOG:-/var/log/training-backup.log}
+# How long reading a dump for its sha256, and reading what the app user left behind, may take at most. Tests make them short.
+readonly HASH_TIMEOUT=${TRAINING_HASH_TIMEOUT:-1200}
+readonly READ_TIMEOUT=${TRAINING_READ_TIMEOUT:-5}
 readonly WEB_PORT=8000                    # gunicorn listens on 127.0.0.1 only; the tunnel hands requests to it
 readonly DEFAULT_ALLOWED_HOSTS='trailden.wolfsden.zone,127.0.0.1,localhost'
 # How long the web app gets to answer /healthz after a (re)start. Tests make it short.
@@ -163,12 +175,15 @@ ensure_app_env() {
     return 1
 }
 
+# A release tag: vN.N.N, each number at most 9 digits (the web app reads tags with the same rule).
+readonly RE_RELEASE_TAG='^v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$'
+
 # The release tag of a checkout: the highest tag exactly on HEAD that has the shape vN.N.N, or "unknown" when HEAD has
 # none. (Other tags on the same commit don't matter, and "git describe" might pick one of them.)
 release_tag() {
     local tag best=""
     while IFS= read -r tag; do
-        [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+        [[ $tag =~ $RE_RELEASE_TAG ]] || continue
         if [[ -z $best ]] || tag_is_newer "$tag" "$best"; then best=$tag; fi
     done < <(git -C "$1" tag --points-at HEAD 2>/dev/null || true)
     echo "${best:-unknown}"
@@ -181,7 +196,7 @@ write_text_if_changed() {
     CHANGED=0
     if [[ -f $file && $(<"$file") == "$text" && $(stat -c %a "$file") == "$mode" ]]; then return 0; fi
     temporary=$(mktemp "$file.XXXXXX") || return 1
-    if printf '%s\n' "$text" >"$temporary" && chmod "$mode" "$temporary" && mv -f "$temporary" "$file"; then
+    if printf '%s\n' "$text" >"$temporary" && chmod "$mode" "$temporary" && mv -f -T "$temporary" "$file"; then
         CHANGED=1
         return 0
     fi
@@ -394,37 +409,164 @@ set_app_env_values() {
 # utc_now: 2026-12-05T03:31:12Z, the one time format of every state file.
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
-# write_state FILE LINE...: the file holds exactly these key=value lines, mode 644, written to a temporary file and
-# renamed. The folder belongs to the app user, so root never writes into it with ">" (a link planted there would
-# be followed); a rename replaces a link instead. Sets CHANGED like write_text_if_changed.
+# same_file A B: 0 when both paths lead to the same file (device and inode).
+same_file() {
+    [[ -e $1 && -e $2 ]] || return 1
+    [[ $(stat -L -c '%d:%i' -- "$1" 2>/dev/null) == "$(stat -L -c '%d:%i' -- "$2" 2>/dev/null)" ]]
+}
+
+# own_folder DIR: 0 when DIR is a real folder (not a link), owned by whoever runs this (root, on the NAS) and writable by
+# nobody else. The folders root writes into and keeps its locks in have to be that, or what they hold means nothing.
+own_folder() {
+    local owner mode
+    [[ -d $1 && ! -L $1 ]] || return 1
+    read -r owner mode < <(stat -c '%u %a' -- "$1" 2>/dev/null) || return 1
+    [[ $owner == "$EUID" ]] || return 1
+    (((8#$mode & 8#022) == 0))
+}
+
+# ensure_result_dir: the folder of the status page's files exists and is root's own. It is made here, never
+# trusted blindly: a link or a folder somebody else can write to is refused. Returns 1 if it is not right.
+ensure_result_dir() {
+    [[ ! -L $RESULT_DIR ]] || return 1
+    install -d -m 755 -- "$RESULT_DIR" 2>/dev/null || return 1
+    own_folder "$RESULT_DIR"
+}
+
+# write_result_file FILE TEXT: the file holds TEXT and a line end, mode 644, in the root-owned result folder. Sets CHANGED
+# (see write_text_if_changed). Written to a temporary name and renamed: the status page never sees half a file.
+write_result_file() {
+    ensure_result_dir || { CHANGED=0; return 1; }
+    write_text_if_changed "$1" 644 "$2"
+}
+
+# write_state FILE LINE...: the file holds exactly these key=value lines (see write_result_file).
 write_state() {
     local file=$1 text
     shift
     text=$(printf '%s\n' "$@")
-    write_text_if_changed "$file" 644 "$text"
+    write_result_file "$file" "$text"
 }
 
-# as_postgres COMMAND...: the command as the database's own superuser (peer login on the local socket).
+# choose_log FILE: prints FILE if a line can be appended to it, else /dev/null. A log that can't be written (the disk is
+# full, the folder is gone) must never stop a backup, an update or a rollback: the tools it collects output from die
+# on their first line under "set -e" if their output goes to a file that refuses it. Also tightens the mode of the file.
+choose_log() {
+    if { printf '%s log opened\n' "$(utc_now)" >>"$1"; } 2>/dev/null; then
+        chmod 600 -- "$1" 2>/dev/null || true
+        printf '%s' "$1"
+    else
+        printf '/dev/null'
+    fi
+}
+
+# as_postgres COMMAND...: the command as the database's own superuser (peer login on the local socket). Only for making
+# and dropping databases: whatever is IN the app's database is the app's, and nothing reads or runs it as the superuser.
 as_postgres() { runuser -u postgres -- "$@"; }
+# as_app_pg COMMAND...: a PostgreSQL client as the app user, logged in as its own role (peer login), so it can do no more
+# to the database than the app can.
+as_app_pg() {
+    local program=$1
+    shift
+    as_app env HOME="$APP_HOME" "$program" --username="$APP_USER" "$@"
+}
 # create_database NAME OWNER: the app's database is made like this (UTF-8, C.UTF-8, from template0).
 create_database() { as_postgres createdb -E UTF8 --locale=C.UTF-8 -T template0 -O "$2" "$1"; }
 # drop_database NAME: gone, with whoever is still connected. No error if it isn't there.
 drop_database() { as_postgres dropdb --if-exists --force "$1"; }
 
-# restore_dump DUMP DATABASE: load a dump into an existing, empty database. The file is read as the app user (the one
-# user known to reach the NAS dataset) and piped in. Everything restored belongs to the app's role, whoever restores.
-# One transaction: a dump that fails half-way leaves the database empty, never half-filled. Call with pipefail set.
+# restore_dump DUMP DATABASE: load a dump into an existing, empty database owned by the app's role. It runs AS THE APP
+# USER, logged in as the app's role: a dump file lies in a folder the app can write, so what is in it must never run with
+# more rights than the app has (a crafted archive can carry any SQL, and as the superuser it would be root's). One
+# transaction: a dump that fails half-way leaves the database empty, never half-filled. --no-owner and --no-acl: everything
+# restored belongs to the app's role, whoever made the dump.
 restore_dump() {
-    as_app cat -- "$1" | as_postgres pg_restore --single-transaction --exit-on-error --no-owner \
-        --role="$APP_USER" --dbname="$2"
+    as_app_pg pg_restore --no-owner --no-acl --single-transaction --exit-on-error --dbname="$2" -- "$1"
 }
 
-# take_lock NAME WAIT_SECONDS: this shell holds the lock NAME (a file in LOCK_DIR) until it ends. Returns 1 if someone
-# else holds it (after waiting WAIT_SECONDS; 0 = don't wait), 2 if the lock file can't be opened.
+# take_lock NAME WAIT_SECONDS: this shell holds the lock NAME (a file in LOCK_DIR) until it ends. Returns 0 when it holds it,
+# 75 if someone else holds it (after waiting WAIT_SECONDS; 0 = don't wait), 1 if the lock can't be used at all (the folder
+# can't be made or isn't root's own, the file can't be opened): that is a failure, never "busy". A script that was started
+# by one that holds the lock (update.sh runs restore.sh) inherits it open, and knows it from the variable
+# TRAINING_LOCK_FD_<NAME>: then it holds it too, and does not wait for itself.
 take_lock() {
-    local fd
-    exec {fd}>"$LOCK_DIR/trailden-$1.lock" || return 2
-    if (($2 > 0)); then flock -w "$2" "$fd"; else flock -n "$fd"; fi
+    local name=$1 wait=$2 fd held status=0 variable=TRAINING_LOCK_FD_${1^^}
+    if [[ -L $LOCK_DIR ]]; then return 1; fi
+    install -d -m 700 -- "$LOCK_DIR" 2>/dev/null || return 1
+    own_folder "$LOCK_DIR" || return 1
+    held=${!variable:-}
+    if [[ $held =~ ^[0-9]{1,4}$ ]] && same_file "/proc/self/fd/$held" "$LOCK_DIR/trailden-$name.lock"; then return 0; fi
+    exec {fd}>"$LOCK_DIR/trailden-$name.lock" || return 1
+    if (($2 > 0)); then flock -w "$wait" -E 75 "$fd" || status=$?; else flock -n -E 75 "$fd" || status=$?; fi
+    ((status == 0)) || return "$status"
+    export "$variable=$fd"
+}
+
+# lock_failure STATUS WHAT [TAIL]: what a script says when take_lock returned STATUS (not 0): "WHAT is running, TAIL" (TAIL
+# is "nothing done" unless given), or that the lock can't be used. Prints the one line and returns the exit code to use.
+lock_failure() {
+    if (($1 == 75)); then
+        echo "$2 is running, ${3:-nothing done}"
+        return 75
+    fi
+    failed "lock" "can't use the lock folder $LOCK_DIR (it has to be a folder only root can write)"
+    return 1
+}
+
+# The program read_bounded runs (python3 -I: isolated, it reads no module from the folder it is run in).
+readonly READ_PROGRAM='
+import os, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+except OSError:
+    sys.exit(1)
+limit = int(sys.argv[2])
+try:
+    status = os.fstat(fd)
+    if not stat.S_ISREG(status.st_mode) or status.st_size > limit:
+        sys.exit(1)
+    data = os.read(fd, limit + 1)
+finally:
+    os.close(fd)
+if len(data) > limit or b"\0" in data or not data.isascii():
+    sys.exit(1)
+sys.stdout.buffer.write(data + b"x")
+'
+# read_bounded FILE MAX_BYTES: prints what a file holds, which is read as root. For a file the app user can write. It is
+# opened without blocking and without following a link, must be a plain file of at most MAX_BYTES bytes, plain ASCII with
+# no NUL, and the whole read is bounded in time. A folder, a pipe, a device, a link, a file that is too big or one that
+# isn't text is refused (returns 1), never read. Prints exactly the bytes, plus an "x" at the very end (so that a final
+# line end survives $( )).
+read_bounded() {
+    timeout --kill-after=2 "$READ_TIMEOUT" python3 -I -c "$READ_PROGRAM" "$1" "$2" 2>/dev/null
+}
+
+# The program backup_fingerprint runs, as the app user.
+readonly HASH_PROGRAM='
+import hashlib, os, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+except OSError:
+    sys.exit(1)
+try:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(1)
+    digest, size = hashlib.sha256(), 0
+    while True:
+        block = os.read(fd, 1 << 20)
+        if not block:
+            break
+        digest.update(block)
+        size += len(block)
+finally:
+    os.close(fd)
+print(size, digest.hexdigest())
+'
+# backup_fingerprint FILE: prints "<size> <sha256>" of a dump, which is read AS THE APP USER and only if it is a plain file
+# (not a link, not a pipe or a device: opened without blocking, so a pipe planted in the folder can't hang root). The size
+# and the hash are of the very file that was opened. Bounded in time. Returns 1 for anything else.
+backup_fingerprint() {
+    as_app timeout --kill-after=10 "$HASH_TIMEOUT" python3 -I -c "$HASH_PROGRAM" "$1" </dev/null 2>/dev/null
 }
 
 # tag_is_newer NEW CURRENT: 0 when release tag NEW (vN.N.N) is a higher version than CURRENT. Anything else: 1.
@@ -449,6 +591,91 @@ list_backups() {
     while IFS= read -r name; do
         if [[ $name =~ $RE_BACKUP_NAME ]]; then printf '%s\n' "$name"; fi
     done < <(as_app ls -A -q -- "$BACKUP_DIR" 2>/dev/null || true)
+    return 0
+}
+
+# --- the manifest: which dumps backup.sh made ---
+# One line per dump in BACKUP_MANIFEST, in the root-owned result folder: "<name> <size> <sha256> <kind> <time>". The dump
+# folder belongs to the app user, so anything in it could have been put there by the app (or by whoever got hold of it):
+# only a file the manifest names, whose size and sha256 still match, is restored, tested or rotated away. The others are
+# left alone and counted (unlisted_files in the result files).
+readonly RE_MANIFEST_LINE='^(trailden-[0-9]{8}T[0-9]{6}Z(-pre-update)?\.dump) ([0-9]{1,15}) ([0-9a-f]{64}) (nightly|pre-update) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$'
+
+# manifest_lines: the valid lines of the manifest, as they are written (a line that isn't of exactly that shape is skipped).
+manifest_lines() {
+    local LC_ALL=C line
+    [[ -f $BACKUP_MANIFEST && ! -L $BACKUP_MANIFEST ]] || return 0
+    while IFS= read -r line; do
+        if [[ $line =~ $RE_MANIFEST_LINE ]]; then printf '%s\n' "$line"; fi
+    done <"$BACKUP_MANIFEST"
+    return 0
+}
+
+# manifest_entry NAME: prints "<size> <sha256>" of that dump; returns 1 if the manifest doesn't list it.
+manifest_entry() {
+    local LC_ALL=C line
+    while IFS= read -r line; do
+        [[ $line =~ $RE_MANIFEST_LINE ]] || continue
+        if [[ ${BASH_REMATCH[1]} == "$1" ]]; then
+            printf '%s %s\n' "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+            return 0
+        fi
+    done < <(manifest_lines)
+    return 1
+}
+
+# manifest_names: the names the manifest lists, one per line.
+manifest_names() {
+    local line
+    while IFS= read -r line; do printf '%s\n' "${line%% *}"; done < <(manifest_lines)
+    return 0
+}
+
+# manifest_write DROP_NAMES NEW_LINE: rewrites the manifest without the dumps in DROP_NAMES (one per line) and with
+# NEW_LINE added (empty: nothing added). Under the db lock (callers hold it); the file is replaced atomically.
+manifest_write() {
+    local LC_ALL=C line name text="" gone
+    gone=$'\n'$1$'\n'
+    while IFS= read -r line; do
+        name=${line%% *}
+        [[ $gone == *$'\n'"$name"$'\n'* ]] && continue
+        text+=${text:+$'\n'}$line
+    done < <(manifest_lines)
+    if [[ -n $2 ]]; then text+=${text:+$'\n'}$2; fi
+    write_result_file "$BACKUP_MANIFEST" "$text"
+}
+
+# backup_trust NAME: whether the dump NAME in the backup folder can be believed. 0: the manifest lists it and the file in
+# the folder has exactly the recorded size and sha256 (read as the app user, only as a plain file). 1: not listed.
+# 2: listed, but the file is gone, isn't a plain file, or has changed.
+backup_trust() {
+    local want got
+    want=$(manifest_entry "$1") || return 1
+    got=$(backup_fingerprint "$BACKUP_DIR/$1") || return 2
+    [[ $got == "$want" ]] || return 2
+    return 0
+}
+
+# listed_backups: the dumps the manifest names that are still in the folder, one name per line (by name only: the
+# sha256 is checked by backup_trust where a dump is used).
+listed_backups() {
+    local name
+    local -A listed=()
+    while IFS= read -r name; do listed[$name]=1; done < <(manifest_names)
+    while IFS= read -r name; do
+        if [[ -n ${listed[$name]:-} ]]; then printf '%s\n' "$name"; fi
+    done < <(list_backups)
+    return 0
+}
+
+# unlisted_backups: the dump-shaped names in the folder that the manifest doesn't list.
+unlisted_backups() {
+    local name
+    local -A listed=()
+    while IFS= read -r name; do listed[$name]=1; done < <(manifest_names)
+    while IFS= read -r name; do
+        if [[ -z ${listed[$name]:-} ]]; then printf '%s\n' "$name"; fi
+    done < <(list_backups)
     return 0
 }
 

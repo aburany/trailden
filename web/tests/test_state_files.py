@@ -18,12 +18,12 @@ from trailden_web.report import NEVER, UNKNOWN, Stamped, UpdateResult
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
 
-CHECK = "time=2026-12-05T09:00:00Z\noutcome=ok\n"
+CHECK = "time=2026-12-05T09:00:00Z\noutcome=ok\nstep=none\n"
 UPDATE_RESULT = "time=2026-12-05T11:30:00Z\nfrom=v0.1.0\nto=v0.2.0\noutcome=updated\nstep=none\nrestored=no\n"
-BACKUP = "time=2026-12-05T03:31:12Z\noutcome=ok\nkind=nightly\nsize_mb=12\nkept=19\n"
+BACKUP = "time=2026-12-05T03:31:12Z\noutcome=ok\nkind=nightly\nsize_mb=12\nkept=19\nunlisted_files=0\n"
 RESTORE_TEST = (
     "time=2026-12-01T05:02:00Z\noutcome=count_mismatch\ntables=6\nmismatched=2\n"
-    "mismatched_tables=core_athlete,core_other\nmigrations=same\n"
+    "mismatched_tables=core_athlete,core_other\nmigrations=same\nunlisted_files=2\n"
 )
 
 
@@ -47,7 +47,7 @@ def test_a_check_result(tmp_path: Path) -> None:
     assert statefiles.read_update_check(put(tmp_path, CHECK), now=NOW) == Stamped(180, "ok")
     for outcome in ("fetch_failed", "no_tags"):
         text = CHECK.replace("outcome=ok", f"outcome={outcome}")
-        assert statefiles.read_update_check(put(tmp_path, text), now=NOW) == Stamped(180, outcome)
+        assert statefiles.read_update_check(put(tmp_path, text), now=NOW) == Stamped(180, outcome, "none")
 
 
 def test_an_update_result(tmp_path: Path) -> None:
@@ -69,7 +69,7 @@ def test_a_backup_result(tmp_path: Path) -> None:
 
 def test_a_restore_test_result(tmp_path: Path) -> None:
     got = statefiles.read_restore_test_result(put(tmp_path, RESTORE_TEST), now=NOW)
-    assert got == Stamped(4 * 24 * 60 + 6 * 60 + 58, "count_mismatch")
+    assert got == Stamped(4 * 24 * 60 + 6 * 60 + 58, "count_mismatch", "none", 2)
 
 
 def test_the_update_available_file(tmp_path: Path) -> None:
@@ -98,7 +98,8 @@ BAD_TEXTS = [
     BACKUP + "\n",  # an empty line at the end
     BACKUP.replace("outcome=ok", "outcome=ok\noutcome=ok"),  # twice
     BACKUP.replace("kind=nightly\n", ""),  # a key missing
-    "outcome=ok\ntime=2026-12-05T03:31:12Z\nkind=nightly\nsize_mb=12\nkept=19\n",  # the wrong order
+    # the wrong order
+    "outcome=ok\ntime=2026-12-05T03:31:12Z\nkind=nightly\nsize_mb=12\nkept=19\nunlisted_files=0\n",
     BACKUP.replace("outcome=ok", "outcome=great"),  # an outcome nobody writes
     BACKUP.replace("outcome=ok", "outcome=OK"),
     BACKUP.replace("outcome=ok", "outcome=ok "),
@@ -116,7 +117,7 @@ BAD_TEXTS = [
     BACKUP.replace("\n", "\r\n"),
     BACKUP.replace("=", " = ", 1),
     BACKUP + "x" * 600,  # too big
-    "time=2026-12-05T03:31:12Z\noutcome=ok\nkind=nightly\nsize_mb=12\nkept=19\x00\n",
+    "time=2026-12-05T03:31:12Z\noutcome=ok\nkind=nightly\nsize_mb=12\nkept=19\nunlisted_files=0\x00\n",
 ]
 
 
@@ -227,7 +228,14 @@ def test_a_file_that_cannot_be_opened_is_unknown(tmp_path: Path) -> None:
 # --- the backup folder -------------------------------------------------------------------------------------
 
 
-def test_only_dumps_named_exactly_like_the_script_names_them_are_counted(tmp_path: Path) -> None:
+SHA = "a" * 64
+
+
+def manifest_line(name: str, kind: str = "nightly") -> str:
+    return f"{name} 7 {SHA} {kind} 2026-12-05T03:31:12Z\n"
+
+
+def test_only_dumps_named_exactly_like_the_script_names_them_and_listed_are_counted(tmp_path: Path) -> None:
     good = [
         "trailden-20261205T033112Z.dump",
         "trailden-20261204T033112Z.dump",
@@ -244,18 +252,65 @@ def test_only_dumps_named_exactly_like_the_script_names_them_are_counted(tmp_pat
         "trailden-\u0662\u0660\u0662\u0666\u0661\u0662\u0660\u0665T033112Z.dump",
         " trailden-20261205T033112Z.dump",
     ]
+    folder = tmp_path / "backups"
+    folder.mkdir()
     for name in [*good, *odd]:
-        (tmp_path / name).write_bytes(b"made up")
-    (tmp_path / "trailden-20261202T033112Z.dump.d").mkdir()
-    (tmp_path / "trailden-20261201T033112Z.dump").mkdir()  # a folder with the right name is not a dump
-    (tmp_path / "trailden-20261130T033112Z.dump").symlink_to(tmp_path / good[0])  # nor is a link
-    assert statefiles.count_backups(tmp_path) == 3
+        (folder / name).write_bytes(b"made up")
+    (folder / "trailden-20261202T033112Z.dump.d").mkdir()
+    (folder / "trailden-20261201T033112Z.dump").mkdir()  # a folder with the right name is not a dump
+    (folder / "trailden-20261130T033112Z.dump").symlink_to(folder / good[0])  # nor is a link
+    # In the folder with a perfect name, but not in the manifest (somebody else put it there): no backup.
+    (folder / "trailden-20261129T033112Z.dump").write_bytes(b"planted")
+    listed = [*good, "trailden-20261202T033112Z.dump", "trailden-20261201T033112Z.dump",
+              "trailden-20261130T033112Z.dump", "trailden-20261128T033112Z.dump"]  # the last one is gone
+    manifest = put(tmp_path, "".join(manifest_line(name) for name in listed), "backups-manifest")
+    assert statefiles.count_backups(folder, manifest) == 3
+
+
+def test_a_dump_counts_only_when_the_manifest_lists_it(tmp_path: Path) -> None:
+    (tmp_path / "trailden-20261205T033112Z.dump").write_bytes(b"made up")
+    assert statefiles.count_backups(tmp_path, tmp_path / "no-manifest") == 0  # nothing was ever recorded
+    empty = put(tmp_path, "", "empty")
+    assert statefiles.count_backups(tmp_path, empty) == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"trailden-20261205T033112Z.dump 7 {'a' * 63} nightly 2026-12-05T03:31:12Z",  # a short hash
+        f"trailden-20261205T033112Z.dump 7 {'A' * 64} nightly 2026-12-05T03:31:12Z",
+        f"trailden-20261205T033112Z.dump 7 {SHA} weekly 2026-12-05T03:31:12Z",
+        f"trailden-20261205T033112Z.dump 7 {SHA} nightly 2026-12-05 03:31:12",
+        f"trailden-20261205T033112Z.dump -7 {SHA} nightly 2026-12-05T03:31:12Z",
+        f"x trailden-20261205T033112Z.dump 7 {SHA} nightly 2026-12-05T03:31:12Z",
+        f"trailden-20261205T033112Z.dump  7 {SHA} nightly 2026-12-05T03:31:12Z",
+        "trailden-20261205T033112Z.dump",
+    ],
+)
+def test_a_manifest_line_that_is_not_exactly_right_lists_nothing(tmp_path: Path, line: str) -> None:
+    (tmp_path / "trailden-20261205T033112Z.dump").write_bytes(b"made up")
+    manifest = put(tmp_path, line + "\n", "manifest")
+    assert statefiles.count_backups(tmp_path, manifest) == 0
+
+
+def test_an_unreadable_manifest_is_unknown_and_a_link_to_one_is_not_followed(tmp_path: Path) -> None:
+    real = put(tmp_path, manifest_line("trailden-20261205T033112Z.dump"), "real")
+    (tmp_path / "trailden-20261205T033112Z.dump").write_bytes(b"made up")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert statefiles.count_backups(tmp_path, link) is None
+    assert statefiles.count_backups(tmp_path, tmp_path) is None  # a folder
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    assert statefiles.count_backups(tmp_path, pipe) is None  # and it does not wait for a writer
+    assert statefiles.count_backups(tmp_path, put(tmp_path, b"x" * 20_000, "big")) is None
 
 
 def test_a_missing_backup_folder_holds_none_and_an_unreadable_one_is_unknown(tmp_path: Path) -> None:
-    assert statefiles.count_backups(tmp_path / "nope") == 0
+    manifest = put(tmp_path, manifest_line("trailden-20261205T033112Z.dump"), "manifest")
+    assert statefiles.count_backups(tmp_path / "nope", manifest) == 0
     plain = put(tmp_path, "a file, not a folder")
-    assert statefiles.count_backups(plain) is None
+    assert statefiles.count_backups(plain, manifest) is None
 
 
 # --- the request -------------------------------------------------------------------------------------------

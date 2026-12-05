@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import http.client
 import ssl
 import urllib.error
 import urllib.request
@@ -58,7 +59,8 @@ def urllib_transport(method: str, url: str, headers: Mapping[str, str], *, stage
         status = int(exc.code)
         exc.close()
         return Response(status=status, body=b"")
-    except (OSError, ValueError) as exc:  # URLError, timeouts, TLS, connection resets
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # URLError, timeouts, TLS, connection resets, and a reply that is cut short or isn't HTTP
         raise ConnectorError(ErrorCode.NETWORK, stage=stage, cause=exc) from None
     if len(body) > max_bytes:
         raise ConnectorError(ErrorCode.RESPONSE_TOO_LARGE, stage=stage, status=status)

@@ -7,14 +7,16 @@
 # The web app can't run root code. Its buttons only write one line into /var/lib/training/update-request, "check"
 # or "update vN.N.N"; trailden-update.path notices the file and starts this script, which is the only thing that
 # acts on it. That file is input from a less privileged user: it is read (at most 64 bytes, only if it is a plain
-# file) and DELETED before anything else can fail or wait, and only two exact shapes are accepted. An update
-# request must name the newest release root's own fetch finds, and it must be newer than the one running.
+# file, opened without blocking, so a pipe planted there can't hang root) and DELETED before anything else can fail
+# or wait, and only two exact shapes are accepted. An update request must name the newest release root's own fetch
+# finds, and it must be newer than the one running.
 #
-# An update: fetch, take a pre-update dump (ops/backup.sh --before-update), check the new tag out, run ITS
-# bootstrap.sh --non-interactive. If that fails the old commit is checked out again, the pre-update dump is restored
-# when the migrations changed (or can't be compared), and the OLD bootstrap runs: the virtualenv, the database and
-# the services end up as they were. The outcome goes to /var/lib/training/update-result for the status page, as fixed
-# words only; the detail goes to /var/log/training-update.log (root only).
+# An update: fetch, take a pre-update dump (ops/backup.sh --before-update, which says which file it made), check the new
+# tag out, run ITS bootstrap.sh --non-interactive. If that fails the old commit is checked out again, that very dump is
+# restored when the migrations changed (or can't be compared), and the OLD bootstrap runs: the virtualenv, the
+# database and the services end up as they were. A bootstrap that only failed in its optional steps (the tunnel) is
+# not a failed update: the outcome is updated_with_warning. The outcome goes to /var/lib/trailden-state/update-result
+# for the status page, as fixed words only; the detail goes to /var/log/training-update.log (root only).
 #
 # Everything printed is fixed words and release tags: safe to paste. Every line is inside a function, and main is
 # the last thing in the file: the checkout this script lives in is replaced while it runs.
@@ -25,10 +27,12 @@ cd /
 # shellcheck source=ops/lib.sh
 source "$here/lib.sh"
 
-# Tests point this at a temporary file; on the NAS it is always /var/log/training-update.log.
-readonly UPDATE_LOG=${TRAINING_UPDATE_LOG:-/var/log/training-update.log}
-readonly RE_TAG='^v[0-9]+\.[0-9]+\.[0-9]+$'
-readonly RE_UPDATE_REQUEST='^update (v[0-9]+\.[0-9]+\.[0-9]+)$'
+# Tests point this at a temporary file; on the NAS it is always /var/log/training-update.log. Not readonly: main points
+# it at /dev/null when nothing can be written to it (a full log must never stop an update or its rollback).
+UPDATE_LOG=${TRAINING_UPDATE_LOG:-/var/log/training-update.log}
+readonly RE_TAG=$RE_RELEASE_TAG
+readonly RE_UPDATE_REQUEST='^update (v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})$'
+readonly RE_PRE_UPDATE_NAME='^trailden-[0-9]{8}T[0-9]{6}Z-pre-update\.dump$'
 readonly REQUEST_MAX_BYTES=64
 # Every step that can hang has a bound, so that a hang becomes a failure the rollback can handle instead of a kill by
 # the unit's own timeout (trailden-update.service, 7200 s: more than all of these, twice over, can take).
@@ -46,8 +50,10 @@ MIGRATIONS_BEFORE=unreadable
 PRE_UPDATE_DUMP=""
 REQUEST_KIND=bad
 REQUEST_TAG=""
+FETCH_PROBLEM=""
 
-log() { printf '%s %s\n' "$(utc_now)" "$*" >>"$UPDATE_LOG"; }
+# A log that can't be written to is no reason to stop: the update, and above all its rollback, go on.
+log() { printf '%s %s\n' "$(utc_now)" "$*" >>"$UPDATE_LOG" 2>/dev/null || true; }
 usage() { echo "Usage: ops/update.sh --check | vN.N.N | --from-request"; exit 2; }
 refuse_to_run() { echo "update: $1, nothing done"; exit 2; }
 
@@ -77,25 +83,20 @@ current_release() {
 # --- the request ---------------------------------------------------------------------------------------------
 
 # take_request: read what the web app left, and delete it, before anything that can fail or wait. Sets REQUEST_KIND
-# (check, update or bad) and REQUEST_TAG. A file that is a link, a folder or too big is "bad", and is removed too:
-# a request left in place would start this service again and again.
+# (check, update or bad) and REQUEST_TAG. A file that is a link, a folder, a pipe, too big or not plain text is "bad", and
+# is removed too: a request left in place would start this service again and again. It is read by read_bounded (lib.sh):
+# opened without blocking and without following a link, a plain file only, at most 64 bytes, under a time limit.
 take_request() {
-    local LC_ALL=C raw="" size want
+    local LC_ALL=C raw=""
     REQUEST_KIND=bad
     REQUEST_TAG=""
     if [[ -f $UPDATE_REQUEST_FILE && ! -L $UPDATE_REQUEST_FILE ]]; then
-        size=$(stat -c %s -- "$UPDATE_REQUEST_FILE" 2>/dev/null || echo 999999)
-        if ((size <= REQUEST_MAX_BYTES)); then
-            # The "x" keeps the line ends the file really has: only one, at the very end, is allowed.
-            raw=$(head -c "$REQUEST_MAX_BYTES" -- "$UPDATE_REQUEST_FILE" 2>/dev/null; printf x) || raw=x
+        # read_bounded adds an "x" after the very last byte: only one line end, at the very end, is allowed.
+        if raw=$(read_bounded "$UPDATE_REQUEST_FILE" "$REQUEST_MAX_BYTES"); then
             raw=${raw%x}
-            want=$size
-            if [[ $raw == *$'\n' ]]; then
-                raw=${raw%$'\n'}
-                want=$((size - 1))
-            fi
-            # Bash drops a NUL byte without saying so: a text shorter than the file is not what was asked.
-            if ((${#raw} != want)); then raw=""; fi
+            raw=${raw%$'\n'}
+        else
+            raw=""
         fi
     fi
     rm -rf --one-file-system -- "$UPDATE_REQUEST_FILE" || log "could not remove the request"
@@ -146,10 +147,18 @@ restart_services() {
 
 # --- git -----------------------------------------------------------------------------------------------------
 
+# git_fetch: fetch the tags. 0 or the failure's status. Its output goes to the log. FETCH_PROBLEM is "tag_moved" when
+# the failure is that a release tag on GitHub no longer points where the local one does ("would clobber existing tag"):
+# a release tag was moved or deleted and made again. Never forced: see "If a release tag was moved" in ops/README.md.
 git_fetch() {
+    local output="" status=0
+    FETCH_PROBLEM=""
     log "fetch"
-    timeout --kill-after=10 "$FETCH_TIMEOUT" git -C "$CODE_DIR" fetch --tags --prune --prune-tags origin \
-        </dev/null >>"$UPDATE_LOG" 2>&1
+    output=$(LC_ALL=C timeout --kill-after=10 "$FETCH_TIMEOUT" git -C "$CODE_DIR" fetch --tags --prune --prune-tags origin \
+        </dev/null 2>&1) || status=$?
+    printf '%s\n' "$output" >>"$UPDATE_LOG" 2>/dev/null || true
+    if ((status != 0)) && [[ $output == *"would clobber existing tag"* ]]; then FETCH_PROBLEM=tag_moved; fi
+    return "$status"
 }
 
 # newest_tag: the highest release tag (exactly vN.N.N) in the checkout, or nothing.
@@ -169,19 +178,24 @@ run_check() {
     local newest running
     running=$(current_release)
     if ! git_fetch; then
-        write_state "$UPDATE_CHECK_FILE" "time=$(utc_now)" "outcome=fetch_failed" || true
-        failed "update check" "couldn't fetch the tags, see $UPDATE_LOG"
+        if [[ $FETCH_PROBLEM == tag_moved ]]; then
+            write_state "$UPDATE_CHECK_FILE" "time=$(utc_now)" "outcome=fetch_failed" "step=tag_moved" || true
+            failed "update check" "a release tag was moved on GitHub, nothing was fetched. See \"If a release tag was moved\" in ops/README.md"
+        else
+            write_state "$UPDATE_CHECK_FILE" "time=$(utc_now)" "outcome=fetch_failed" "step=fetch" || true
+            failed "update check" "couldn't fetch the tags, see $UPDATE_LOG"
+        fi
         return 1
     fi
     newest=$(newest_tag)
     if [[ -z $newest ]]; then
         rm -f -- "$UPDATE_AVAILABLE_FILE"
-        write_state "$UPDATE_CHECK_FILE" "time=$(utc_now)" "outcome=no_tags" || true
+        write_state "$UPDATE_CHECK_FILE" "time=$(utc_now)" "outcome=no_tags" "step=none" || true
         failed "update check" "the repository has no release tag"
         return 1
     fi
-    write_text_if_changed "$UPDATE_AVAILABLE_FILE" 644 "$newest" || { failed "update check" "can't write $UPDATE_AVAILABLE_FILE"; return 1; }
-    write_state "$UPDATE_CHECK_FILE" "time=$(utc_now)" "outcome=ok" || { failed "update check" "can't write $UPDATE_CHECK_FILE"; return 1; }
+    write_result_file "$UPDATE_AVAILABLE_FILE" "$newest" || { failed "update check" "can't write $UPDATE_AVAILABLE_FILE"; return 1; }
+    write_state "$UPDATE_CHECK_FILE" "time=$(utc_now)" "outcome=ok" "step=none" || { failed "update check" "can't write $UPDATE_CHECK_FILE"; return 1; }
     ok "update check (newest $newest, running $running)"
 }
 
@@ -190,7 +204,7 @@ run_check() {
 # migration_fingerprint: a checksum of the list of applied migrations, or "unreadable".
 migration_fingerprint() {
     local list
-    if ! list=$(as_postgres psql -XqtA -d "$APP_USER" -c "$MIGRATIONS_SQL" </dev/null 2>>"$UPDATE_LOG") || [[ -z $list ]]; then
+    if ! list=$(as_app_pg psql -XqtA -d "$APP_USER" -c "$MIGRATIONS_SQL" </dev/null 2>>"$UPDATE_LOG") || [[ -z $list ]]; then
         echo unreadable
         return 0
     fi
@@ -204,28 +218,52 @@ finish() {
     if [[ $restored == yes ]]; then database=restored; fi
     case $outcome in
         updated) ok "$label" ;;
+        updated_with_warning) ok "$label (a warning at '$step': an optional step failed, the app runs. See ops/README.md)" ;;
         current) ok "update ($TO is already running)" ;;
         refused) failed "$label" "refused at '$step', nothing was changed" ;;
         rolled_back) failed "$label" "failed at '$step', rolled back to $FROM (database $database)" ;;
         rollback_failed) failed "$label" "failed, and the rollback failed at '$step'. See $UPDATE_LOG. Services may be stopped" ;;
         *) failed "update" "$outcome" ;;
     esac
-    [[ $outcome == updated || $outcome == current ]]
+    [[ $outcome == updated || $outcome == updated_with_warning || $outcome == current ]]
+}
+
+# run_bootstrap: runs the bootstrap of the checkout, bounded, and sets BOOTSTRAP_WARNING to the first optional step that
+# failed, if the exit code says so. Returns its exit code: 0 = every step worked, 3 = only optional steps failed (the
+# app and its worker run: that is not a failed update), anything else = a failure. The bootstrap tells which optional
+# steps through the file named in TRAINING_BOOTSTRAP_WARNING_FILE (a file of root's own).
+BOOTSTRAP_WARNING=""
+run_bootstrap() {
+    local file status=0 word
+    BOOTSTRAP_WARNING=""
+    file=$(mktemp "$LOCK_DIR/bootstrap-warning.XXXXXX") || file=""
+    TRAINING_BOOTSTRAP_WARNING_FILE=$file run_bounded "$BOOTSTRAP_TIMEOUT" "$CODE_DIR/ops/bootstrap.sh" --non-interactive || status=$?
+    if ((status == 3)); then
+        word=bootstrap
+        if [[ -n $file ]]; then
+            word=$(head -n 1 -- "$file" 2>/dev/null || true)
+            case $word in tunnel_package | tunnel) ;; *) word=bootstrap ;; esac
+        fi
+        BOOTSTRAP_WARNING=$word
+    fi
+    if [[ -n $file ]]; then rm -f -- "$file"; fi
+    return "$status"
 }
 
 # rollback STEP: STEP is where the update failed. Back to the old commit, the database back if the migrations
-# changed, then the OLD release's bootstrap (virtualenv, migrate, services, health).
+# changed, then the OLD release's bootstrap (virtualenv, migrate, services, health). Nothing in here may end the script
+# early: the callers say "rollback x || true", and every failure is a named outcome.
 rollback() {
-    local step=$1 restored=no after
+    local step=$1 restored=no after status=0
     log "update failed at $step: rolling back to $FROM_REV"
     if ! in_code -c advice.detachedHead=false checkout -q -f "$FROM_REV" </dev/null >>"$UPDATE_LOG" 2>&1; then
         finish rollback_failed rollback no || true
         return 1
     fi
-    after=$(migration_fingerprint)
+    after=$(migration_fingerprint) || after=unreadable
     # Restore when the list of applied migrations differs, or when it can't be read to tell. When the new release
     # had no migration the database is left alone: the minutes of data since the dump are kept, and the old code
-    # runs on the schema it knows.
+    # runs on the schema it knows. It is exactly the dump this update took (restore.sh checks it against its record).
     if [[ $MIGRATIONS_BEFORE == unreadable || $after == unreadable || $after != "$MIGRATIONS_BEFORE" ]]; then
         log "restoring $PRE_UPDATE_DUMP"
         if ! run_bounded "$DATABASE_TIMEOUT" "$CODE_DIR/ops/restore.sh" --yes --db-only "$PRE_UPDATE_DUMP"; then
@@ -235,7 +273,9 @@ rollback() {
         restored=yes
     fi
     log "bootstrap of the old release"
-    if ! run_bounded "$BOOTSTRAP_TIMEOUT" "$CODE_DIR/ops/bootstrap.sh" --non-interactive; then
+    # 3 is fine here too: the old release's own optional steps (the tunnel) may not work, and it still runs.
+    run_bounded "$BOOTSTRAP_TIMEOUT" "$CODE_DIR/ops/bootstrap.sh" --non-interactive || status=$?
+    if ((status != 0 && status != 3)); then
         finish rollback_failed rollback "$restored" || true
         return 1
     fi
@@ -249,13 +289,16 @@ rollback() {
 
 # run_update TAG SOURCE: SOURCE is "request" (stricter) or "hand".
 run_update() {
-    local tag=$1 source=$2 newest dump
+    local tag=$1 source=$2 newest dump name_file status=0
     FROM=$(current_release)
     TO=$tag
     write_result running none no
     log "update $FROM -> $TO ($source)"
 
-    if ! git_fetch; then finish refused fetch no || true; return 1; fi
+    if ! git_fetch; then
+        if [[ $FETCH_PROBLEM == tag_moved ]]; then finish refused tag_moved no || true; else finish refused fetch no || true; fi
+        return 1
+    fi
     if ! in_code rev-parse -q --verify "refs/tags/$tag^{commit}" </dev/null >/dev/null 2>&1; then
         finish refused tag no || true
         return 1
@@ -273,47 +316,65 @@ run_update() {
         return 1
     fi
 
-    if ! run_bounded "$DATABASE_TIMEOUT" "$CODE_DIR/ops/backup.sh" --before-update; then
+    # backup.sh writes the name of the dump it made into a file of root's own: the rollback restores exactly that
+    # file, never "the newest pre-update dump in the folder" (the app user could put a newer one there).
+    name_file=$(mktemp "$LOCK_DIR/backup-name.XXXXXX") || { finish refused backup no || true; return 1; }
+    TRAINING_BACKUP_NAME_FILE=$name_file run_bounded "$DATABASE_TIMEOUT" "$CODE_DIR/ops/backup.sh" --before-update || status=$?
+    dump=$(head -n 1 -- "$name_file" 2>/dev/null || true)
+    rm -f -- "$name_file"
+    if ((status != 0)) || [[ ! $dump =~ $RE_PRE_UPDATE_NAME ]]; then
         finish refused backup no || true
         return 1
     fi
-    dump=$(list_backups | newest_backup pre-update)
-    if [[ -z $dump ]]; then finish refused backup no || true; return 1; fi
     PRE_UPDATE_DUMP=$BACKUP_DIR/$dump
     MIGRATIONS_BEFORE=$(migration_fingerprint)
     FROM_REV=$(in_code rev-parse HEAD)
 
     if ! in_code -c advice.detachedHead=false checkout -q "refs/tags/$tag" </dev/null >>"$UPDATE_LOG" 2>&1; then
-        rollback checkout
+        rollback checkout || true
         return 1
     fi
     log "bootstrap of $tag"
-    if ! run_bounded "$BOOTSTRAP_TIMEOUT" "$CODE_DIR/ops/bootstrap.sh" --non-interactive; then
-        rollback bootstrap
+    status=0
+    run_bootstrap || status=$?
+    if ((status == 3)); then
+        # Only the optional steps (the tunnel) failed. The app, the worker and the database are fine: never roll back for that.
+        log "bootstrap of $tag: optional step failed ($BOOTSTRAP_WARNING)"
+        finish updated_with_warning "$BOOTSTRAP_WARNING" no
+        return 0
+    elif ((status != 0)); then
+        rollback bootstrap || true
         return 1
     fi
     finish updated none no
 }
 
 main() {
-    local mode=${1:-} tag=""
+    local mode=${1:-} tag="" status
     [[ $# -eq 1 ]] || usage
     case $mode in
         --check | --from-request) ;;
         *) [[ $mode =~ $RE_TAG ]] || usage; tag=$mode; mode=--update ;;
     esac
     [[ -n ${TRAINING_CONF_DIR:-} ]] || require_root
-    touch "$UPDATE_LOG" && chmod 600 "$UPDATE_LOG"
+    UPDATE_LOG=$(choose_log "$UPDATE_LOG")
 
     # First of all, before the lock, the checks of the checkout and anything else that can fail or wait: the request
     # is read and deleted. A request left behind by a refusal would start this service again and again.
     if [[ $mode == --from-request ]]; then take_request; fi
     guard_code_dir
-    if ! take_lock update 0; then
-        if [[ $mode == --from-request ]]; then note_busy; fi
-        echo "update: another update or check is running, nothing done"
-        exit 75
-    fi
+    take_lock update 0 || {
+        status=$?
+        if ((status == 75)); then
+            if [[ $mode == --from-request ]]; then note_busy; fi
+        elif [[ $mode == --from-request ]]; then
+            FROM=$(current_release)
+            TO=none
+            write_result refused lock no
+        fi
+        lock_failure "$status" "update: another update or check"
+        exit $?
+    }
 
     case $mode in
         --check) run_check ;;

@@ -33,16 +33,20 @@ RESTORE_TEST_STALE_DAYS = 45
 UPDATE_RUNNING_MAX_MINUTES = 120
 
 # The outcome words ops/ writes (ops/update.sh, backup.sh, restore-test.sh). Anything else reads as "unknown".
-UPDATE_OUTCOMES = frozenset({"running", "updated", "rolled_back", "rollback_failed", "refused", "bad_request",
-                             "busy", "current"})
-UPDATE_STEPS = frozenset({"none", "request", "lock", "fetch", "tag", "dirty", "backup", "checkout",
-                          "bootstrap", "restore", "rollback"})
+# "updated_with_warning": the update worked, but an optional step (the tunnel's package or the tunnel itself,
+# named in the step) did not. "tag_moved" is a fetch that failed because a release tag on GitHub was moved.
+UPDATE_OUTCOMES = frozenset({"running", "updated", "updated_with_warning", "rolled_back", "rollback_failed",
+                             "refused", "bad_request", "busy", "current"})
+UPDATE_STEPS = frozenset({"none", "request", "lock", "fetch", "tag_moved", "tag", "dirty", "backup",
+                          "checkout", "bootstrap", "restore", "rollback", "tunnel_package", "tunnel"})
 CHECK_OUTCOMES = frozenset({"ok", "fetch_failed", "no_tags"})
+CHECK_STEPS = frozenset({"none", "fetch", "tag_moved"})
 BACKUP_OUTCOMES = frozenset({"ok", "dump_failed", "write_failed"})
-RESTORE_TEST_OUTCOMES = frozenset({"ok", "count_mismatch", "restore_failed", "no_backup"})
+RESTORE_TEST_OUTCOMES = frozenset({"ok", "count_mismatch", "restore_failed", "no_backup", "no_space"})
 
-# [0-9] and re.ASCII on purpose: "\d" also matches digits of other scripts.
-_RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+", re.ASCII)
+# [0-9] and re.ASCII on purpose: "\d" also matches digits of other scripts. At most 9 digits in a number:
+# a tag with thousands of digits is not a release (and int() refuses to read one that long).
+_RELEASE = re.compile(r"v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}", re.ASCII)
 _VERSION = re.compile(r"[0-9][0-9A-Za-z.+!-]{0,31}", re.ASCII)
 
 
@@ -131,6 +135,10 @@ class Stamped:
 
     minutes_ago: int
     outcome: str
+    # Only the update check has a step (what failed: "none", "fetch" or "tag_moved"), and only the backup and
+    # the restore test count the dump files the manifest does not list ("unlisted_files").
+    step: str = "none"
+    unlisted_files: int = 0
 
 
 @dataclass(frozen=True)
@@ -155,7 +163,9 @@ def safe_stamped(raw: object, outcomes: frozenset[str]) -> Reading:
         return NEVER
     if (isinstance(raw, Stamped) and _is_count(raw.minutes_ago)
             and isinstance(raw.outcome, str) and raw.outcome in outcomes):
-        return Stamped(max(0, raw.minutes_ago), raw.outcome)
+        step = raw.step if isinstance(raw.step, str) and raw.step in CHECK_STEPS else "none"
+        unlisted = max(0, raw.unlisted_files) if _is_count(raw.unlisted_files) else 0
+        return Stamped(max(0, raw.minutes_ago), raw.outcome, step, unlisted)
     return UNKNOWN
 
 
@@ -439,9 +449,12 @@ _STEP_WORDS = {
     "backup": "taking the backup",
     "checkout": "checking the new code out", "bootstrap": "setting the new release up",
     "restore": "restoring the database", "rollback": "setting the old release up again",
+    "tag_moved": "fetching the release list (a release tag was moved on GitHub)",
+    "tunnel_package": "installing the tunnel program", "tunnel": "starting the tunnel",
 }
 _CHECK_WORDS = {"ok": "", "fetch_failed": " - the repository could not be reached",
                 "no_tags": " - no release tag found"}
+_TAG_MOVED_WORDS = " - a release tag was moved on GitHub, so nothing could be fetched (see ops/README.md)"
 
 
 @dataclass(frozen=True)
@@ -465,6 +478,9 @@ def _update_sentence(result: UpdateResult) -> str:
         return f"An update to {to} is running (started {when})."
     if result.outcome == "updated":
         return f"Updated from {frm} to {to} ({when})."
+    if result.outcome == "updated_with_warning":
+        return (f"Updated from {frm} to {to} ({when}), but an optional step did not work: {step}. "
+                "The app and the worker run.")
     if result.outcome == "current":
         return f"{to} was already running ({when})."
     if result.outcome == "refused":
@@ -497,7 +513,9 @@ def update_card(status: Status) -> UpdateCard:
         newest_text = "not known yet: check for updates"
     check = safe_stamped(status.update_check, CHECK_OUTCOMES)
     if isinstance(check, Stamped):
-        last_check = ago(check.minutes_ago) + _CHECK_WORDS[check.outcome]
+        words = _TAG_MOVED_WORDS if check.outcome == "fetch_failed" and check.step == "tag_moved" \
+            else _CHECK_WORDS[check.outcome]
+        last_check = ago(check.minutes_ago) + words
     else:
         last_check = "never" if check == NEVER else "unknown (the file could not be read)"
     result = safe_update_result(status.update_result)

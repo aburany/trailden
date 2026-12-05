@@ -101,10 +101,12 @@ Only that exact path and only GET: `HEAD /healthz`, `/healthz/` and every other 
 | `TRAILDEN_DB_HOST`             | A folder means a unix socket (peer login, no password)                | `/var/run/postgresql` |
 | `TRAILDEN_DB_PORT`             | Optional                                                              | none |
 | `TRAILDEN_DATA_DIR`            | Where the app's files live. For now only its free space is read       | `/srv/training/data` |
-| `TRAILDEN_RELEASE_FILE`        | One line with the release tag, written by `ops/bootstrap.sh`          | `/var/lib/training/release` |
-| `TRAILDEN_STATE_DIR`           | Where `ops/` leaves its small result files and where the update buttons write their request (`update-request`, `update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`) | `/var/lib/training` |
+| `TRAILDEN_RESULT_DIR`          | The folder only root can write, where `ops/` leaves its small result files (`update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`, and the backup manifest `backups`). The app only reads them | `/var/lib/trailden-state` |
+| `TRAILDEN_RELEASE_FILE`        | One line with the release tag, written by `ops/bootstrap.sh`          | `<TRAILDEN_RESULT_DIR>/release` |
+| `TRAILDEN_STATE_DIR`           | The app's own folder: where the update buttons write their request (`update-request`), the only file the app writes there for `ops/` | `/var/lib/training` |
 
-The backups are read from `TRAILDEN_DATA_DIR/backups` (counted only, by exact file name).
+The backups are read from `TRAILDEN_DATA_DIR/backups` (counted only, by exact file name, and only the dumps that the manifest in
+`TRAILDEN_RESULT_DIR` lists: a file anybody else put in the folder is no backup).
 
 The three Cloudflare Access values are written by `ops/set-config.sh access` on the NAS, which checks them with
 the same rules as `envconf.py` (a test feeds both the same samples). They are plain ASCII only: anything else
@@ -118,6 +120,20 @@ Other things the settings do:
 
 - `CSRF_TRUSTED_ORIGINS` is `https://` plus each allowed host that isn't `127.0.0.1` or `localhost`.
   Cloudflare ends TLS, so the app sees plain http while the browser sends an https origin.
+- `trailden_web.origin.TrustedOriginMiddleware`, right after the login check, refuses (403) every request that
+  is not GET, HEAD, OPTIONS or TRACE unless its `Origin` header is exactly one of `CSRF_TRUSTED_ORIGINS`: a
+  missing header, `null`, a different site or the right host over `http://` are all refused. Django's own CSRF
+  check (with the token) runs after it. The development settings trust `http://localhost:8000` and
+  `http://127.0.0.1:8000`.
+- The production CSRF cookie is named `__Host-csrftoken`: the browser keeps it for this exact host only, over
+  https, and refuses one set by a sibling host. (It needs `Secure`, so the development settings keep the
+  plain name.)
+- The update buttons answer 409 while a request is waiting for the NAS or an update is running (a "running"
+  result older than two hours counts as a crashed update).
+- If Cloudflare's keys can't be fetched or read for any reason (the network, an unexpected reply, a bug in the
+  transport), the answer is 503 "Login check unavailable", never an error page.
+- A release tag has at most nine digits in each number (`v1.2.3`): a longer one is not a release anywhere
+  (the buttons, the files the scripts leave).
 - `CSRF_COOKIE_SECURE` and `SESSION_COOKIE_SECURE` are on. There is no `SECURE_SSL_REDIRECT`, and the
   app does not trust `X-Forwarded-Proto`: nothing the client sends decides what the app thinks of TLS.
 - The production settings refuse to load when `TRAILDEN_DEV_LOGIN_EMAIL` is in the environment at all, even
@@ -142,7 +158,7 @@ server-rendered HTML, no JavaScript. It shows:
 | Tunnel (web address) | `running`, `not running`, `not set up` or `unknown`: whether the `trailden-tunnel` service is up. It is read with `systemctl show -p LoadState -p ActiveState trailden-tunnel.service` (fixed arguments, 3 s limit, a clean environment; any failure is `unknown`). `LoadState` is needed to tell "not set up" from "not running": systemd calls a missing unit `inactive` too. "Running" is not "Cloudflare accepted it". `not running` is a problem; `not set up` and `unknown` are not |
 
 | Last backup | how long ago the last `ops/backup.sh` ran and how it ended, e.g. `5 h ago (ok)`; `never` is a problem, so is a failed one or one older than 36 hours |
-| Backups kept | how many dumps are in `TRAILDEN_DATA_DIR/backups` (only names of exactly the shape `backup.sh` writes are counted; none is shown). None in the folder is a problem |
+| Backups kept | how many dumps are in `TRAILDEN_DATA_DIR/backups` and in the manifest (only names of exactly the shape `backup.sh` writes are counted; none is shown). None is a problem |
 | Last restore test | `3 d ago (ok)`. `never` is not a problem (the first one runs on the first of the month); a failed one, or one older than 45 days, is |
 
 Below the table is the **Updates** box: the release running, the newest release the last check found, when that check ran, how

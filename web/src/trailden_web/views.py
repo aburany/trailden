@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
+from pathlib import Path
 
 from django.conf import settings
 from django.db import Error as DatabaseError
@@ -15,7 +17,16 @@ from django.views.decorators.http import require_GET, require_POST
 
 from trailden_web import statefiles
 from trailden_web.access import athlete_of
-from trailden_web.report import build_report, is_newer, page_rows, problems, release_key, update_card
+from trailden_web.report import (
+    UPDATE_RUNNING_MAX_MINUTES,
+    UpdateResult,
+    build_report,
+    is_newer,
+    page_rows,
+    problems,
+    release_key,
+    update_card,
+)
 from trailden_web.status import collect_status, read_release
 
 LOGGER = logging.getLogger("trailden_web.health")
@@ -62,6 +73,21 @@ def status(request: HttpRequest) -> HttpResponse:
     })
 
 
+def _busy() -> bool:
+    """Whether a request is already waiting for the NAS, or an update is running. A result that says
+    "running" counts for two hours, like on the status page: after that it is a crashed update, and the
+    buttons come back."""
+    if statefiles.request_waiting(Path(settings.TRAILDEN_UPDATE_REQUEST_FILE)):
+        return True
+    result = statefiles.read_update_result(Path(settings.TRAILDEN_UPDATE_RESULT_FILE), now=datetime.now(UTC))
+    return (isinstance(result, UpdateResult) and result.outcome == "running"
+            and result.minutes_ago <= UPDATE_RUNNING_MAX_MINUTES)
+
+
+def _busy_reply() -> HttpResponse:
+    return _plain("A request is already waiting, or an update is running. Reload the page.", 409)
+
+
 def _queue(text: str, word: str) -> HttpResponse:
     """Leave the request for the NAS (ops/update.sh does the rest) and go back to the status page."""
     try:
@@ -76,6 +102,8 @@ def _queue(text: str, word: str) -> HttpResponse:
 @require_POST
 def update_check(request: HttpRequest) -> HttpResponse:
     """The "Check for updates" button."""
+    if _busy():
+        return _busy_reply()
     return _queue("check", "check")
 
 
@@ -85,6 +113,8 @@ def update_run(request: HttpRequest) -> HttpResponse:
     """The "Update to vN.N.N" button. The version in the form is believed only if it is the one this page
     read itself from ``update-available`` (the newest release the last check noted) and it is newer than
     the one running."""
+    if _busy():
+        return _busy_reply()
     tag = request.POST.get("tag", "")
     found = statefiles.read_update_available(settings.TRAILDEN_UPDATE_AVAILABLE_FILE)
     running = read_release(settings.TRAILDEN_RELEASE_FILE)

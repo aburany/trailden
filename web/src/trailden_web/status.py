@@ -55,21 +55,17 @@ def package_version() -> str:
 
 
 def read_release(path: Path) -> str:
-    """The release tag in the file (``vN.N.N``, one line), or "unknown" for anything else."""
+    """The release tag in the file (``vN.N.N``, one line), or "unknown" for anything else. Read like every
+    other state file: a plain file only (never through a link, never a pipe or a device), at most 64 bytes,
+    as ASCII."""
     try:
-        with path.open("rb") as handle:
-            raw = handle.read(RELEASE_FILE_MAX_BYTES + 1)
-    except OSError:
+        text = statefiles.read_plain_text(path, RELEASE_FILE_MAX_BYTES)
+    except ValueError:
         return UNKNOWN
-    if len(raw) > RELEASE_FILE_MAX_BYTES:
-        return UNKNOWN
-    try:
-        text = raw.decode("ascii")
-    except UnicodeDecodeError:
+    if text is None:
         return UNKNOWN
     # One line: a single line end is fine, a second line is not.
-    text = text.removesuffix("\n")
-    return safe_release(text)
+    return safe_release(text.removesuffix("\n"))
 
 
 def _probe[T](check: Check, unreadable: set[Check], read: Callable[[], T], *,
@@ -193,7 +189,8 @@ def collect_status(*, now: datetime | None = None) -> Status:
         update_result=statefiles.read_update_result(Path(settings.TRAILDEN_UPDATE_RESULT_FILE), now=now),
         update_request_waiting=statefiles.request_waiting(Path(settings.TRAILDEN_UPDATE_REQUEST_FILE)),
         last_backup=statefiles.read_backup_result(Path(settings.TRAILDEN_BACKUP_RESULT_FILE), now=now),
-        backups_kept=statefiles.count_backups(Path(settings.TRAILDEN_BACKUP_DIR)),
+        backups_kept=statefiles.count_backups(Path(settings.TRAILDEN_BACKUP_DIR),
+                                              Path(settings.TRAILDEN_BACKUP_MANIFEST)),
         last_restore_test=statefiles.read_restore_test_result(Path(settings.TRAILDEN_RESTORE_TEST_FILE),
                                                               now=now),
     )

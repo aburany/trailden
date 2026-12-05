@@ -24,6 +24,7 @@ PROCRASTINATE_WORKER_DEFAULTS = {"delete_jobs": "successful"}
 # The login check is first: nothing else runs for a request before it has been checked.
 MIDDLEWARE = [
     "trailden_web.access.AccessMiddleware",
+    "trailden_web.origin.TrustedOriginMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -56,18 +57,23 @@ DATABASES = {
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 TRAILDEN_DATA_DIR = Path(os.environ.get("TRAILDEN_DATA_DIR") or "/srv/training/data")
-# One line, the release tag, written by ops/bootstrap.sh. The status page shows it.
-TRAILDEN_RELEASE_FILE = Path(os.environ.get("TRAILDEN_RELEASE_FILE") or "/var/lib/training/release")
 
-# The small files ops/ leaves in the app's home for the status page, and the one the update buttons write (see
-# ops/lib.sh, and statefiles.py for how they are read). The backups are on the data dataset.
+# The small files ops/ leaves for the status page (see ops/lib.sh, and statefiles.py for how they are read)
+# are in a folder only root can write, so this app can read them and can never change or replace one. The
+# one file the app writes itself is the update request, in its own folder. The backups are on the data
+# dataset.
+TRAILDEN_RESULT_DIR = Path(os.environ.get("TRAILDEN_RESULT_DIR") or "/var/lib/trailden-state")
+# One line, the release tag, written by ops/bootstrap.sh. The status page shows it.
+TRAILDEN_RELEASE_FILE = Path(os.environ.get("TRAILDEN_RELEASE_FILE") or TRAILDEN_RESULT_DIR / "release")
+TRAILDEN_UPDATE_AVAILABLE_FILE = TRAILDEN_RESULT_DIR / "update-available"
+TRAILDEN_UPDATE_CHECK_FILE = TRAILDEN_RESULT_DIR / "update-check"
+TRAILDEN_UPDATE_RESULT_FILE = TRAILDEN_RESULT_DIR / "update-result"
+TRAILDEN_BACKUP_RESULT_FILE = TRAILDEN_RESULT_DIR / "backup-result"
+TRAILDEN_RESTORE_TEST_FILE = TRAILDEN_RESULT_DIR / "restore-test-result"
+# Which dumps ops/backup.sh made (name, size, sha256): only those count as backups.
+TRAILDEN_BACKUP_MANIFEST = TRAILDEN_RESULT_DIR / "backups"
 TRAILDEN_STATE_DIR = Path(os.environ.get("TRAILDEN_STATE_DIR") or "/var/lib/training")
 TRAILDEN_UPDATE_REQUEST_FILE = TRAILDEN_STATE_DIR / "update-request"
-TRAILDEN_UPDATE_AVAILABLE_FILE = TRAILDEN_STATE_DIR / "update-available"
-TRAILDEN_UPDATE_CHECK_FILE = TRAILDEN_STATE_DIR / "update-check"
-TRAILDEN_UPDATE_RESULT_FILE = TRAILDEN_STATE_DIR / "update-result"
-TRAILDEN_BACKUP_RESULT_FILE = TRAILDEN_STATE_DIR / "backup-result"
-TRAILDEN_RESTORE_TEST_FILE = TRAILDEN_STATE_DIR / "restore-test-result"
 TRAILDEN_BACKUP_DIR = TRAILDEN_DATA_DIR / "backups"
 
 # Cloudflare Access. All three must be set, or every request except /healthz gets a 503.

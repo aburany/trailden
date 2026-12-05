@@ -18,4 +18,8 @@ ALLOWED_HOSTS = parse_hosts(os.environ.get("TRAILDEN_ALLOWED_HOSTS") or DEFAULT_
 CSRF_TRUSTED_ORIGINS = csrf_trusted_origins(ALLOWED_HOSTS)
 CSRF_COOKIE_SECURE = True
 CSRF_COOKIE_HTTPONLY = True
+# The "__Host-" prefix makes the browser keep the cookie for this exact host only, over https, for the whole
+# site, and refuses one set by a sibling host or a sub-domain. It needs the Secure flag, so only production
+# has it.
+CSRF_COOKIE_NAME = "__Host-csrftoken"
 SESSION_COOKIE_SECURE = True

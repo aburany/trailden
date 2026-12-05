@@ -11,6 +11,9 @@ DEBUG = False
 SECRET_KEY = "a-made-up-key-for-tests-only-0123456789abcdef"
 ALLOWED_HOSTS = ["testserver", "trailden.wolfsden.zone", "127.0.0.1", "localhost"]
 CSRF_TRUSTED_ORIGINS = ["https://trailden.wolfsden.zone"]
+# Like production: the host-bound cookie name needs the Secure flag.
+CSRF_COOKIE_NAME = "__Host-csrftoken"
+CSRF_COOKIE_SECURE = True
 
 # The tests never talk to a real PostgreSQL: conftest.py points this at its own throwaway server. Until
 # then the database is a folder that doesn't exist, so a test that slipped past the fixture can only fail.
@@ -22,16 +25,18 @@ TRAILDEN_ALLOWED_EMAILS = ("owner@example.invalid",)
 
 # Never read the real data folder or release file of the machine the tests run on.
 TRAILDEN_DATA_DIR = Path("/nonexistent/trailden-data")
-TRAILDEN_RELEASE_FILE = Path("/nonexistent/trailden-release")
+TRAILDEN_RESULT_DIR = Path("/nonexistent/trailden-results")
+TRAILDEN_RELEASE_FILE = TRAILDEN_RESULT_DIR / "release"
 
 # The state files ops/ leaves for the status page: never the real ones of the machine the tests run on, and a
 # test that tries to write the update request can only fail unless it points the setting at a folder of
 # its own.
+TRAILDEN_UPDATE_AVAILABLE_FILE = TRAILDEN_RESULT_DIR / "update-available"
+TRAILDEN_UPDATE_CHECK_FILE = TRAILDEN_RESULT_DIR / "update-check"
+TRAILDEN_UPDATE_RESULT_FILE = TRAILDEN_RESULT_DIR / "update-result"
+TRAILDEN_BACKUP_RESULT_FILE = TRAILDEN_RESULT_DIR / "backup-result"
+TRAILDEN_RESTORE_TEST_FILE = TRAILDEN_RESULT_DIR / "restore-test-result"
+TRAILDEN_BACKUP_MANIFEST = TRAILDEN_RESULT_DIR / "backups"
 TRAILDEN_STATE_DIR = Path("/nonexistent/trailden-state")
 TRAILDEN_UPDATE_REQUEST_FILE = TRAILDEN_STATE_DIR / "update-request"
-TRAILDEN_UPDATE_AVAILABLE_FILE = TRAILDEN_STATE_DIR / "update-available"
-TRAILDEN_UPDATE_CHECK_FILE = TRAILDEN_STATE_DIR / "update-check"
-TRAILDEN_UPDATE_RESULT_FILE = TRAILDEN_STATE_DIR / "update-result"
-TRAILDEN_BACKUP_RESULT_FILE = TRAILDEN_STATE_DIR / "backup-result"
-TRAILDEN_RESTORE_TEST_FILE = TRAILDEN_STATE_DIR / "restore-test-result"
 TRAILDEN_BACKUP_DIR = Path("/nonexistent/trailden-data/backups")

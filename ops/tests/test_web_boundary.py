@@ -31,7 +31,7 @@ NOW = datetime.now(UTC)
 
 def point_settings_at(world: World, settings: Settings) -> None:
     state = world.box.state
-    settings.TRAILDEN_UPDATE_REQUEST_FILE = state / "update-request"
+    settings.TRAILDEN_UPDATE_REQUEST_FILE = world.box.app_state / "update-request"
     settings.TRAILDEN_UPDATE_AVAILABLE_FILE = state / "update-available"
     settings.TRAILDEN_UPDATE_CHECK_FILE = state / "update-check"
     settings.TRAILDEN_UPDATE_RESULT_FILE = state / "update-result"
@@ -58,7 +58,7 @@ def card_of(world: World) -> object:
             update_newest=statefiles.newest_release(available, check),
             update_check=check,
             update_result=statefiles.read_update_result(world.box.state / "update-result", now=now),
-            update_request_waiting=statefiles.request_waiting(world.box.state / "update-request"),
+            update_request_waiting=statefiles.request_waiting(world.box.app_state / "update-request"),
         )
     )
 
@@ -78,9 +78,9 @@ def test_check_then_update_through_the_buttons(tmp_path: Path, settings: Setting
     # "Check for updates": the view writes the request, root reads that very file, checks, and deletes it.
     reply = press(views.update_check, "/status/check-update")
     assert (reply.status_code, reply["Location"]) == (303, "/status?requested=check")
-    assert (world.box.state / "update-request").read_bytes() == b"check\n"
+    assert (world.box.app_state / "update-request").read_bytes() == b"check\n"
     assert world.update("--from-request").returncode == 0
-    assert not (world.box.state / "update-request").exists()
+    assert not (world.box.app_state / "update-request").exists()
 
     # "Update to v0.10.0": the view believes only what root's check found, and root believes only what it
     # finds itself.
@@ -88,10 +88,10 @@ def test_check_then_update_through_the_buttons(tmp_path: Path, settings: Setting
     assert card.update_to == "v0.10.0"  # type: ignore[attr-defined]
     reply = press(views.update_run, "/status/update", tag="v0.10.0")
     assert (reply.status_code, reply["Location"]) == (303, "/status?requested=update")
-    assert (world.box.state / "update-request").read_bytes() == b"update v0.10.0\n"
+    assert (world.box.app_state / "update-request").read_bytes() == b"update v0.10.0\n"
     run = world.update("--from-request")
     assert run.returncode == 0, run.stdout
-    assert not (world.box.state / "update-request").exists()
+    assert not (world.box.app_state / "update-request").exists()
     assert world.head() == "v0.10.0"
 
     # What root wrote about it, read by the web app's own strict reader.

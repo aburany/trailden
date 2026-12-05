@@ -180,18 +180,21 @@ class KeyStore:
     def _download(self) -> dict[str, RSAPublicKey]:
         # Looked up here, not stored at import, so a test can replace the module's transport.
         transport = self._transport or urllib_transport
+        # Whatever goes wrong while the keys are fetched or read (the network, the transport, a reply nobody
+        # planned for) is "the login check can't be made" (503), never an error page with a traceback. The
+        # reason is the one fixed code; the error's own words (they may quote the address) are not kept.
         try:
             reply = transport("GET", self._url, {"Accept": "application/json"}, stage=KEYS_STAGE,
                               max_bytes=KEYS_MAX_BYTES, timeout=KEYS_TIMEOUT_S)
+            if reply.status != 200:
+                raise LoginUnavailable
+            keys = _public_keys(json.loads(reply.body))
+        except LoginUnavailable:
+            raise
         except ConnectorError:
             raise LoginUnavailable from None
-        if reply.status != 200:
-            raise LoginUnavailable
-        try:
-            document = json.loads(reply.body)
-        except (ValueError, RecursionError):
+        except Exception:  # noqa: BLE001 (nothing a download can do may turn a login into a 500)
             raise LoginUnavailable from None
-        keys = _public_keys(document)
         if not keys:
             raise LoginUnavailable
         return keys

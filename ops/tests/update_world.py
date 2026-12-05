@@ -24,8 +24,11 @@ RESULT_SHAPES = {
     "time": r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",
     "from": r"unknown|v[0-9]+\.[0-9]+\.[0-9]+",
     "to": r"none|v[0-9]+\.[0-9]+\.[0-9]+",
-    "outcome": r"running|updated|rolled_back|rollback_failed|refused|bad_request|busy|current",
-    "step": r"none|request|lock|fetch|tag|dirty|backup|checkout|bootstrap|restore|rollback",
+    "outcome": (
+        r"running|updated|updated_with_warning|rolled_back|rollback_failed|refused|bad_request|busy|current"
+    ),
+    "step": (r"none|request|lock|fetch|tag_moved|tag|dirty|backup|checkout|bootstrap|restore|rollback"
+             r"|tunnel_package|tunnel"),
     "restored": r"yes|no",
 }
 GIT_ENV = {
@@ -56,16 +59,30 @@ echo "bootstrap: stopped at 'MARKER-step'" >&2
 if [[ -n ${FAKE_SELF:-} ]]; then echo 'echo MARKER-garbage-ran >>"$FAKE_STATE/garbage"' >>"$FAKE_SELF"; fi
 """
 )
+# The real backup.sh tells update.sh which file it made through TRAINING_BACKUP_NAME_FILE (a file of root's
+# own).
 BACKUP = (
     PREAMBLE.format(name="backup")
     + """[[ -e $FAKE_STATE/backup-fails ]] && exit 1
 cp "$FAKE_STATE/migrations" "$FAKE_STATE/migrations.snapshot"
-: >"$TRAINING_BACKUP_DIR/trailden-$(date -u +%Y%m%dT%H%M%SZ)-pre-update.dump"
+name=trailden-$(date -u +%Y%m%dT%H%M%SZ)-pre-update.dump
+: >"$TRAINING_BACKUP_DIR/$name"
+[[ -e $FAKE_STATE/backup-silent ]] || echo "$name" >"$TRAINING_BACKUP_NAME_FILE"
+[[ -e $FAKE_STATE/backup-name-bad ]] && echo "../../etc/passwd" >"$TRAINING_BACKUP_NAME_FILE"
+exit 0
 """
 )
+# The restore stand-in also writes down the file it was asked to restore, and (when asked) takes the update
+# lock the way the real restore.sh does: the lock update.sh holds is handed down, so this must not wait.
 RESTORE = (
     PREAMBLE.format(name="restore")
-    + """[[ -e $FAKE_STATE/restore-fails ]] && exit 1
+    + """echo "$*" >"$FAKE_STATE/restore-args"
+if [[ -e $FAKE_STATE/restore-takes-the-lock ]]; then
+    source "$TRAINING_REAL_LIB"
+    take_lock update 1 || { echo "restore: could not take the update lock" >&2; exit 1; }
+    echo held >"$FAKE_STATE/restore-held-the-lock"
+fi
+[[ -e $FAKE_STATE/restore-fails ]] && exit 1
 cp "$FAKE_STATE/migrations.snapshot" "$FAKE_STATE/migrations"
 """
 )
@@ -112,6 +129,7 @@ class World:
             "TRAINING_CODE_DIR": str(self.code),
             "TRAINING_UPDATE_LOG": str(self.box.root / "update.log"),
             "TRAINING_FETCH_TIMEOUT": "20",
+            "TRAINING_REAL_LIB": str(OPS / "lib.sh"),
             **GIT_ENV,
             **extra,
         }
@@ -122,7 +140,7 @@ class World:
     ) -> subprocess.CompletedProcess[str]:
         if request is not None:
             data = request.encode() if isinstance(request, str) else request
-            (self.box.state / "update-request").write_bytes(data)
+            (self.box.app_state / "update-request").write_bytes(data)
         return subprocess.run(
             [str(self.copy / "ops" / "update.sh"), *args],
             env=self.env(**extra),
@@ -130,6 +148,7 @@ class World:
             capture_output=True,
             text=True,
             check=False,
+            timeout=120,  # a hang must fail the test, not hang it
         )
 
     def head(self) -> str:

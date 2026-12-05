@@ -15,7 +15,8 @@ from trailden_web.settings_common import *  # noqa: F403 (the shared settings ar
 DEBUG = True
 SECRET_KEY = THROWAWAY_SECRET_KEY
 ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
-CSRF_TRUSTED_ORIGINS: list[str] = []
+# The development server (port 8000) sends these origins; the origin check (origin.py) refuses any other POST.
+CSRF_TRUSTED_ORIGINS = ["http://localhost:8000", "http://127.0.0.1:8000"]
 CSRF_COOKIE_SECURE = False
 SESSION_COOKIE_SECURE = False
 

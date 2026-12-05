@@ -9,6 +9,8 @@ Everything else (pg_dump, pg_restore, psql, createdb, the scripts) is real.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import stat
 import subprocess
@@ -212,11 +214,32 @@ def count(cluster: PrivateCluster, table: str, db: str = "training") -> int:
 
 
 def make_old_dumps(box: Sandbox, names: list[str]) -> None:
+    """Dump-shaped files that backup.sh did NOT make: in the folder, not in the manifest."""
     for name in names:
         (box.backups / name).write_bytes(b"made up")
 
 
-# --- backup.sh ----------------------------------------------------------------------------------------------
+def sha256_of(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def record(box: Sandbox, name: str, data: bytes | None = None, kind: str | None = None) -> None:
+    """Enter a dump that is already in the folder in the manifest, as backup.sh does (the sha256 of ``data``,
+    or of the file as it is)."""
+    content = (box.backups / name).read_bytes() if data is None else data
+    kind = kind or ("pre-update" if name.endswith("-pre-update.dump") else "nightly")
+    with (box.state / "backups").open("a") as handle:
+        handle.write(f"{name} {len(content)} {sha256_of(content)} {kind} 2026-12-05T03:31:12Z\n")
+
+
+def make_listed_dumps(box: Sandbox, names: list[str]) -> None:
+    """Dumps that backup.sh made (as far as the manifest says): in the folder AND in the manifest."""
+    for name in names:
+        (box.backups / name).write_bytes(b"made up")
+        record(box, name)
+
+
+# --- backup.sh --------------------------------------------------------------------------------------------
 
 
 def test_a_nightly_dump_has_the_right_name_mode_and_result(box: Sandbox) -> None:
@@ -235,13 +258,9 @@ def test_a_nightly_dump_has_the_right_name_mode_and_result(box: Sandbox) -> None
     result_file = box.state / "backup-result"
     assert stat.S_IMODE(result_file.stat().st_mode) == 0o644
     values = state_file(result_file)
-    assert list(values) == ["time", "outcome", "kind", "size_mb", "kept"]
-    assert (values["outcome"], values["kind"], values["size_mb"], values["kept"]) == (
-        "ok",
-        "nightly",
-        "1",
-        "1",
-    )
+    assert list(values) == ["time", "outcome", "kind", "size_mb", "kept", "unlisted_files"]
+    got = (values["outcome"], values["kind"], values["size_mb"], values["kept"], values["unlisted_files"])
+    assert got == ("ok", "nightly", "1", "1", "0")
     assert re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", values["time"])
     # The archive is a real PostgreSQL dump of the app's database.
     listing = subprocess.run(
@@ -277,7 +296,7 @@ def test_a_second_dump_in_the_same_second_never_replaces_the_first(box: Sandbox)
 
 
 def test_backup_rotates_old_dumps_by_their_names(box: Sandbox) -> None:
-    make_old_dumps(box, days("20200120", 20))  # all of them as new as "now" by file time, old by name
+    make_listed_dumps(box, days("20200120", 20))  # all of them as new as "now" by file time, old by name
     (box.backups / "notes.txt").write_text("not a dump")
     (box.backups / "trailden-bogus.dump").write_text("not ours")
     (box.backups / ".partial.leftover").write_text("a dump cut short")
@@ -293,10 +312,12 @@ def test_backup_rotates_old_dumps_by_their_names(box: Sandbox) -> None:
     assert (box.backups / "trailden-bogus.dump").exists()
     assert not (box.backups / ".partial.leftover").exists()  # holding the lock, a partial file is dead
     assert state_file(box.state / "backup-result")["kept"] == "14"
+    assert state_file(box.state / "backup-result")["unlisted_files"] == "0"
+    assert len((box.state / "backups").read_text().splitlines()) == 14  # the manifest follows the rotation
 
 
 def test_a_dump_that_fails_leaves_the_old_dumps_alone(box: Sandbox) -> None:
-    make_old_dumps(box, days("20200120", 20))
+    make_listed_dumps(box, days("20200120", 20))
     write_script(box.bin / "pg_dump", "#!/bin/bash\necho 'half a dump'\necho MARKER-pg-error >&2\nexit 1\n")
     result = box.run("backup.sh")
     assert result.returncode == 1
@@ -306,7 +327,12 @@ def test_a_dump_that_fails_leaves_the_old_dumps_alone(box: Sandbox) -> None:
     assert backup_files(box) == sorted(days("20200120", 20))  # nothing rotated, nothing added
     assert not [p for p in box.backups.iterdir() if p.name.startswith(".")]  # the partial file is removed
     values = state_file(box.state / "backup-result")
-    assert (values["outcome"], values["size_mb"], values["kept"]) == ("dump_failed", "0", "20")
+    assert (values["outcome"], values["size_mb"], values["kept"], values["unlisted_files"]) == (
+        "dump_failed",
+        "0",
+        "20",
+        "0",
+    )
 
 
 def test_a_dump_that_cannot_be_read_back_is_not_kept(box: Sandbox) -> None:
@@ -337,7 +363,7 @@ def test_a_backup_waits_for_a_running_restore_then_gives_up(box: Sandbox) -> Non
         stop_holder(holder)
 
 
-# --- restore-test.sh ---------------------------------------------------------------------------------------
+# --- restore-test.sh --------------------------------------------------------------------------------------
 
 
 def test_a_restore_test_of_a_good_dump_is_ok_and_leaves_no_scratch_database(
@@ -350,7 +376,16 @@ def test_a_restore_test_of_a_good_dump_is_ok_and_leaves_no_scratch_database(
         result.stdout
     )
     values = state_file(box.state / "restore-test-result")
-    assert list(values) == ["time", "outcome", "tables", "mismatched", "mismatched_tables", "migrations"]
+    assert list(values) == [
+        "time",
+        "outcome",
+        "tables",
+        "mismatched",
+        "mismatched_tables",
+        "migrations",
+        "unlisted_files",
+    ]
+    assert values["unlisted_files"] == "0"
     assert (values["outcome"], values["mismatched"], values["mismatched_tables"], values["migrations"]) == (
         "ok",
         "0",
@@ -465,7 +500,11 @@ def test_a_dump_that_does_not_restore_is_reported_and_the_scratch_database_dropp
 ) -> None:
     assert box.run("backup.sh").returncode == 0
     [name] = backup_files(box)
-    (box.backups / name).write_bytes((box.backups / name).read_bytes()[:200])  # cut short
+    # Cut short after it was recorded, then recorded again as it is now: it is a file backup.sh "made", but it
+    # cannot be restored.
+    (box.backups / name).write_bytes((box.backups / name).read_bytes()[:200])
+    (box.state / "backups").unlink()
+    record(box, name)
     result = box.run("restore-test.sh")
     assert result.returncode == 1
     assert "did not restore" in result.stdout
@@ -479,14 +518,14 @@ def test_a_dump_that_does_not_restore_is_reported_and_the_scratch_database_dropp
 def test_the_restore_test_uses_the_newest_nightly_dump_and_ignores_the_live_app(
     box: Sandbox, cluster: PrivateCluster
 ) -> None:
-    make_old_dumps(box, [nightly("20200101"), pre_update("20991231")])  # unreadable fakes: never picked
+    make_listed_dumps(box, [nightly("20200101"), pre_update("20991231")])  # unreadable fakes: never picked
     assert box.run("backup.sh").returncode == 0
     assert box.run("restore-test.sh").returncode == 0
     assert box.calls() == []  # no service was stopped, started or asked: the live app is untouched
     assert count(cluster, "core_athlete") == 2
 
 
-# --- restore.sh --------------------------------------------------------------------------------------------
+# --- restore.sh -------------------------------------------------------------------------------------------
 
 
 def schema_facts(cluster: PrivateCluster, db: str) -> list[str]:
@@ -617,6 +656,7 @@ def test_a_file_that_is_not_a_dump_is_refused_before_anything_is_touched(
     box: Sandbox, cluster: PrivateCluster
 ) -> None:
     (box.backups / "trailden-20261205T033112Z.dump").write_text("not a dump at all")
+    record(box, "trailden-20261205T033112Z.dump")  # listed, and the hash matches: only the content is wrong
     result = box.run("restore.sh", "--yes", "trailden-20261205T033112Z.dump")
     assert result.returncode == 1
     assert "isn't a PostgreSQL dump" in result.stdout
@@ -687,7 +727,7 @@ def test_the_files_these_scripts_write_are_read_by_the_status_pages_own_parsers(
     test = statefiles.read_restore_test_result(box.state / "restore-test-result", now=now)
     assert isinstance(test, Stamped)
     assert test.outcome == "ok"
-    assert statefiles.count_backups(box.backups) == 1
+    assert statefiles.count_backups(box.backups, box.state / "backups") == 1
     # A failed run's files are words the reader knows, too.
     write_script(box.bin / "pg_dump", "#!/bin/bash\nexit 1\n")
     assert box.run("backup.sh").returncode == 1
@@ -700,3 +740,451 @@ def test_the_files_these_scripts_write_are_read_by_the_status_pages_own_parsers(
     broken = statefiles.read_restore_test_result(box.state / "restore-test-result", now=now)
     assert isinstance(broken, Stamped)
     assert broken.outcome == "restore_failed"
+
+
+# --- who loads a dump: the app's own role, never the superuser --------------------------------------------
+
+# A database that does something while it is being restored. A CHECK constraint calls a function; the
+# function runs when pg_restore loads the table's rows. It notes who the restoring session is and then does
+# what a hostile dump would do: RESET ROLE (which gives a session that logged in as the superuser its rights
+# back) and COPY ... TO PROGRAM (which runs a command as the database server). Everything is wrapped in an
+# EXCEPTION block, so the dump itself restores fine whoever loads it: only the effects tell.
+HOSTILE_SQL = """
+CREATE TABLE restore_who (session_name text, current_name text);
+CREATE FUNCTION restore_probe(marker text) RETURNS boolean LANGUAGE plpgsql AS $f$
+BEGIN
+  IF current_setting('application_name') = 'pg_restore' THEN
+    INSERT INTO public.restore_who VALUES (session_user::text, current_user::text);
+    BEGIN
+      RESET ROLE;
+      EXECUTE format('COPY (SELECT 1) TO PROGRAM %%L', 'touch ' || marker);
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+  END IF;
+  RETURN true;
+END $f$;
+CREATE TABLE restore_trigger (id int, CONSTRAINT probe CHECK (restore_probe('%s')));
+INSERT INTO restore_trigger VALUES (1);
+"""
+SUPERUSER_ONLY_SQL = (
+    "CREATE TABLE restore_plain (id int); CREATE FOREIGN DATA WRAPPER only_a_superuser_may_make_this"
+)
+
+
+def craft_dump(box: Sandbox, cluster: PrivateCluster, name: str, sql: str) -> None:
+    """A dump file in the backup folder, from a database made just for it, and listed as backup.sh's."""
+    scratch = "crafted_for_the_test"
+    cluster.tool("dropdb", "--if-exists", "--force", scratch)
+    cluster.tool("createdb", "-E", "UTF8", "--locale=C.UTF-8", "-T", "template0", "-O", "training", scratch)
+    # The statements run as the app's own role (the database's owner), like the app's own data would be
+    # written.
+    cluster.sql(scratch, "SET ROLE training;\n" + sql if "FOREIGN DATA" not in sql else sql)
+    cluster.tool(
+        "pg_dump", "--format=custom", f"--dbname={scratch}", "-f", str(box.backups / name)
+    )
+    cluster.tool("dropdb", "--if-exists", "--force", scratch)
+    record(box, name)
+
+
+def test_a_dump_is_loaded_by_the_apps_own_role_and_the_superuser_is_never_in_the_session(
+    box: Sandbox, cluster: PrivateCluster, tmp_path: Path
+) -> None:
+    marker = tmp_path / "ran-as-the-server"
+    name = "trailden-20261205T033112Z.dump"
+    craft_dump(box, cluster, name, HOSTILE_SQL % str(marker))
+    box.switch("healthy")
+    result = box.run("restore.sh", "--yes", "--db-only", name)
+    assert result.returncode == 0, result.stdout + result.stderr
+    # The session pg_restore logged in with: the app's role, and it stayed that role (RESET ROLE did nothing).
+    assert cluster.sql("training", "SELECT session_name || '|' || current_name FROM restore_who") == (
+        "training|training"
+    )
+    assert not marker.exists(), "COPY ... TO PROGRAM ran: the dump was loaded with superuser rights"
+
+
+def test_the_restore_test_loads_a_dump_as_the_apps_role_too(
+    box: Sandbox, cluster: PrivateCluster, tmp_path: Path
+) -> None:
+    marker = tmp_path / "ran-as-the-server"
+    craft_dump(box, cluster, "trailden-20261205T033112Z.dump", HOSTILE_SQL % str(marker))
+    result = box.run("restore-test.sh")
+    assert not marker.exists(), "COPY ... TO PROGRAM ran: the scratch copy was loaded with superuser rights"
+    # (The test compares row counts with the live database, which has none of these tables: it says so.)
+    assert result.returncode == 1
+    assert state_file(box.state / "restore-test-result")["outcome"] == "count_mismatch"
+
+
+def test_a_dump_with_a_superuser_only_statement_fails_and_leaves_the_database_empty(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    name = "trailden-20261205T033112Z.dump"
+    craft_dump(box, cluster, name, SUPERUSER_ONLY_SQL)
+    box.switch("healthy")
+    result = box.run("restore.sh", "--yes", "--db-only", name)
+    assert result.returncode == 1
+    assert "the dump didn't load" in result.stdout
+    assert "only_a_superuser_may_make_this" not in result.stdout + result.stderr
+    assert cluster.sql("training", "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == "0"
+    assert "permission denied" in box.log.read_text()  # the reason, in the log only
+    # The same dump in the restore test: a failed restore, and no scratch database left.
+    test = box.run("restore-test.sh")
+    assert test.returncode == 1
+    assert state_file(box.state / "restore-test-result")["outcome"] == "restore_failed"
+    assert (
+        cluster.sql("postgres", "SELECT count(*) FROM pg_database WHERE datname = 'trailden_restore_test'")
+        == "0"
+    )
+
+
+def test_the_checks_and_counts_of_a_restore_run_as_the_app_user_not_the_superuser(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    # A stand-in psql that says who it is (PGUSER is what the stand-ins for runuser and setpriv set).
+    record_of_users = box.fake / "psql-users"
+    real = PG_BIN / "psql"
+    write_script(
+        box.bin / "psql",
+        f'#!/bin/bash\necho "$PGUSER" >>"{record_of_users}"\nexec {real} "$@"\n',
+    )
+    assert box.run("backup.sh").returncode == 0
+    assert box.run("restore-test.sh").returncode == 0
+    [name] = backup_files(box)
+    assert box.run("restore.sh", "--yes", "--db-only", name).returncode == 0
+    users = record_of_users.read_text().split()
+    # Row counts, the list of migrations and ANALYZE: all as the app's role. The only superuser query is the
+    # one that asks where PostgreSQL keeps its data (SHOW data_directory, for the free-space check).
+    assert users.count("postgres") == 1
+    assert users.count("training") >= 5
+
+
+# --- the manifest: only dumps backup.sh made are ever used ------------------------------------------------
+
+
+def manifest_of(box: Sandbox) -> dict[str, list[str]]:
+    """The manifest as {name: [size, sha256, kind, time]}."""
+    path = box.state / "backups"
+    found: dict[str, list[str]] = {}
+    for line in path.read_text().splitlines():
+        name, *rest = line.split(" ")
+        assert NAME.fullmatch(name), line
+        assert name not in found, line
+        found[name] = rest
+    return found
+
+
+def test_every_dump_backup_sh_makes_is_entered_in_the_manifest_with_its_size_and_hash(box: Sandbox) -> None:
+    assert box.run("backup.sh").returncode == 0
+    assert box.run("backup.sh", "--before-update").returncode == 0
+    names = backup_files(box)
+    manifest = manifest_of(box)
+    assert sorted(manifest) == names
+    for name in names:
+        size, digest, kind, when = manifest[name]
+        data = (box.backups / name).read_bytes()
+        assert (int(size), digest) == (len(data), sha256_of(data))
+        assert kind == ("pre-update" if name.endswith("-pre-update.dump") else "nightly")
+        assert re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", when)
+    # Root's own folder, readable by the web app: the app user can read the manifest and can never write it.
+    assert stat.S_IMODE((box.state / "backups").stat().st_mode) == 0o644
+    assert state_file(box.state / "backup-result")["kept"] == "2"
+
+
+def test_a_planted_dump_is_ignored_never_deleted_and_counted(box: Sandbox) -> None:
+    make_old_dumps(box, days("20200120", 20))  # twenty dump-shaped files nobody made through backup.sh
+    (box.backups / nightly("20991231")).write_bytes(b"planted, newer than any real dump")
+    result = box.run("backup.sh")
+    assert result.returncode == 0, result.stdout
+    # The rotation would have deleted six of them if it had believed the names. It deleted nothing.
+    assert len([name for name in backup_files(box)]) == 22
+    values = state_file(box.state / "backup-result")
+    assert (values["kept"], values["unlisted_files"]) == ("1", "21")
+    assert re.fullmatch(r"backup \(nightly, 1 MB, 1 kept\):\s+ok\n", result.stdout)
+    ours = [name for name in backup_files(box) if "2099" not in name and "2020" not in name]
+    assert list(manifest_of(box)) == ours
+
+
+def test_a_listed_dump_whose_content_changed_is_not_rotated_away_and_not_trusted_any_more(
+    box: Sandbox,
+) -> None:
+    names = days("20200120", 16)  # sixteen nightly dumps: the rotation wants to delete the oldest two
+    make_listed_dumps(box, names)
+    swapped = sorted(names)[0]
+    (box.backups / swapped).write_bytes(b"something else, put there afterwards")
+    result = box.run("backup.sh")
+    assert result.returncode == 0, result.stdout
+    assert (box.backups / swapped).read_bytes() == b"something else, put there afterwards"  # left alone
+    assert swapped not in manifest_of(box)  # and not a backup any more
+    assert state_file(box.state / "backup-result")["unlisted_files"] == "1"
+    # the second oldest was what it said it was, and is gone
+    assert not (box.backups / sorted(names)[1]).exists()
+
+
+def test_a_manifest_entry_whose_file_is_gone_is_dropped(box: Sandbox) -> None:
+    make_listed_dumps(box, days("20200120", 3))
+    (box.backups / nightly("20200120")).unlink()
+    assert box.run("backup.sh").returncode == 0
+    assert nightly("20200120") not in manifest_of(box)
+    assert state_file(box.state / "backup-result")["kept"] == "3"  # two old ones and the new one
+
+
+def test_a_new_dump_is_read_back_completely_not_only_its_table_of_contents(box: Sandbox) -> None:
+    # A dump cut short near its end: the table of contents (at the start of the file) still reads, the data
+    # does not.
+    real = PG_BIN / "pg_dump"
+    write_script(
+        box.bin / "pg_dump", f"#!/bin/bash\n{real} \"$@\" | head -c -300\n"
+    )
+    result = box.run("backup.sh")
+    assert result.returncode == 1
+    assert "can't be read back" in result.stdout
+    assert backup_files(box) == []
+    assert not (box.state / "backups").exists() or manifest_of(box) == {}
+    # ... and --list alone would have said it was fine
+    # (so the check is the full read; the stand-in above shows what it catches).
+
+
+def test_a_dump_that_cannot_be_entered_in_the_manifest_is_not_kept(box: Sandbox) -> None:
+    (box.state / "backups").mkdir()  # the manifest's own name is taken by a folder: it can't be written
+    result = box.run("backup.sh")
+    assert result.returncode == 1
+    assert "can't write the manifest" in result.stdout
+    assert backup_files(box) == []  # not left behind as a file nothing knows about
+    assert state_file(box.state / "backup-result")["outcome"] == "write_failed"
+
+
+def test_the_restore_test_ignores_a_planted_newer_dump(box: Sandbox, cluster: PrivateCluster) -> None:
+    assert box.run("backup.sh").returncode == 0
+    (box.backups / nightly("20991231")).write_bytes(b"planted: newest by name, not a dump")
+    result = box.run("restore-test.sh")
+    assert result.returncode == 0, result.stdout
+    assert state_file(box.state / "restore-test-result")["unlisted_files"] == "1"
+    assert (box.backups / nightly("20991231")).exists()  # never deleted
+
+
+def test_the_restore_test_without_any_listed_dump_says_so_even_with_unlisted_ones(box: Sandbox) -> None:
+    make_old_dumps(box, [nightly("20261201"), pre_update("20261202")])
+    result = box.run("restore-test.sh")
+    assert result.returncode == 1
+    assert "no dump in the backup folder that backup.sh made" in result.stdout
+    values = state_file(box.state / "restore-test-result")
+    assert (values["outcome"], values["unlisted_files"]) == ("no_backup", "2")
+
+
+def test_the_restore_test_refuses_a_listed_dump_that_changed(box: Sandbox) -> None:
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    (box.backups / name).write_bytes((box.backups / name).read_bytes() + b"x")
+    result = box.run("restore-test.sh")
+    assert result.returncode == 1
+    assert "is not the file backup.sh made" in result.stdout
+    assert state_file(box.state / "restore-test-result")["outcome"] == "restore_failed"
+
+
+def test_restore_refuses_a_dump_the_manifest_does_not_list(box: Sandbox, cluster: PrivateCluster) -> None:
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    planted = nightly("20991231")
+    (box.backups / planted).write_bytes((box.backups / name).read_bytes())  # a perfectly good dump, not ours
+    damage(cluster)
+    for argument in (planted, str(box.backups / planted)):
+        result = box.run("restore.sh", "--yes", argument)
+        assert result.returncode == 1
+        assert "backup.sh did not make that file" in result.stdout
+    assert box.calls() == []  # no service was touched
+    assert cluster.sql("training", "SELECT email FROM core_athlete") == "made-up-junk@example.invalid"
+
+
+def test_restore_refuses_a_listed_dump_that_changed_a_link_a_pipe_and_a_file_from_elsewhere(
+    box: Sandbox, cluster: PrivateCluster, tmp_path: Path
+) -> None:
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    good = (box.backups / name).read_bytes()
+    damage(cluster)
+    # 1. the same name, other content
+    (box.backups / name).write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+    changed = box.run("restore.sh", "--yes", name)
+    assert (changed.returncode, "has changed" in changed.stdout) == (1, True)
+    # 2. a link that leads to the very same bytes
+    (box.backups / name).unlink()
+    elsewhere = tmp_path / "elsewhere.dump"
+    elsewhere.write_bytes(good)
+    (box.backups / name).symlink_to(elsewhere)
+    linked = box.run("restore.sh", "--yes", name)
+    assert linked.returncode == 1
+    # 3. a pipe in its place: nothing may wait for a writer
+    (box.backups / name).unlink()
+    os.mkfifo(box.backups / name)
+    piped = box.run("restore.sh", "--yes", name)
+    assert piped.returncode == 1
+    # 4. the right file, listed by name, but in another folder
+    (box.backups / name).unlink()
+    (tmp_path / name).write_bytes(good)
+    other = box.run("restore.sh", "--yes", str(tmp_path / name))
+    assert (other.returncode, "named like a dump of backup.sh" in other.stdout) == (1, True)
+    assert box.calls() == []
+    assert cluster.sql("training", "SELECT email FROM core_athlete") == "made-up-junk@example.invalid"
+
+
+def test_restore_of_a_listed_dump_still_works_after_the_check(box: Sandbox, cluster: PrivateCluster) -> None:
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    damage(cluster)
+    assert box.run("restore.sh", "--yes", "--db-only", str(box.backups / name)).returncode == 0
+    assert cluster.sql("training", "SELECT count(*) FROM core_athlete") == "2"
+
+
+def test_unlisted_is_for_a_person_who_types_restore_and_never_with_yes(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    (box.state / "backups").unlink()  # after a disaster the manifest is gone with the container
+    damage(cluster)
+    refused = box.run("restore.sh", "--yes", name)
+    assert (refused.returncode, "backup.sh did not make that file" in refused.stdout) == (1, True)
+    both = box.run("restore.sh", "--yes", "--unlisted", name)
+    assert both.returncode == 2
+    assert "needs a person to type RESTORE" in both.stdout
+    assert box.calls() == []
+    unconfirmed = box.run("restore.sh", "--unlisted", name, stdin="no\n")
+    assert unconfirmed.returncode == 1
+    assert "nothing proves who did" in unconfirmed.stdout
+    assert "not confirmed, nothing changed" in unconfirmed.stdout
+    box.switch("healthy")
+    done = box.run("restore.sh", "--unlisted", "--db-only", name, stdin="RESTORE\n")
+    assert done.returncode == 0, done.stdout
+    assert cluster.sql("training", "SELECT count(*) FROM core_athlete") == "2"
+
+
+def test_the_name_of_the_dump_is_given_to_update_sh_through_the_file_it_names(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    name_file = tmp_path / "name"
+    assert box.run("backup.sh", "--before-update", TRAINING_BACKUP_NAME_FILE=str(name_file)).returncode == 0
+    [name] = backup_files(box)
+    assert name_file.read_text() == name + "\n"
+
+
+# --- free space, a full log, locks ------------------------------------------------------------------------
+
+
+def fake_df(box: Sandbox, free_bytes: int) -> None:
+    write_script(
+        box.bin / "df",
+        f'#!/bin/bash\necho "$*" >>"{box.fake / "df-args"}"\nprintf "Avail\\n{free_bytes}\\n"\n',
+    )
+
+
+def test_the_restore_test_needs_twice_the_live_databases_size_free_and_says_no_space(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    assert box.run("backup.sh").returncode == 0
+    size = int(cluster.sql("training", "SELECT pg_database_size('training')"))
+    fake_df(box, 2 * size - 1)
+    result = box.run("restore-test.sh")
+    assert result.returncode == 1
+    assert "not enough free space on the database disk" in result.stdout
+    values = state_file(box.state / "restore-test-result")
+    assert (values["outcome"], values["tables"], values["unlisted_files"]) == ("no_space", "0", "0")
+    assert (
+        cluster.sql("postgres", "SELECT count(*) FROM pg_database WHERE datname = 'trailden_restore_test'")
+        == "0"
+    )  # no scratch database was even made
+    # the disk asked about is the one PostgreSQL keeps its data on
+    assert str(cluster.data) in (box.fake / "df-args").read_text()
+    # exactly twice is enough
+    fake_df(box, 2 * size)
+    assert box.run("restore-test.sh").returncode == 0
+    assert state_file(box.state / "restore-test-result")["outcome"] == "ok"
+
+
+def test_a_restore_test_that_cannot_tell_the_space_does_not_go_on(box: Sandbox) -> None:
+    assert box.run("backup.sh").returncode == 0
+    write_script(box.bin / "df", "#!/bin/bash\nexit 1\n")
+    result = box.run("restore-test.sh")
+    assert result.returncode == 1
+    assert state_file(box.state / "restore-test-result")["outcome"] == "restore_failed"
+    assert "can't tell how much space" in result.stdout
+
+
+def test_a_full_log_stops_none_of_the_three_database_scripts(box: Sandbox, cluster: PrivateCluster) -> None:
+    full = {"TRAINING_BACKUP_LOG": "/dev/full"}
+    backup = box.run("backup.sh", **full)
+    assert backup.returncode == 0, backup.stdout + backup.stderr
+    [name] = backup_files(box)
+    assert box.run("restore-test.sh", **full).returncode == 0
+    damage(cluster)
+    box.switch("healthy")
+    restored = box.run("restore.sh", "--yes", "--db-only", name, **full)
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert cluster.sql("training", "SELECT count(*) FROM core_athlete") == "2"
+    # ... and a log in a folder that is not there
+    gone = {"TRAINING_BACKUP_LOG": str(box.root / "no" / "such" / "folder" / "log")}
+    assert box.run("backup.sh", **gone).returncode == 0
+
+
+def test_a_restore_waits_for_an_update_and_for_a_backup_and_gives_up_busy(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    for lock, words in (
+        ("update", "an update or check is running, nothing changed"),
+        ("db", "a backup or another restore is running, nothing changed"),
+    ):
+        holder = hold_lock_file(box.locks / f"trailden-{lock}.lock")
+        try:
+            result = box.run("restore.sh", "--yes", name)
+            assert result.returncode == 75, (lock, result.stdout)
+            assert words in result.stdout
+            assert box.calls() == []
+        finally:
+            stop_holder(holder)
+
+
+def test_the_restore_test_and_the_backup_say_busy_when_the_database_lock_is_held(box: Sandbox) -> None:
+    holder = hold_lock_file(box.locks / "trailden-db.lock")
+    try:
+        assert box.run("restore-test.sh").returncode == 75
+        assert box.run("backup.sh").returncode == 75
+    finally:
+        stop_holder(holder)
+
+
+def test_the_real_restore_run_by_a_parent_that_holds_the_update_lock_does_not_wait_for_it(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    """The rollback's own call: update.sh holds the update lock and starts restore.sh, which must go on."""
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    damage(cluster)
+    box.switch("healthy")
+    script = f"""source {LIB}
+take_lock update 0 || exit 3
+{OPS / "restore.sh"} --yes --db-only '{box.backups / name}'
+"""
+    parent = subprocess.run(
+        ["bash", "-c", script],
+        env=box.env(TRAINING_LOCK_WAIT="1"),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert parent.returncode == 0, parent.stdout + parent.stderr
+    assert cluster.sql("training", "SELECT count(*) FROM core_athlete") == "2"
+    # Without the hand-over the same call is busy: the lock really is held by the parent.
+    without = f"""source {LIB}
+take_lock update 0 || exit 3
+env -u TRAINING_LOCK_FD_UPDATE {OPS / "restore.sh"} --yes --db-only '{box.backups / name}'
+"""
+    stranger = subprocess.run(
+        ["bash", "-c", without],
+        env=box.env(TRAINING_LOCK_WAIT="1"),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert stranger.returncode == 75, stranger.stdout + stranger.stderr

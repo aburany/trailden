@@ -22,6 +22,9 @@ names = ["DEBUG", "ALLOWED_HOSTS", "CSRF_TRUSTED_ORIGINS", "CSRF_COOKIE_SECURE",
 out = {n: getattr(m, n, "<undefined>") for n in names}
 out["DATABASE"] = {k: v for k, v in m.DATABASES["default"].items() if k != "OPTIONS"}
 out["DATA_DIR"] = str(m.TRAILDEN_DATA_DIR)
+out["FILES"] = {n: str(getattr(m, n)) for n in dir(m)
+                if n.startswith("TRAILDEN_") and n.endswith(("_FILE", "_DIR", "_MANIFEST"))}
+out["COOKIE"] = getattr(m, "CSRF_COOKIE_NAME", None)
 print(json.dumps(out))
 """
 
@@ -61,6 +64,40 @@ def test_production_defaults() -> None:
     assert got["TRAILDEN_ACCESS_AUD"] is None
     assert got["TRAILDEN_ALLOWED_EMAILS"] == []
     assert got["MIDDLEWARE"][0] == "trailden_web.access.AccessMiddleware"
+
+
+def test_the_state_files_are_where_the_scripts_leave_them() -> None:
+    files = values("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY)["FILES"]
+    assert files == {
+        "TRAILDEN_BACKUP_DIR": "/srv/training/data/backups",
+        "TRAILDEN_BACKUP_MANIFEST": "/var/lib/trailden-state/backups",
+        "TRAILDEN_BACKUP_RESULT_FILE": "/var/lib/trailden-state/backup-result",
+        "TRAILDEN_DATA_DIR": "/srv/training/data",
+        "TRAILDEN_RELEASE_FILE": "/var/lib/trailden-state/release",
+        "TRAILDEN_RESTORE_TEST_FILE": "/var/lib/trailden-state/restore-test-result",
+        "TRAILDEN_RESULT_DIR": "/var/lib/trailden-state",
+        "TRAILDEN_STATE_DIR": "/var/lib/training",
+        "TRAILDEN_UPDATE_AVAILABLE_FILE": "/var/lib/trailden-state/update-available",
+        "TRAILDEN_UPDATE_CHECK_FILE": "/var/lib/trailden-state/update-check",
+        "TRAILDEN_UPDATE_REQUEST_FILE": "/var/lib/training/update-request",
+        "TRAILDEN_UPDATE_RESULT_FILE": "/var/lib/trailden-state/update-result",
+    }
+
+
+def test_the_state_files_can_be_moved_by_the_environment() -> None:
+    files = values(
+        "trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY, TRAILDEN_RESULT_DIR="/x/results",
+        TRAILDEN_STATE_DIR="/x/app",
+    )["FILES"]
+    assert files["TRAILDEN_UPDATE_RESULT_FILE"] == "/x/results/update-result"
+    assert files["TRAILDEN_RELEASE_FILE"] == "/x/results/release"
+    assert files["TRAILDEN_BACKUP_MANIFEST"] == "/x/results/backups"
+    assert files["TRAILDEN_UPDATE_REQUEST_FILE"] == "/x/app/update-request"
+
+
+def test_the_csrf_cookie_name_is_host_bound_in_production_only() -> None:
+    assert values("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY)["COOKIE"] == "__Host-csrftoken"
+    assert values("trailden_web.settings_dev")["COOKIE"] is None
 
 
 def test_production_reads_its_environment() -> None:
@@ -138,7 +175,8 @@ def test_dev_settings_start_with_an_empty_environment() -> None:
     got = values("trailden_web.settings_dev")
     assert got["DEBUG"] is True
     assert got["ALLOWED_HOSTS"] == ["localhost", "127.0.0.1"]
-    assert got["CSRF_TRUSTED_ORIGINS"] == []
+    # The development server's own origins, so the origin check (origin.py) lets its POSTs through.
+    assert got["CSRF_TRUSTED_ORIGINS"] == ["http://localhost:8000", "http://127.0.0.1:8000"]
     assert got["TRAILDEN_DEV_LOGIN_EMAIL"] is None
     assert got["MIDDLEWARE"][0] == "trailden_web.access.AccessMiddleware"
 

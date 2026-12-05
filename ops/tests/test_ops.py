@@ -253,7 +253,7 @@ def test_install_if_changed(tmp_path: Path) -> None:
 
 def step(name: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
     return run_bash(f"source {OPS / 'bootstrap.sh'}; {name}", tmp_path, TRAINING_LOG=str(tmp_path / "log"),
-                    TRAINING_RELEASE_FILE=str(tmp_path / "release"))
+                    TRAINING_RELEASE_FILE=str(tmp_path / "release"), TRAINING_RESULT_DIR=str(tmp_path))
 
 
 def test_the_secret_key_step_prints_one_line_and_never_the_key(tmp_path: Path) -> None:
@@ -298,9 +298,9 @@ def test_the_steps_run_in_this_order_and_the_garmin_key_stays_last() -> None:
     match = re.search(r"^\s*for step in ([a-z_ ]+); do$", text, re.MULTILINE)
     assert match is not None
     steps = match.group(1).split()
-    assert steps == ["packages", "uv", "user", "python", "database", "updates", "secret_key", "app_config",
-                     "release", "migrate", "services", "timers", "health", "tunnel_package", "tunnel",
-                     "secrets"]
+    assert steps == ["packages", "uv", "user", "state", "python", "database", "updates", "secret_key",
+                     "app_config", "release", "migrate", "services", "timers", "health", "tunnel_package",
+                     "tunnel", "secrets"]
     for name in steps:
         assert re.search(rf"^step_{name}\(\) \{{$", text, re.MULTILINE), name
     assert steps.index("database") < steps.index("secret_key") < steps.index("migrate")
@@ -401,9 +401,13 @@ def test_unit_is_hardened(name: str) -> None:
         "RestrictRealtime": "yes", "SystemCallArchitectures": "native",
         "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6", "UMask": "0027",
         "ReadWritePaths": "/srv/training/data /var/lib/training",
+        "ProtectKernelTunables": "yes", "ProtectKernelModules": "yes", "ProtectControlGroups": "yes",
+        "RestrictNamespaces": "yes", "SystemCallFilter": "@system-service",
     }
     for key, value in expected.items():
         assert service[key] == [value], key
+    # The folder root keeps the status page's files in is only read by the app: never writable for it.
+    assert "/var/lib/trailden-state" not in service["ReadWritePaths"][0]
 
 
 @pytest.mark.parametrize("name", ["trailden-web.service", "trailden-worker.service"])

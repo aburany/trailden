@@ -6,6 +6,10 @@
 #
 # Safe to run again: every step looks first and only changes what is missing. It never prints a
 # secret or anything from your data, so every line is safe to paste. Tool output goes to the log.
+#
+# Exit codes: 0 every step worked; 1 a core step failed (it stopped there); 3 only the optional steps (the tunnel
+# package and the tunnel) failed: the app, the worker and the database are fine, and update.sh does not roll back for
+# that. Only one bootstrap runs at a time (a lock of its own).
 set -euo pipefail
 umask 022
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")  # before the cd: the path may be relative
@@ -24,6 +28,11 @@ readonly UNITS=(trailden-web.service trailden-worker.service)
 # How long the tunnel gets to settle after a (re)start before it is checked. Tests make it 0.
 readonly TUNNEL_SETTLE=${TRAINING_TUNNEL_SETTLE:-5}
 readonly PACKAGES=(python3 postgresql-16 curl ca-certificates git openssh-client)
+# The steps that may fail without failing the setup: the web address is not what the app needs to run.
+readonly OPTIONAL_STEPS=(tunnel_package tunnel)
+# Files an older release left in the app's own folder (it was root's state folder then). Nothing reads them any more
+# and nothing may trust them: the app user could have written them. They are only removed, by name, never read.
+readonly OLD_STATE_FILES=(release update-available update-check update-result backup-result restore-test-result)
 # The update path and the three timers (update check, nightly backup, monthly restore test), and their services. The
 # services are oneshots: this step installs them and NEVER restarts one, because it runs inside
 # trailden-update.service when ops/update.sh calls it.
@@ -32,12 +41,39 @@ readonly MAINTENANCE_UNITS=(trailden-update.path trailden-update-check.timer tra
 # Set by --non-interactive: nothing may ask a question.
 NON_INTERACTIVE=0
 
-log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"; }
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG" 2>/dev/null || true; }
 
 # --- checks: change nothing -------------------------------------------------------------------------
 
+# The probes make a thing in a dataset to see whether the app user can, and remove it again. Each probe has a name of its
+# own (a leftover from an earlier run, killed half-way, must not matter), and a trap removes whatever is still there.
+PROBES=()
+cleanup_probes() {
+    local probe
+    for probe in "${PROBES[@]}"; do as_app rm -rf --one-file-system -- "$probe" </dev/null >/dev/null 2>&1 || true; done
+    PROBES=()
+}
+# probe_writable DIR: 0 if the app user can make a folder in DIR (and it is gone again).
+probe_writable() {
+    local probe
+    probe=$(as_app mktemp -d "$1/.probe.XXXXXX" </dev/null 2>/dev/null) || return 1
+    PROBES+=("$probe")
+    as_app rmdir -- "$probe" </dev/null 2>/dev/null
+}
+# probe_read_only DIR: 0 if the app user can NOT make a file in DIR. If it can, the file is removed again and this returns 1.
+probe_read_only() {
+    local probe
+    probe=$(as_app mktemp "$1/.probe.XXXXXX" </dev/null 2>/dev/null) || return 0
+    PROBES+=("$probe")
+    as_app rm -f -- "$probe" </dev/null 2>/dev/null || true
+    return 1
+}
+
 preflight() {
     local bad=0 who owner group mode free_gb
+    # EXIT only: bash runs the EXIT trap when a signal ends the script, and a trap for INT or TERM would make the script
+    # carry on after one (update.sh ends a hung bootstrap with TERM).
+    trap cleanup_probes EXIT
 
     if [[ $(. /etc/os-release && echo "$ID $VERSION_ID") == "ubuntu 24.04" ]]; then ok "system"
     else failed "system" "not Ubuntu 24.04"; bad=1; fi
@@ -71,15 +107,13 @@ preflight() {
     read -r owner group mode < <(stat -c '%u %g %a' "$SRV/data" 2>/dev/null || echo "- - -")
     if [[ $owner == "$APP_UID" && $group == "$APP_UID" && $mode == 750 ]]; then ok "data owner, group, mode"
     else failed "data owner, group, mode" "$owner $group $mode, expected $APP_UID $APP_UID 750"; bad=1; fi
-    if as_app sh -c "mkdir '$SRV/data/.probe' && rmdir '$SRV/data/.probe'" 2>/dev/null; then ok "data writable by app"
+    if probe_writable "$SRV/data"; then ok "data writable by app"
     else failed "data writable by app" "no"; bad=1; fi
 
     if as_app ls "$SRV/inbox" >/dev/null 2>&1; then ok "inbox readable by app"
     else failed "inbox readable by app" "no"; bad=1; fi
-    if as_app touch "$SRV/inbox/.probe" 2>/dev/null; then
-        as_app rm -f "$SRV/inbox/.probe"
-        failed "inbox read-only for app" "the app can write there"; bad=1
-    else ok "inbox read-only for app"; fi
+    if probe_read_only "$SRV/inbox"; then ok "inbox read-only for app"
+    else failed "inbox read-only for app" "the app can write there"; bad=1; fi
 
     free_gb=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
     if ((free_gb >= 5)); then ok "free disk space"
@@ -91,7 +125,15 @@ preflight() {
 # --- setup steps: each one prints one line ------------------------------------------------------------
 
 step_packages() {
-    log "apt: ${PACKAGES[*]}"
+    local package
+    local -a missing=()
+    # apt is only asked when a package is missing: an update must not fail because a mirror is down for a day.
+    for package in "${PACKAGES[@]}"; do
+        # shellcheck disable=SC2016  # ${Status} is dpkg-query's own field name, not a shell variable
+        [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) == "install ok installed" ]] || missing+=("$package")
+    done
+    if ((${#missing[@]} == 0)); then ok "packages"; return 0; fi
+    log "apt: ${missing[*]}"
     # Once the tunnel step has run, the apt-get update below reads Cloudflare's list too, and it only accepts
     # that list with the right key. So the key (from ops/keys, checked against its pinned sha256) is brought
     # up to date first: a new key in a new release must not be locked out by the old one.
@@ -100,7 +142,7 @@ step_packages() {
     fi
     # C.UTF-8 makes PostgreSQL's first cluster UTF-8 (a bare container has no locale set).
     if ! { apt-get update -q && LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive \
-        apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"; } </dev/null >>"$LOG" 2>&1; then
+        apt-get install -y -q --no-install-recommends "${missing[@]}"; } </dev/null >>"$LOG" 2>&1; then
         failed "packages" "apt-get failed, see $LOG"; return 1
     fi
     ok "packages"
@@ -135,6 +177,21 @@ step_user() {
     fi
     install -d -o "$APP_UID" -g "$APP_UID" -m 700 "$APP_HOME" || { failed "app user" "home folder"; return 1; }
     ok "app user $APP_USER ($APP_UID)"
+}
+
+# The folder root writes the status page's files into (root:root, 755: the app user reads it and can never write there),
+# and the removal of what older releases left in the app's own folder.
+step_state() {
+    local name
+    if ! ensure_result_dir; then
+        failed "state folder" "$RESULT_DIR is missing, is a link, or isn't a folder only root can write"; return 1
+    fi
+    # "rm -f" without -r: it never follows a link and never enters a folder; a name that is a folder is simply left.
+    for name in "${OLD_STATE_FILES[@]}"; do
+        [[ $STATE_DIR != "$RESULT_DIR" ]] || break
+        rm -f -- "$STATE_DIR/$name" 2>/dev/null || log "could not remove an old state file"
+    done
+    ok "state folder"
 }
 
 step_python() {
@@ -176,7 +233,7 @@ step_database() {
 
 step_updates() {
     git -C "$CODE_DIR" config core.sshCommand \
-        "ssh -i $CONF_DIR/deploy_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$CONF_DIR/known_hosts -o StrictHostKeyChecking=yes" ||
+        "ssh -i $CONF_DIR/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$CONF_DIR/known_hosts -o StrictHostKeyChecking=yes" ||
         { failed "updates" "git config failed"; return 1; }
     ok "updates use the read-only key"
 }
@@ -208,7 +265,7 @@ step_app_config() {
 step_release() {
     local tag
     tag=$(release_tag "$CODE_DIR")
-    write_text_if_changed "$RELEASE_FILE" 644 "$tag" || { failed "release" "can't write $RELEASE_FILE"; return 1; }
+    write_result_file "$RELEASE_FILE" "$tag" || { failed "release" "can't write $RELEASE_FILE"; return 1; }
     ok "release $tag"
 }
 
@@ -400,8 +457,39 @@ step_secrets() {
     [[ $status == 0 || $status == 3 ]] # 3 = skipped on purpose
 }
 
+# run_setup_steps: the steps in order. A core step that fails stops the run (returns 1). An optional step (OPTIONAL_STEPS)
+# that fails is reported and the run goes on; if only optional steps failed it returns 3, and their names go into the
+# file named in TRAINING_BOOTSTRAP_WARNING_FILE if update.sh asked for one.
+run_setup_steps() {
+    local step
+    local -a warned=()
+    for step in packages uv user state python database updates secret_key app_config release migrate services timers health tunnel_package tunnel secrets; do
+        if "step_$step"; then continue; fi
+        case " ${OPTIONAL_STEPS[*]} " in
+            *" $step "*)
+                warned+=("$step")
+                echo "bootstrap: optional step '$step' failed. The app doesn't need it: going on."
+                ;;
+            *)
+                echo "bootstrap: stopped at '$step'. Paste these lines to Claude (and, if asked, the end of $LOG)."
+                return 1
+                ;;
+        esac
+    done
+    if ((${#warned[@]})); then
+        if [[ -n ${TRAINING_BOOTSTRAP_WARNING_FILE:-} ]]; then
+            printf '%s\n' "${warned[@]}" >"$TRAINING_BOOTSTRAP_WARNING_FILE" 2>/dev/null || true
+        fi
+        WARNED_STEPS=${warned[*]}
+        return 3
+    fi
+    return 0
+}
+
+WARNED_STEPS=""
+
 main() {
-    local arg
+    local arg status=0
     local -a rest=()
     for arg in "$@"; do
         case $arg in
@@ -419,19 +507,23 @@ main() {
     fi
     [[ ${1:-} == --preflight ]] && exit 0
 
-    touch "$LOG" && chmod 600 "$LOG"
+    # One bootstrap at a time: a hand run and the one an update starts would trip over each other (apt, uv, the units).
+    take_lock bootstrap "$LOCK_WAIT" || { lock_failure $? "bootstrap: another bootstrap"; exit $?; }
+
+    { touch "$LOG" && chmod 600 "$LOG"; } 2>/dev/null || true
     log "bootstrap start, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"
     echo "Setup:"
-    for step in packages uv user python database updates secret_key app_config release migrate services timers health tunnel_package tunnel secrets; do
-        if ! "step_$step"; then
-            echo "bootstrap: stopped at '$step'. Paste these lines to Claude (and, if asked, the end of $LOG)."
-            exit 1
-        fi
-    done
+    run_setup_steps || status=$?
+    if ((status == 1 || status > 3)); then exit 1; fi
     log "bootstrap done"
-    echo "bootstrap: done, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"
+    if ((status == 3)); then
+        echo "bootstrap: done, but the optional step(s) $WARNED_STEPS failed (see above). The app and the worker run. Exit code 3."
+    else
+        echo "bootstrap: done, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"
+    fi
     echo "Next: $CODE_DIR/ops/manage.sh status-report (the report to paste), then $CODE_DIR/ops/garmin-check.sh"
     echo "      $CODE_DIR/ops/backup.sh (the first backup) and $CODE_DIR/ops/restore-test.sh, if the status report asks for them"
+    exit "$status"
 }
 
 # Run it, unless a test has sourced this file to try single steps.
