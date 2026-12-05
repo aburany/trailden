@@ -8,7 +8,9 @@ What may be said about the result is decided in report.py.
 from __future__ import annotations
 
 import logging
+import re
 import shutil
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib import metadata
@@ -22,13 +24,26 @@ from procrastinate.contrib.django.models import ProcrastinateJob
 
 from trailden_web.access import config_from_settings
 from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
-from trailden_web.report import UNKNOWN, Check, Status, safe_release, safe_version
+from trailden_web.report import UNKNOWN, Check, Status, Tunnel, safe_release, safe_version
 
 LOGGER = logging.getLogger("trailden_web.status")
 
 # The release file is one short line. Anything longer is not a release tag.
 RELEASE_FILE_MAX_BYTES = 64
 GB = 1_000_000_000
+
+# The tunnel is a systemd service of its own (ops/systemd/trailden-tunnel.service). Its state is asked of
+# systemd with fixed arguments, and only two words of the answer are ever looked at. The web unit's sandbox
+# allows this (a unix socket to the system bus); if it ever doesn't, the answer is "unknown", not a failure.
+SYSTEMCTL = "/usr/bin/systemctl"
+TUNNEL_UNIT = "trailden-tunnel.service"
+SYSTEMCTL_TIMEOUT_SECONDS = 3
+SYSTEMCTL_MAX_CHARS = 4096
+# A clean environment: nothing of the app's settings reaches the child.
+_SYSTEMCTL_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "SYSTEMD_COLORS": "0", "SYSTEMD_PAGER": ""}
+_PROPERTY = re.compile(r"(LoadState|ActiveState)=([a-z-]{1,20})", re.ASCII)
+# What systemd may say for a service that is loaded but not running.
+_STOPPED_STATES = frozenset({"inactive", "failed", "activating", "deactivating", "maintenance"})
 
 
 def package_version() -> str:
@@ -68,6 +83,44 @@ def _probe[T](check: Check, unreadable: set[Check], read: Callable[[], T], *,
         LOGGER.warning("status: could not read %s (%s)", check.value, type(error).__name__)
         unreadable.add(check)
         return None
+
+
+def tunnel_from_properties(text: str) -> Tunnel:
+    """The tunnel's state from ``systemctl show -p LoadState -p ActiveState`` output. Pure.
+
+    A unit that doesn't exist is reported by systemd as ``ActiveState=inactive`` too (checked on the dev
+    machine), so ``LoadState`` is what tells "not set up" from "not running". Any word that isn't one of the
+    known ones gives "unknown".
+    """
+    found: dict[str, str] = {}
+    for line in text[:SYSTEMCTL_MAX_CHARS].splitlines():
+        match = _PROPERTY.fullmatch(line)
+        if match:
+            found.setdefault(match.group(1), match.group(2))
+    load, active = found.get("LoadState"), found.get("ActiveState")
+    if load == "not-found":
+        return Tunnel.NOT_SET_UP
+    if load == "loaded" and active == "active":
+        return Tunnel.RUNNING
+    if load == "loaded" and active in _STOPPED_STATES:
+        return Tunnel.NOT_RUNNING
+    return Tunnel.UNKNOWN
+
+
+def read_tunnel() -> Tunnel:
+    """Ask systemd whether the tunnel runs. Never raises and never keeps an error's text: "unknown"."""
+    command = [SYSTEMCTL, "show", "-p", "LoadState", "-p", "ActiveState", TUNNEL_UNIT]
+    try:
+        reply = subprocess.run(command, capture_output=True, text=True, errors="replace",  # noqa: S603 (fixed arguments)
+                               stdin=subprocess.DEVNULL, env=_SYSTEMCTL_ENV, check=False,
+                               timeout=SYSTEMCTL_TIMEOUT_SECONDS)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        LOGGER.warning("status: could not read tunnel (%s)", type(error).__name__)
+        return Tunnel.UNKNOWN
+    if reply.returncode != 0:
+        LOGGER.warning("status: could not read tunnel (systemctl answered with an error)")
+        return Tunnel.UNKNOWN
+    return tunnel_from_properties(reply.stdout)
 
 
 def _database_answers() -> bool:
@@ -130,5 +183,6 @@ def collect_status(*, now: datetime | None = None) -> Status:
         jobs_queued=queued,
         jobs_failed=failed,
         data_free_gb=free,
+        tunnel=read_tunnel(),
         unreadable=frozenset(unreadable),
     )

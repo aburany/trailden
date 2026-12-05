@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from access_helpers import FakeCloudflare, KeyPair, keys_reply, make_key, token_for
 
-from trailden_web import access
+from trailden_web import access, status
 
 PG_USER = "trailden"
 PG_BIN_CANDIDATES = (Path("/usr/lib/postgresql/16/bin"),)
@@ -86,6 +86,14 @@ def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(access, "urllib_transport", refuse)
     access.clear_verifiers()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_systemctl(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The status code asks systemd about the tunnel. A test must not depend on the machine it runs on (the
+    answer would differ), so by default there is no systemctl: the tunnel reads "unknown". Tests of the
+    reading itself point ``SYSTEMCTL`` at a script of their own."""
+    monkeypatch.setattr(status, "SYSTEMCTL", "/nonexistent/systemctl")
 
 
 @pytest.fixture(scope="session")

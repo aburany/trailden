@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
@@ -192,3 +193,19 @@ def test_email_is_lower_cased() -> None:
 def test_emails_in_the_environment_are_trimmed() -> None:
     assert envconf.parse_emails("  A@Example.invalid , b@example.invalid ,, ") == ("a@example.invalid",
                                                                                  "b@example.invalid")
+
+
+@pytest.mark.parametrize(("parse", "raw"), [
+    (envconf.parse_team_domain, "\u212aey.cloudflareaccess.com"),  # the Kelvin sign lower-cases to "k"
+    (envconf.parse_team_domain, "\u00a0myteam.cloudflareaccess.com"),  # strip() trims a no-break space
+    (envconf.parse_team_domain, "\u00a0"),  # not "not set": it is not plain
+    (envconf.parse_audience, "\u00a0abcdefgh12"),
+    (envconf.parse_audience, "abcdefgh\u00e912"),
+    (envconf.parse_emails, "a@example.invalid,\u00a0b@example.invalid"),
+    (envconf.parse_emails, "\u212aim@example.invalid"),
+])
+def test_the_login_settings_are_plain_ascii(parse: Callable[[str], object], raw: str) -> None:
+    # ops/set-config.sh writes these values and only knows ASCII: the app refuses anything else, so a value
+    # that script would refuse can never be one the app accepts.
+    with pytest.raises(ImproperlyConfigured, match="plain ASCII"):
+        parse(raw)

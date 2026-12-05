@@ -1,0 +1,47 @@
+# The Cloudflare tunnel (cloudflared): the only way in from the internet. It connects OUT to Cloudflare and
+# hands the requests for trailden.wolfsden.zone to the web app on 127.0.0.1:8000. Installed by ops/bootstrap.sh
+# once the token has been saved (ops/set-secret.sh tunnel). It never sees secrets.env or app.env.
+[Unit]
+Description=Trailden tunnel (cloudflared, connects out to Cloudflare)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# A user that exists only while the service runs, and owns nothing.
+DynamicUser=yes
+# The token file is root-only. systemd gives this service its own copy, in the folder named by
+# $CREDENTIALS_DIRECTORY, so the token is never on a command line or in the environment (the program takes
+# the file: --token-file needs cloudflared 2025.4.0 or later). The path /usr/bin/cloudflared is the
+# package's; ops/bootstrap.sh refuses to go on if the program is anywhere else.
+LoadCredential=token:/etc/training/tunnel-token
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file ${CREDENTIALS_DIRECTORY}/token
+Restart=on-failure
+RestartSec=10
+
+# Hardening. It has not been tried with the real cloudflared (it is never run on the dev machine). If the unit
+# fails at once, ops/bootstrap.sh prints its codes: question the lines marked "check on the NAS" first.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+# It listens on no port below 1024, so it needs no capability at all.
+CapabilityBoundingSet=
+UMask=0077
+# Check on the NAS: Go programs ask the kernel for the list of network interfaces through a netlink socket,
+# so AF_NETLINK is allowed next to the sockets to Cloudflare (AF_INET, AF_INET6) and to the system (AF_UNIX).
+# Tighten later if the real program is seen not to need one of them.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Check on the NAS: a Go program should not need memory that is both writable and executable.
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

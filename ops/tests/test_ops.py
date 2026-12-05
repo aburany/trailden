@@ -97,10 +97,15 @@ def test_set_secret_can_be_skipped(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="checks the refusal for non-root users")
-@pytest.mark.parametrize("script", ["bootstrap.sh", "garmin-check.sh", "manage.sh"])
-def test_root_only_scripts_refuse_other_users(script: str) -> None:
-    # Run by a relative path from another folder: the scripts must still find lib.sh.
-    result = subprocess.run([f"ops/{script}", "--preflight"], cwd=ROOT, capture_output=True,  # noqa: S603
+@pytest.mark.parametrize(("script", "argument"), [
+    ("bootstrap.sh", "--preflight"), ("garmin-check.sh", "--preflight"), ("manage.sh", "--preflight"),
+    ("set-config.sh", "access"), ("set-secret.sh", "tunnel"), ("set-secret.sh", "garmin"),
+])
+def test_root_only_scripts_refuse_other_users(script: str, argument: str, tmp_path: Path) -> None:
+    # Run by a relative path from another folder: the scripts must still find lib.sh. (TRAINING_CONF_DIR is
+    # what lets the tests skip the root check, so it must not be set here.)
+    env = {key: value for key, value in os.environ.items() if key != "TRAINING_CONF_DIR"}
+    result = subprocess.run([f"ops/{script}", argument], cwd=ROOT, capture_output=True, env=env,  # noqa: S603
                             text=True, check=False)
     assert result.returncode == 2
     assert "as root" in result.stdout
@@ -284,17 +289,20 @@ def test_sourcing_bootstrap_does_not_run_it(tmp_path: Path) -> None:
     assert result.stdout == "sourced\n"
 
 
-def test_the_new_steps_come_after_the_database_and_before_the_garmin_key() -> None:
+def test_the_steps_run_in_this_order_and_the_garmin_key_stays_last() -> None:
     text = (OPS / "bootstrap.sh").read_text()
     match = re.search(r"^\s*for step in ([a-z_ ]+); do$", text, re.MULTILINE)
     assert match is not None
     steps = match.group(1).split()
     assert steps == ["packages", "uv", "user", "python", "database", "updates", "secret_key", "app_config",
-                     "release", "migrate", "services", "health", "secrets"]
+                     "release", "migrate", "services", "health", "tunnel_package", "tunnel", "secrets"]
     for name in steps:
         assert re.search(rf"^step_{name}\(\) \{{$", text, re.MULTILINE), name
     assert steps.index("database") < steps.index("secret_key") < steps.index("migrate")
     assert steps.index("migrate") < steps.index("services") < steps.index("health")
+    # The tunnel comes after the app answers, and the package before the service that runs it.
+    assert (steps.index("health") < steps.index("tunnel_package") < steps.index("tunnel")
+            < steps.index("secrets"))
     assert steps[-1] == "secrets"  # the Garmin key prompt stays last
 
 
@@ -350,9 +358,10 @@ def unit_names() -> list[str]:
     return sorted(path.name for path in UNITS.glob("*.service"))
 
 
-def test_the_two_units_exist() -> None:
-    assert unit_names() == ["trailden-web.service", "trailden-worker.service"]
+def test_the_units_exist() -> None:
+    assert unit_names() == ["trailden-tunnel.service", "trailden-web.service", "trailden-worker.service"]
     text = (OPS / "bootstrap.sh").read_text()
+    # The tunnel is not in UNITS: without a token there is no tunnel, and that must not stop the app's steps.
     assert "readonly UNITS=(trailden-web.service trailden-worker.service)" in text
 
 

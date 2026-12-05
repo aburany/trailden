@@ -3,7 +3,8 @@
 The Trailden web app: Django, PostgreSQL, run by gunicorn on the NAS container, with a background worker
 (Procrastinate). So far it has the login check, a health check, a placeholder home page that shows who is
 signed in, a status page with a report to paste, and the worker with one job (a heartbeat). The JSON API
-(Django Ninja is already a dependency) comes later. The systemd units are in `ops/systemd/`.
+(Django Ninja is already a dependency) comes later. The systemd units are in `ops/systemd/`; the Cloudflare tunnel
+that makes the app reachable is `trailden-tunnel.service` there (see `ops/README.md`, "Web address").
 
 ```
 Browser -> Cloudflare Access (email one-time code) -> Cloudflare Tunnel -> gunicorn 127.0.0.1:8000
@@ -102,6 +103,11 @@ Only that exact path and only GET: `HEAD /healthz`, `/healthz/` and every other 
 | `TRAILDEN_DATA_DIR`            | Where the app's files live. For now only its free space is read       | `/srv/training/data` |
 | `TRAILDEN_RELEASE_FILE`        | One line with the release tag, written by `ops/bootstrap.sh`          | `/var/lib/training/release` |
 
+The three Cloudflare Access values are written by `ops/set-config.sh access` on the NAS, which checks them with
+the same rules as `envconf.py` (a test feeds both the same samples). They are plain ASCII only: anything else
+(a no-break space, the Kelvin sign that lower-cases to "k") stops the app at start, so a value the script would
+refuse can never be one the app accepts.
+
 Until the team domain, the audience and at least one email are all set, every request except `/healthz`
 gets 503. That is on purpose: the app can run before Cloudflare is set up, and shows nothing.
 
@@ -130,6 +136,7 @@ server-rendered HTML, no JavaScript. It shows:
 | Jobs waiting, Jobs failed | counts of Procrastinate jobs in `todo` and `failed` |
 | Free space on the data folder | whole GB (rounded down) on `TRAILDEN_DATA_DIR`. Under 5 GB is a problem |
 | Login fully configured | team domain, audience and at least one email are all set |
+| Tunnel (web address) | `running`, `not running`, `not set up` or `unknown`: whether the `trailden-tunnel` service is up. It is read with `systemctl show -p LoadState -p ActiveState trailden-tunnel.service` (fixed arguments, 3 s limit, a clean environment; any failure is `unknown`). `LoadState` is needed to tell "not set up" from "not running": systemd calls a missing unit `inactive` too. "Running" is not "Cloudflare accepted it". `not running` is a problem; `not set up` and `unknown` are not |
 
 Under the table is a **report for pasting** in a `<pre>`. The same text comes from
 `trailden-web status-report` (on the NAS: `ops/manage.sh status-report`), which still prints every field when
@@ -148,6 +155,7 @@ jobs_queued: 0
 jobs_failed: 0
 data_free_gb: 922
 login_configured: no
+tunnel: not set up
 problems: worker_never_seen, login_not_configured
 ```
 
@@ -159,7 +167,8 @@ What the report may contain is fixed in code (`report.py`, one pure function, `b
   way out;
 - the time to the minute, ages in whole minutes, free space in whole GB;
 - `problems`: codes from a fixed list (`database_down`, `migrations_pending`, `worker_never_seen`,
-  `worker_stale`, `jobs_failed`, `disk_low`, `login_not_configured`, and the `..._unreadable` ones).
+  `worker_stale`, `jobs_failed`, `disk_low`, `login_not_configured`, `tunnel_not_running`, and the
+  `..._unreadable` ones).
 
 It never contains an email, a name, a file name, a path, raw error text or any value measured from the data.
 Measuring (`status.py`) turns every failure into a code: when a reading fails, the log gets the name of
@@ -231,8 +240,10 @@ download function is replaced by one that fails the test. Keys and tokens are ma
 - `test_web_settings.py`: production and dev settings in fresh Python processes.
 - `test_web_leaks.py`: no token or email in a refusal or its log.
 - `test_status_report.py`: the report builder (pure), the problem codes, and the release-file reader.
-- `test_web_status.py`: the status page, `collect_status()` with a failing database, disk or probe, and the
-  `status-report` command (also the exact `trailden-web status-report` call in a fresh process).
+- `test_web_status.py`: the status page, `collect_status()` with a failing database, disk or probe, the
+  `status-report` command (also the exact `trailden-web status-report` call in a fresh process), and the tunnel
+  reading (stand-in `systemctl` scripts, one per answer; `conftest.py` gives every other test no systemctl at all, so
+  the tunnel reads `unknown` and no test depends on the machine it runs on).
 - `test_status_leaks.py`: nothing planted shows up in the page, the report or the log.
 - `test_web_jobs.py`: the heartbeat task is registered and periodic, and a real worker
   (`procrastinate worker --one-shot`) runs a queued heartbeat and deletes the finished job.

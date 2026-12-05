@@ -1,5 +1,6 @@
 # The Trailden web app: gunicorn, listening on this machine only (127.0.0.1:8000).
-# The Cloudflare tunnel that makes it reachable comes in a later step. Installed by ops/bootstrap.sh.
+# The Cloudflare tunnel (trailden-tunnel.service) hands it the requests from the internet. Installed by
+# ops/bootstrap.sh.
 [Unit]
 Description=Trailden web app (gunicorn on 127.0.0.1:8000)
 After=network.target postgresql.service

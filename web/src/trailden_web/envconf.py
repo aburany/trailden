@@ -34,6 +34,14 @@ def _split(raw: str) -> list[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
+def _ascii_only(raw: str, name: str) -> None:
+    """The three login settings are plain ASCII. str.strip() and str.lower() know Unicode (a no-break space
+    is trimmed, the Kelvin sign becomes "k"), and ops/set-config.sh, which writes these values, does not:
+    refusing anything else keeps both sides saying the same about every value."""
+    if not raw.isascii():
+        raise ImproperlyConfigured(f"{name} must be plain ASCII")
+
+
 def secret_key(env: Mapping[str, str]) -> str:
     value = env.get("TRAILDEN_SECRET_KEY", "").strip()
     if not value:
@@ -61,6 +69,7 @@ def csrf_trusted_origins(hosts: list[str]) -> list[str]:
 
 
 def parse_team_domain(raw: str) -> str | None:
+    _ascii_only(raw, "TRAILDEN_ACCESS_TEAM_DOMAIN")
     value = raw.strip().lower()
     if not value:
         return None
@@ -70,6 +79,7 @@ def parse_team_domain(raw: str) -> str | None:
 
 
 def parse_audience(raw: str) -> str | None:
+    _ascii_only(raw, "TRAILDEN_ACCESS_AUD")
     value = raw.strip()
     if not value:
         return None
@@ -92,6 +102,7 @@ def normalize_email(raw: object) -> str | None:
 
 
 def parse_emails(raw: str) -> tuple[str, ...]:
+    _ascii_only(raw, "TRAILDEN_ALLOWED_EMAILS")
     emails: list[str] = []
     for part in _split(raw):
         email = normalize_email(part)

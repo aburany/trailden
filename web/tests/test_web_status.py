@@ -20,8 +20,8 @@ from pytest_django.fixtures import Settings
 
 from trailden_web import status as status_module
 from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
-from trailden_web.report import Check, Problem, problems
-from trailden_web.status import collect_status, package_version
+from trailden_web.report import Check, Problem, Tunnel, problems
+from trailden_web.status import collect_status, package_version, read_tunnel, tunnel_from_properties
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
 
@@ -133,6 +133,7 @@ def test_collect_status_on_a_healthy_system(folders: Path, settings: Settings) -
     assert (got.jobs_queued, got.jobs_failed) == (1, 2)
     assert got.data_free_gb == 500
     assert got.login_configured is True
+    assert got.tunnel == Tunnel.UNKNOWN  # the tests have no systemctl (conftest)
     assert got.unreadable == frozenset()
 
 
@@ -265,7 +266,12 @@ def test_trailden_web_status_report_works_when_the_database_is_down(tmp_path: Pa
     assert out.startswith("Trailden status report\n")
     assert "database: not ok\n" in out
     assert "migrations_unapplied: unknown\n" in out
-    assert "problems: database_down, login_not_configured\n" in out
+    # This is a fresh process with the real systemctl, so the tunnel's own line is whatever this machine says.
+    tunnel = re.search(r"^tunnel: (.*)$", out, re.MULTILINE)
+    assert tunnel is not None
+    assert tunnel.group(1) in {"running", "not running", "not set up", "unknown"}
+    extra = ", tunnel_not_running" if tunnel.group(1) == "not running" else ""
+    assert f"problems: database_down, login_not_configured{extra}\n" in out
     assert "status: not ok\n" in out
     assert str(tmp_path) not in out + reply.stderr  # no path, whatever the error was
 
@@ -274,3 +280,97 @@ def test_help_works_for_the_hyphenated_name() -> None:
     reply = run_console_script("help", "status-report", TRAILDEN_DB_HOST="/nonexistent")
     assert reply.returncode == 0, reply.stderr
     assert "Print the status report" in reply.stdout
+
+
+# --- the tunnel ---------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("LoadState=loaded\nActiveState=active\n", Tunnel.RUNNING),
+    ("ActiveState=active\nLoadState=loaded\n", Tunnel.RUNNING),  # the order is systemd's, not ours
+    ("LoadState=loaded\nActiveState=inactive\n", Tunnel.NOT_RUNNING),
+    ("LoadState=loaded\nActiveState=failed\n", Tunnel.NOT_RUNNING),
+    ("LoadState=loaded\nActiveState=activating\n", Tunnel.NOT_RUNNING),  # restarting after a failure
+    ("LoadState=loaded\nActiveState=deactivating\n", Tunnel.NOT_RUNNING),
+    # Checked on a real machine: a unit that isn't there is ActiveState=inactive, which says nothing.
+    ("LoadState=not-found\nActiveState=inactive\n", Tunnel.NOT_SET_UP),
+    ("LoadState=masked\nActiveState=inactive\n", Tunnel.UNKNOWN),
+    ("LoadState=error\nActiveState=failed\n", Tunnel.UNKNOWN),
+    ("LoadState=loaded\nActiveState=whatever\n", Tunnel.UNKNOWN),
+    ("LoadState=loaded\n", Tunnel.UNKNOWN),
+    ("ActiveState=active\n", Tunnel.UNKNOWN),  # no LoadState: can't tell
+    ("", Tunnel.UNKNOWN),
+    ("MARKER-text\n", Tunnel.UNKNOWN),
+    # Only an exact line counts: nothing else on the line, nothing before it.
+    ("LoadState=loaded MARKER\nActiveState=active\n", Tunnel.UNKNOWN),
+    (" LoadState=loaded\nActiveState=active\n", Tunnel.UNKNOWN),
+    ("LoadState=loaded\nActiveState=Active\n", Tunnel.UNKNOWN),
+    ("LoadState=loaded\nActiveState=active MARKER\n", Tunnel.UNKNOWN),
+    # The first line of a name wins, so a second (odd) one can't turn "not running" into "running".
+    ("LoadState=loaded\nActiveState=failed\nActiveState=active\n", Tunnel.NOT_RUNNING),
+    ("LoadState=not-found\nLoadState=loaded\nActiveState=active\n", Tunnel.NOT_SET_UP),
+])
+def test_tunnel_from_properties(text: str, expected: Tunnel) -> None:
+    assert tunnel_from_properties(text) == expected
+
+
+def fake_systemctl(tmp_path: Path, body: str) -> str:
+    script = tmp_path / "systemctl"
+    script.write_text(f"#!/bin/sh\n{body}\n")
+    script.chmod(0o755)
+    return str(script)
+
+
+def test_read_tunnel_asks_systemd_with_fixed_arguments_and_a_clean_environment(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("TRAILDEN_SECRET_KEY", "MARKER-secret-from-the-environment")
+    record = tmp_path / "record"
+    monkeypatch.setattr(status_module, "SYSTEMCTL", fake_systemctl(
+        tmp_path, f'echo "$@" > {record}; env >> {record}; echo LoadState=loaded; echo ActiveState=active'))
+    assert read_tunnel() == Tunnel.RUNNING
+    text = record.read_text()
+    assert text.splitlines()[0] == "show -p LoadState -p ActiveState trailden-tunnel.service"
+    assert "MARKER-secret-from-the-environment" not in text  # nothing of the app's settings goes along
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    ("echo LoadState=loaded; echo ActiveState=inactive", Tunnel.NOT_RUNNING),
+    ("echo LoadState=not-found; echo ActiveState=inactive", Tunnel.NOT_SET_UP),
+    ("echo LoadState=loaded; echo ActiveState=active; exit 1", Tunnel.UNKNOWN),  # an error is not an answer
+    ("echo MARKER-error-text >&2; exit 1", Tunnel.UNKNOWN),
+    ("exit 0", Tunnel.UNKNOWN),
+    ("printf '\\377\\376 LoadState=loaded'", Tunnel.UNKNOWN),  # bytes that are not text
+])
+def test_read_tunnel_turns_every_answer_into_a_fixed_word(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: str, expected: Tunnel) -> None:
+    monkeypatch.setattr(status_module, "SYSTEMCTL", fake_systemctl(tmp_path, body))
+    assert read_tunnel() == expected
+
+
+def test_read_tunnel_gives_up_after_the_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(status_module, "SYSTEMCTL", fake_systemctl(tmp_path, "sleep 30"))
+    monkeypatch.setattr(status_module, "SYSTEMCTL_TIMEOUT_SECONDS", 0.3)
+    assert read_tunnel() == Tunnel.UNKNOWN
+
+
+def test_read_tunnel_is_unknown_without_systemctl() -> None:
+    assert status_module.SYSTEMCTL == "/nonexistent/systemctl"  # the conftest default
+    assert read_tunnel() == Tunnel.UNKNOWN
+
+
+def test_the_real_systemctl_path_is_the_one_ubuntu_has() -> None:
+    # The conftest swaps the value for every test, so read what the module itself says.
+    source = Path(status_module.__file__).read_text()
+    assert re.search(r'^SYSTEMCTL = "/usr/bin/systemctl"$', source, re.MULTILINE)
+    assert re.search(r'^TUNNEL_UNIT = "trailden-tunnel.service"$', source, re.MULTILINE)
+
+
+@pytest.mark.django_db
+def test_the_page_and_the_report_show_the_tunnel(client: Client, signed_in: dict[str, str], folders: Path,
+                                                monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(status_module, "SYSTEMCTL", fake_systemctl(
+        tmp_path, "echo LoadState=loaded; echo ActiveState=failed"))
+    page = client.get("/status", headers=signed_in).content.decode()
+    assert "Tunnel (web address)" in page
+    assert "<td>not running</td>" in page
+    assert "tunnel: not running\n" in page
+    assert "tunnel_not_running" in page

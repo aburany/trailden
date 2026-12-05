@@ -17,11 +17,13 @@ from trailden_web.report import (
     Check,
     Problem,
     Status,
+    Tunnel,
     build_report,
     page_rows,
     problems,
     report_fields,
     safe_release,
+    safe_tunnel,
     safe_version,
 )
 from trailden_web.status import RELEASE_FILE_MAX_BYTES, read_release
@@ -32,7 +34,7 @@ NOW = datetime(2026, 12, 4, 23, 50, 41, tzinfo=UTC)
 def healthy(**changes: Any) -> Status:
     base = Status(version="0.1.2", release="v0.3.0", now=NOW, database_ok=True, login_configured=True,
                   migrations_unapplied=0, worker_minutes_ago=1, jobs_queued=0, jobs_failed=0,
-                  data_free_gb=900)
+                  data_free_gb=900, tunnel=Tunnel.RUNNING)
     return replace(base, **changes)
 
 
@@ -54,6 +56,7 @@ def test_a_healthy_report() -> None:
         "jobs_failed: 0\n"
         "data_free_gb: 900\n"
         "login_configured: yes\n"
+        "tunnel: running\n"
         "problems: none\n"
     )
 
@@ -62,7 +65,8 @@ def test_the_report_keys_are_fixed() -> None:
     assert tuple(key for key, _ in report_fields(healthy())) == REPORT_KEYS
     assert REPORT_KEYS == (
         "status", "version", "release", "time_utc", "database", "migrations_unapplied",
-        "worker_last_seen", "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "problems")
+        "worker_last_seen", "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel",
+        "problems")
 
 
 @pytest.mark.parametrize(("changes", "expected"), [
@@ -78,6 +82,11 @@ def test_the_report_keys_are_fixed() -> None:
     ({"data_free_gb": DISK_LOW_GB - 1}, (Problem.DISK_LOW,)),
     ({"data_free_gb": None}, (Problem.DISK_UNREADABLE,)),
     ({"login_configured": False}, (Problem.LOGIN_NOT_CONFIGURED,)),
+    ({"tunnel": Tunnel.NOT_RUNNING}, (Problem.TUNNEL_NOT_RUNNING,)),
+    ({"tunnel": Tunnel.NOT_SET_UP}, ()),  # not set up yet is not a fault
+    ({"tunnel": Tunnel.UNKNOWN}, ()),  # a reading that failed is not a fault either
+    ({"login_configured": False, "tunnel": Tunnel.NOT_RUNNING},
+     (Problem.LOGIN_NOT_CONFIGURED, Problem.TUNNEL_NOT_RUNNING)),
     ({"unreadable": frozenset({Check.WORKER}), "worker_minutes_ago": None}, (Problem.WORKER_UNREADABLE,)),
     ({"unreadable": frozenset({Check.JOBS}), "jobs_queued": None, "jobs_failed": None},
      (Problem.JOBS_UNREADABLE,)),
@@ -159,7 +168,41 @@ def test_the_page_rows_follow_the_report() -> None:
     assert rows["Worker last seen"].good is False
     assert rows["Database"].good is True
     assert rows["Version"].value == "0.1.2"
-    assert len(rows) == 10
+    assert rows["Tunnel (web address)"].value == "running"
+    assert rows["Tunnel (web address)"].good is True
+    assert len(rows) == 11
+
+
+def test_a_tunnel_that_is_not_running_is_marked_on_the_page_and_in_the_report() -> None:
+    stopped = healthy(tunnel=Tunnel.NOT_RUNNING)
+    rows = {row.label: row for row in page_rows(stopped)}
+    assert rows["Tunnel (web address)"].value == "not running"
+    assert rows["Tunnel (web address)"].good is False
+    values = lines(stopped)
+    assert values["tunnel"] == "not running"
+    assert values["problems"] == "tunnel_not_running"
+    assert values["status"] == "not ok"
+    # "Not set up" is shown as it is and marked fine.
+    not_set_up = {row.label: row for row in page_rows(healthy(tunnel=Tunnel.NOT_SET_UP))}
+    assert not_set_up["Tunnel (web address)"].value == "not set up"
+    assert not_set_up["Tunnel (web address)"].good is True
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    (Tunnel.RUNNING, "running"), ("running", "running"), ("not running", "not running"),
+    ("not set up", "not set up"), ("unknown", "unknown"),
+    ("Running", "unknown"), ("running\n", "unknown"), (" running", "unknown"), ("active", "unknown"),
+    ("/etc/training/tunnel-token", "unknown"), ("owner@example.invalid", "unknown"), ("", "unknown"),
+    (None, "unknown"), (1, "unknown"), (True, "unknown"),
+])
+def test_safe_tunnel(raw: object, expected: str) -> None:
+    assert safe_tunnel(raw) == expected
+
+
+def test_the_report_re_checks_the_tunnel_too() -> None:
+    values = lines(healthy(tunnel="MARKER /etc/training/tunnel-token"))  # type: ignore[arg-type]
+    assert values["tunnel"] == "unknown"
+    assert_shapes(values)
 
 
 def test_every_row_is_fine_for_a_healthy_status() -> None:

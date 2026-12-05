@@ -32,8 +32,9 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   `engine/README.md`.
 - Session 1.2 under way: the NAS container's setup (`ops/bootstrap.sh`), the Garmin key check
   (`ops/garmin-check.sh`), the Django app with its login check, and now the status page, the background
-  worker and the systemd units that run both on the NAS. Next: the web address (Cloudflare tunnel),
-  updates and backups.
+  worker and the systemd units that run both on the NAS. The web address is built: a Cloudflare tunnel
+  run by `cloudflared` in the container, with the tunnel token and the Access settings typed on the NAS. It is
+  not set up until those steps have been done there (`ops/README.md`, "Web address"). Next: updates and backups.
 
 ## Working on it
 

@@ -35,12 +35,24 @@ MARKERS = (
     "MARKER-folder",
     "MARKER-release",
     "MARKER-db-error",
+    "MARKER-systemctl",
 )
 
 
+def fake_systemctl(folder: Path, body: str) -> str:
+    script = folder / "systemctl"
+    script.write_text(f"#!/bin/sh\n{body}\n")
+    script.chmod(0o755)
+    return str(script)
+
+
 @pytest.fixture
-def planted(tmp_path: Path, settings: Settings) -> list[str]:
+def planted(tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Plant the markers. Returns every value that must not show up (the markers and a few more)."""
+    # A systemctl that says the tunnel runs, and a lot more besides: the extra text must not get through.
+    monkeypatch.setattr(status_module, "SYSTEMCTL", fake_systemctl(
+        tmp_path, "echo Description=MARKER-systemctl; echo LoadState=loaded; echo ActiveState=active; "
+                  "echo MARKER-systemctl >&2"))
     data = tmp_path / "MARKER-folder"
     data.mkdir()
     (data / "MARKER-file.fit").write_bytes(b"MARKER-file")
@@ -77,6 +89,7 @@ def test_the_page_and_the_command_show_none_of_it(client: Client, signed_in: dic
     assert_shapes(values)
     assert values["release"] == "unknown"  # the planted text is not a release tag
     assert (values["jobs_queued"], values["jobs_failed"]) == ("1", "1")  # counted, never shown
+    assert values["tunnel"] == "running"
     # The report inside the page is the same text.
     pre = re.search(r"<pre>(.*?)</pre>", page, re.DOTALL)
     assert pre is not None
@@ -121,3 +134,26 @@ def test_a_probe_error_text_reaches_neither_the_report_nor_the_log(
     values = parse_report(out.getvalue())
     assert_shapes(values)
     assert (values["jobs_queued"], values["jobs_failed"]) == ("unknown", "unknown")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("body", [
+    "echo MARKER-systemctl >&2; echo 'Failed to connect to bus: MARKER-systemctl'; exit 1",
+    "echo LoadState=loaded; echo ActiveState=MARKER-systemctl",
+    "sleep 30",
+])
+def test_a_tunnel_reading_that_fails_leaves_no_text_in_the_report_or_the_log(
+        monkeypatch: pytest.MonkeyPatch, planted: list[str], tmp_path: Path, body: str,
+        caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(status_module, "SYSTEMCTL", fake_systemctl(tmp_path, body))
+    monkeypatch.setattr(status_module, "SYSTEMCTL_TIMEOUT_SECONDS", 0.3)
+    out = StringIO()
+    call_command("status_report", stdout=out)
+    logged = "\n".join(f"{r.getMessage()} {r.exc_text} {r.args}" for r in caplog.records)
+    assert_clean(out.getvalue(), planted)
+    assert_clean(logged, planted)
+    values = parse_report(out.getvalue())
+    assert_shapes(values)
+    assert values["tunnel"] == "unknown"
+    assert "tunnel_not_running" not in values["problems"]

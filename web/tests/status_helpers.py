@@ -21,6 +21,7 @@ VALUE_SHAPES = {
     "jobs_failed": r"unknown|[0-9]+",
     "data_free_gb": r"unknown|[0-9]+",
     "login_configured": r"yes|no",
+    "tunnel": r"running|not running|not set up|unknown",
     "problems": rf"none|(?:{_CODES})(?:, (?:{_CODES}))*",
 }
 

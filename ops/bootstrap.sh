@@ -20,6 +20,8 @@ readonly UV_URL="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/u
 readonly LOG=${TRAINING_LOG:-/var/log/training-bootstrap.log}
 readonly DEPLOYED=$OPT_DIR/deployed-rev  # the commit the services were last (re)started on
 readonly UNITS=(trailden-web.service trailden-worker.service)
+# How long the tunnel gets to settle after a (re)start before it is checked. Tests make it 0.
+readonly TUNNEL_SETTLE=${TRAINING_TUNNEL_SETTLE:-5}
 readonly PACKAGES=(python3 postgresql-16 curl ca-certificates git openssh-client)
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"; }
@@ -82,6 +84,12 @@ preflight() {
 
 step_packages() {
     log "apt: ${PACKAGES[*]}"
+    # Once the tunnel step has run, the apt-get update below reads Cloudflare's list too, and it only accepts
+    # that list with the right key. So the key (from ops/keys, checked against its pinned sha256) is brought
+    # up to date first: a new key in a new release must not be locked out by the old one.
+    if [[ -f $KEYRING ]] && ! install_signing_key "$here/keys/cloudflare-main.gpg" "$KEYRING"; then
+        failed "packages" "can't refresh Cloudflare's signing key from ops/keys"; return 1
+    fi
     # C.UTF-8 makes PostgreSQL's first cluster UTF-8 (a bare container has no locale set).
     if ! { apt-get update -q && LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive \
         apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"; } </dev/null >>"$LOG" 2>&1; then
@@ -221,7 +229,7 @@ step_services() {
     done
     if ((restart)); then
         log "restarting ${UNITS[*]}"
-        systemctl restart "${UNITS[@]}" </dev/null >>"$LOG" 2>&1 || { failed "services" "restart failed, see $LOG"; unit_codes; return 1; }
+        systemctl restart "${UNITS[@]}" </dev/null >>"$LOG" 2>&1 || { failed "services" "restart failed, see $LOG"; unit_codes "${UNITS[@]}"; return 1; }
         printf '%s\n' "$rev" >"$DEPLOYED" || { failed "services" "can't write $DEPLOYED"; return 1; }
         ok "services (restarted)"
     else
@@ -229,34 +237,113 @@ step_services() {
     fi
 }
 
-# Fixed words and numbers only (no journal text): enough to tell a sandbox failure from an app refusal.
-unit_codes() {
-    local unit
-    for unit in "${UNITS[@]}"; do
-        printf '  %s: %s\n' "$unit" "$(systemctl show -p ActiveState -p SubState -p Result -p ExecMainStatus "$unit" 2>/dev/null | tr '\n' ' ')"
-    done
-}
-
 step_health() {
-    local body="" unit start=$SECONDS
-    while ((SECONDS - start < 30)); do
-        body=$(curl -fsS --noproxy '*' -m 3 "http://127.0.0.1:$WEB_PORT/healthz" 2>/dev/null || true)
-        [[ $body == ok ]] && break
-        sleep 1
-    done
-    if [[ $body != ok ]]; then
-        failed "health" "no \"ok\" from 127.0.0.1:$WEB_PORT/healthz in 30 s. Codes:"
-        unit_codes
+    local unit
+    if ! wait_for_web_health "$HEALTH_WAIT"; then
+        failed "health" "no \"ok\" from 127.0.0.1:$WEB_PORT/healthz in $HEALTH_WAIT s. Codes:"
+        unit_codes "${UNITS[@]}"
         return 1
     fi
     for unit in "${UNITS[@]}"; do
         if ! systemctl is-active --quiet "$unit"; then
             failed "health" "$unit is not running. Codes:"
-            unit_codes
+            unit_codes "${UNITS[@]}"
             return 1
         fi
     done
     ok "health"
+}
+
+# The Cloudflare tunnel: first the program (this step), then the service that runs it (the next). Neither is in
+# UNITS: without a token there is no tunnel yet, and the web app and the worker must not wait for it.
+
+# Installs cloudflared from Cloudflare's own apt repository, which is checked with the key shipped in
+# ops/keys (pinned by sha256 in lib.sh). The program is installed when it is missing or older than
+# CLOUDFLARED_MIN_VERSION, and never upgraded by this script otherwise.
+step_tunnel_package() {
+    local codename found="" have="" words status=0 key="$here/keys/cloudflare-main.gpg"
+    codename=$(os_codename "$OS_RELEASE")
+    if [[ $codename != noble ]]; then
+        failed "tunnel package" "this isn't Ubuntu 24.04 (noble): Cloudflare's package line here is the one for noble"
+        return 1
+    fi
+    install_signing_key "$key" "$KEYRING" || status=$?
+    case $status in
+        0) ((CHANGED)) && log "installed Cloudflare's signing key" ;;
+        2) failed "tunnel package" "ops/keys/cloudflare-main.gpg is not the pinned key (sha256), nothing installed"; return 1 ;;
+        *) failed "tunnel package" "can't install the signing key"; return 1 ;;
+    esac
+    write_text_if_changed "$APT_LIST" 644 "$(apt_source_line)" || { failed "tunnel package" "can't write $APT_LIST"; return 1; }
+    ((CHANGED)) && log "wrote $APT_LIST"
+
+    found=$(cloudflared_path)
+    [[ $found == "$CLOUDFLARED_BIN" ]] && have=$(cloudflared_version "$CLOUDFLARED_BIN" || true)
+    if [[ -z $have ]] || ! version_at_least "$have" "$CLOUDFLARED_MIN_VERSION"; then
+        log "apt: cloudflared"
+        if ! { apt-get update -q && LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive \
+            apt-get install -y -q --no-install-recommends cloudflared; } </dev/null >>"$LOG" 2>&1; then
+            failed "tunnel package" "apt-get failed, see $LOG"; return 1
+        fi
+        found=$(cloudflared_path)
+        have=""
+        [[ $found == "$CLOUDFLARED_BIN" ]] && have=$(cloudflared_version "$CLOUDFLARED_BIN" || true)
+    fi
+    if [[ $found != "$CLOUDFLARED_BIN" ]]; then
+        failed "tunnel package" "cloudflared is ${found:-nowhere on the path}, the unit file runs $CLOUDFLARED_BIN"; return 1
+    fi
+    if [[ -z $have ]]; then
+        # The program's own first line, cut down to letters, digits and a few signs, so it can be pasted.
+        words=$("$CLOUDFLARED_BIN" --version </dev/null 2>&1 | head -n 1 | tr -cd 'A-Za-z0-9 ._:()+-' | cut -c1-80 || true)
+        failed "tunnel package" "can't find N.N.N in what 'cloudflared --version' says: \"$words\""; return 1
+    fi
+    if ! version_at_least "$have" "$CLOUDFLARED_MIN_VERSION"; then
+        failed "tunnel package" "cloudflared $have is older than $CLOUDFLARED_MIN_VERSION, which --token-file needs"; return 1
+    fi
+    ok "tunnel package (cloudflared $have)"
+}
+
+# The tunnel service. Started when the token is there; changed token or unit file means a restart. "Running"
+# here means the process is up and steady for a few seconds: whether Cloudflare accepted the token is for the
+# Cloudflare dashboard (Networking > Tunnels) and the page itself to say.
+step_tunnel() {
+    local hash recorded="" restart=0 before after settled=1
+    if [[ ! -f $TUNNEL_TOKEN_FILE ]]; then
+        printf 'tunnel: waiting for the token (ops/set-secret.sh tunnel)\n'
+        return 0
+    fi
+    [[ $(stat -c %a "$TUNNEL_TOKEN_FILE") == 600 ]] || chmod 600 "$TUNNEL_TOKEN_FILE" || { failed "tunnel" "can't set the mode of $TUNNEL_TOKEN_FILE"; return 1; }
+    if ! valid_secret "$(<"$TUNNEL_TOKEN_FILE")"; then
+        failed "tunnel" "$TUNNEL_TOKEN_FILE has unexpected characters or length. Run ops/set-secret.sh tunnel again."; return 1
+    fi
+    install_if_changed "$here/systemd/$TUNNEL_UNIT" "$UNIT_DIR/$TUNNEL_UNIT" 644 || { failed "tunnel" "can't install $TUNNEL_UNIT"; return 1; }
+    if ((CHANGED)); then
+        restart=1
+        log "installed $TUNNEL_UNIT"
+        systemctl daemon-reload </dev/null >>"$LOG" 2>&1 || { failed "tunnel" "daemon-reload failed, see $LOG"; return 1; }
+    fi
+    systemctl enable "$TUNNEL_UNIT" </dev/null >>"$LOG" 2>&1 || { failed "tunnel" "can't enable it, see $LOG"; return 1; }
+    hash=$(file_sha256 "$TUNNEL_TOKEN_FILE") || { failed "tunnel" "can't read $TUNNEL_TOKEN_FILE"; return 1; }
+    [[ -f $TUNNEL_MARKER ]] && recorded=$(<"$TUNNEL_MARKER")
+    [[ $recorded == "$hash" ]] || restart=1
+    systemctl is-active --quiet "$TUNNEL_UNIT" || restart=1
+    if ((!restart)); then ok "tunnel (running)"; return 0; fi
+
+    log "restarting $TUNNEL_UNIT"
+    systemctl restart "$TUNNEL_UNIT" </dev/null >>"$LOG" 2>&1 || { failed "tunnel" "restart failed, see $LOG"; unit_codes "$TUNNEL_UNIT"; return 1; }
+    before=$(unit_main_pid "$TUNNEL_UNIT")
+    sleep "$TUNNEL_SETTLE"
+    after=$(unit_main_pid "$TUNNEL_UNIT")
+    # A unit that keeps failing is "active" for a moment before each restart: it counts only if it is
+    # active now AND the same process is still there (and there is one).
+    systemctl is-active --quiet "$TUNNEL_UNIT" || settled=0
+    [[ $before == "$after" && $after =~ ^[1-9][0-9]*$ ]] || settled=0
+    if ((!settled)); then
+        failed "tunnel" "doesn't stay up. Most likely the token is wrong or cut short: run ops/set-secret.sh tunnel again. Codes:"
+        unit_codes "$TUNNEL_UNIT"
+        return 1
+    fi
+    write_text_if_changed "$TUNNEL_MARKER" 600 "$hash" || { failed "tunnel" "can't write $TUNNEL_MARKER"; return 1; }
+    ok "tunnel (running, started)"
 }
 
 step_secrets() {
@@ -280,7 +367,7 @@ main() {
     touch "$LOG" && chmod 600 "$LOG"
     log "bootstrap start, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"
     echo "Setup:"
-    for step in packages uv user python database updates secret_key app_config release migrate services health secrets; do
+    for step in packages uv user python database updates secret_key app_config release migrate services health tunnel_package tunnel secrets; do
         if ! "step_$step"; then
             echo "bootstrap: stopped at '$step'. Paste these lines to Claude (and, if asked, the end of $LOG)."
             exit 1

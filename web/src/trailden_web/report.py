@@ -61,6 +61,22 @@ class Problem(StrEnum):
     DISK_UNREADABLE = "disk_unreadable"
     DISK_LOW = "disk_low"
     LOGIN_NOT_CONFIGURED = "login_not_configured"
+    TUNNEL_NOT_RUNNING = "tunnel_not_running"
+
+
+class Tunnel(StrEnum):
+    """The Cloudflare tunnel service as the report words it. "Running" means the service is up, not that
+    Cloudflare has accepted it: that is for the Cloudflare dashboard to say."""
+
+    RUNNING = "running"
+    NOT_RUNNING = "not running"
+    NOT_SET_UP = "not set up"
+    UNKNOWN = "unknown"
+
+
+def safe_tunnel(raw: object) -> str:
+    """One of the four fixed words, else "unknown". Never anything else."""
+    return next((word.value for word in Tunnel if isinstance(raw, str) and raw == word.value), UNKNOWN)
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,8 @@ class Status:
     jobs_queued: int | None = None
     jobs_failed: int | None = None
     data_free_gb: int | None = None
+    # Whether the tunnel service runs. Not a database reading, so it is not one of the ``unreadable`` checks.
+    tunnel: Tunnel = Tunnel.UNKNOWN
     unreadable: frozenset[Check] = field(default_factory=frozenset)
 
 
@@ -120,6 +138,10 @@ def problems(status: Status) -> tuple[Problem, ...]:
         found.append(Problem.DISK_LOW)
     if not status.login_configured:
         found.append(Problem.LOGIN_NOT_CONFIGURED)
+    # "Not set up" and "unknown" are not problems: the app also runs without the tunnel (on this machine
+    # only). Only a tunnel that is there and not running is.
+    if safe_tunnel(status.tunnel) == Tunnel.NOT_RUNNING:
+        found.append(Problem.TUNNEL_NOT_RUNNING)
     return tuple(found)
 
 
@@ -136,7 +158,7 @@ def _time(now: datetime) -> str:
 # against a pattern, so a field can't be added by accident.
 REPORT_KEYS = (
     "status", "version", "release", "time_utc", "database", "migrations_unapplied", "worker_last_seen",
-    "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "problems",
+    "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel", "problems",
 )
 REPORT_TITLE = "Trailden status report"
 
@@ -164,6 +186,7 @@ def report_fields(status: Status) -> tuple[tuple[str, str], ...]:
         ("jobs_failed", _number(status.jobs_failed, readable=database and Check.JOBS not in unreadable)),
         ("data_free_gb", _number(status.data_free_gb, readable=Check.DISK not in unreadable)),
         ("login_configured", "yes" if status.login_configured is True else "no"),
+        ("tunnel", safe_tunnel(status.tunnel)),
         ("problems", ", ".join(p.value for p in found) if found else "none"),
     )
     assert tuple(key for key, _ in fields) == REPORT_KEYS  # a slip here must fail loudly
@@ -198,12 +221,13 @@ def page_rows(status: Status) -> tuple[Row, ...]:
         "jobs_failed": {Problem.JOBS_FAILED, Problem.JOBS_UNREADABLE},
         "data_free_gb": {Problem.DISK_LOW, Problem.DISK_UNREADABLE},
         "login_configured": {Problem.LOGIN_NOT_CONFIGURED},
+        "tunnel": {Problem.TUNNEL_NOT_RUNNING},
     }
     labels = (
         ("version", "Version"), ("release", "Release"), ("time_utc", "Time now (UTC)"),
         ("database", "Database"), ("migrations_unapplied", "Migrations not applied"),
         ("worker_last_seen", "Worker last seen"), ("jobs_queued", "Jobs waiting"),
         ("jobs_failed", "Jobs failed"), ("data_free_gb", "Free space on the data folder (GB)"),
-        ("login_configured", "Login fully configured"),
+        ("login_configured", "Login fully configured"), ("tunnel", "Tunnel (web address)"),
     )
     return tuple(Row(label, fields[key], not (bad.get(key, set()) & found)) for key, label in labels)
