@@ -249,8 +249,10 @@ small files take 4 to 6 minutes; the unpacking is limited by the disk. What only
 
 ## Load and thresholds
 
-Turns an activity into **points on one scale for all sports**, and finds the thresholds the points need from
-the activities themselves. Pure Python and numpy, no database. Code: `trailden_engine/load/`.
+Turns an activity into **points on one scale for all sports**, and works out, from the activities themselves,
+what the thresholds the points need might be. **A threshold changes only when I say so:** what the activities
+say is shown as a suggestion, with the activities behind it, and counts once I accept it (or type a value in).
+Pure Python and numpy, no database. Code: `trailden_engine/load/`.
 
 Every rule below says where it comes from:
 
@@ -263,17 +265,21 @@ Every rule below says where it comes from:
 ```python
 prepared = prepare_activity(activity)                  # cleaned heart rate, speed, grade-adjusted speed
 curves = curves_of(prepared)                           # mean-maximal curves: also the threshold inputs
-history = build_history(all_curves, manual)            # thresholds over time, each set with a valid_from
+history = build_history(entries)                       # the thresholds I set, each with a valid_from
 load = compute_load(prepared, thresholds_at(history, prepared.start), settings, policy, rpe=...)
 # or, in one call: load_for_activity(activity, history, settings, policy, rpe=...)
+
+open_now = suggest(all_curves, history, as_of)         # what the activities say now: at most one per value
+steps = suggest_history(all_curves, history)           # at an import: the steps of the past
+history = accept(history, *chosen)                     # only now does a load change
 ```
 
 ### The scale (named in the plan)
 
 **One hour at your threshold = 100 points.** Points = hours x IF^2 x 100 (swimming: IF^3, the usual
 convention: drag grows faster in water). Hours count only **training seconds**: a stopped timer is not
-training, and neither is a stretch that was cut out because it was too fast for the sport (see "Sanity
-limits"). The first table says how each method finds its intensity; `ActivityLoad` holds the result of *every*
+training, and neither is a stretch that was cut out because it was too fast for the sport, or climbed like a
+lift (see "Sanity limits"). The first table says how each method finds its intensity; `ActivityLoad` holds the result of *every*
 method the sport supports, each with its own points, IF, seconds used, confidence and reason codes.
 
 | Method | IF, or what replaces it | Sport | Source |
@@ -354,7 +360,8 @@ A second faster than its sport can go is not that sport. Per family, the plausib
 | run | 9 m/s (32 km/h) | | row (also paddling) | 8 m/s (29 km/h) |
 | walk / hike | 7 m/s (25 km/h) | | swim | 2.5 m/s (9 km/h) |
 | ride, multisport | 28 m/s (100 km/h) | | other, strength | 70 m/s (only a wild GPS point) |
-| ski | 40 m/s (144 km/h) | | vertical, running | 3 m/s up or down |
+| ski | 40 m/s (144 km/h) | | an altitude step, running | 3 m/s up or down |
+| | | | climbing on foot (run, walk, hike) | 0.8 m of height a second, for 30 s |
 
 - **A sustained stretch over the limit** (30 seconds or more in a row: a watch left running in a car) is **cut
   out**: those seconds stop being training time. They are in no method's duration (pace, heart rate, fallback),
@@ -364,7 +371,25 @@ A second faster than its sport can go is not that sport. Per family, the plausib
   the slow parts of a drive are still in it. A 50-minute run with a **clean** 10-minute drive after it (all of
   it over the limit) scores exactly what the run alone scores. A real drive with slow parts under the limit
   still adds them: the review measured 101.3 points instead of 74.1. A ride is never cut by a car under
-  100 km/h, and the limit also applies to an indoor speed stream (one reading 105 km/h leaves 0 points).
+  100 km/h.
+- **Indoors nothing is cut.** An indoor activity has no GPS, so a speed stream that reads faster than the
+  sport (a wrong wheel size, rollers, a foot pod) says nothing about where I was: the time stays training
+  time. The speed stream is not used at all (`implausible_speed_indoor` counts the seconds), so only the pace
+  method is lost: it is not possible, with the reason `implausible_speed`. An indoor ride at 200 W whose speed
+  reads 105 km/h scores its 64 power points (it scored 0).
+- **A lift is not running** (the limit is a guess). On a run, walk or hike outdoors, a stretch that gains
+  height faster than **0.8 m a second for 30 seconds or more** is a chairlift or a gondola: it is cut out
+  like a car drive (`implausible_climb_cut`; every method says `implausible_climb`; the pace method drops to
+  low; `pace_excluded: "implausible_climb"`, so its pace never reaches a threshold). The best
+  vertical-kilometre runners climb about 0.6 m/s; a detachable chairlift about 1.4 m/s. The climb of a second
+  is read off the altitude smoothed over 15 seconds, along training time. So **one step in the altitude** (a
+  barometer re-calibrated, a walk up to the trail during a pause) reads as 15 fast seconds at most and is
+  never a lift, whatever its size; and the 7 seconds either side of a lift, which the smoothing blurs, go
+  with it. **Going down is not limited**: fast downhill running is untouched. A trail run with an 8-minute
+  chairlift scores 48.5 points, the run without it 48.7 (it scored 676).
+- **Grade-adjusted speed is never above the run's top speed** (9 m/s): a backstop for a lift too slow to be
+  caught (`grade_speed_capped` counts the seconds). In the review's 40 honest hilly runs it touched 1 to 4
+  seconds of four of them (a sprint up a rise), and moved their points by under 0.1 %.
 - **A shorter one is a glitch** (`speed_glitch`): a speed value is dropped; a GPS point that implies an
   impossible step from its neighbours is left out before the speed is made.
 - **Where the filter lives:** inside `load/`, on the 1 Hz distance, not in `track.py`. So the load, the curves
@@ -422,8 +447,8 @@ first second of the grid), because step 5c (best efforts) will reuse the curves.
 
 - **A window is D consecutive seconds of the 1 Hz grid.** It never glues two efforts together across a pause.
   Two efforts of 10 minutes at 300 W around a 30-minute pause give a best 20 minutes of **150 W**, not 300.
-- **A paused second** (timer stopped), and a second that was cut out for its speed, counts as **0** for power
-  and speed (you were not moving), and **voids** the window for heart rate.
+- **A paused second** (timer stopped), and a second that was cut out for its speed or its climb, counts as
+  **0** for power and speed (you were not moving), and **voids** the window for heart rate.
 - **A hole** (an active second with no value, a sensor dropout longer than the 30 s the resampler fills) voids
   the window for every channel.
 - **A short hole made by cleaning does not** (our choice): up to **5 seconds** in a row with a value on both
@@ -433,8 +458,8 @@ first second of the grid), because step 5c (best efforts) will reuse the curves.
 - A window needs all D seconds, so a short activity has no point at a long duration. Ties go to the earliest
   window.
 - **Left out of the pace markers: treadmill and other indoor runs** (`pace_excluded: "indoor"`), and any
-  activity with a stretch cut out for its speed (`"implausible_speed"`). Pool swims are *not* left out of swim
-  speed: they are the only swims there are.
+  activity with a stretch cut out for its speed (`"implausible_speed"`) or its climb (`"implausible_climb"`).
+  Pool swims are *not* left out of swim speed: they are the only swims there are.
 - `standout` (our choice): how far the best effort stood out from the rest of its activity: the best average
   over the **median** of the training seconds outside that window (power: the best 20 minutes; grade-adjusted
   speed: the largest of the 3, 5, 10 and 20 minute ones; the rest must be at least 5 minutes). The median, so
@@ -442,115 +467,184 @@ first second of the grid), because step 5c (best efforts) will reuse the curves.
 
 ### Thresholds
 
+The values, and the rule by which the activities of one window are turned into an **estimate** of each
+(`estimate_thresholds`). An estimate is not a threshold: see "Thresholds change only when I say so" below.
+
 | Value | Rule | Source | `basis` code |
 |---|---|---|---|
 | `ride.ftp` | 95 % of the best 20-minute power | Allen & Coggan, recalled, not checked | `best_20min_power_x095` |
 | `run.critical_speed` | 2-parameter model, distance = CS x time + D', least squares on the best grade-adjusted speeds at 3, 5, 10 and 20 minutes. Valid when there are 3 durations, CS > 0, 20 <= D' <= 600 m, no best speed is more than 3 % off the model, and CS is under the 20-minute speed | the model: named in the plan (Monod & Scherrer, Moritani, recalled, not checked); the validity limits are **our choice** | `critical_speed_2param_3to20min` |
 | `run.critical_speed`, fit refused | 95 % of the best 20-minute grade-adjusted speed | **our choice**, by analogy with FTP | `best_20min_speed_x095` |
-| `swim.css` | the same 2-parameter fit on the swim speed stream (only a **real** speed stream: a speed made from distance gives no swim curve; the swim *load* may still use it); **never above low confidence** (a swim window holds the rests at the wall), so it is only a suggestion and never enters the history by itself. CSS is entered by hand | named in the plan (CSS: Wakayoshi, recalled, not checked) | `css_2param_speed_stream` |
+| `swim.css` | the same 2-parameter fit on the swim speed stream (only a **real** speed stream: a speed made from distance gives no swim curve; the swim *load* may still use it); **never above low confidence** (a swim window holds the rests at the wall), so it is **never suggested**. CSS is typed in | named in the plan (CSS: Wakayoshi, recalled, not checked) | `css_2param_speed_stream` |
 | `ride.max_hr`, `run.max_hr` | the **second highest** 5-second mean heart rate (cleaned, lock-free) of the last 365 days, over activities of that group (the highest when there are fewer than three). One wild peak can't set the maximum, and neither can one true maximum. **The same workout imported twice counts twice: duplicates must be removed upstream** (the import step's job) | **our choice**, "robust observed maximum" is named in the plan | `robust_max_5s_hr` |
-| `ride.threshold_hr`, `run.threshold_hr` | 95 % of the best 20-minute heart rate (cleaned, lock-free) of the last 90 days. An activity whose value would be at or above the max heart rate in force is not used | Friel's LTHR test is the mean heart rate of the last 20 minutes of a 30-minute effort, as recalled; the 0.95 on a 20-minute best is a **guess**, by analogy with FTP | `best_20min_hr_x095` |
-| `swim.*_hr`, `other.*_hr` (hiking, skiing, rowing, ...) | cannot be found from their own activities. **When a set is looked up**, they take the run values **in force** (typed-in ones too), or the ride values if there is no run one, one level less sure; max heart rate takes the higher of run and ride. A value typed in for the group itself wins. They are not stored and not part of an estimate | **our choice**; the note `copied_from_run` / `copied_from_ride` says so | the source's |
-| `athlete.resting_hr` | **one value for the athlete**, not one per group: **manual only for now** (later the sleep mat). Until then an assumed 60 bpm, `assumed_default`, low confidence | the 60 is a **guess** | `manual` / `assumed_default` |
+| `ride.threshold_hr`, `run.threshold_hr` | 95 % of the best 20-minute heart rate (cleaned, lock-free) of the last 90 days | Friel's LTHR test is the mean heart rate of the last 20 minutes of a 30-minute effort, as recalled; the 0.95 on a 20-minute best is a **guess**, by analogy with FTP | `best_20min_hr_x095` |
+| `swim.*_hr`, `other.*_hr` (hiking, skiing, rowing, ...) | cannot be found from their own activities, and are never estimated. **When a set is looked up**, they take the run values **in force**, or the ride values if there is no run one, one level less sure; max heart rate takes the higher of run and ride. A value typed in for the group itself wins; a copy that does not fit it (the threshold must be under the max) is left out | **our choice**; the note `copied_from_run` / `copied_from_ride` says so | the source's |
+| `athlete.resting_hr` | **one value for the athlete**, not one per group: **typed in only for now** (later the sleep mat). Until then an assumed 60 bpm, `assumed_default`, low confidence | the 60 is a **guess** | `manual` / `assumed_default` |
 
 Heart-rate thresholds are kept per group (`run`, `ride`, `swim`, `other`): running and cycling heart rates differ.
-Manual values have basis `manual` and high confidence.
+
+**The value of an estimate depends on the activities in its window and on nothing else** (our choice, and the
+rule the rest stands on). The window is the 90 days before an instant (365 for max heart rate); only
+activities that started *before* that instant count. Not earlier estimates, not the thresholds in force, not
+what was accepted or dismissed. What I have set is used for one thing: to say **how sure** an estimate is.
 
 **Evidence of a hard effort** (our choice; the numbers are guesses). An estimate is only as good as the effort
 behind it: easy rides say nothing about a threshold. An activity counts as a hard effort when:
 
-- **it has a usable heart rate and there is a max heart rate to hold it against: the heart rate decides.**
+- **it has a usable heart rate and I have set a max heart rate to hold it against: the heart rate decides.**
   Hard = the best 20-minute heart rate (of an activity with no 20-minute value, its best 10, 5 or 3 minutes;
-  that includes a long activity whose every 20-minute window holds a pause, e.g. with auto-pause, which the
-  review found makes easy rides count as hard) is at or over
-  **85 % of max heart rate**. The max used is a typed-in one if there is one (it wins over any estimate), else
-  the estimated max in force, at its last *witnessed* level. A max estimated from a window is only used, and
-  only enters the history, when it is **established**: at least three activities, and the *median* best
-  20-minute heart rate of the year's activities is at most 85 % of it. In a window of easy rides only, every
-  ride looks hard against that window's own peak; such a max is not established (`not_established`, low);
+  that includes a long activity whose every 20-minute window holds a pause, e.g. with auto-pause: the
+  estimate then says `short_hr_window`) is at or over **85 % of that max**. Only a max that I typed in or
+  accepted counts. The max the same window would estimate is **not** used: an estimate judged against an
+  estimate is how two strap spikes once blocked a sport, and how easy rides once looked hard against their
+  own peak. So **until a max heart rate is set, no heart rate says "hard"**, and a threshold heart rate can't
+  be suggested at all;
 - **without that verdict, the shape decides:** the best effort stood out from the rest of its activity
   (`standout`): power by at least **30 %**, grade-adjusted speed by at least **10 %**. A hard 20 minutes inside
   an easy ride stands out; a steady easy ride does not; nor does a steady hard hour (see "Known limits");
-- **either way, an estimate within 5 % of the value in force (or above it) is a hard effort:** it is as good as
-  anything that value stands for.
+- **either way, an estimate within 5 % of the value I set (or above it) is a hard effort:** it is as good as
+  anything that value stands for. So every rise over a value in force has a hard effort behind it.
 
 **Confidence** (our choice): *low* when no hard effort is within 5 % of the estimate (`no_hard_effort`);
 *medium* with one; *high* with two, and at least three activities with a value. Critical speed that hangs on a
-**single run** (nothing is left without it) is *low* (`single_activity`); it is *high* only when the hard runs
-still give the estimate (within 5 %) without their most supportive one, with three 20-minute runs. Max heart
-rate is *low* until established, then medium, and high when the top three peaks agree within 5 bpm. Low never
-enters the history: **an easy-only window gives no thresholds.** Each value says how many activities it used and
-the dates of its window.
+**single run** (nothing is left without it) is *low*; it is *high* only when the hard runs still give the
+estimate (within 5 %) without their most supportive one, with three 20-minute runs. Max heart rate is *low*
+until it is **established** (at least three activities, and the *median* best 20-minute heart rate of the
+year's activities is at most 85 % of it: in a window of easy rides only, every ride comes close to that
+window's own peak, `not_established`), then medium, and high when the top three peaks agree within 5 bpm.
+**Low is never suggested.**
 
-### The threshold history
+**Warnings** (`Estimate.warnings`, fixed codes): what the estimator doubts but can't rule out. A doubt is
+shown, not hidden, so that I can judge.
 
-> **Status (5 Dec 2026): parked, do not rely on the automatic values.** A second independent review (of
-> `94645bf`) found seven ordinary cases where the self-applying history gives wrong thresholds, some for the
-> whole history: two strap spikes before the first max heart rate block a sport for ever; auto-pause makes
-> easy rides "hard" (FTP −34 %, the same ride scores double); easy rides with short heart-rate ramps give a
-> high-confidence FTP; one long hot ride moves FTP down 32 %; an ordinary runner may never get a max heart
-> rate; the "+5 %, once" lift compounds. The cases below and in the tests use flat-line made-up data, which
-> hides these. **Decided by Ákos (5 Dec): estimates never apply themselves.** They become suggestions shown
-> with the activities behind them, and a value changes the numbers only once he accepts it (at import, the
-> history's suggestions can be accepted in one go). That rework comes next; until then **load uses typed-in
-> thresholds**, and the rules below describe the estimator, not what is in force. The per-activity load itself
-> was found sound with typed-in values. Scripts and reports: `/home/tft/trailden-work/5a/` (dev box).
-
-`build_history(all_curves, manual)` makes a list of `ThresholdSet`, each a full snapshot with `valid_from`.
-`thresholds_at(history, when)` gives the set in force, with the swim and "other" heart rates and the resting
-heart rate added. **`when` is the activity's start instant: an aware datetime**; a bare date or a naive time is
-refused (`invalid_input`). Before the first entry the set holds only the assumed resting heart rate.
-
-- **Causal, on calendar weeks** (our choice): estimates are made **every Monday at 00:00 UTC**, starting with
-  the first Monday after the first activity. Only activities that started *before* that instant count, from
-  the last **90 days** (**365** for max heart rate). Importing an older file no longer moves the later dates.
-  UTC keeps this step simple: **the athlete's own time zone comes in step 5b.**
-- **A new entry only when a value really changes** (the noise rule, our choice): by at least 2 % for power and
-  speeds, or 2 bpm. A change in confidence alone makes no entry; an entry's confidence and counts are from the
-  week it was made.
-- **The first value** needs an estimate of at least medium confidence, so evidence of a hard effort.
-- **A rise needs a second witness** (our choice). The witness of an estimate is the same estimate made
-  *without its most supportive activity*: for FTP and threshold heart rate the second-best activity, for max
-  heart rate the third-highest peak, for critical speed the lowest estimate left when one of the runs that hold
-  a best is taken away. If the witness is within **5 %**, the rise is taken in full. If not, **one activity
-  alone lifts the value by 5 % at most** (5 % over the last witnessed level; `single_activity`,
-  `rise_capped`). The rest comes when a second activity supports it, or with a manual value. **Not "once"
-  overall:** the level is re-based in between, so three wrong files with easy weeks between them lift FTP by
-  15.8 %.
-- **A hold, and its end** (our choice). When nothing in the window reaches the value in force any more (the
-  activities that set it have left the window), the value **comes down only if the best of the window is a hard
-  effort**, and then as soon as **two hard efforts agree** (within 5 %), or, with a single one, after **4
-  weekly estimates in a row** that stay within 5 % of each other. Without a hard effort the value is **held**:
-  a window with no data at all, or with easy activities only, says nothing about a threshold.
-- **Injury break or easy winter?** After a break, the new efforts are hard (by heart rate, or they stand out)
-  but fall short of the old value: it comes down. In an easy winter there are no hard efforts at all: it stays.
-  **When there is no heart rate and the shape can't tell** (a ride that neither stands out by 30 % nor comes
-  within 5 % of the value), **the rule leans to holding the value.** That default is an open question for me.
-- **Threshold heart rate stays under max heart rate, in every set.** Two typed-in values that break this are
-  refused (`invalid_input`). Otherwise the one with the weaker evidence is left out of the set for as long as
-  they don't fit: an estimate yields to a typed-in value; of two estimates the less sure one, then the older
-  one, then the threshold. A heart-rate load then says `missing_threshold` and falls back.
-- **The first estimate of a value is back-dated** to the first activity and marked `back_dated`. The note stays
-  on the value for as long as it is in force, and `ThresholdSet.back_dated` is true for the first set only (its
-  `valid_from` is the first activity, although the values were estimated on a later Monday). A value that only
-  becomes estimable later is also written into the earlier entries, so older activities have it. A load says
-  `thresholds_back_dated` only when its activity **started before the value's estimate date** (the end of the
-  value's window): a ride months later in the same set did not need dating back.
-- **Manual values always win**, and are laid over the estimates last, from their `valid_from` on. Before that date
-  the estimate (if any) is what is in force.
-
-How long each made-up case takes (all are tests in `tests/test_load_review_cases.py`; flat-line data, see the
-status note above: with auto-pause, short heart-rate ramps or one long hot ride the outcomes differ):
-
-| Case | What happens |
+| Code | It says |
 |---|---|
-| one file with 20 minutes at 520 W among honest 280 W efforts | FTP 266 -> 279.3 (+5 %) on the next Monday, never 494; back at 266 after 13 weeks, when the file has left the window |
-| injury: 280 W efforts, 180 days of nothing, back with 230 W efforts every two weeks | held at 266 through the break; 218.5 on the Monday after the second hard effort back, 4.4 weeks after the first ride back |
-| the same with one hard effort only | 218.5 after 4 weekly estimates |
-| one race 12 % over the weekly 250 W efforts | 237.5 -> 249.4 (+5 %); back at 237.5 after 12 weeks |
-| two rides with a 20-second strap spike at 222 bpm, true peaks 186 | max heart rate 186 -> 195.3 (+5 %), never 222; back at 186 after 51 weeks (the year's window); one such ride changes nothing |
-| a season of weekly hard efforts, then 4 months of easy rides only | FTP stays, with and without heart rate |
-| weekly hard efforts improving by 10 % over 13 weeks | followed in four steps of 2 %, each on the Monday after the effort that crossed the 2 % line: never more than a week and 2 % behind |
+| `single_activity` | the value rests on one activity: no second one is within 5 % of it (critical speed: without one of its runs the estimate is more than 5 % lower) |
+| `possible_hr_spike` | max heart rate: the two highest peaks stand more than 5 bpm above every other activity (two strap spikes look like this; so do two races) |
+| `short_hr_window` | an effort counts as hard on under 20 minutes of heart rate: the activity is short, or no 20 minutes are free of a pause (auto-pause) |
+| `cadence_lock_nearby` | run heart rates: a run in the window had its heart rate locked to the step rate. It gives no number itself, but the same watch recorded the others |
+| `gpx_altitude` | critical speed: a run it rests on took its grade from GPS height, so its pace reads 1 to 4 % fast |
+| `accept_with_max_hr` | (suggestions only) this threshold heart rate fits only under the max suggested with it: accept the two together |
+| `no_hard_effort`, `not_established`, `swim_rests_in_windows` | why an estimate is low, and so not suggested |
+
+**Evidence** (`Estimate.evidence`): the activities the value rests on (at most 5: for FTP and threshold heart
+rate those within 5 % of the best; for max heart rate the three highest peaks; for critical speed the runs
+that hold a best speed). Each has its **start instant**, its sport family, whether it counts as hard, and the
+numbers that count (`best_20min_power_w`, `best_20min_hr_bpm`, `peak_5s_hr_bpm`, `best_3min_speed_mps` ...
+`best_20min_speed_mps`, `standout_ratio`; with `short_hr_window` also `best_hr_bpm` and `best_hr_window_s`).
+Nothing else of the file: no hash, no serial number, no position.
+
+### Thresholds change only when I say so
+
+> **Status (5 Dec 2026).** Two independent reviews showed that thresholds which estimate and apply
+> themselves go wrong on ordinary data: auto-pause made easy rides "hard" (FTP -34 %); short heart-rate ramps
+> gave a high-confidence FTP; one long hot ride moved FTP down 32 %; two strap spikes before the first max
+> heart rate blocked a sport for ever; a "+5 %, once" lift compounded. **Decided (5 Dec): an estimated
+> threshold changes my numbers only once I accept it.** That is what is built here. The engine's estimates
+> are **suggestions**; the history holds only what I typed in or accepted. What that means for the review's
+> seven cases is in the table at the end of this section. Scripts and reports: `/home/tft/trailden-work/5a/`
+> (dev box).
+
+**The history** (`thresholds.py`) is a list of entries, `ThresholdEntry(key, value, valid_from, basis, ...)`:
+
+- basis `manual`: a value I **typed in**, high confidence;
+- basis `accepted_suggestion`: a suggestion I **accepted**. The entry keeps the suggestion's confidence and
+  a reference to it (`SuggestionRef`: key, the Monday it was made, its value), and whether it was dated back.
+
+`build_history(entries)` makes the history. There is no way to put an estimate into it. `thresholds_at(history,
+when)` gives the set in force, with the swim and "other" heart rates and the resting heart rate added.
+**`when` is the activity's start instant: an aware datetime**; a bare date or a naive time is refused
+(`invalid_input`). Before the first entry the set holds only the assumed resting heart rate. **A value with no
+entry is missing**: the load then says `missing_threshold` and falls back.
+
+**Threshold heart rate stays under max heart rate, on every day** (our choice). Entries that break this are
+refused (`invalid_input`), whether typed in or accepted: nothing is silently left out any more. So a lower
+max and a lower threshold are typed in together, and when two entries start on different days, the days in
+between must fit too. Two entries for the same value and instant are refused as well.
+
+**Suggestions** (`suggestions.py`; every rule here is our choice). A `Suggestion` has: the key; the proposed
+`value`; the value `in_force` it would replace (none for a first value); the `change` in percent (power,
+speeds) or bpm (heart rates); `made_at`; the `valid_from` an accepted entry gets; `back_dated`; `confidence`
+(medium or high); the estimator's `basis`; `warnings`; and the `evidence`.
+
+- **Made on Mondays.** A week's proposal is the estimate of the windows that end on that Monday at 00:00 UTC.
+  By the rule above its value depends on that window's activities only. **What I set decides only whether
+  it is shown**, never what is proposed: accepting everything can therefore not rebuild a history that feeds
+  itself. (UTC keeps this step simple: **my own time zone comes in step 5b.**)
+- **Shown when it matters:** the proposal is at least medium, and it is the **first value** of its key or a
+  **rise of at least 2 %** (power, speeds) **or 2 bpm** over the value in force (the noise rule). A weekly
+  wobble is not a suggestion.
+- **A lower value is never suggested.** It would have to come from "hard efforts that fall short", and the
+  hard-effort rule can't tell those from ordinary easy training: measured on the reviewers' shapes with a
+  season's values in force, it would offer a lower FTP or critical speed 1.5 to 4.3 times a year for
+  auto-pause rides and runs, one long hot ride, steady sessions at 85 % of max, rides without a strap, and
+  runs with three quicker minutes, the same rate as for a real injury break (4 a year). So after a break or a
+  loss of fitness **I type the lower value in**; rises are then measured from it.
+- **A threshold heart rate must be acceptable:** it is suggested only when it is under the max heart rate in
+  force, or under a max suggested in the same call. In that case it says `accept_with_max_hr`.
+- **At most one open suggestion per value.** `suggest(all_curves, history, as_of, dismissed)` returns what is
+  open now, one per key at most. What it returns for a key replaces the suggestion that was open for it;
+  nothing returned means it lapsed (its file left the window, or I set a value). A key whose value I set
+  after the last Monday gets no suggestion until the next one.
+- **Its date.** `made_at` is the first Monday of the unbroken run of weeks, up to now, in which the suggestion
+  was shown against the same value in force and did not move by 2 % (2 bpm). So the same call a week later,
+  with nothing new, returns the identical suggestion. `valid_from` is that Monday. **The first value of a key
+  is dated back to the first activity** (of any sport) and marked `back_dated`, unless it would not fit under
+  a max in force there: then it starts on its Monday.
+- **Dismissals.** `Dismissal(key, value, at)`: for **90 days** from `at` (the plan's snooze time), nothing
+  **within 5 % of that value (5 bpm for heart rates)** is suggested for that key: the band in which two
+  estimates count as agreeing. `at` is the moment I dismissed it.
+
+**Accepting.** `accept(history, *suggestions)` returns a new history in which each suggestion is an entry
+(an entry already there for the same value and instant is replaced).
+**`valid_from` of the entry is the suggestion's `valid_from`**: the Monday 00:00 UTC it was made, or the start
+of the first activity for a back-dated first value. **Accepting re-scores every load from that
+instant on**: step 5b's recompute-from-a-day starts there. (`thresholds_back_dated` on a load says that its
+activity started before the suggestion was made.) The under-max rule is checked once, on the result, and a
+break is refused (`invalid_input`, nothing changed). So **a threshold heart rate and the max it needs are
+accepted in one call**, `accept(history, threshold, maximum)`; the max first and the threshold after works
+too; the threshold alone is refused.
+
+**The import** (years of past activities). `suggest_history(all_curves, history, dismissed)` walks every Monday
+from the first activity on and returns the steps, oldest first, e.g. FTP 266 -> 280.25 over two years.
+
+- Each week's proposal is what `suggest` would have proposed that week, from that week's windows and from
+  what I really set: **a listed step is used for one thing only, to say whether a later week is a rise of
+  2 % over it.** A typed-in or accepted value that starts later takes over as the level to rise from.
+- **A step shows the week that supported it best.** While the following weeks propose a value that is not
+  under the step and less than 2 % (2 bpm) over it, the first of them that is better supported (surer,
+  fewer warnings) takes its place, whole: so the step's value can end up to 2 % over what its first week
+  said, under the first week's date. A first value found in a week with one hard effort then does not carry
+  `single_activity` when the next weeks confirm it. A change of 2 % or more is always a new step.
+- **Any subset can be accepted**, in any order: every step is a full statement ("from this day on, this
+  value"). When an earlier step is left out, the later ones are unchanged; the stretch before them keeps
+  the value before it, or has none (the first value of the list is the only one dated back).
+- **A step that is too high hides the later ones**, because only rises are listed. Passing it back in
+  `dismissed` (with its own `made_at` as `at`) takes it out of the walk for 90 days, and the steps it was
+  hiding are listed. For a 90-day value that is the whole time its file is in the window; a spike max
+  (365-day window) comes back after 90 days, and has to be dismissed again or settled by typing the max in.
+- **It takes two or three rounds.** A threshold heart rate can only be suggested once a max heart rate is
+  set, and a rise can count as hard because it is over a value that was just accepted. So: list, accept,
+  list again, until nothing new comes. Typing in the max heart rate I know **before** the import is the
+  better start: suggestions are then judged against it, and a max under it is never offered.
+
+**Is "accept them all" safe at import? No, not blindly.** Measured on the second review's seven cases
+(the scripts are in `5a-suggestions/`; `ACCEPT=all` accepts every step, `ACCEPT=clean` only those without a
+warning):
+
+| # | Case | What is suggested | Accept all | Accept only the warning-free |
+|---|---|---|---|---|
+| 1 | two strap spikes before the first max heart rate | max 222 with `possible_hr_spike` (evidence: 222, 222, then 176); FTP 266, no warning | FTP 266 (right). Max 222 instead of 176, for good; no threshold heart rate is ever suggested against it, so rides without power and hikes stay on the fallback | FTP 266 (right). No max, no threshold heart rate: fallback until a max is typed in |
+| 2 | auto-pause makes easy sessions "hard" | nothing in the winter | FTP 266, critical speed 3.70 stay (right) | the same |
+| 3 | easy rides only, with short heart-rate ramps | max 155 (the highest seen), **no warning**; once it is accepted, FTP 160 to 164 and threshold heart rate 126, **no warning** | an easy ride scores 110.6 points: as wrong as before | the same. Only a typed-in max (or not accepting the max) keeps it away |
+| 4 | one long hot ride after the season | nothing | FTP 266 stays (right) | the same |
+| 5 | an ordinary runner's max is never "established" | critical speed 3.70; no max in 3 of 12 made-up years (and never for two steady runs and one tempo a week) | critical speed right; without a max, hikes stay on the fallback | the same |
+| 6 | a chairlift inside a run | nothing from it: the lift is cut out | the run scores 48.5 (not 676); critical speed 3.70 stays | the same |
+| 7 | three wrong files, 20 % high | 323 W, later 332.5 W, both `single_activity` with the one file as evidence | FTP 332.5 instead of 266 (+25 %), for good: **worse than before** (+15.8 %) | FTP 266 (right) |
+
+So: with everything accepted, cases 1, 3 and 7 are wrong; with only the warning-free steps accepted, case 3
+still is. What is safe is to offer "accept the ones without a warning" **after** the max heart rate is typed
+in, and to make me look at each step that has a warning.
 
 ### Results
 
@@ -558,17 +652,20 @@ Plain frozen dataclasses with `to_dict()` / `from_dict()`. The dicts hold only s
 and dict, and pass `json.dumps(..., allow_nan=False)`: NaN and infinity become `None` (step 6 stores them in
 PostgreSQL jsonb, which refuses NaN). Every result stores `ENGINE_VERSION`. Datetimes are UTC ISO text.
 `ActivityLoad` has the picked points, method, confidence and reasons, every method's result, the
-`valid_from` of the threshold set used, and the cleaning counts. Nothing from the file (hash, serial number,
-position) is in a result.
+`valid_from` of the threshold set used, and the cleaning counts. `ThresholdHistory`, `ThresholdEntry`,
+`SuggestionRef`, `Suggestion`, `Estimate`, `Evidence` and `Dismissal` are stored the same way. Nothing from the
+file (hash, serial number, position) is in a result.
 
 Reason codes (`load.codes.Reason`): `missing_threshold`, `invalid_threshold`, `assumed_resting_hr`, `cadence_lock`,
 `gpx_altitude`, `grade_assumed_flat`, `indoor_grade_flat`, `too_few_valid_seconds`, `some_seconds_missing`,
 `no_power_data`, `no_speed_data`, `no_heart_rate_data`, `no_rpe`, `rpe_out_of_range`, `threshold_low_confidence`,
 `thresholds_back_dated`, `not_the_sport_method`, `fallback_default_rate`, `rpe_calibration_guess`,
-`implausible_speed`, `swim_rests_unknown`. The confidence of a method is the weakest of its data and its
-thresholds (so a load by heart rate stays *low* while the resting heart rate is assumed). Cleaning counts
-(`load.codes.CleaningRule`): `hr_impossible`, `hr_cold_start_spike`, `hr_cadence_lock`, `power_impossible`,
-`grade_clamped`, `grade_unknown`, `speed_glitch`, `implausible_speed_cut`, `altitude_break`.
+`implausible_speed`, `implausible_climb`, `swim_rests_unknown`. The confidence of a method is the weakest of its
+data and its thresholds (so a load by heart rate stays *low* while the resting heart rate is assumed; a
+threshold is low only as a copy of a medium one). Cleaning counts (`load.codes.CleaningRule`): `hr_impossible`,
+`hr_cold_start_spike`, `hr_cadence_lock`, `power_impossible`, `grade_clamped`, `grade_unknown`, `speed_glitch`,
+`implausible_speed_cut`, `implausible_speed_indoor`, `implausible_climb_cut`, `grade_speed_capped`,
+`altitude_break`.
 
 **Only `EngineError` leaves**, with a fixed code and no value in the message. Every public constructor,
 `from_dict` and function checks what it is given: a wrong type, a naive date, a bad dict or a setting that
@@ -579,74 +676,99 @@ makes no sense is `invalid_input`. Anything else that goes wrong inside is `inte
 Measured on the dev box (Python 3.12, numpy), best of 15 runs, a **6-hour activity at 1 Hz**, for preparing,
 curves and load together: a ride with power and heart rate **1.6 ms**; a run with heart rate, cadence, altitude
 and speed **3.4 ms**; the same run with a cadence lock to check **5.4 ms**; a run whose speed is made from the
-distance **3.1 ms**. A weekly history over 10 years of daily rides takes **0.06 s**, of daily runs **0.12 s**.
-(`test_load_serialisation.py` asserts under 100 ms.)
+distance **3.1 ms**. (`test_load_serialisation.py` asserts under 100 ms.) `suggest_history` over 10 years of
+daily rides takes **0.09 s**, of daily runs **0.13 s**; `suggest` (it replays a year of Mondays) **16 to
+22 ms** (best of 5; `test_load_suggestions.py` asserts under 1 s and 0.2 s).
 
 ### Guesses
 
 Every number with no source: the fallback points per hour; "an hour at RPE 7 is threshold"; an assumed resting
 heart rate of 60; all the cleaning limits (also the 600 s of the cadence lock); **the top speed of every sport
-family, the 30 seconds that make a stretch "sustained", and 3 m/s of vertical speed**; the 5 seconds a hole may
-have to be filled; "a pool length counted in one jump was swum at the pace of the others"; the 0.95 factors
-for critical speed and for the threshold heart rate; the noise limits (2 %, 2 bpm); **the 5 % of "a second witness" and of the step one activity may lift a value; the 4 weekly estimates
-that end a hold on one effort; "hard" as 85 % of max heart rate; "established" as a median under 85 % of the
-max; standing out by 30 % (power) and 10 % (speed)**; the confidence counts; the 80 % data coverage; "a level
-over 10 times the threshold is a wrong threshold"; the 100 m grade window; the choice of 90 and 365 days.
+family, the 30 seconds that make a stretch "sustained", 3 m/s for an altitude step, and 0.8 m/s for 30
+seconds as the climb no one does on foot**; the 5 seconds a hole may have to be filled; "a pool length counted
+in one jump was swum at the pace of the others"; the 0.95 factors for critical speed and for the threshold
+heart rate; the 2 % and 2 bpm of a change that matters; **the 5 % within which two estimates agree (so:
+`single_activity`, and the band of a dismissal; 5 bpm for heart rates and for `possible_hr_spike`); "hard" as
+85 % of max heart rate; "established" as a median under 85 % of the max; standing out by 30 % (power) and
+10 % (speed)**; the confidence counts; the 90 days of a dismissal (the plan's snooze time); the 80 % data
+coverage; "a level over 10 times the threshold is a wrong threshold"; the 100 m grade window; the choice of
+90 and 365 days.
 
 ### Known limits
 
-- **A first value may come from one hard effort.** If that one file is wrong, the value is wrong, dated back to
-  the first activity, until the file has left the 90-day window and two honest hard efforts agree (13 weeks
-  in the test for FTP). **For max heart rate it can last for ever:** against a wrong first max nothing reaches
-  85 %, so nothing is "hard" again. A manual value ends it at once.
-- **A chairlift or cable car inside a run is not caught** when its raw speed is under the run's top speed:
-  grade-adjusted speed has no ceiling, so 8 minutes on a lift scored 676 points instead of 49. Must be fixed
-  before `v0.3.0`, with or without the automatic history.
-- **A real jump of more than 5 % needs two efforts** inside 90 days (or a manual value); until the second one
-  the value rises by 5 % only.
-- **"Hard" means a real effort, not an all-out one.** Weeks of sub-threshold work (heart rate over 85 % of max,
-  or efforts that stand out) bring a value down to what those efforts give, once the older efforts have left
-  the window. And an effort at threshold reads 5 % low through the 0.95 (see the 110.8 / 120.6 example).
+- **Nothing is lowered for me.** After an injury break, a winter off or a slow loss of fitness the value in
+  force stays until I type a lower one in. Until then every load is scored too low. An import lists only
+  rises, so its steps are a ladder of bests: over many years it will stand at the best window ever.
+- **Rises only also means a slight upward lean:** with efforts that scatter by 2 %, the value in force ends
+  at the upper edge of the scatter (a made-up year at constant fitness: critical speed 3.59, then 3.67).
+- **A wrong first max heart rate has no warning.** If the data holds no hard effort, the highest heart rate
+  seen is suggested as the max (case 3 above). Only I know it is not. Accepting it makes easy rides "hard".
+- **Without a max heart rate that I set, heart rate judges nothing**: efforts are then hard only by their
+  shape, and no threshold heart rate is suggested. Hikes, skiing and swims then stay on the fallback.
+- **A runner whose usual run is over 85 % of the max seen gets no max suggested** (it is never
+  "established"): in 3 of 12 made-up years, and always for two steady runs and one tempo a week. Type it in.
+- **A wrong file is a suggestion for as long as it is in the window** (90 days; a year for max heart rate),
+  and while it is the best of the window it **hides real progress under it**: the week proposes one value,
+  the highest. Dismissing it does not bring the real one forward. A dismissed spike max comes back after 90
+  days. The same holds for a 20-minute heart rate over the max in force (a strap fault): it can't be
+  accepted, is not suggested, and hides the honest threshold for 90 days.
+- **A real jump is suggested at once, with `single_activity`,** until a second effort within 5 % follows.
+- **"Hard" means a real effort, not an all-out one,** so a first value can be too low: weeks of
+  sub-threshold work (heart rate over 85 % of max, or efforts that stand out) are suggested as what they
+  give, and an effort at threshold reads 5 % low through the 0.95 (see the 110.8 / 120.6 example). The
+  first all-out effort then shows as a rise.
 - **Without heart rate the evidence is thin.** A steady hard hour does not stand out, so by power alone it is
-  no hard effort: a real loss of fitness that shows only in such rides is not followed (the lean is to hold).
-  The other way round, an easy ride with one climb 30 % over the rest counts as a hard effort.
-- **Max heart rate.** A true maximum reached once in a year is ignored (second highest). An athlete whose
-  every activity is hard gets no estimated max (never "established"): type it in. Two spike files lift it by
-  5 % for up to a year. An estimated max comes down only with three hard activities whose peaks agree.
-- **A value left out because threshold and max heart rate don't fit** makes the heart-rate method impossible
-  (fallback) until they fit again.
+  no hard effort and gives no first value (once a value is in force, anything over it counts). The other
+  way round, an easy ride with one climb 30 % over the rest counts as a hard effort.
+- **Max heart rate.** A true maximum reached once in a year is ignored (second highest). Two honest races
+  look like two spikes (`possible_hr_spike`).
+- **After accepting, a new round can list more:** a rise can count as hard only because it is over a value
+  that was just accepted. An import is repeated until nothing new comes.
+- **A first value goes back to the first activity of all**, also of another sport: a ride max from a bike
+  bought later reaches the hikes from before it (hiking takes the higher of the run and ride max). The
+  review's case: two spike files among the first rides, accepted, rescale a year of earlier hikes from 129
+  to 145 points.
+- **A suggestion's date goes back a year at most** (`suggest` replays 53 Mondays): one that stays open for
+  longer moves its date along, week by week.
 - **Heart-rate cleaning gaps.** A cadence lock at a perfectly steady step rate gives a flat heart rate and is
-  not flagged (three such runs alone can no longer set thresholds, though: their max is not established). A
-  cold start longer than 90 seconds is kept (4 minutes at 190 on three rides give a max of 192). An honest
-  80-second hill in the first 3 minutes, followed by a long descent, is removed as a cold-start spike. The
-  lock rule flags a few honest hilly runs whose heart rate happens to follow the step rate (9 of 200 made-up
-  ones).
+  not flagged. A cold start longer than 90 seconds is kept (4 minutes at 190 on three rides give a max of
+  192). An honest 80-second hill in the first 3 minutes, followed by a long descent, is removed as a
+  cold-start spike. The lock rule flags a few honest hilly runs whose heart rate happens to follow the step
+  rate (9 of 200 made-up ones).
 - **Speed limits catch only what is over the limit.** A slow drive (town traffic under 32 km/h for a run)
-  still counts as running; a GPS that wanders for several seconds at running speed is not caught; and the
-  workout's summary distance is not corrected at all (the filter is in `load/`).
+  still counts as running; a real drive with slow parts keeps them; a GPS that wanders for several seconds
+  at running speed is not caught; and the workout's summary distance is not corrected at all (the filter is
+  in `load/`).
+- **Lifts.** A lift that gains under 0.8 m a second (a slow fixed chairlift, a T-bar) is not cut: it counts
+  as running, at up to 9 m/s grade-adjusted. A lift ridden **down** is not caught (going down is not
+  limited). A lift is cut only on a run, walk or hike: a bike on a gondola is 0 W riding time. Someone who
+  really climbs over 0.8 m/s for half a minute (stairs, a very steep sprint) loses those seconds.
 - **Altitude.** A re-calibration spread over several seconds (under 3 m/s) is read as a hill. GPS altitude
   (GPX) noise makes the grade-adjusted bests of a flat run 1 to 4 % too fast, and they are used as pace
-  markers; only the load says `gpx_altitude`.
+  markers; the load and a suggestion that rests on such a run say `gpx_altitude`.
 - **Swimming.** A file whose distance comes only in jumps and whose speed never drops to 0 does not show the
   rests (`swim_rests_unknown`). A pool length that comes as a jump is given the pace of the other lengths,
   which is a guess about that length. The reader does not use the FIT length messages, which would say it
-  exactly. CSS stays manual.
-- **Weeks are UTC weeks** until step 5b brings the athlete's time zone.
-- **The confidence of a value in force is from the week it was made**; it does not rise when later weeks
-  support it better.
+  exactly. CSS is typed in.
+- **Weeks are UTC weeks** until step 5b brings my time zone.
 - **Duplicates.** The same workout imported twice is two witnesses, and two peaks.
 - `ENGINE_VERSION` was not bumped with these changes (the version is decided at release).
 
 ### What only real data will show
 
-Whether the cadence-lock rule fires on real runs, and whether its 6 bpm "heart rate moves" test is right; whether
-FIT altitude from my watch is smooth enough for the 100 m window, and how often the 3 m/s break fires; whether
-the critical-speed fit holds on my runs (the 20..600 m D' range and the 3 % misfit are guesses at what is
-normal); how pool-swim files record rests and distance (CSS stays manual); whether 85 % of max heart rate and
-"standing out by 30 % / 10 %" separate my hard days from my easy ones; whether my easy runs keep the median
-under 85 % of my max, so that the max gets established; the real spread between power points and TRIMP points
-on my interval sessions (that is the open question above); how many activities each method covers
-(`method_coverage`).
+How many suggestions a real year brings, and how many of them I dismiss: that decides whether 2 % and 90 days
+are right. Whether the first import lists a sane ladder, or mostly `single_activity` steps. How often
+`possible_hr_spike` and `short_hr_window` fire on my files, and whether they point at the bad ones. Whether I
+miss lower suggestions enough to want a safer rule for them. Whether the cadence-lock rule fires on real runs,
+and whether its 6 bpm "heart rate moves" test is right; whether FIT altitude from my watch is smooth enough for
+the 100 m window, how often the 3 m/s break fires, and whether 0.8 m/s for 30 seconds ever cuts an honest
+climb of mine (stairs, a via ferrata), misses the lifts I do take, or fires on an altitude that settles over
+the first minute after a GPS fix (a ramp, not a step: not tested); whether the critical-speed fit holds on my
+runs (the 20..600 m D' range and the 3 % misfit are guesses at what is normal); how pool-swim files record
+rests and distance; whether 85 % of max heart rate and "standing out by 30 % / 10 %" separate my hard days from
+my easy ones; whether my easy runs keep the median under 85 % of my max, so that a max is suggested at all; the
+real spread between power points and TRIMP points on my interval sessions (that is the open question above);
+how many activities each method covers (`method_coverage`).
 
 ## Tests
 
@@ -658,7 +780,9 @@ on my interval sessions (that is the open question above); how many activities e
 Expected numbers in `tests/test_known_answers.py` are worked out by hand from the scenario (speed × time,
 sums of seconds), never computed by engine code. The load tests (`tests/test_load_*.py`) do the same; they
 build made-up activities from arrays (`trailden_engine.testing.arrays`) when a file would only slow them down.
-`tests/test_load_review_cases.py` holds the cases an independent review found, one test each.
+`tests/test_load_review_cases.py` holds the cases the independent reviews found, one test each;
+`tests/test_load_suggestions.py` the suggestions, their acceptance and the import, with the reviewers' shapes
+(auto-pause, short heart-rate ramps, one long hot ride) instead of flat lines.
 `trailden_engine.testing.synth` builds the made-up files
 (FIT through Garmin's encoder, GPX and TCX as text). It places points with the engine's own Earth
 radius, so `tests/test_reference_values.py` checks distance, time zones and positions against

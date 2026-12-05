@@ -24,7 +24,13 @@ How the grade of each second is found (our choices, see the README):
 Speed and its sanity limits (guesses, see the README): every sport family has a plausible top speed. A
 second above it is not that sport. A run of at least 30 such seconds (a watch left running in a car) is
 **cut**: those seconds stop being training time. A shorter one (a stray GPS point) is dropped and the speed
-around it is made from its neighbours.
+around it is made from its neighbours. Indoors (no GPS) nothing is cut: ``prepare`` leaves the time alone and
+does not use the speed stream.
+
+**A lift.** Nobody climbs 0.8 m of height a second for half a minute on foot. A stretch of a run, walk or hike
+whose altitude does is a chairlift or a gondola: ``lift_seconds`` finds it, and ``prepare`` cuts it out of the
+training time like a car drive. Going down is not limited. As a backstop, grade-adjusted speed is never
+above the sport's top speed.
 """
 
 from __future__ import annotations
@@ -67,6 +73,10 @@ PLAUSIBLE_TOP_SPEED_MPS: dict[str, float] = {
 SUSTAINED_IMPLAUSIBLE_S = 30
 # A guess: no runner climbs or drops 3 m in a second (a vertical kilometre race is about 0.6 m/s).
 MAX_VERTICAL_SPEED_MPS = 3.0
+# A guess: nobody on foot gains height faster than this for SUSTAINED_IMPLAUSIBLE_S seconds in a row. The best
+# vertical-kilometre runners climb about 0.6 m/s for half an hour; a detachable chairlift about 1.4 m/s.
+MAX_CLIMB_SPEED_MPS = 0.8
+LIFT_FAMILIES: tuple[str, ...] = ("run", "walk_hike")
 SPEED_SMOOTH_STEPS = 4  # speed from distance: the mean of the four 1-second steps around a second
 
 
@@ -104,12 +114,13 @@ class GradeResult:
     clamped_seconds: int
     unknown_seconds: int
     breaks: int = 0  # altitude steps that no grade was taken across
+    capped_seconds: int = 0  # seconds whose grade-adjusted speed was cut to the top speed
 
     def __post_init__(self) -> None:
         expect(is_float_array(self.grade) and is_float_array(self.gas, int(self.grade.shape[0]))
                and isinstance(self.source, str)
                and all(is_whole(v) and v >= 0 for v in (self.clamped_seconds, self.unknown_seconds,
-                                                         self.breaks)), Stage.PREPARE)
+                                                         self.breaks, self.capped_seconds)), Stage.PREPARE)
 
 
 @dataclass(frozen=True)
@@ -165,12 +176,16 @@ def grade_adjusted_speed(
     *,
     indoor: bool,
     max_vertical_speed: float = MAX_VERTICAL_SPEED_MPS,
+    top_speed: float = math.inf,
 ) -> GradeResult:
-    """Grade and grade-adjusted speed on the 1 Hz grid. Without altitude, or indoors, grade is 0."""
+    """Grade and grade-adjusted speed on the 1 Hz grid. Without altitude, or indoors, grade is 0.
+    ``top_speed`` is the sport's top speed: a grade-adjusted speed above it is cut to it (a backstop for a
+    lift that climbs too slowly to be caught)."""
     expect(is_float_array(speed) and is_bool_array(active, int(speed.shape[0]))
            and (distance is None or is_float_array(distance, int(speed.shape[0])))
            and (altitude is None or is_float_array(altitude, int(speed.shape[0])))
-           and isinstance(indoor, bool) and is_number(max_vertical_speed) and max_vertical_speed > 0,
+           and isinstance(indoor, bool) and is_number(max_vertical_speed) and max_vertical_speed > 0
+           and isinstance(top_speed, (int, float)) and not isinstance(top_speed, bool) and top_speed > 0,
            Stage.PREPARE)
     n = int(speed.shape[0])
     speed = np.where(active & np.isfinite(speed) & (speed >= 0), speed, np.nan)
@@ -211,7 +226,49 @@ def grade_adjusted_speed(
     # Active seconds without altitude or distance (a hole in the data) are treated as flat.
     grade[active & np.isnan(grade)] = 0.0
     gas: FloatArray = speed * cost_ratio(np.where(np.isnan(grade), 0.0, grade))
-    return GradeResult(grade, gas, SOURCE_ALTITUDE, clamped, unknown, breaks)
+    with np.errstate(invalid="ignore"):
+        over = gas > top_speed
+    capped = int(np.count_nonzero(over))
+    if capped:
+        gas = np.where(over, top_speed, gas)
+    return GradeResult(grade, gas, SOURCE_ALTITUDE, clamped, unknown, breaks, capped)
+
+
+@guard(Stage.PREPARE)
+def lift_seconds(
+    altitude: FloatArray | None,
+    active: BoolArray,
+    max_climb_speed: float = MAX_CLIMB_SPEED_MPS,
+    sustained_s: int = SUSTAINED_IMPLAUSIBLE_S,
+) -> BoolArray:
+    """The seconds spent on a lift: a run of at least ``sustained_s`` training seconds in a row, each of them
+    climbing faster than ``max_climb_speed``.
+
+    The climb of a second is read off the altitude smoothed with the same centred 15-second mean as the grade,
+    along training time (a pause is no time). So a single step in the altitude (a barometer re-calibrated, a
+    walk up to the trail during a pause) shows as 15 fast seconds at most and is never a lift, whatever its
+    size. The smoothing also blurs the two ends of a real lift, so the 7 seconds either side go with it.
+    Going down is not looked at."""
+    expect(is_bool_array(active) and (altitude is None or is_float_array(altitude, int(active.shape[0])))
+           and is_number(max_climb_speed) and max_climb_speed > 0
+           and is_whole(sustained_s) and sustained_s > 0, Stage.PREPARE)
+    cut: BoolArray = np.zeros(int(active.shape[0]), dtype=bool)
+    if altitude is None:
+        return cut
+    usable = np.flatnonzero(active & np.isfinite(altitude))
+    if usable.shape[0] <= sustained_s:
+        return cut
+    smooth = smooth_centered(altitude[usable], ALTITUDE_SMOOTH_HALF_S)
+    clock = np.cumsum(active)[usable]  # training seconds: a hole in the altitude is more than one of them
+    fast = np.diff(smooth) > max_climb_speed * np.diff(clock)
+    edges = np.flatnonzero(np.diff(np.concatenate(([False], fast, [False])).astype(np.int8)))
+    last = int(usable.shape[0]) - 1
+    for a, b in zip(edges[::2], edges[1::2], strict=True):  # steps a..b-1 are fast: samples a..b
+        if clock[b] - clock[a] >= sustained_s:
+            first_s = usable[max(int(a) - ALTITUDE_SMOOTH_HALF_S, 0)]
+            last_s = usable[min(int(b) + ALTITUDE_SMOOTH_HALF_S, last)]
+            cut[first_s:last_s + 1] = active[first_s:last_s + 1]
+    return cut
 
 
 @guard(Stage.PREPARE)

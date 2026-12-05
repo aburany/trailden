@@ -3,9 +3,13 @@
 This is done once per activity and shared by the curves and by the points, so the 1 Hz arrays are cleaned
 and smoothed only once.
 
-**Training time.** ``active`` here is the timer's active seconds *minus* any stretch that was cut for an
-implausible speed (a watch left running in a car). A cut second is treated everywhere like a paused one: it
-is in no method's duration and in no curve.
+**Training time.** ``active`` here is the timer's active seconds *minus* any stretch that was cut: for an
+implausible speed (a watch left running in a car) or, on a run, walk or hike, for an implausible climb (a
+lift). A cut second is treated everywhere like a paused one: it is in no method's duration and in no curve.
+
+**Indoors nothing is cut.** An indoor activity has no GPS, so a speed stream that reads faster than the sport
+(a wrong wheel size, rollers) says nothing about where the athlete was: the time stays training time, and
+the speed stream is simply not used (``speed_dropped``).
 """
 
 from __future__ import annotations
@@ -18,10 +22,12 @@ import numpy as np
 from trailden_engine.errors import Stage
 from trailden_engine.load.codes import CleaningRule, hr_group
 from trailden_engine.load.grade import (
+    LIFT_FAMILIES,
     SOURCE_ALTITUDE,
     checked_speed,
     distance_from_steps,
     grade_adjusted_speed,
+    lift_seconds,
     top_speed_for,
 )
 from trailden_engine.load.heart_rate import HeartRateReport, clean_heart_rate
@@ -64,6 +70,8 @@ class PreparedActivity:
     seconds_cut: int = 0  # timer seconds cut out of the training time (a stretch too fast for the sport)
     steps: FloatArray | None = None  # metres moved in each training second, from the file's distance
     jump_metres: float = 0.0  # metres in distance steps dropped as too fast (in a pool: lengths in one jump)
+    seconds_cut_climb: int = 0  # timer seconds cut out of the training time (a stretch on a lift)
+    speed_dropped: bool = False  # indoors: the speed stream read faster than the sport and is not used
 
     def __post_init__(self) -> None:
         n = int(self.active.shape[0]) if is_bool_array(self.active) else -1
@@ -78,6 +86,8 @@ class PreparedActivity:
             and (self.grade_source is None or isinstance(self.grade_source, str))
             and isinstance(self.altitude_from_gpx, bool) and is_count_dict(self.counts)
             and is_whole(self.seconds_cut) and self.seconds_cut >= 0
+            and is_whole(self.seconds_cut_climb) and self.seconds_cut_climb >= 0
+            and isinstance(self.speed_dropped, bool)
             and is_number(self.jump_metres) and self.jump_metres >= 0,
             Stage.PREPARE)
 
@@ -89,6 +99,11 @@ class PreparedActivity:
     def implausible_speed(self) -> bool:
         """A stretch of this activity was cut out because its speed was not this sport's."""
         return self.seconds_cut > 0
+
+    @property
+    def implausible_climb(self) -> bool:
+        """A stretch of this activity was cut out because it climbed faster than anyone does on foot."""
+        return self.seconds_cut_climb > 0
 
 
 @guard(Stage.PREPARE)
@@ -102,16 +117,34 @@ def prepare_activity(activity: Activity) -> PreparedActivity:
     nan = np.nan
 
     # Speed first: a stretch that is not this sport (a car) is cut out of the training time for everything.
-    checked = checked_speed(channels.get("speed"), channels.get("distance"), timer,
-                            top_speed_for(activity.sport_family))
+    indoor = bool(activity.indoor)
+    top_speed = top_speed_for(activity.sport_family)
+    checked = checked_speed(channels.get("speed"), channels.get("distance"), timer, top_speed)
     cut = checked.cut
     seconds_cut = int(cut.sum())
+    speed, steps, speed_source = checked.speed, checked.steps, checked.source
+    speed_dropped = False
+    if seconds_cut and indoor:
+        # No GPS: the stream is wrong, not the place. The time stays; the speed is not used for anything.
+        counts[CleaningRule.IMPLAUSIBLE_SPEED_INDOOR.value] = seconds_cut
+        speed, steps, speed_source, speed_dropped, seconds_cut = None, None, "none", True, 0
     active: BoolArray = timer & ~cut if seconds_cut else timer
-    speed = checked.speed
     if seconds_cut:
         counts[CleaningRule.IMPLAUSIBLE_SPEED_CUT.value] = seconds_cut
     if checked.glitch_seconds:
         counts[CleaningRule.SPEED_GLITCH.value] = int(checked.glitch_seconds)
+
+    # Then the climb: on foot, a stretch that gains height faster than anyone can is a lift.
+    altitude = channels.get("altitude")
+    seconds_cut_climb = 0
+    if activity.sport_family in LIFT_FAMILIES and not indoor:
+        lift = lift_seconds(altitude, active)
+        seconds_cut_climb = int(lift.sum())
+        if seconds_cut_climb:
+            counts[CleaningRule.IMPLAUSIBLE_CLIMB_CUT.value] = seconds_cut_climb
+            active = active & ~lift
+            speed = np.where(lift, nan, speed) if speed is not None else None
+            steps = np.where(lift, nan, steps) if steps is not None else None
 
     power: FloatArray | None = None
     raw_power = channels.get("power")
@@ -132,17 +165,18 @@ def prepare_activity(activity: Activity) -> PreparedActivity:
 
     gas: FloatArray | None = None
     grade_source: str | None = None
-    altitude = channels.get("altitude")
     gpx = (activity.identity.format is SourceFormat.GPX and altitude is not None
            and bool(np.isfinite(altitude[active]).any()))
     if activity.sport_family == "run" and speed is not None:
-        # The grade window is measured along the cleaned distance: a stray GPS point adds no metres to it.
-        along = distance_from_steps(checked.steps) if checked.steps is not None else None
-        result = grade_adjusted_speed(speed, along, altitude, active, indoor=bool(activity.indoor))
+        # The grade window is measured along the cleaned distance: a stray GPS point adds no metres to it,
+        # and neither does a lift.
+        along = distance_from_steps(steps) if steps is not None else None
+        result = grade_adjusted_speed(speed, along, altitude, active, indoor=indoor, top_speed=top_speed)
         gas, grade_source = result.gas, result.source
         for rule, count in ((CleaningRule.GRADE_CLAMPED, result.clamped_seconds),
                             (CleaningRule.GRADE_UNKNOWN, result.unknown_seconds),
-                            (CleaningRule.ALTITUDE_BREAK, result.breaks)):
+                            (CleaningRule.ALTITUDE_BREAK, result.breaks),
+                            (CleaningRule.GRADE_SPEED_CAPPED, result.capped_seconds)):
             if count:
                 counts[rule.value] = int(count)
 
@@ -150,7 +184,7 @@ def prepare_activity(activity: Activity) -> PreparedActivity:
         start=activity.summary.start_time.astimezone(UTC),
         family=activity.sport_family,
         hr_group=hr_group(activity.sport_family),
-        indoor=bool(activity.indoor),
+        indoor=indoor,
         start_epoch=int(streams.start_epoch),
         seconds_active=int(active.sum()),
         active=active,
@@ -158,12 +192,14 @@ def prepare_activity(activity: Activity) -> PreparedActivity:
         hr=hr,
         hr_report=report,
         speed=speed,
-        speed_source=checked.source,
+        speed_source=speed_source,
         gas=gas,
         grade_source=grade_source,
         altitude_from_gpx=bool(gpx and grade_source == SOURCE_ALTITUDE),
         counts=dict(sorted(counts.items())),
         seconds_cut=seconds_cut,
-        steps=checked.steps,
+        steps=steps,
         jump_metres=float(checked.jump_metres),
+        seconds_cut_climb=seconds_cut_climb,
+        speed_dropped=speed_dropped,
     )

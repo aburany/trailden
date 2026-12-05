@@ -101,7 +101,7 @@ def test_a_missing_threshold_is_a_reason_not_a_crash() -> None:
     power = result.method_result(Method.POWER)
     assert power is not None
     assert power.possible
-    bare = compute_load(prepare_activity(activity), ThresholdSet(None, False, {}))
+    bare = compute_load(prepare_activity(activity), ThresholdSet(None, {}))
     missing = bare.method_result(Method.POWER)
     assert missing is not None
     assert not missing.possible

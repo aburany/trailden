@@ -11,7 +11,8 @@ One scale for every sport: **one hour at your threshold = 100 points.**
     fallback:   hours x points per hour for the sport
 
 ``hours`` counts only training seconds: a paused timer is not training, and neither is a stretch that was cut
-out because its speed was not the sport's (``implausible_speed``). Every method an activity supports is
+out because its speed was not the sport's (``implausible_speed``) or because it climbed like a lift
+(``implausible_climb``). Every method an activity supports is
 worked out with its own confidence and reasons. Which one is *picked* is a policy, given by the caller
 (``LoadPolicy``), because mixing methods inside one sport is an open question (see the README).
 """
@@ -326,12 +327,12 @@ def _impossible(method: Method, active: int, reasons: Sequence[str], used: int =
 
 
 def _threshold_reasons(values: Sequence[ThresholdValue], start: datetime) -> list[str]:
-    """``thresholds_back_dated`` only when the activity started before the value was estimated: a value that
+    """``thresholds_back_dated`` only when the activity started before the suggestion was made: a value that
     was dated back stays in force for months, and later activities did not need dating back."""
     reasons: list[str] = []
     if any(v.confidence is Confidence.LOW and v.basis != BASIS_ASSUMED for v in values):
         reasons.append(Reason.THRESHOLD_LOW_CONFIDENCE.value)
-    if any(NOTE_BACK_DATED in v.notes and v.window_to is not None and start < v.window_to for v in values):
+    if any(NOTE_BACK_DATED in v.notes and v.made_at is not None and start < v.made_at for v in values):
         reasons.append(Reason.THRESHOLDS_BACK_DATED.value)
     return reasons
 
@@ -383,6 +384,11 @@ def _power_method(prepared: PreparedActivity, th: ThresholdSet) -> MethodResult:
         mean_only=False, data_confidence=Confidence.HIGH, data_reasons=())
 
 
+def _no_speed(prepared: PreparedActivity) -> Reason:
+    """Why there is no speed: the file has none, or (indoors) it read too fast for the sport: not used."""
+    return Reason.IMPLAUSIBLE_SPEED if prepared.speed_dropped else Reason.NO_SPEED_DATA
+
+
 def _gap_method(prepared: PreparedActivity, th: ThresholdSet) -> MethodResult:
     reasons: list[str] = []
     confidence = Confidence.HIGH
@@ -397,7 +403,7 @@ def _gap_method(prepared: PreparedActivity, th: ThresholdSet) -> MethodResult:
         confidence = Confidence.LOW
     return _intensity_method(
         Method.GRADE_ADJUSTED_PACE, prepared, prepared.gas, th.get(KEY_CRITICAL_SPEED),
-        no_data=Reason.NO_SPEED_DATA, exponent=2, mean_only=False, data_confidence=confidence,
+        no_data=_no_speed(prepared), exponent=2, mean_only=False, data_confidence=confidence,
         data_reasons=reasons)
 
 
@@ -415,7 +421,7 @@ def _swim_method(prepared: PreparedActivity, th: ThresholdSet) -> MethodResult:
     method, active, threshold = Method.SWIM_PACE, prepared.seconds_active, th.get(KEY_CSS)
     reasons: list[str] = []
     if prepared.speed is None:
-        reasons.append(Reason.NO_SPEED_DATA.value)
+        reasons.append(_no_speed(prepared).value)
     if threshold is None:
         reasons.append(Reason.MISSING_THRESHOLD.value)
     if prepared.speed is None or threshold is None:
@@ -556,16 +562,17 @@ def compute_load(
     return _compute(prepared, thresholds, settings or LoadSettings(), policy or LoadPolicy(), rpe)
 
 
-def _flag_implausible_speed(result: MethodResult) -> MethodResult:
-    """A stretch of the activity was cut out for its speed. Every method lost those seconds, so every
-    possible one says so; the pace methods also drop to low, as the rest of the speed is in doubt."""
+def _flag_cut(result: MethodResult, reason: Reason) -> MethodResult:
+    """A stretch of the activity was cut out, for its speed (a car) or its climb (a lift). Every method lost
+    those seconds, so every possible one says so; the pace methods also drop to low, as the rest of the
+    speed is in doubt."""
     if not result.possible:
         return result
     pace = result.method in (Method.GRADE_ADJUSTED_PACE, Method.SWIM_PACE)
     return MethodResult(
         result.method, True, result.points, result.intensity_factor, result.seconds_used,
         result.seconds_active, Confidence.LOW if pace else result.confidence,
-        _unique([*result.reasons, Reason.IMPLAUSIBLE_SPEED.value]), result.detail)
+        _unique([*result.reasons, reason.value]), result.detail)
 
 
 @guard(Stage.POINTS)
@@ -582,8 +589,10 @@ def _compute(prepared: PreparedActivity, thresholds: ThresholdSet, settings: Loa
     }
     order = cascade_for(family)
     results = {method: builders[method]() for method in order}
-    if prepared.implausible_speed:
-        results = {method: _flag_implausible_speed(result) for method, result in results.items()}
+    for was_cut, reason in ((prepared.implausible_speed, Reason.IMPLAUSIBLE_SPEED),
+                            (prepared.implausible_climb, Reason.IMPLAUSIBLE_CLIMB)):
+        if was_cut:
+            results = {method: _flag_cut(result, reason) for method, result in results.items()}
     picked, not_sport_method = _pick(family, results, policy)
     chosen = results[picked]
     reasons = list(chosen.reasons)

@@ -1,17 +1,24 @@
-"""Shared by the load tests: made-up activities from arrays, and threshold sets from manual values."""
+"""Shared by the load tests: made-up activities from arrays, and threshold sets from typed-in values."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
 from trailden_engine.load import (
-    ManualEntry,
-    ManualThresholds,
+    ActivityCurves,
+    Suggestion,
+    ThresholdEntry,
+    ThresholdHistory,
     ThresholdSet,
+    ThresholdSettings,
+    accept,
     build_history,
+    curves_of,
+    prepare_activity,
+    suggest_history,
     thresholds_at,
 )
 from trailden_engine.model import Activity, FloatArray
@@ -37,8 +44,42 @@ def manual_set(values: Mapping[str, float] | None = None, *, with_hr: bool = Tru
             given[f"{group}.threshold_hr"] = HR_THRESHOLD
             given[f"{group}.max_hr"] = HR_MAX
     given.update(values or {})
-    manual = ManualThresholds(tuple(ManualEntry(key, value, LONG_AGO) for key, value in given.items()))
-    return thresholds_at(build_history([], manual), START)
+    return thresholds_at(build_history(typed(given)), START)
+
+
+def typed(values: Mapping[str, float], when: datetime = LONG_AGO) -> tuple[ThresholdEntry, ...]:
+    """Values typed in by hand, all in force from ``when``."""
+    return tuple(ThresholdEntry(key, value, when) for key, value in values.items())
+
+
+def curves(activities: Sequence[Activity]) -> list[ActivityCurves]:
+    return [curves_of(prepare_activity(a)) for a in activities]
+
+
+def import_all(
+    all_curves: Sequence[ActivityCurves],
+    entries: Sequence[ThresholdEntry] = (),
+    settings: ThresholdSettings | None = None,
+    *,
+    only_clean: bool = False,
+) -> tuple[ThresholdHistory, list[Suggestion]]:
+    """What "accept them all at import" does: the typed-in values, then every step ``suggest_history`` lists
+    is accepted, and that is repeated until nothing new is listed (a threshold heart rate can only be
+    suggested once a max heart rate is set). ``only_clean``: only the steps without a warning are accepted.
+    Returns the history and every step that was listed."""
+    history = build_history(tuple(entries), settings)
+    listed: list[Suggestion] = []
+    seen: set[tuple[str, datetime, float]] = set()
+    for _ in range(5):
+        new = [s for s in suggest_history(all_curves, history, settings=settings)
+               if (s.key, s.made_at, s.value) not in seen]
+        listed += new
+        seen |= {(s.key, s.made_at, s.value) for s in new}
+        taken = [s for s in new if not (only_clean and s.warnings)]
+        if not taken:
+            break
+        history = accept(history, *taken)
+    return history, listed
 
 
 def steady(

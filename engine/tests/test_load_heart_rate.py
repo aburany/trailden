@@ -24,8 +24,9 @@ from trailden_engine.load import (
     hr_key,
     mean_maximal,
     prepare_activity,
-    thresholds_at,
+    suggest_history,
 )
+from trailden_engine.load.estimates import WARN_CADENCE_LOCK
 from trailden_engine.model import BoolArray, FloatArray
 from trailden_engine.testing.arrays import make_activity
 
@@ -219,9 +220,7 @@ def test_a_locked_run_is_kept_out_of_the_thresholds_and_its_heart_rate_load_has_
     found = estimate_thresholds([curves], day(10))
     assert hr_key("run", "max_hr") not in found
     assert hr_key("run", "threshold_hr") not in found
-    history = build_history([curves])
-    assert history.sets == ()  # nothing could be estimated: not even a first entry
-    assert thresholds_at(history, day(10)).get(hr_key("run", "max_hr")) is None
+    assert suggest_history([curves], build_history()) == ()  # so nothing is suggested from it
     # the heart-rate load is still worked out, but is not trusted
     result = compute_load(prepared, manual_set())
     by_hr = result.method_result(Method.HEART_RATE)
@@ -231,6 +230,27 @@ def test_a_locked_run_is_kept_out_of_the_thresholds_and_its_heart_rate_load_has_
     assert by_hr.confidence.value == "low"
     assert Reason.CADENCE_LOCK.value in by_hr.reasons
     assert result.cleaning[CleaningRule.HR_CADENCE_LOCK.value] > 0
+
+
+def test_a_locked_run_in_the_window_is_a_warning_on_the_run_heart_rates_found_next_to_it() -> None:
+    hr, cadence = locked_run(2400)
+    locked = curves_of(prepare_activity(run_with(hr, cadence, start_day=3)))
+    clean = []
+    for i, peak in enumerate((178.0, 177.0, 176.0, 140.0, 140.0, 140.0, 140.0)):  # three hard runs, four easy
+        beats = np.full(2400, 140.0)
+        beats[1000:2200] = peak
+        clean.append(curves_of(prepare_activity(run_with(beats, np.full(2400, 80.0), start_day=4 + i))))
+    alone = estimate_thresholds(clean, day(12))[hr_key("run", "max_hr")]
+    assert (alone.value, alone.warnings) == (177.0, ())
+    nearby = estimate_thresholds([locked, *clean], day(12))[hr_key("run", "max_hr")]
+    # the locked run gives no number, but the same watch recorded the others: he is told to look
+    assert (nearby.value, nearby.warnings) == (177.0, (WARN_CADENCE_LOCK,))
+    assert locked.start not in [e.start for e in nearby.evidence]
+    # a ride's heart rate is not in doubt because a run was locked
+    ride = curves_of(prepare_activity(make_activity(sport="cycling", heart_rate=np.full(2400, 150.0),
+                                                    start=day(5))))
+    found = estimate_thresholds([locked, ride], day(12))
+    assert WARN_CADENCE_LOCK not in found[hr_key("ride", "max_hr")].warnings
 
 
 def test_an_unlocked_run_does_feed_the_thresholds() -> None:

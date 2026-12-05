@@ -69,12 +69,15 @@ class Reason(StrEnum):
     NO_HEART_RATE_DATA = "no_heart_rate_data"
     NO_RPE = "no_rpe"  # no rating was given for this activity
     RPE_OUT_OF_RANGE = "rpe_out_of_range"
-    THRESHOLD_LOW_CONFIDENCE = "threshold_low_confidence"  # an estimated threshold the history is unsure of
-    THRESHOLDS_BACK_DATED = "thresholds_back_dated"  # the threshold was first estimated after this activity
+    THRESHOLD_LOW_CONFIDENCE = "threshold_low_confidence"  # a threshold in force at low confidence (a copy)
+    THRESHOLDS_BACK_DATED = "thresholds_back_dated"  # the threshold was suggested after this activity started
     NOT_THE_SPORT_METHOD = "not_the_sport_method"  # `fixed` mode: the fixed method was impossible here
     FALLBACK_DEFAULT_RATE = "fallback_default_rate"  # points from a default rate, not from the data
     RPE_CALIBRATION_GUESS = "rpe_calibration_guess"  # "an hour at RPE 7 is threshold" is a guess
-    IMPLAUSIBLE_SPEED = "implausible_speed"  # a stretch too fast for the sport was cut out of the activity
+    # A stretch too fast for the sport was cut out of the activity. Indoors (no GPS) nothing is cut: the speed
+    # stream is not used, and this is why the pace method was not possible.
+    IMPLAUSIBLE_SPEED = "implausible_speed"
+    IMPLAUSIBLE_CLIMB = "implausible_climb"  # a stretch that climbed like a lift was cut out of the activity
     SWIM_RESTS_UNKNOWN = "swim_rests_unknown"  # the file doesn't show the rests: pace over all active time
 
 
@@ -89,6 +92,9 @@ class CleaningRule(StrEnum):
     GRADE_UNKNOWN = "grade_unknown"  # seconds with too little distance around them: grade 0
     SPEED_GLITCH = "speed_glitch"  # seconds whose speed or GPS step was over the sport's top speed: dropped
     IMPLAUSIBLE_SPEED_CUT = "implausible_speed_cut"  # seconds cut out of the training time (too fast)
+    IMPLAUSIBLE_SPEED_INDOOR = "implausible_speed_indoor"  # indoors: too fast; time kept, speed not used
+    IMPLAUSIBLE_CLIMB_CUT = "implausible_climb_cut"  # seconds cut out of the training time (on a lift)
+    GRADE_SPEED_CAPPED = "grade_speed_capped"  # seconds whose grade-adjusted speed was cut to the top speed
     ALTITUDE_BREAK = "altitude_break"  # altitude steps no one can climb in a second: no grade taken across
 
 

@@ -5,7 +5,7 @@ efforts together across a pause. Two kinds of empty second are told apart:
 
 - **A paused second** (the timer was stopped; ``active`` is False). For power and speed it counts as **0**:
   you were not moving. For heart rate a window that contains one is **void**. A second cut out for an
-  implausible speed (see ``prepare``) is treated the same way.
+  implausible speed or climb (see ``prepare``) is treated the same way.
 - **A hole** (an active second with no value: a sensor dropout longer than the 30 s the resampler fills).
   A window that contains one is **void**, for every channel.
 - **A short hole made by cleaning** (one wild power sample, a heart-rate dropout that read 0): up to
@@ -63,6 +63,7 @@ CHANNEL_HR = "heart_rate"
 
 PACE_EXCLUDED_INDOOR = "indoor"
 PACE_EXCLUDED_IMPLAUSIBLE = "implausible_speed"  # a stretch was cut out: what is left is not a pace marker
+PACE_EXCLUDED_CLIMB = "implausible_climb"  # a lift was cut out: what is left is not a pace marker either
 
 FILL_MAX_S = 5  # a hole of up to this many seconds is filled from its neighbours, for the curves
 STANDOUT_MIN_REST_S = 300  # the "rest of the activity" must be at least this long to compare with
@@ -224,6 +225,7 @@ class ActivityCurves:
     pace_excluded: str | None  # PACE_EXCLUDED_*: why this activity's pace or speed is not a threshold marker
     engine_version: str
     standout: dict[str, float] = field(default_factory=dict)  # by CHANNEL_*: best effort / rest of activity
+    gpx_altitude: bool = False  # the grade came from GPS height (a GPX file): the pace reads a little fast
 
     def __post_init__(self) -> None:
         expect(
@@ -235,7 +237,8 @@ class ActivityCurves:
             and isinstance(self.hr_cadence_lock, bool)
             and (self.pace_excluded is None or isinstance(self.pace_excluded, str))
             and isinstance(self.engine_version, str) and isinstance(self.standout, dict)
-            and all(isinstance(k, str) and is_number(v) for k, v in self.standout.items()),
+            and all(isinstance(k, str) and is_number(v) for k, v in self.standout.items())
+            and isinstance(self.gpx_altitude, bool),
             Stage.CURVES)
 
     def curve(self, channel: str) -> MeanMaximalCurve | None:
@@ -254,6 +257,7 @@ class ActivityCurves:
             "pace_excluded": self.pace_excluded,
             "engine_version": self.engine_version,
             "standout": {name: finite(v) for name, v in sorted(self.standout.items())},
+            "gpx_altitude": bool(self.gpx_altitude),
         }
 
     @staticmethod
@@ -272,6 +276,7 @@ class ActivityCurves:
             pace_excluded=None if pace is None else req_str(pace),
             engine_version=req_str(data["engine_version"]),
             standout={req_str(name): req_float(v) for name, v in data["standout"].items()},
+            gpx_altitude=req_bool(data["gpx_altitude"]),
         )
 
 
@@ -282,8 +287,8 @@ def curves_of(prepared: PreparedActivity) -> ActivityCurves:
     Power for any activity that has it. Heart rate (cleaned) for any that has it. Grade-adjusted speed for
     outdoor runs only: treadmill and indoor pace is left out of the pace markers (``pace_excluded``). Speed
     for swims, pool or open water, from a real speed stream only (a speed made from distance is not one).
-    An activity that had a stretch cut for an implausible speed keeps its curves, made from what is left, but
-    its pace is not a threshold marker either (``pace_excluded``)."""
+    An activity that had a stretch cut for an implausible speed or climb (a car, a lift) keeps its curves,
+    made from what is left, but its pace is not a threshold marker either (``pace_excluded``)."""
     expect(isinstance(prepared, PreparedActivity), Stage.CURVES)
     active = prepared.active
     out: dict[str, MeanMaximalCurve] = {}
@@ -314,6 +319,8 @@ def curves_of(prepared: PreparedActivity) -> ActivityCurves:
         add(CHANNEL_SWIM, prepared.speed, "m/s", paused_counts_as_zero=True)
     if prepared.implausible_speed and pace_excluded is None:
         pace_excluded = PACE_EXCLUDED_IMPLAUSIBLE
+    if prepared.implausible_climb and pace_excluded is None:
+        pace_excluded = PACE_EXCLUDED_CLIMB
     lock = prepared.hr_report is not None and prepared.hr_report.cadence_lock_suspected
     return ActivityCurves(
         start=prepared.start,
@@ -327,11 +334,13 @@ def curves_of(prepared: PreparedActivity) -> ActivityCurves:
         pace_excluded=pace_excluded,
         engine_version=ENGINE_VERSION,
         standout=dict(sorted(standout.items())),
+        gpx_altitude=bool(prepared.altitude_from_gpx),
     )
 
 
 __all__ = [
     "CHANNEL_GAS", "CHANNEL_HR", "CHANNEL_POWER", "CHANNEL_SWIM", "DURATIONS_S", "FILL_MAX_S",
-    "PACE_EXCLUDED_IMPLAUSIBLE", "PACE_EXCLUDED_INDOOR", "ActivityCurves", "CurvePoint", "MeanMaximalCurve",
+    "PACE_EXCLUDED_CLIMB", "PACE_EXCLUDED_IMPLAUSIBLE", "PACE_EXCLUDED_INDOOR", "ActivityCurves",
+    "CurvePoint", "MeanMaximalCurve",
     "curves_of", "fill_short_holes", "mean_maximal",
 ]

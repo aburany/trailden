@@ -16,17 +16,22 @@ from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.load import (
     ActivityCurves,
     ActivityLoad,
+    Dismissal,
+    Estimate,
+    Evidence,
     LoadPolicy,
     LoadSettings,
-    ManualEntry,
-    ManualThresholds,
     MeanMaximalCurve,
     MethodCoverage,
     MethodResult,
+    Suggestion,
+    SuggestionRef,
+    ThresholdEntry,
     ThresholdHistory,
     ThresholdSet,
     ThresholdSettings,
     ThresholdValue,
+    accept,
     build_history,
     compute_load,
     curves_of,
@@ -34,6 +39,8 @@ from trailden_engine.load import (
     load_for_activity,
     method_coverage,
     prepare_activity,
+    suggest,
+    suggest_history,
     thresholds_at,
 )
 from trailden_engine.model import Activity
@@ -69,13 +76,22 @@ def season() -> list[Activity]:
     ]
 
 
+def typed_in() -> ThresholdHistory:
+    return build_history((ThresholdEntry("athlete.resting_hr", 52.0, day(0)),
+                          ThresholdEntry("ride.max_hr", 190.0, day(0))))
+
+
 def all_results() -> dict[str, dict[str, Any]]:
     activities = season()
     curves = [curves_of(prepare_activity(a)) for a in activities]
-    history = build_history(curves, ManualThresholds((ManualEntry("athlete.resting_hr", 52.0, day(0)),)))
+    steps = suggest_history(curves, typed_in())  # the season's FTP and threshold heart rate
+    assert sorted(s.key for s in steps) == ["ride.ftp", "ride.threshold_hr"]
+    history = accept(typed_in(), *steps)  # typed-in and accepted entries
     load = load_for_activity(
         activities[40], history, LoadSettings(), LoadPolicy("fixed", {"ride": "heart_rate"})
     )
+    open_now = suggest(curves, typed_in(), day(60))
+    estimate = estimate_thresholds(curves, day(60), typed_in())["ride.ftp"]
     return {
         "curves": curves[40].to_dict(),
         "history": history.to_dict(),
@@ -85,7 +101,15 @@ def all_results() -> dict[str, dict[str, Any]]:
         "policy": LoadPolicy("fixed", {"ride": "power"}).to_dict(),
         "coverage": method_coverage([load], "ride").to_dict(),
         "thresholds_settings": ThresholdSettings().to_dict(),
-        "manual": ManualThresholds((ManualEntry("ride.ftp", 250.0, day(1)),)).to_dict(),
+        "entry": next(e for e in history.entries if e.suggestion is not None).to_dict(),
+        "typed_entry": next(e for e in history.entries if e.suggestion is None).to_dict(),
+        "step": steps[0].to_dict(),
+        "open": open_now[0].to_dict(),
+        "estimate": estimate.to_dict(),
+        "low_estimate": estimate_thresholds(curves, day(60))["ride.threshold_hr"].to_dict(),
+        "evidence": estimate.evidence[0].to_dict(),
+        "dismissal": Dismissal("ride.ftp", 266.0, day(61)).to_dict(),
+        "ref": steps[0].ref.to_dict(),
     }
 
 
@@ -111,7 +135,17 @@ def test_results_round_trip_through_from_dict() -> None:
     assert LoadSettings.from_dict(results["settings"]) == LoadSettings()
     assert LoadPolicy.from_dict(results["policy"]) == LoadPolicy("fixed", {"ride": "power"})
     assert MethodCoverage.from_dict(results["coverage"]).to_dict() == results["coverage"]
-    assert ManualThresholds.from_dict(results["manual"]).to_dict() == results["manual"]
+    for cls, names in ((Suggestion, ("step", "open")), (Estimate, ("estimate", "low_estimate")),
+                       (Evidence, ("evidence",)), (Dismissal, ("dismissal",)), (SuggestionRef, ("ref",)),
+                       (ThresholdEntry, ("entry", "typed_entry"))):
+        for name in names:
+            again = cls.from_dict(json.loads(strict(results[name])))
+            assert again.to_dict() == results[name]
+            assert again == cls.from_dict(results[name])
+    # a restored history is the same history: typed-in and accepted entries, each with its reference
+    assert history == ThresholdHistory.from_dict(results["history"])
+    assert sorted(e.basis for e in history.entries) == 2 * ["accepted_suggestion"] + 2 * ["manual"]
+    assert all((e.suggestion is not None) == (e.basis == "accepted_suggestion") for e in history.entries)
     # a restored history is a working history
     when = day(40)
     assert (
@@ -190,10 +224,14 @@ def test_same_input_same_output() -> None:
     assert strict(first) == strict(second)
 
 
-def test_the_order_activities_are_given_in_does_not_change_the_history() -> None:
+def test_the_order_activities_and_entries_are_given_in_changes_nothing() -> None:
     curves = [curves_of(prepare_activity(a)) for a in season()]
     shuffled = list(reversed(curves))
-    assert build_history(curves).to_dict() == build_history(shuffled).to_dict()
+    assert suggest_history(curves, typed_in()) == suggest_history(shuffled, typed_in())
+    assert suggest(curves, typed_in(), day(60)) == suggest(shuffled, typed_in(), day(60))
+    assert estimate_thresholds(curves, day(60)) == estimate_thresholds(shuffled, day(60))
+    entries = typed_in().entries
+    assert build_history(entries).to_dict() == build_history(tuple(reversed(entries))).to_dict()
 
 
 def test_results_carry_the_engine_version() -> None:
@@ -201,7 +239,8 @@ def test_results_carry_the_engine_version() -> None:
     prepared = prepare_activity(activity)
     assert compute_load(prepared, manual_set()).engine_version == ENGINE_VERSION
     assert curves_of(prepared).engine_version == ENGINE_VERSION
-    assert build_history([]).engine_version == ENGINE_VERSION
+    assert build_history().engine_version == ENGINE_VERSION
+    assert all_results()["open"]["engine_version"] == ENGINE_VERSION
 
 
 def test_no_value_of_the_file_is_in_a_result() -> None:
@@ -210,6 +249,9 @@ def test_no_value_of_the_file_is_in_a_result() -> None:
     )
     text = strict(compute_load(prepare_activity(activity), manual_set()).to_dict())
     text += strict(curves_of(prepare_activity(activity)).to_dict())
+    found = estimate_thresholds([curves_of(prepare_activity(activity))], day(1))
+    assert found["ride.ftp"].evidence  # the activity is the evidence: its start and its 20-minute power
+    text += strict(found["ride.ftp"].to_dict())
     assert "ZZMARKERZZ" not in text
     assert "987650123" not in text
 
@@ -230,7 +272,12 @@ def test_bad_dicts_raise_engine_error_only_and_never_quote_a_value() -> None:
         (LoadPolicy, "policy"),
         (MethodCoverage, "coverage"),
         (ThresholdSettings, "thresholds_settings"),
-        (ManualThresholds, "manual"),
+        (ThresholdEntry, "entry"),
+        (Suggestion, "step"),
+        (Estimate, "estimate"),
+        (Evidence, "evidence"),
+        (Dismissal, "dismissal"),
+        (SuggestionRef, "ref"),
     ):
         data = good[key]
         broken.append((cls, {}))  # empty
