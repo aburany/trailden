@@ -1,0 +1,17 @@
+# Looks for a newer release (ops/update.sh --check): fetches the tags and notes the newest one for the status page.
+# Started by trailden-update-check.timer. Installed by ops/bootstrap.sh (step "timers").
+[Unit]
+Description=Trailden: look for a newer release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/training/app/ops/update.sh --check
+TimeoutStartSec=300
+# 75: another update or check was running. That is normal, not a failure.
+SuccessExitStatus=75
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

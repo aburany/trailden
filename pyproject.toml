@@ -48,6 +48,14 @@ ignore = ["S101"]  # assert is fine in tests
 "web/src/trailden_web/core/migrations/*.py" = ["RUF012"]
 # Tests start their own throwaway PostgreSQL (fixed commands) and use made-up keys and passwords.
 "web/tests/**" = ["S105", "S106", "S603", "S607"]
+# The ops tests that run the maintenance scripts (backup, restore, update) with fixed commands, and the made-up
+# SQL of a private test database. (The older ops tests keep their inline "noqa" marks.)
+"ops/tests/ops_helpers.py" = ["S603", "S607", "S608"]
+"ops/tests/update_world.py" = ["S603", "S607"]
+"ops/tests/test_backup_restore.py" = ["S603", "S607", "S608"]
+"ops/tests/test_update.py" = ["S603", "S607"]
+"ops/tests/test_maintenance_units.py" = ["S603", "S607"]
+"ops/tests/test_web_boundary.py" = ["S603", "S607"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["trailden_engine", "trailden_connectors", "trailden_web"]

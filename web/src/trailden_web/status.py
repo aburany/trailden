@@ -22,6 +22,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.db.models import Count
 from procrastinate.contrib.django.models import ProcrastinateJob
 
+from trailden_web import statefiles
 from trailden_web.access import config_from_settings
 from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
 from trailden_web.report import UNKNOWN, Check, Status, Tunnel, safe_release, safe_version
@@ -172,6 +173,7 @@ def collect_status(*, now: datetime | None = None) -> Status:
             queued, failed = counts
     free = _probe(Check.DISK, unreadable, lambda: _free_gb(Path(settings.TRAILDEN_DATA_DIR)),
                   in_database=False)
+    update_check = statefiles.read_update_check(Path(settings.TRAILDEN_UPDATE_CHECK_FILE), now=now)
     return Status(
         version=package_version(),
         release=read_release(Path(settings.TRAILDEN_RELEASE_FILE)),
@@ -185,4 +187,13 @@ def collect_status(*, now: datetime | None = None) -> Status:
         data_free_gb=free,
         tunnel=read_tunnel(),
         unreadable=frozenset(unreadable),
+        update_newest=statefiles.newest_release(
+            statefiles.read_update_available(Path(settings.TRAILDEN_UPDATE_AVAILABLE_FILE)), update_check),
+        update_check=update_check,
+        update_result=statefiles.read_update_result(Path(settings.TRAILDEN_UPDATE_RESULT_FILE), now=now),
+        update_request_waiting=statefiles.request_waiting(Path(settings.TRAILDEN_UPDATE_REQUEST_FILE)),
+        last_backup=statefiles.read_backup_result(Path(settings.TRAILDEN_BACKUP_RESULT_FILE), now=now),
+        backups_kept=statefiles.count_backups(Path(settings.TRAILDEN_BACKUP_DIR)),
+        last_restore_test=statefiles.read_restore_test_result(Path(settings.TRAILDEN_RESTORE_TEST_FILE),
+                                                              now=now),
     )

@@ -12,10 +12,12 @@ from status_helpers import assert_shapes, parse_report
 
 from trailden_web.report import (
     DISK_LOW_GB,
+    NEVER,
     REPORT_KEYS,
     WORKER_STALE_MINUTES,
     Check,
     Problem,
+    Stamped,
     Status,
     Tunnel,
     build_report,
@@ -34,7 +36,10 @@ NOW = datetime(2026, 12, 4, 23, 50, 41, tzinfo=UTC)
 def healthy(**changes: Any) -> Status:
     base = Status(version="0.1.2", release="v0.3.0", now=NOW, database_ok=True, login_configured=True,
                   migrations_unapplied=0, worker_minutes_ago=1, jobs_queued=0, jobs_failed=0,
-                  data_free_gb=900, tunnel=Tunnel.RUNNING)
+                  data_free_gb=900, tunnel=Tunnel.RUNNING, update_newest="v0.3.0",
+                  update_check=Stamped(180, "ok"),
+                  update_result=NEVER, last_backup=Stamped(300, "ok"), backups_kept=15,
+                  last_restore_test=Stamped(2 * 24 * 60, "ok"))
     return replace(base, **changes)
 
 
@@ -57,6 +62,12 @@ def test_a_healthy_report() -> None:
         "data_free_gb: 900\n"
         "login_configured: yes\n"
         "tunnel: running\n"
+        "update_available: none\n"
+        "last_update: never\n"
+        "last_check_age: 3 h ago\n"
+        "last_backup: 5 h ago (ok)\n"
+        "backups_kept: 15\n"
+        "last_restore_test: 2 d ago (ok)\n"
         "problems: none\n"
     )
 
@@ -66,6 +77,8 @@ def test_the_report_keys_are_fixed() -> None:
     assert REPORT_KEYS == (
         "status", "version", "release", "time_utc", "database", "migrations_unapplied",
         "worker_last_seen", "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel",
+        "update_available", "last_update", "last_check_age", "last_backup", "backups_kept",
+        "last_restore_test",
         "problems")
 
 
@@ -170,7 +183,7 @@ def test_the_page_rows_follow_the_report() -> None:
     assert rows["Version"].value == "0.1.2"
     assert rows["Tunnel (web address)"].value == "running"
     assert rows["Tunnel (web address)"].good is True
-    assert len(rows) == 11
+    assert len(rows) == 14  # the three backup rows were added to the original 11
 
 
 def test_a_tunnel_that_is_not_running_is_marked_on_the_page_and_in_the_report() -> None:

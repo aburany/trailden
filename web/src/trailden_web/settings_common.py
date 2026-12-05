@@ -59,6 +59,17 @@ TRAILDEN_DATA_DIR = Path(os.environ.get("TRAILDEN_DATA_DIR") or "/srv/training/d
 # One line, the release tag, written by ops/bootstrap.sh. The status page shows it.
 TRAILDEN_RELEASE_FILE = Path(os.environ.get("TRAILDEN_RELEASE_FILE") or "/var/lib/training/release")
 
+# The small files ops/ leaves in the app's home for the status page, and the one the update buttons write (see
+# ops/lib.sh, and statefiles.py for how they are read). The backups are on the data dataset.
+TRAILDEN_STATE_DIR = Path(os.environ.get("TRAILDEN_STATE_DIR") or "/var/lib/training")
+TRAILDEN_UPDATE_REQUEST_FILE = TRAILDEN_STATE_DIR / "update-request"
+TRAILDEN_UPDATE_AVAILABLE_FILE = TRAILDEN_STATE_DIR / "update-available"
+TRAILDEN_UPDATE_CHECK_FILE = TRAILDEN_STATE_DIR / "update-check"
+TRAILDEN_UPDATE_RESULT_FILE = TRAILDEN_STATE_DIR / "update-result"
+TRAILDEN_BACKUP_RESULT_FILE = TRAILDEN_STATE_DIR / "backup-result"
+TRAILDEN_RESTORE_TEST_FILE = TRAILDEN_STATE_DIR / "restore-test-result"
+TRAILDEN_BACKUP_DIR = TRAILDEN_DATA_DIR / "backups"
+
 # Cloudflare Access. All three must be set, or every request except /healthz gets a 503.
 TRAILDEN_ACCESS_TEAM_DOMAIN = parse_team_domain(os.environ.get("TRAILDEN_ACCESS_TEAM_DOMAIN", ""))
 TRAILDEN_ACCESS_AUD = parse_audience(os.environ.get("TRAILDEN_ACCESS_AUD", ""))

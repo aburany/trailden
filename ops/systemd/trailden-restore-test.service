@@ -1,0 +1,18 @@
+# Proves the newest backup restores (ops/restore-test.sh --fresh): a new dump is restored into a scratch database and
+# its row counts are compared with the live one. Started by trailden-restore-test.timer.
+# Installed by ops/bootstrap.sh (step "timers").
+[Unit]
+Description=Trailden: test that a backup restores
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/training/app/ops/restore-test.sh --fresh
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
+# NoNewPrivileges is left out on purpose: the script switches to the postgres user and the app user with runuser
+# and setpriv, and that has not been tried under it on the NAS.
+PrivateTmp=yes
+ProtectHome=yes

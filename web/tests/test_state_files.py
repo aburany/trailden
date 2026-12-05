@@ -1,0 +1,354 @@
+"""The strict readers of the files ops/ leaves for the status page, and the writer of the update request.
+
+Nothing from a file is believed unless it is exactly the shape the scripts write: anything else is
+"unknown", a file that isn't there is "never", and no text of a file ever comes back out.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from trailden_web import statefiles
+from trailden_web.report import NEVER, UNKNOWN, Stamped, UpdateResult
+
+NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+
+CHECK = "time=2026-12-05T09:00:00Z\noutcome=ok\n"
+UPDATE_RESULT = "time=2026-12-05T11:30:00Z\nfrom=v0.1.0\nto=v0.2.0\noutcome=updated\nstep=none\nrestored=no\n"
+BACKUP = "time=2026-12-05T03:31:12Z\noutcome=ok\nkind=nightly\nsize_mb=12\nkept=19\n"
+RESTORE_TEST = (
+    "time=2026-12-01T05:02:00Z\noutcome=count_mismatch\ntables=6\nmismatched=2\n"
+    "mismatched_tables=core_athlete,core_other\nmigrations=same\n"
+)
+
+
+def result_text(**changes: str) -> str:
+    """An update-result file, from the usual values and the changes."""
+    fields = {"time": "2026-12-05T11:30:00Z", "from": "v0.1.0", "to": "v0.2.0", "outcome": "updated",
+              "step": "none", "restored": "no", **changes}
+    return "".join(f"{key}={value}\n" for key, value in fields.items())
+
+
+def put(tmp_path: Path, text: str | bytes, name: str = "file") -> Path:
+    path = tmp_path / name
+    path.write_bytes(text.encode() if isinstance(text, str) else text)
+    return path
+
+
+# --- what the scripts really write ------------------------------------------------------------------------
+
+
+def test_a_check_result(tmp_path: Path) -> None:
+    assert statefiles.read_update_check(put(tmp_path, CHECK), now=NOW) == Stamped(180, "ok")
+    for outcome in ("fetch_failed", "no_tags"):
+        text = CHECK.replace("outcome=ok", f"outcome={outcome}")
+        assert statefiles.read_update_check(put(tmp_path, text), now=NOW) == Stamped(180, outcome)
+
+
+def test_an_update_result(tmp_path: Path) -> None:
+    got = statefiles.read_update_result(put(tmp_path, UPDATE_RESULT), now=NOW)
+    assert got == UpdateResult(30, "updated", "v0.1.0", "v0.2.0", "none", restored=False)
+    rolled = result_text(
+        **{"from": "unknown", "outcome": "rolled_back", "step": "bootstrap", "restored": "yes"}
+    )
+    assert statefiles.read_update_result(put(tmp_path, rolled), now=NOW) == UpdateResult(
+        30, "rolled_back", "unknown", "v0.2.0", "bootstrap", restored=True
+    )
+
+
+def test_a_backup_result(tmp_path: Path) -> None:
+    assert statefiles.read_backup_result(put(tmp_path, BACKUP), now=NOW) == Stamped(508, "ok")
+    failed = BACKUP.replace("outcome=ok", "outcome=dump_failed")
+    assert statefiles.read_backup_result(put(tmp_path, failed), now=NOW) == Stamped(508, "dump_failed")
+
+
+def test_a_restore_test_result(tmp_path: Path) -> None:
+    got = statefiles.read_restore_test_result(put(tmp_path, RESTORE_TEST), now=NOW)
+    assert got == Stamped(4 * 24 * 60 + 6 * 60 + 58, "count_mismatch")
+
+
+def test_the_update_available_file(tmp_path: Path) -> None:
+    assert statefiles.read_update_available(put(tmp_path, "v0.10.0\n")) == "v0.10.0"
+
+
+# --- everything else is "never" or "unknown" ---------------------------------------------------------------
+
+
+def test_a_file_that_is_not_there_is_never(tmp_path: Path) -> None:
+    missing = tmp_path / "nope"
+    assert statefiles.read_update_check(missing, now=NOW) == NEVER
+    assert statefiles.read_update_result(missing, now=NOW) == NEVER
+    assert statefiles.read_backup_result(missing, now=NOW) == NEVER
+    assert statefiles.read_restore_test_result(missing, now=NOW) == NEVER
+    assert statefiles.read_update_available(missing) == NEVER
+
+
+BAD_TEXTS = [
+    "",
+    "\n",
+    "garbage\n",
+    "MARKER-text\n",
+    BACKUP.rstrip("\n"),  # no line end: the scripts always write one
+    BACKUP + "extra=1\n",  # an extra key
+    BACKUP + "\n",  # an empty line at the end
+    BACKUP.replace("outcome=ok", "outcome=ok\noutcome=ok"),  # twice
+    BACKUP.replace("kind=nightly\n", ""),  # a key missing
+    "outcome=ok\ntime=2026-12-05T03:31:12Z\nkind=nightly\nsize_mb=12\nkept=19\n",  # the wrong order
+    BACKUP.replace("outcome=ok", "outcome=great"),  # an outcome nobody writes
+    BACKUP.replace("outcome=ok", "outcome=OK"),
+    BACKUP.replace("outcome=ok", "outcome=ok "),
+    BACKUP.replace("outcome=ok", "outcome= ok"),
+    BACKUP.replace("nightly", "weekly"),
+    BACKUP.replace("size_mb=12", "size_mb=-1"),
+    BACKUP.replace("size_mb=12", "size_mb=1e3"),
+    BACKUP.replace("size_mb=12", "size_mb=" + "9" * 10),
+    BACKUP.replace("2026-12-05T03:31:12Z", "2026-12-05 03:31:12"),
+    BACKUP.replace("2026-12-05T03:31:12Z", "2026-13-05T03:31:12Z"),  # no such month
+    BACKUP.replace("2026-12-05T03:31:12Z", "2026-02-30T03:31:12Z"),
+    BACKUP.replace("2026-12-05T03:31:12Z", "2026-12-05T03:31:12+00:00"),
+    BACKUP.replace("12", "\u0661\u0662"),  # Arabic-Indic digits
+    BACKUP.replace("ok", "ók"),  # not ASCII
+    BACKUP.replace("\n", "\r\n"),
+    BACKUP.replace("=", " = ", 1),
+    BACKUP + "x" * 600,  # too big
+    "time=2026-12-05T03:31:12Z\noutcome=ok\nkind=nightly\nsize_mb=12\nkept=19\x00\n",
+]
+
+
+@pytest.mark.parametrize("text", BAD_TEXTS)
+def test_a_file_that_is_not_exactly_right_is_unknown(tmp_path: Path, text: str) -> None:
+    path = put(tmp_path, text)
+    assert statefiles.read_backup_result(path, now=NOW) == UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"from": "v1.2"},
+        {"to": "unknown"},  # "to" is a tag or none
+        {"from": "none"},  # "from" is a tag or unknown
+        {"step": "format-the-disk"},
+        {"restored": "maybe"},
+        {"outcome": "exploded"},
+        {"to": "../../etc"},
+    ],
+)
+def test_an_update_result_with_a_word_nobody_writes_is_unknown(
+    tmp_path: Path, changes: dict[str, str]
+) -> None:
+    assert statefiles.read_update_result(put(tmp_path, result_text(**changes)), now=NOW) == UNKNOWN
+
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        RESTORE_TEST.replace("core_athlete,core_other", "core_athlete;core_other"),
+        RESTORE_TEST.replace("core_athlete,core_other", "Core_Athlete"),
+        RESTORE_TEST.replace("core_athlete,core_other", "../etc/passwd"),
+        RESTORE_TEST.replace(
+            "core_athlete,core_other", ",".join(f"t{i}" for i in range(21))
+        ),  # more than 20 names
+        RESTORE_TEST.replace("core_athlete,core_other", "x" * 64),
+        RESTORE_TEST.replace("migrations=same", "migrations=maybe"),
+        RESTORE_TEST.replace("outcome=count_mismatch", "outcome=ok\noutcome=ok"),
+    ],
+)
+def test_a_restore_test_with_odd_names_is_unknown(tmp_path: Path, text: str) -> None:
+    assert statefiles.read_restore_test_result(put(tmp_path, text), now=NOW) == UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "\n",
+        "v0.10.0",
+        "v0.10.0\n\n",
+        "v0.10.0\nv0.2.0\n",
+        "v0.10",
+        "V0.10.0\n",
+        "v0.10.0 \n",
+        " v0.10.0\n",
+        "v0.10.0-rc1\n",
+        "v\u0663.0.0\n",
+        "unknown\n",
+        "v0.10.0\x00\n",
+        "MARKER-tag\n",
+    ],
+)
+def test_update_available_is_one_release_tag_or_unknown(tmp_path: Path, text: str) -> None:
+    assert statefiles.read_update_available(put(tmp_path, text)) == UNKNOWN
+
+
+def test_a_link_is_never_followed(tmp_path: Path) -> None:
+    target = put(tmp_path, BACKUP, "real")
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    assert statefiles.read_backup_result(link, now=NOW) == UNKNOWN
+    assert statefiles.read_update_available(link) == UNKNOWN
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "gone")
+    assert statefiles.read_backup_result(dangling, now=NOW) == UNKNOWN
+
+
+def test_a_folder_or_a_pipe_is_not_a_file(tmp_path: Path) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    assert statefiles.read_backup_result(folder, now=NOW) == UNKNOWN
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    assert statefiles.read_backup_result(pipe, now=NOW) == UNKNOWN  # and it does not wait for a writer
+
+
+def test_a_huge_file_is_not_read_whole(tmp_path: Path) -> None:
+    path = put(tmp_path, BACKUP + "x" * 10_000_000)
+    assert statefiles.read_backup_result(path, now=NOW) == UNKNOWN
+
+
+def test_a_time_in_the_future_is_age_zero_not_negative(tmp_path: Path) -> None:
+    future = (NOW + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = BACKUP.replace("2026-12-05T03:31:12Z", future)
+    assert statefiles.read_backup_result(put(tmp_path, text), now=NOW) == Stamped(0, "ok")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read a file whatever its mode")
+def test_a_file_that_cannot_be_opened_is_unknown(tmp_path: Path) -> None:
+    path = put(tmp_path, BACKUP)
+    path.chmod(0)
+    assert statefiles.read_backup_result(path, now=NOW) == UNKNOWN
+
+
+# --- the backup folder -------------------------------------------------------------------------------------
+
+
+def test_only_dumps_named_exactly_like_the_script_names_them_are_counted(tmp_path: Path) -> None:
+    good = [
+        "trailden-20261205T033112Z.dump",
+        "trailden-20261204T033112Z.dump",
+        "trailden-20261203T101500Z-pre-update.dump",
+    ]
+    odd = [
+        "notes.txt",
+        "trailden-2026.dump",
+        "trailden-20261205T033112Z.dump.partial",
+        ".partial.abc",
+        "trailden-20261205T033112Z.dump.bak",
+        "TRAILDEN-20261205T033112Z.dump",
+        "MARKER-backup-file.dump",
+        "trailden-\u0662\u0660\u0662\u0666\u0661\u0662\u0660\u0665T033112Z.dump",
+        " trailden-20261205T033112Z.dump",
+    ]
+    for name in [*good, *odd]:
+        (tmp_path / name).write_bytes(b"made up")
+    (tmp_path / "trailden-20261202T033112Z.dump.d").mkdir()
+    (tmp_path / "trailden-20261201T033112Z.dump").mkdir()  # a folder with the right name is not a dump
+    (tmp_path / "trailden-20261130T033112Z.dump").symlink_to(tmp_path / good[0])  # nor is a link
+    assert statefiles.count_backups(tmp_path) == 3
+
+
+def test_a_missing_backup_folder_holds_none_and_an_unreadable_one_is_unknown(tmp_path: Path) -> None:
+    assert statefiles.count_backups(tmp_path / "nope") == 0
+    plain = put(tmp_path, "a file, not a folder")
+    assert statefiles.count_backups(plain) is None
+
+
+# --- the request -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["check", "update v0.2.0", "update v10.20.30"])
+def test_a_request_is_one_exact_line_with_the_right_mode(tmp_path: Path, text: str) -> None:
+    target = tmp_path / "update-request"
+    statefiles.write_update_request(target, text)
+    assert target.read_bytes() == text.encode() + b"\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert [p.name for p in tmp_path.iterdir()] == ["update-request"]  # no temporary file left behind
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "check\n",
+        "Check",
+        "update",
+        "update v1",
+        "update  v0.2.0",
+        "update v0.2.0\n",
+        "update v0.2.0-rc1",
+        "update ../x",
+        "check\ncheck",
+        "update v\u0663.0.0",
+        "x" * 100,
+    ],
+)
+def test_anything_else_is_refused_and_nothing_is_written(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match="not a request"):
+        statefiles.write_update_request(tmp_path / "update-request", text)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_new_request_replaces_the_old_one_whole(tmp_path: Path) -> None:
+    target = tmp_path / "update-request"
+    statefiles.write_update_request(target, "update v0.2.0")
+    statefiles.write_update_request(target, "check")
+    assert (
+        target.read_bytes() == b"check\n"
+    )  # not "check\n.2.0\n": the file is replaced, not overwritten in place
+
+
+def test_a_request_appears_all_at_once_or_not_at_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "update-request"
+    seen: list[bool] = []
+    real_replace = os.replace
+
+    def watch(source: str | Path, destination: str | Path) -> None:
+        seen.append(target.exists())  # before the rename the real name is not there yet ...
+        assert Path(source).read_bytes() == b"check\n"  # ... and the file that is renamed is already complete
+        real_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", watch)
+    statefiles.write_update_request(target, "check")
+    assert seen == [False]
+    assert target.read_bytes() == b"check\n"
+
+
+def test_a_failed_write_leaves_neither_a_temporary_file_nor_a_half_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "update-request"
+    statefiles.write_update_request(target, "check")
+
+    def fail(source: str | Path, destination: str | Path) -> None:
+        raise OSError("MARKER-disk-error")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="MARKER"):
+        statefiles.write_update_request(target, "update v0.2.0")
+    assert target.read_bytes() == b"check\n"  # the old request is whole
+    assert [p.name for p in tmp_path.iterdir()] == ["update-request"]
+
+
+def test_a_folder_that_is_not_there_is_an_error_not_a_crash_in_the_page(tmp_path: Path) -> None:
+    with pytest.raises(OSError, match=r"No such file"):
+        statefiles.write_update_request(tmp_path / "nope" / "update-request", "check")
+
+
+def test_a_waiting_request_is_seen_even_when_it_is_a_link(tmp_path: Path) -> None:
+    target = tmp_path / "update-request"
+    assert statefiles.request_waiting(target) is False
+    target.symlink_to(tmp_path / "gone")
+    assert statefiles.request_waiting(target) is True
+
+
+def test_the_newest_release_is_none_only_after_a_check_that_found_no_tag() -> None:
+    assert statefiles.newest_release("v0.2.0", Stamped(1, "ok")) == "v0.2.0"
+    assert statefiles.newest_release(NEVER, Stamped(1, "no_tags")) == "none"
+    assert statefiles.newest_release(NEVER, Stamped(1, "ok")) == UNKNOWN
+    assert statefiles.newest_release(NEVER, NEVER) == UNKNOWN
+    assert statefiles.newest_release(UNKNOWN, Stamped(1, "no_tags")) == UNKNOWN

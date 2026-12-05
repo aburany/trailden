@@ -102,6 +102,9 @@ Only that exact path and only GET: `HEAD /healthz`, `/healthz/` and every other 
 | `TRAILDEN_DB_PORT`             | Optional                                                              | none |
 | `TRAILDEN_DATA_DIR`            | Where the app's files live. For now only its free space is read       | `/srv/training/data` |
 | `TRAILDEN_RELEASE_FILE`        | One line with the release tag, written by `ops/bootstrap.sh`          | `/var/lib/training/release` |
+| `TRAILDEN_STATE_DIR`           | Where `ops/` leaves its small result files and where the update buttons write their request (`update-request`, `update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`) | `/var/lib/training` |
+
+The backups are read from `TRAILDEN_DATA_DIR/backups` (counted only, by exact file name).
 
 The three Cloudflare Access values are written by `ops/set-config.sh access` on the NAS, which checks them with
 the same rules as `envconf.py` (a test feeds both the same samples). They are plain ASCII only: anything else
@@ -138,7 +141,14 @@ server-rendered HTML, no JavaScript. It shows:
 | Login fully configured | team domain, audience and at least one email are all set |
 | Tunnel (web address) | `running`, `not running`, `not set up` or `unknown`: whether the `trailden-tunnel` service is up. It is read with `systemctl show -p LoadState -p ActiveState trailden-tunnel.service` (fixed arguments, 3 s limit, a clean environment; any failure is `unknown`). `LoadState` is needed to tell "not set up" from "not running": systemd calls a missing unit `inactive` too. "Running" is not "Cloudflare accepted it". `not running` is a problem; `not set up` and `unknown` are not |
 
-Under the table is a **report for pasting** in a `<pre>`. The same text comes from
+| Last backup | how long ago the last `ops/backup.sh` ran and how it ended, e.g. `5 h ago (ok)`; `never` is a problem, so is a failed one or one older than 36 hours |
+| Backups kept | how many dumps are in `TRAILDEN_DATA_DIR/backups` (only names of exactly the shape `backup.sh` writes are counted; none is shown). None in the folder is a problem |
+| Last restore test | `3 d ago (ok)`. `never` is not a problem (the first one runs on the first of the month); a failed one, or one older than 45 days, is |
+
+Below the table is the **Updates** box: the release running, the newest release the last check found, when that check ran, how
+the last update ended (in words), and two buttons. See "Update buttons" below.
+
+Under that is a **report for pasting** in a `<pre>`. The same text comes from
 `trailden-web status-report` (on the NAS: `ops/manage.sh status-report`), which still prints every field when
 the database is down, so it works when the page can't (the login check answers 503 first then).
 
@@ -156,6 +166,12 @@ jobs_failed: 0
 data_free_gb: 922
 login_configured: no
 tunnel: not set up
+update_available: none
+last_update: never
+last_check_age: 3 h ago
+last_backup: 5 h ago (ok)
+backups_kept: 15
+last_restore_test: 2 d ago (ok)
 problems: worker_never_seen, login_not_configured
 ```
 
@@ -167,8 +183,12 @@ What the report may contain is fixed in code (`report.py`, one pure function, `b
   way out;
 - the time to the minute, ages in whole minutes, free space in whole GB;
 - `problems`: codes from a fixed list (`database_down`, `migrations_pending`, `worker_never_seen`,
-  `worker_stale`, `jobs_failed`, `disk_low`, `login_not_configured`, `tunnel_not_running`, and the
-  `..._unreadable` ones).
+  `worker_stale`, `jobs_failed`, `disk_low`, `login_not_configured`, `tunnel_not_running`, `backup_never_ran`,
+  `backup_failed`, `backup_stale`, `backups_none`, `restore_test_failed`, `restore_test_stale`,
+  `update_rollback_failed`, and the `..._unreadable` ones);
+- the new fields' values: `update_available` is `none`, `unknown` or a release tag; `last_update` is `never`,
+  `unknown` or one of the update outcome words; `last_check_age`, `last_backup` and `last_restore_test` are `never`,
+  `unknown` or an age (`5 h ago`, with the outcome word in brackets for the last two).
 
 It never contains an email, a name, a file name, a path, raw error text or any value measured from the data.
 Measuring (`status.py`) turns every failure into a code: when a reading fails, the log gets the name of
@@ -176,6 +196,26 @@ the check and the error's class, never its text. `test_status_leaks.py` plants m
 allowed emails, job arguments, names and locks, file and folder names, the release file, the secret key,
 database error text) and checks that none shows up in the page, the report or the log, and that every
 line of the report has the fixed shape.
+
+## Update buttons
+
+`POST /status/check-update` ("Check for updates") and `POST /status/update` ("Update to vN.N.N") are the only routes
+that act. Both are behind the login like every route, take POST only (GET is 405), and need Django's CSRF token (the
+page's forms carry it; `test_update_buttons.py` runs with `enforce_csrf_checks`, because Django's test client skips
+the check otherwise). All they do is leave one line in `update-request` (`statefiles.write_update_request`: a
+temporary name in the same folder, mode 640, renamed into place, so root sees all of the line or none) and redirect
+back to `/status?requested=check|update`. Only one of those two words is ever shown on the page.
+
+The update form carries the release it is for, but the view **doesn't trust it**: the tag must be exactly a `vN.N.N`,
+equal the one the view reads itself from `update-available` (the strict reader below), and be newer than the release
+running, else 409 and nothing is written. If the file can't be written the answer is a plain 503 and the log gets the
+error's class only. `ops/update.sh` then does the same checks again as root (see `ops/README.md`, "Updates").
+
+The files `ops/` leaves for the page are read by `statefiles.py`: at most 512 bytes, a plain file (opened with
+`O_NOFOLLOW`, so a link is never followed), ASCII, exactly the expected keys in order and every value of exactly its
+shape. Missing is `never`, anything else wrong is `unknown`, and no text of a file ever comes back out.
+`ops/tests/test_web_boundary.py` and `ops/tests/test_backup_restore.py` run the real scripts and read what they wrote
+with these readers, and feed the file the view wrote into the real `update.sh --from-request`.
 
 ## Background worker
 

@@ -11,7 +11,7 @@ set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 # shellcheck source=ops/lib.sh
 source "$here/lib.sh"
-require_root
+[[ -n ${TRAINING_CONF_DIR:-} ]] || require_root  # (tests set TRAINING_CONF_DIR; on the NAS it is never set)
 
 if [[ $# -eq 0 ]]; then
     echo "Usage: ops/manage.sh <trailden-web command> [arguments]   (for example: status-report)"

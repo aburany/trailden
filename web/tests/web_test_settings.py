@@ -23,3 +23,15 @@ TRAILDEN_ALLOWED_EMAILS = ("owner@example.invalid",)
 # Never read the real data folder or release file of the machine the tests run on.
 TRAILDEN_DATA_DIR = Path("/nonexistent/trailden-data")
 TRAILDEN_RELEASE_FILE = Path("/nonexistent/trailden-release")
+
+# The state files ops/ leaves for the status page: never the real ones of the machine the tests run on, and a
+# test that tries to write the update request can only fail unless it points the setting at a folder of
+# its own.
+TRAILDEN_STATE_DIR = Path("/nonexistent/trailden-state")
+TRAILDEN_UPDATE_REQUEST_FILE = TRAILDEN_STATE_DIR / "update-request"
+TRAILDEN_UPDATE_AVAILABLE_FILE = TRAILDEN_STATE_DIR / "update-available"
+TRAILDEN_UPDATE_CHECK_FILE = TRAILDEN_STATE_DIR / "update-check"
+TRAILDEN_UPDATE_RESULT_FILE = TRAILDEN_STATE_DIR / "update-result"
+TRAILDEN_BACKUP_RESULT_FILE = TRAILDEN_STATE_DIR / "backup-result"
+TRAILDEN_RESTORE_TEST_FILE = TRAILDEN_STATE_DIR / "restore-test-result"
+TRAILDEN_BACKUP_DIR = Path("/nonexistent/trailden-data/backups")

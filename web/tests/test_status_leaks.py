@@ -19,7 +19,7 @@ from django.core.management import call_command
 from django.db import OperationalError, connection
 from django.test import Client
 from pytest_django.fixtures import Settings
-from status_helpers import assert_shapes, parse_report
+from status_helpers import assert_shapes, parse_report, plant_state
 
 from trailden_web import status as status_module
 from trailden_web.core.models import Athlete
@@ -36,6 +36,8 @@ MARKERS = (
     "MARKER-release",
     "MARKER-db-error",
     "MARKER-systemctl",
+    "MARKER-update-text",
+    "MARKER-backup-file",
 )
 
 
@@ -60,6 +62,13 @@ def planted(tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch)
     settings.TRAILDEN_DATA_DIR = data
     settings.TRAILDEN_RELEASE_FILE = tmp_path / "release"
     settings.TRAILDEN_ALLOWED_EMAILS = (OWNER, "leak-marker-allowed@example.invalid")
+    state = plant_state(tmp_path, settings)
+    # The files ops/ leaves are read strictly: text that isn't exactly their shape reads as "unknown" and goes
+    # no further.
+    for name in ("update-available", "update-check", "update-result"):
+        (state / name).write_text("MARKER-update-text\n/etc/training/secrets.env\n")
+    for name in ("MARKER-backup-file.dump", "MARKER-backup-file", "trailden-MARKER-backup-file.dump"):
+        (settings.TRAILDEN_BACKUP_DIR / name).write_bytes(b"MARKER-backup-file")
     Athlete.objects.create(email="leak-marker-athlete@example.invalid")
     with connection.cursor() as cursor:
         for status in ("failed", "todo"):
@@ -90,6 +99,10 @@ def test_the_page_and_the_command_show_none_of_it(client: Client, signed_in: dic
     assert values["release"] == "unknown"  # the planted text is not a release tag
     assert (values["jobs_queued"], values["jobs_failed"]) == ("1", "1")  # counted, never shown
     assert values["tunnel"] == "running"
+    assert (values["update_available"], values["last_update"], values["last_check_age"]) == (
+        "unknown", "unknown", "unknown")  # hostile text in the files read as "unknown", never as itself
+    # The one real name is counted; the others are not, and none is shown.
+    assert values["backups_kept"] == "1"
     # The report inside the page is the same text.
     pre = re.search(r"<pre>(.*?)</pre>", page, re.DOTALL)
     assert pre is not None

@@ -1,0 +1,12 @@
+# Once a day: look for a newer release. It only looks; the update itself is started from the status page.
+[Unit]
+Description=Trailden: look for a newer release every day
+
+[Timer]
+OnCalendar=*-*-* 06:00:00
+RandomizedDelaySec=1h
+# A check missed because the machine was off runs at the next start.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

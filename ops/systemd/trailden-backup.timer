@@ -1,0 +1,12 @@
+# Every night: a dump of the database (ops/backup.sh keeps the last 14, and one a month for a year).
+[Unit]
+Description=Trailden: back up the database every night
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+# A night missed because the machine was off runs at the next start.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

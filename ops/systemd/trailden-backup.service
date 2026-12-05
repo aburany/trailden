@@ -1,0 +1,17 @@
+# Dumps the database to /srv/training/data/backups (ops/backup.sh). Started by trailden-backup.timer.
+# Installed by ops/bootstrap.sh (step "timers").
+[Unit]
+Description=Trailden: back up the database
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/training/app/ops/backup.sh
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
+# NoNewPrivileges is left out on purpose: the script switches to the postgres user and the app user with runuser
+# and setpriv, and that has not been tried under it on the NAS.
+PrivateTmp=yes
+ProtectHome=yes

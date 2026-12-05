@@ -34,7 +34,10 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   (`ops/garmin-check.sh`), the Django app with its login check, and now the status page, the background
   worker and the systemd units that run both on the NAS. The web address is built: a Cloudflare tunnel
   run by `cloudflared` in the container, with the tunnel token and the Access settings typed on the NAS. It is
-  not set up until those steps have been done there (`ops/README.md`, "Web address"). Next: updates and backups.
+  not set up until those steps have been done there (`ops/README.md`, "Web address"). Then updates and
+  backups: the status page's Update button (`ops/update.sh`, with a rollback), a nightly database dump
+  (`ops/backup.sh`), a monthly restore test (`ops/restore-test.sh`) and a real restore for a disaster
+  (`ops/restore.sh`); see `ops/README.md`, "Updates", "Backups" and "After a disaster".
 
 ## Working on it
 

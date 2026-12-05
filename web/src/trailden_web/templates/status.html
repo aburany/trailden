@@ -11,6 +11,9 @@
     .ok { color: #176f2c; font-weight: 600; }
     .check { color: #a40e26; font-weight: 600; }
     pre { background: #f4f4f4; padding: 0.8rem; overflow-x: auto; }
+    .note { background: #fff6d6; padding: 0.5rem 0.8rem; }
+    form { display: inline-block; margin: 0.4rem 0.6rem 0.4rem 0; }
+    button { font: inherit; padding: 0.35rem 0.9rem; }
   </style>
 </head>
 <body>
@@ -28,6 +31,23 @@
     {% endfor %}
     </tbody>
   </table>
+  <h2>Updates</h2>
+  <table>
+    <tbody>
+      <tr><td>Running release</td><td>{{ card.running }}</td></tr>
+      <tr><td>Newest release found</td><td>{{ card.newest }}</td></tr>
+      <tr><td>Last check</td><td>{{ card.last_check }}</td></tr>
+      <tr><td>Last update</td><td class="{% if card.good %}{% else %}check{% endif %}">{{ card.last_update }}</td></tr>
+    </tbody>
+  </table>
+  {% if requested %}<p class="note">Requested. The NAS picks it up within a minute: reload this page after that.</p>{% endif %}
+  {% if card.note %}<p class="note">{{ card.note }}</p>{% endif %}
+  {% if card.can_check %}
+  <form method="post" action="{% url 'update_check' %}">{% csrf_token %}<button type="submit">Check for updates</button></form>
+  {% endif %}
+  {% if card.update_to %}
+  <form method="post" action="{% url 'update_run' %}">{% csrf_token %}<input type="hidden" name="tag" value="{{ card.update_to }}"><button type="submit">Update to {{ card.update_to }}</button></form>
+  {% endif %}
   <h2>Report for pasting</h2>
   <p>Copy this into the chat. It holds only counts, versions and fixed codes: no names, emails or file names.</p>
   <pre>{{ report }}</pre>

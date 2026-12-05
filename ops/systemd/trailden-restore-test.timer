@@ -1,0 +1,11 @@
+# On the first of every month, after the nightly backup: test that a backup restores.
+[Unit]
+Description=Trailden: test that a backup restores, every month
+
+[Timer]
+OnCalendar=*-*-01 05:00:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

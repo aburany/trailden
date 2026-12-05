@@ -17,6 +17,7 @@ from django.core.management import call_command
 from django.db import OperationalError, connection
 from django.test import Client
 from pytest_django.fixtures import Settings
+from status_helpers import plant_state
 
 from trailden_web import status as status_module
 from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
@@ -33,6 +34,7 @@ def folders(tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch)
     settings.TRAILDEN_DATA_DIR = tmp_path / "data"
     settings.TRAILDEN_RELEASE_FILE = tmp_path / "release"
     monkeypatch.setattr(status_module, "_free_gb", lambda folder: 500)
+    plant_state(tmp_path, settings)
     return tmp_path
 
 
@@ -260,7 +262,8 @@ def run_console_script(*args: str, **env: str) -> subprocess.CompletedProcess[st
 def test_trailden_web_status_report_works_when_the_database_is_down(tmp_path: Path) -> None:
     # The exact invocation of the NAS, with production settings, and nothing to connect to.
     reply = run_console_script("status-report", TRAILDEN_DB_HOST=str(tmp_path / "no-socket-here"),
-                               TRAILDEN_DATA_DIR=str(tmp_path), TRAILDEN_RELEASE_FILE=str(tmp_path / "r"))
+                               TRAILDEN_DATA_DIR=str(tmp_path), TRAILDEN_RELEASE_FILE=str(tmp_path / "r"),
+                               TRAILDEN_STATE_DIR=str(tmp_path / "state"))
     assert reply.returncode == 0, reply.stderr
     out = reply.stdout
     assert out.startswith("Trailden status report\n")
@@ -271,7 +274,10 @@ def test_trailden_web_status_report_works_when_the_database_is_down(tmp_path: Pa
     assert tunnel is not None
     assert tunnel.group(1) in {"running", "not running", "not set up", "unknown"}
     extra = ", tunnel_not_running" if tunnel.group(1) == "not running" else ""
-    assert f"problems: database_down, login_not_configured{extra}\n" in out
+    # No backup has ever run in this made-up setup, and the report says so.
+    assert f"problems: database_down, login_not_configured{extra}, backup_never_ran\n" in out
+    assert "last_backup: never\n" in out
+    assert "backups_kept: 0\n" in out
     assert "status: not ok\n" in out
     assert str(tmp_path) not in out + reply.stderr  # no path, whatever the error was
 

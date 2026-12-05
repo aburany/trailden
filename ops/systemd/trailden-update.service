@@ -1,0 +1,18 @@
+# Runs the request the status page left: a check for a newer release, or an update to it (ops/update.sh). Started by
+# trailden-update.path; never started by hand (run ops/update.sh instead). Installed by ops/bootstrap.sh (step "timers").
+# Not sandboxed on purpose: an update installs packages and restarts the other services. bootstrap never restarts this
+# unit, because it runs from inside it.
+[Unit]
+Description=Trailden: check for updates, or update (asked for on the status page)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/training/app/ops/update.sh --from-request
+# Every step of ops/update.sh has a bound of its own (fetch 2 minutes, a bootstrap 15, a dump or a restore 30), so that a
+# hang becomes a failure that is rolled back. This is only the last stop, above the longest run those allow, twice over.
+TimeoutStartSec=7200
+# 75: another update or check was running; the request was answered with "busy" on the status page.
+SuccessExitStatus=75
+Nice=10

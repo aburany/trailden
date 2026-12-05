@@ -100,6 +100,9 @@ def test_set_secret_can_be_skipped(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("script", "argument"), [
     ("bootstrap.sh", "--preflight"), ("garmin-check.sh", "--preflight"), ("manage.sh", "--preflight"),
     ("set-config.sh", "access"), ("set-secret.sh", "tunnel"), ("set-secret.sh", "garmin"),
+    ("bootstrap.sh", "--non-interactive"), ("backup.sh", "--before-update"),
+    ("restore.sh", "trailden-x.dump"),
+    ("restore-test.sh", "--fresh"), ("update.sh", "--check"), ("update.sh", "--from-request"),
 ])
 def test_root_only_scripts_refuse_other_users(script: str, argument: str, tmp_path: Path) -> None:
     # Run by a relative path from another folder: the scripts must still find lib.sh. (TRAINING_CONF_DIR is
@@ -295,11 +298,12 @@ def test_the_steps_run_in_this_order_and_the_garmin_key_stays_last() -> None:
     assert match is not None
     steps = match.group(1).split()
     assert steps == ["packages", "uv", "user", "python", "database", "updates", "secret_key", "app_config",
-                     "release", "migrate", "services", "health", "tunnel_package", "tunnel", "secrets"]
+                     "release", "migrate", "services", "timers", "health", "tunnel_package", "tunnel",
+                     "secrets"]
     for name in steps:
         assert re.search(rf"^step_{name}\(\) \{{$", text, re.MULTILINE), name
     assert steps.index("database") < steps.index("secret_key") < steps.index("migrate")
-    assert steps.index("migrate") < steps.index("services") < steps.index("health")
+    assert steps.index("migrate") < steps.index("services") < steps.index("timers") < steps.index("health")
     # The tunnel comes after the app answers, and the package before the service that runs it.
     assert (steps.index("health") < steps.index("tunnel_package") < steps.index("tunnel")
             < steps.index("secrets"))
@@ -359,7 +363,12 @@ def unit_names() -> list[str]:
 
 
 def test_the_units_exist() -> None:
-    assert unit_names() == ["trailden-tunnel.service", "trailden-web.service", "trailden-worker.service"]
+    # The three long-running ones, and the four oneshots the update path and the timers start (see
+    # test_maintenance_units.py for those).
+    assert unit_names() == [
+        "trailden-backup.service", "trailden-restore-test.service", "trailden-tunnel.service",
+        "trailden-update-check.service", "trailden-update.service", "trailden-web.service",
+        "trailden-worker.service"]
     text = (OPS / "bootstrap.sh").read_text()
     # The tunnel is not in UNITS: without a token there is no tunnel, and that must not stop the app's steps.
     assert "readonly UNITS=(trailden-web.service trailden-worker.service)" in text
@@ -441,7 +450,8 @@ def test_unit_paths_agree_with_lib_sh(tmp_path: Path) -> None:
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")
 def test_systemd_accepts_the_units() -> None:
     """systemd 255 knows every directive. The two complaints left are about a machine that isn't the NAS."""
-    command = ["systemd-analyze", "verify", "--man=no", *(str(UNITS / name) for name in unit_names())]
+    names = [*unit_names(), *sorted(path.name for path in [*UNITS.glob("*.path"), *UNITS.glob("*.timer")])]
+    command = ["systemd-analyze", "verify", "--man=no", *(str(UNITS / name) for name in names)]
     result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
     unexpected = [line for line in (result.stdout + result.stderr).splitlines()
                   if line.strip() and "is not executable: No such file or directory" not in line]

@@ -1,0 +1,17 @@
+# Starts trailden-update.service when the status page's "Check for updates" or "Update to ..." button has written a
+# request (/var/lib/training/update-request). The web app can't run root code: this file is all it can do.
+# The service deletes the request first thing, so it is not started again and again.
+# Installed by ops/bootstrap.sh (step "timers").
+[Unit]
+Description=Trailden: a request from the status page (check for updates, or update)
+
+[Path]
+PathExists=/var/lib/training/update-request
+Unit=trailden-update.service
+# A request that is never removed would start the service over and over: stop after a few starts in a minute
+# (the default allows 200 in two seconds).
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

@@ -2,6 +2,7 @@
 # Sets up the training app in its NAS container, or repairs it. Run as root, from the checkout:
 #   /opt/training/app/ops/bootstrap.sh              check, then set up what is missing
 #   /opt/training/app/ops/bootstrap.sh --preflight  only the checks; changes nothing
+#   /opt/training/app/ops/bootstrap.sh --non-interactive  no question is asked (the Garmin key prompt is skipped); ops/update.sh uses this
 #
 # Safe to run again: every step looks first and only changes what is missing. It never prints a
 # secret or anything from your data, so every line is safe to paste. Tool output goes to the log.
@@ -23,6 +24,13 @@ readonly UNITS=(trailden-web.service trailden-worker.service)
 # How long the tunnel gets to settle after a (re)start before it is checked. Tests make it 0.
 readonly TUNNEL_SETTLE=${TRAINING_TUNNEL_SETTLE:-5}
 readonly PACKAGES=(python3 postgresql-16 curl ca-certificates git openssh-client)
+# The update path and the three timers (update check, nightly backup, monthly restore test), and their services. The
+# services are oneshots: this step installs them and NEVER restarts one, because it runs inside
+# trailden-update.service when ops/update.sh calls it.
+readonly MAINTENANCE_SERVICES=(trailden-update.service trailden-update-check.service trailden-backup.service trailden-restore-test.service)
+readonly MAINTENANCE_UNITS=(trailden-update.path trailden-update-check.timer trailden-backup.timer trailden-restore-test.timer)
+# Set by --non-interactive: nothing may ask a question.
+NON_INTERACTIVE=0
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"; }
 
@@ -237,6 +245,35 @@ step_services() {
     fi
 }
 
+# The update path and the timers. Only the .path and .timer units are ever (re)started, and only when their file
+# changed or they aren't running: the oneshot services are started by them, never by this step.
+step_timers() {
+    local unit changed=0
+    local -a changed_units=()
+    # The dumps go to the NAS dataset. Made as the app user: the one user known to reach it (see "preflight").
+    as_app install -d -m 750 -- "$BACKUP_DIR" </dev/null >>"$LOG" 2>&1 ||
+        { failed "timers" "can't make $BACKUP_DIR as the app user"; return 1; }
+    for unit in "${MAINTENANCE_SERVICES[@]}" "${MAINTENANCE_UNITS[@]}"; do
+        install_if_changed "$here/systemd/$unit" "$UNIT_DIR/$unit" 644 || { failed "timers" "can't install $unit"; return 1; }
+        if ((CHANGED)); then
+            changed=1
+            log "installed $unit"
+            case $unit in *.path | *.timer) changed_units+=("$unit") ;; esac
+        fi
+    done
+    if ((changed)); then
+        systemctl daemon-reload </dev/null >>"$LOG" 2>&1 || { failed "timers" "daemon-reload failed, see $LOG"; return 1; }
+    fi
+    systemctl enable "${MAINTENANCE_UNITS[@]}" </dev/null >>"$LOG" 2>&1 || { failed "timers" "can't enable them, see $LOG"; return 1; }
+    for unit in "${MAINTENANCE_UNITS[@]}"; do
+        if [[ " ${changed_units[*]} " == *" $unit "* ]] || ! systemctl is-active --quiet "$unit"; then
+            log "starting $unit"
+            systemctl restart "$unit" </dev/null >>"$LOG" 2>&1 || { failed "timers" "can't start $unit, see $LOG"; unit_codes "$unit"; return 1; }
+        fi
+    done
+    ok "timers"
+}
+
 step_health() {
     local unit
     if ! wait_for_web_health "$HEALTH_WAIT"; then
@@ -350,12 +387,26 @@ step_secrets() {
     local status=0
     install -d -m 700 "$CONF_DIR" || { failed "secrets" "can't create $CONF_DIR"; return 1; }
     if has_secret GARMIN_API_KEY; then ok "Garmin key"; return 0; fi
+    if ((NON_INTERACTIVE)); then
+        echo "Garmin key: not set. Later: ops/set-secret.sh garmin"
+        return 0
+    fi
     echo "Last step: the Garmin key. Paste it now; nothing is shown while you type."
     "$here/set-secret.sh" garmin || status=$?
     [[ $status == 0 || $status == 3 ]] # 3 = skipped on purpose
 }
 
 main() {
+    local arg
+    local -a rest=()
+    for arg in "$@"; do
+        case $arg in
+            --non-interactive) NON_INTERACTIVE=1 ;;
+            --preflight) rest+=("$arg") ;;
+            *) echo "Usage: ops/bootstrap.sh [--preflight] [--non-interactive]"; exit 2 ;;
+        esac
+    done
+    set -- "${rest[@]}"  # what is left is --preflight, or nothing
     require_root
     echo "Checks (these change nothing):"
     if ! preflight; then
@@ -367,7 +418,7 @@ main() {
     touch "$LOG" && chmod 600 "$LOG"
     log "bootstrap start, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"
     echo "Setup:"
-    for step in packages uv user python database updates secret_key app_config release migrate services health tunnel_package tunnel secrets; do
+    for step in packages uv user python database updates secret_key app_config release migrate services timers health tunnel_package tunnel secrets; do
         if ! "step_$step"; then
             echo "bootstrap: stopped at '$step'. Paste these lines to Claude (and, if asked, the end of $LOG)."
             exit 1
@@ -376,6 +427,7 @@ main() {
     log "bootstrap done"
     echo "bootstrap: done, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"
     echo "Next: $CODE_DIR/ops/manage.sh status-report (the report to paste), then $CODE_DIR/ops/garmin-check.sh"
+    echo "      $CODE_DIR/ops/backup.sh (the first backup) and $CODE_DIR/ops/restore-test.sh, if the status report asks for them"
 }
 
 # Run it, unless a test has sourced this file to try single steps.
