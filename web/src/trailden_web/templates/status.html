@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trailden status</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1rem auto; max-width: 42rem; padding: 0 1rem; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid #ccc; }
+    .ok { color: #176f2c; font-weight: 600; }
+    .check { color: #a40e26; font-weight: 600; }
+    pre { background: #f4f4f4; padding: 0.8rem; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>Trailden status</h1>
+  <p>{% if all_ok %}Everything looks fine.{% else %}Something needs a look: see the lines marked "check".{% endif %}</p>
+  <table>
+    <thead><tr><th>What</th><th>Now</th><th></th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>{{ row.label }}</td>
+        <td>{{ row.value }}</td>
+        <td class="{% if row.good %}ok{% else %}check{% endif %}">{% if row.good %}ok{% else %}check{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <h2>Report for pasting</h2>
+  <p>Copy this into the chat. It holds only counts, versions and fixed codes: no names, emails or file names.</p>
+  <pre>{{ report }}</pre>
+  <p><a href="{% url 'home' %}">Home</a></p>
+</body>
+</html>

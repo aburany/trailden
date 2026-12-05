@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from access_helpers import KeyPair, make_key
+from access_helpers import FakeCloudflare, KeyPair, keys_reply, make_key, token_for
 
 from trailden_web import access
 
@@ -96,3 +96,10 @@ def key_a() -> KeyPair:
 @pytest.fixture(scope="session")
 def key_b() -> KeyPair:
     return make_key("key-b")
+
+
+@pytest.fixture
+def signed_in(monkeypatch: pytest.MonkeyPatch, key_a: KeyPair) -> dict[str, str]:
+    """The headers of a signed-in owner. Cloudflare's keys come from a fake: nothing goes out."""
+    monkeypatch.setattr(access, "urllib_transport", FakeCloudflare(body=keys_reply(key_a)))
+    return {"Cf-Access-Jwt-Assertion": token_for(key_a)}

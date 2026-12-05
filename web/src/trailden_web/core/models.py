@@ -16,3 +16,21 @@ class Athlete(models.Model):
 
     def __str__(self) -> str:
         return f"Athlete {self.pk}"  # never the email: it would end up in logs
+
+
+# The one row's name. The heartbeat job writes it, the status page reads it.
+WORKER_HEARTBEAT = "worker"
+
+
+class WorkerHeartbeat(models.Model):
+    """When the background worker last ran its heartbeat job (see trailden_web.jobs).
+
+    One row per name ("worker"). The status page reads it. Procrastinate's own worker table can't do
+    this: a worker's row is deleted when it stops, and a stopped worker is exactly what we want to see.
+    """
+
+    name = models.CharField(max_length=32, unique=True)
+    seen_at = models.DateTimeField()
+
+    def __str__(self) -> str:
+        return f"Heartbeat {self.name}"

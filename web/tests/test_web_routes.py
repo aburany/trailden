@@ -44,7 +44,7 @@ def all_paths() -> list[str]:
 
 
 def test_the_walk_finds_the_known_routes() -> None:
-    assert {"/", "/healthz"} <= set(all_paths())
+    assert {"/", "/healthz", "/status"} <= set(all_paths())
 
 
 @pytest.mark.parametrize("method", METHODS)

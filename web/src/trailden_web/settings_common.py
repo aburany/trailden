@@ -11,7 +11,15 @@ from trailden_web.envconf import parse_audience, parse_emails, parse_team_domain
 
 BASE_DIR = Path(__file__).resolve().parent
 
-INSTALLED_APPS = ["trailden_web.core"]
+# procrastinate.contrib.django comes first: the app must be ready before ours use it.
+INSTALLED_APPS = ["procrastinate.contrib.django", "trailden_web.core"]
+
+# Background jobs: Procrastinate keeps its queue in the same PostgreSQL database. The worker imports
+# trailden_web.jobs by itself. No automatic search for "tasks" modules: one place, named here.
+PROCRASTINATE_IMPORT_PATHS = ["trailden_web.jobs"]
+PROCRASTINATE_AUTODISCOVER_MODULE_NAME = ""
+# A finished job is deleted, a failed one stays (the status page counts them).
+PROCRASTINATE_WORKER_DEFAULTS = {"delete_jobs": "successful"}
 
 # The login check is first: nothing else runs for a request before it has been checked.
 MIDDLEWARE = [
@@ -48,6 +56,8 @@ DATABASES = {
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 TRAILDEN_DATA_DIR = Path(os.environ.get("TRAILDEN_DATA_DIR") or "/srv/training/data")
+# One line, the release tag, written by ops/bootstrap.sh. The status page shows it.
+TRAILDEN_RELEASE_FILE = Path(os.environ.get("TRAILDEN_RELEASE_FILE") or "/var/lib/training/release")
 
 # Cloudflare Access. All three must be set, or every request except /healthz gets a 503.
 TRAILDEN_ACCESS_TEAM_DOMAIN = parse_team_domain(os.environ.get("TRAILDEN_ACCESS_TEAM_DOMAIN", ""))

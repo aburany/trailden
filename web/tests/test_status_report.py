@@ -1,0 +1,207 @@
+"""The report builder (pure) and the release-file reader."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+from status_helpers import assert_shapes, parse_report
+
+from trailden_web.report import (
+    DISK_LOW_GB,
+    REPORT_KEYS,
+    WORKER_STALE_MINUTES,
+    Check,
+    Problem,
+    Status,
+    build_report,
+    page_rows,
+    problems,
+    report_fields,
+    safe_release,
+    safe_version,
+)
+from trailden_web.status import RELEASE_FILE_MAX_BYTES, read_release
+
+NOW = datetime(2026, 12, 4, 23, 50, 41, tzinfo=UTC)
+
+
+def healthy(**changes: Any) -> Status:
+    base = Status(version="0.1.2", release="v0.3.0", now=NOW, database_ok=True, login_configured=True,
+                  migrations_unapplied=0, worker_minutes_ago=1, jobs_queued=0, jobs_failed=0,
+                  data_free_gb=900)
+    return replace(base, **changes)
+
+
+def lines(status: Status) -> dict[str, str]:
+    return parse_report(build_report(status))
+
+
+def test_a_healthy_report() -> None:
+    assert build_report(healthy()) == (
+        "Trailden status report\n"
+        "status: ok\n"
+        "version: 0.1.2\n"
+        "release: v0.3.0\n"
+        "time_utc: 2026-12-04 23:50\n"
+        "database: ok\n"
+        "migrations_unapplied: 0\n"
+        "worker_last_seen: 1 min ago\n"
+        "jobs_queued: 0\n"
+        "jobs_failed: 0\n"
+        "data_free_gb: 900\n"
+        "login_configured: yes\n"
+        "problems: none\n"
+    )
+
+
+def test_the_report_keys_are_fixed() -> None:
+    assert tuple(key for key, _ in report_fields(healthy())) == REPORT_KEYS
+    assert REPORT_KEYS == (
+        "status", "version", "release", "time_utc", "database", "migrations_unapplied",
+        "worker_last_seen", "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "problems")
+
+
+@pytest.mark.parametrize(("changes", "expected"), [
+    ({}, ()),
+    ({"migrations_unapplied": 2}, (Problem.MIGRATIONS_PENDING,)),
+    ({"migrations_unapplied": None}, (Problem.MIGRATIONS_UNREADABLE,)),
+    ({"worker_minutes_ago": None}, (Problem.WORKER_NEVER_SEEN,)),
+    ({"worker_minutes_ago": WORKER_STALE_MINUTES}, ()),
+    ({"worker_minutes_ago": WORKER_STALE_MINUTES + 1}, (Problem.WORKER_STALE,)),
+    ({"jobs_failed": 1}, (Problem.JOBS_FAILED,)),
+    ({"jobs_queued": None}, (Problem.JOBS_UNREADABLE,)),
+    ({"data_free_gb": DISK_LOW_GB}, ()),
+    ({"data_free_gb": DISK_LOW_GB - 1}, (Problem.DISK_LOW,)),
+    ({"data_free_gb": None}, (Problem.DISK_UNREADABLE,)),
+    ({"login_configured": False}, (Problem.LOGIN_NOT_CONFIGURED,)),
+    ({"unreadable": frozenset({Check.WORKER}), "worker_minutes_ago": None}, (Problem.WORKER_UNREADABLE,)),
+    ({"unreadable": frozenset({Check.JOBS}), "jobs_queued": None, "jobs_failed": None},
+     (Problem.JOBS_UNREADABLE,)),
+    ({"unreadable": frozenset({Check.MIGRATIONS}), "migrations_unapplied": None},
+     (Problem.MIGRATIONS_UNREADABLE,)),
+    ({"unreadable": frozenset({Check.DISK}), "data_free_gb": None}, (Problem.DISK_UNREADABLE,)),
+])
+def test_problems(changes: dict[str, Any], expected: tuple[Problem, ...]) -> None:
+    assert problems(healthy(**changes)) == expected
+
+
+def test_a_problem_makes_the_overall_status_not_ok() -> None:
+    values = lines(healthy(jobs_failed=3))
+    assert values["status"] == "not ok"
+    assert values["jobs_failed"] == "3"
+    assert values["problems"] == "jobs_failed"
+
+
+def test_when_the_database_is_down_the_database_fields_are_unknown() -> None:
+    down = healthy(database_ok=False, migrations_unapplied=None, worker_minutes_ago=None, jobs_queued=None,
+                   jobs_failed=None, unreadable=frozenset())
+    values = lines(down)
+    assert values["database"] == "not ok"
+    assert values["migrations_unapplied"] == values["jobs_queued"] == values["jobs_failed"] == "unknown"
+    assert values["worker_last_seen"] == "unknown"
+    assert values["data_free_gb"] == "900"  # the disk does not need the database
+    assert values["problems"] == "database_down"
+    assert values["status"] == "not ok"
+
+
+def test_the_database_down_wins_over_stale_values() -> None:
+    # Even if a caller passed numbers along, nothing from a down database is reported.
+    values = lines(healthy(database_ok=False, migrations_unapplied=5, jobs_failed=9, jobs_queued=9,
+                           worker_minutes_ago=3))
+    assert values["migrations_unapplied"] == values["jobs_failed"] == values["worker_last_seen"] == "unknown"
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("v1.2.3", "v1.2.3"), ("v10.20.30", "v10.20.30"), ("v0.0.0", "v0.0.0"),
+    ("1.2.3", "unknown"), ("v1.2", "unknown"), ("v1.2.3.4", "unknown"), ("v1.2.3-rc1", "unknown"),
+    ("v1.2.3\n", "unknown"), (" v1.2.3", "unknown"), ("V1.2.3", "unknown"), ("", "unknown"),
+    ("v\u0661.2.3", "unknown"),  # an Arabic-Indic digit one
+    ("v1.2.3\nsecret", "unknown"), ("unknown", "unknown"), (None, "unknown"), (5, "unknown"),
+])
+def test_safe_release(raw: object, expected: str) -> None:
+    assert safe_release(raw) == expected
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("0.1.2", "0.1.2"), ("1.0.0rc1", "1.0.0rc1"), ("1!2.0+local.1", "1!2.0+local.1"),
+    ("", "unknown"), ("v1", "unknown"), ("1 2", "unknown"), ("1.0\n", "unknown"), ("\u0661.0", "unknown"),
+    ("1." + "0" * 40, "unknown"), (None, "unknown"), ("owner@example.invalid", "unknown"),
+])
+def test_safe_version(raw: object, expected: str) -> None:
+    assert safe_version(raw) == expected
+
+
+def test_the_report_re_checks_what_it_is_given() -> None:
+    hostile = healthy(version="owner@example.invalid", release="/srv/training/data/secret.fit",
+                      migrations_unapplied=True, jobs_queued=-4, jobs_failed=-1)  # type: ignore[arg-type]
+    values = lines(hostile)
+    assert values["version"] == "unknown"
+    assert values["release"] == "unknown"
+    assert values["migrations_unapplied"] == "unknown"  # a bool is not a count
+    assert values["jobs_queued"] == "0"  # never a negative number
+    assert_shapes(values)
+
+
+def test_the_time_is_in_utc_whatever_zone_it_came_in() -> None:
+    zone = timezone(timedelta(hours=5))
+    assert lines(healthy(now=datetime(2026, 12, 5, 4, 50, tzinfo=zone)))["time_utc"] == "2026-12-04 23:50"
+
+
+def test_the_page_rows_follow_the_report() -> None:
+    rows = {row.label: row for row in page_rows(healthy(jobs_failed=2, worker_minutes_ago=None))}
+    assert rows["Jobs failed"].value == "2"
+    assert rows["Jobs failed"].good is False
+    assert rows["Worker last seen"].value == "never"
+    assert rows["Worker last seen"].good is False
+    assert rows["Database"].good is True
+    assert rows["Version"].value == "0.1.2"
+    assert len(rows) == 10
+
+
+def test_every_row_is_fine_for_a_healthy_status() -> None:
+    assert all(row.good for row in page_rows(healthy()))
+
+
+# --- the release file ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("content", "expected"), [
+    (b"v1.2.3\n", "v1.2.3"),
+    (b"v1.2.3", "v1.2.3"),
+    (b"unknown\n", "unknown"),
+    (b"", "unknown"),
+    (b"\n", "unknown"),
+    (b"v1.2.3\n\n", "unknown"),
+    (b"v1.2.3\nv1.2.4\n", "unknown"),
+    (b"v1.2.3\r\n", "unknown"),
+    (b" v1.2.3\n", "unknown"),
+    (b"v1.2.3 \n", "unknown"),
+    (b"v1.2\n", "unknown"),
+    (b"v1.2.3-4-gabcdef\n", "unknown"),
+    (b"v1.2.3\x00", "unknown"),
+    ("v\u0661.2.3\n".encode(), "unknown"),
+    (b"\xff\xfe", "unknown"),
+    (b"MARKER-secret-text\n", "unknown"),
+    (b"v" + b"1" * RELEASE_FILE_MAX_BYTES + b".2.3", "unknown"),
+])
+def test_read_release(tmp_path: Path, content: bytes, expected: str) -> None:
+    release = tmp_path / "release"
+    release.write_bytes(content)
+    assert read_release(release) == expected
+
+
+def test_a_missing_release_file_is_unknown(tmp_path: Path) -> None:
+    assert read_release(tmp_path / "nope") == "unknown"
+
+
+def test_a_folder_instead_of_the_release_file_is_unknown(tmp_path: Path) -> None:
+    assert read_release(tmp_path) == "unknown"
+
+
+def test_a_huge_release_file_is_not_read_whole(tmp_path: Path) -> None:
+    release = tmp_path / "release"
+    release.write_bytes(b"v1.2.3\n" + b"x" * 10_000_000)
+    assert read_release(release) == "unknown"

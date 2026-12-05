@@ -16,7 +16,10 @@ readonly UV_VERSION=0.13.8
 # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz, from GitHub's own release record (api.github.com).
 readonly UV_SHA256=5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
 readonly UV_URL="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz"
-readonly LOG=/var/log/training-bootstrap.log
+# Tests point this at a temporary file; on the NAS it is always /var/log/training-bootstrap.log.
+readonly LOG=${TRAINING_LOG:-/var/log/training-bootstrap.log}
+readonly DEPLOYED=$OPT_DIR/deployed-rev  # the commit the services were last (re)started on
+readonly UNITS=(trailden-web.service trailden-worker.service)
 readonly PACKAGES=(python3 postgresql-16 curl ca-certificates git openssh-client)
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"; }
@@ -158,6 +161,104 @@ step_updates() {
     ok "updates use the read-only key"
 }
 
+# The next steps are the web app. A step that can only run on the NAS (it needs root, systemd and the
+# database) says so in ops/README.md.
+
+step_secret_key() {
+    local status=0
+    ensure_secret_key || status=$?
+    case $status in
+        0) ok "secret key" ;;
+        10) log "secret key made"; ok "secret key (new)" ;;
+        1) failed "secret key" "TRAILDEN_SECRET_KEY in $SECRETS is shorter than 32 characters. Remove that line and run again."; return 1 ;;
+        *) failed "secret key" "could not make or store one"; return 1 ;;
+    esac
+}
+
+step_app_config() {
+    local status=0
+    ensure_app_env || status=$?
+    case $status in
+        0) ok "app config" ;;
+        10) log "app.env created"; ok "app config (new)" ;;
+        *) failed "app config" "can't write $APP_ENV"; return 1 ;;
+    esac
+}
+
+step_release() {
+    local tag
+    tag=$(release_tag "$CODE_DIR")
+    write_text_if_changed "$RELEASE_FILE" 644 "$tag" || { failed "release" "can't write $RELEASE_FILE"; return 1; }
+    ok "release $tag"
+}
+
+step_migrate() {
+    log "migrate"
+    if ! "$here/manage.sh" migrate --noinput </dev/null >>"$LOG" 2>&1; then
+        failed "migrate" "didn't finish, see the end of $LOG"; return 1
+    fi
+    ok "migrate"
+}
+
+# The services restart when a unit file or the code (the git commit) changed, or when one isn't running.
+# Changing app.env or secrets.env by hand does not restart them: run
+#   systemctl restart trailden-web trailden-worker
+step_services() {
+    local unit rev recorded="" restart=0
+    rev=$(git -C "$CODE_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
+    [[ -f $DEPLOYED ]] && recorded=$(<"$DEPLOYED")
+    for unit in "${UNITS[@]}"; do
+        install_if_changed "$here/systemd/$unit" "$UNIT_DIR/$unit" 644 || { failed "services" "can't install $unit"; return 1; }
+        if ((CHANGED)); then restart=1; log "installed $unit"; fi
+    done
+    if ((restart)); then
+        systemctl daemon-reload </dev/null >>"$LOG" 2>&1 || { failed "services" "daemon-reload failed, see $LOG"; return 1; }
+    fi
+    systemctl enable "${UNITS[@]}" </dev/null >>"$LOG" 2>&1 || { failed "services" "can't enable them, see $LOG"; return 1; }
+    [[ $recorded == "$rev" ]] || restart=1
+    for unit in "${UNITS[@]}"; do
+        systemctl is-active --quiet "$unit" || restart=1
+    done
+    if ((restart)); then
+        log "restarting ${UNITS[*]}"
+        systemctl restart "${UNITS[@]}" </dev/null >>"$LOG" 2>&1 || { failed "services" "restart failed, see $LOG"; unit_codes; return 1; }
+        printf '%s\n' "$rev" >"$DEPLOYED" || { failed "services" "can't write $DEPLOYED"; return 1; }
+        ok "services (restarted)"
+    else
+        ok "services"
+    fi
+}
+
+# Fixed words and numbers only (no journal text): enough to tell a sandbox failure from an app refusal.
+unit_codes() {
+    local unit
+    for unit in "${UNITS[@]}"; do
+        printf '  %s: %s\n' "$unit" "$(systemctl show -p ActiveState -p SubState -p Result -p ExecMainStatus "$unit" 2>/dev/null | tr '\n' ' ')"
+    done
+}
+
+step_health() {
+    local body="" unit start=$SECONDS
+    while ((SECONDS - start < 30)); do
+        body=$(curl -fsS --noproxy '*' -m 3 "http://127.0.0.1:$WEB_PORT/healthz" 2>/dev/null || true)
+        [[ $body == ok ]] && break
+        sleep 1
+    done
+    if [[ $body != ok ]]; then
+        failed "health" "no \"ok\" from 127.0.0.1:$WEB_PORT/healthz in 30 s. Codes:"
+        unit_codes
+        return 1
+    fi
+    for unit in "${UNITS[@]}"; do
+        if ! systemctl is-active --quiet "$unit"; then
+            failed "health" "$unit is not running. Codes:"
+            unit_codes
+            return 1
+        fi
+    done
+    ok "health"
+}
+
 step_secrets() {
     local status=0
     install -d -m 700 "$CONF_DIR" || { failed "secrets" "can't create $CONF_DIR"; return 1; }
@@ -179,7 +280,7 @@ main() {
     touch "$LOG" && chmod 600 "$LOG"
     log "bootstrap start, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"
     echo "Setup:"
-    for step in packages uv user python database updates secrets; do
+    for step in packages uv user python database updates secret_key app_config release migrate services health secrets; do
         if ! "step_$step"; then
             echo "bootstrap: stopped at '$step'. Paste these lines to Claude (and, if asked, the end of $LOG)."
             exit 1
@@ -187,7 +288,8 @@ main() {
     done
     log "bootstrap done"
     echo "bootstrap: done, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"
-    echo "Next: $CODE_DIR/ops/garmin-check.sh"
+    echo "Next: $CODE_DIR/ops/manage.sh status-report (the report to paste), then $CODE_DIR/ops/garmin-check.sh"
 }
 
-main "$@"
+# Run it, unless a test has sourced this file to try single steps.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

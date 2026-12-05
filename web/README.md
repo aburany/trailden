@@ -1,8 +1,9 @@
 # trailden-web
 
-The Trailden web app: Django, PostgreSQL, run by gunicorn on the NAS container. This step has the login
-check, a health check and a placeholder home page that shows who is signed in. The status page, the JSON
-API (Django Ninja is already a dependency) and the systemd units come later.
+The Trailden web app: Django, PostgreSQL, run by gunicorn on the NAS container, with a background worker
+(Procrastinate). So far it has the login check, a health check, a placeholder home page that shows who is
+signed in, a status page with a report to paste, and the worker with one job (a heartbeat). The JSON API
+(Django Ninja is already a dependency) comes later. The systemd units are in `ops/systemd/`.
 
 ```
 Browser -> Cloudflare Access (email one-time code) -> Cloudflare Tunnel -> gunicorn 127.0.0.1:8000
@@ -98,7 +99,8 @@ Only that exact path and only GET: `HEAD /healthz`, `/healthz/` and every other 
 | `TRAILDEN_DB_NAME`, `TRAILDEN_DB_USER` | PostgreSQL database and role                                  | `training` |
 | `TRAILDEN_DB_HOST`             | A folder means a unix socket (peer login, no password)                | `/var/run/postgresql` |
 | `TRAILDEN_DB_PORT`             | Optional                                                              | none |
-| `TRAILDEN_DATA_DIR`            | Where the app's files live (not used yet)                             | `/srv/training/data` |
+| `TRAILDEN_DATA_DIR`            | Where the app's files live. For now only its free space is read       | `/srv/training/data` |
+| `TRAILDEN_RELEASE_FILE`        | One line with the release tag, written by `ops/bootstrap.sh`          | `/var/lib/training/release` |
 
 Until the team domain, the audience and at least one email are all set, every request except `/healthz`
 gets 503. That is on purpose: the app can run before Cloudflare is set up, and shows nothing.
@@ -111,6 +113,77 @@ Other things the settings do:
   app does not trust `X-Forwarded-Proto`: nothing the client sends decides what the app thinks of TLS.
 - The production settings refuse to load when `TRAILDEN_DEV_LOGIN_EMAIL` is in the environment at all, even
   empty.
+
+## Status page and report
+
+`GET /status` (behind the login like everything but `/healthz`, linked from the home page) is plain
+server-rendered HTML, no JavaScript. It shows:
+
+| Line | Meaning |
+|---|---|
+| Version | the installed package version (`trailden-web`) |
+| Release | the tag in `TRAILDEN_RELEASE_FILE`. Only `vN.N.N` on one line counts; anything else, a missing file or a file over 64 bytes shows "unknown" |
+| Time now (UTC) | to the minute |
+| Database | answers `SELECT 1` |
+| Migrations not applied | Django's migration plan, Procrastinate's included |
+| Worker last seen | minutes since the heartbeat job last ran, or "never". More than 5 minutes is a problem |
+| Jobs waiting, Jobs failed | counts of Procrastinate jobs in `todo` and `failed` |
+| Free space on the data folder | whole GB (rounded down) on `TRAILDEN_DATA_DIR`. Under 5 GB is a problem |
+| Login fully configured | team domain, audience and at least one email are all set |
+
+Under the table is a **report for pasting** in a `<pre>`. The same text comes from
+`trailden-web status-report` (on the NAS: `ops/manage.sh status-report`), which still prints every field when
+the database is down, so it works when the page can't (the login check answers 503 first then).
+
+```
+Trailden status report
+status: not ok
+version: 0.1.2
+release: v0.3.0
+time_utc: 2026-12-04 23:50
+database: ok
+migrations_unapplied: 0
+worker_last_seen: never
+jobs_queued: 0
+jobs_failed: 0
+data_free_gb: 922
+login_configured: no
+problems: worker_never_seen, login_not_configured
+```
+
+What the report may contain is fixed in code (`report.py`, one pure function, `build_report`):
+
+- a fixed list of keys, in this order (`REPORT_KEYS`);
+- numbers, yes/no, `ok` / `not ok`, `never`, `unknown`;
+- the version (`0.1.2` shape) and the release (`vN.N.N` or `unknown`), re-checked against a pattern on the
+  way out;
+- the time to the minute, ages in whole minutes, free space in whole GB;
+- `problems`: codes from a fixed list (`database_down`, `migrations_pending`, `worker_never_seen`,
+  `worker_stale`, `jobs_failed`, `disk_low`, `login_not_configured`, and the `..._unreadable` ones).
+
+It never contains an email, a name, a file name, a path, raw error text or any value measured from the data.
+Measuring (`status.py`) turns every failure into a code: when a reading fails, the log gets the name of
+the check and the error's class, never its text. `test_status_leaks.py` plants marker values (athlete and
+allowed emails, job arguments, names and locks, file and folder names, the release file, the secret key,
+database error text) and checks that none shows up in the page, the report or the log, and that every
+line of the report has the fixed shape.
+
+## Background worker
+
+Procrastinate keeps its job queue in the same PostgreSQL database (its tables are made by
+`trailden-web migrate`). The worker is `trailden-web procrastinate worker`; on the NAS it is the
+`trailden-worker` systemd unit.
+
+- Tasks are in `trailden_web/jobs.py`. The worker imports it by itself (`PROCRASTINATE_IMPORT_PATHS`).
+  Nothing else is searched for tasks.
+- The only task is `trailden.heartbeat`, every minute: it writes the time into the one row of
+  `core_workerheartbeat`. The status page reads that row. Procrastinate has its own worker table, but a
+  worker's row is deleted when it stops, so it can't say "last seen 3 hours ago".
+- A finished job is deleted (`PROCRASTINATE_WORKER_DEFAULTS`: `delete_jobs: successful`), so one job a
+  minute doesn't fill the table. A failed job stays, and the status page counts it.
+- When a worker starts it also queues the heartbeat of the minute that just passed, so the page shows
+  "0 min ago" a moment after the start. A tick that was missed while no worker ran is not made up.
+- `trailden-web procrastinate worker --one-shot` works through the queue and stops (the tests use it).
 
 ## Running it on your own machine
 
@@ -132,7 +205,12 @@ Then open http://127.0.0.1:8102/ . Without `DJANGO_SETTINGS_MODULE`, `trailden-w
 settings, which need `TRAILDEN_SECRET_KEY` (this is how the NAS runs `migrate`).
 
 `trailden-web` is Django's `manage.py` as a console script (`trailden-web check`, `makemigrations`, ...).
-gunicorn runs `trailden_web.wsgi:application`.
+gunicorn runs `trailden_web.wsgi:application`. A command name with a hyphen (`status-report`) is turned into
+its module name (`status_report`) in `manage.py`.
+
+To try the worker too: run it in a second terminal with the same environment,
+`DJANGO_SETTINGS_MODULE=trailden_web.settings_dev .venv/bin/trailden-web procrastinate worker`, and watch
+http://127.0.0.1:8102/status.
 
 ## Tests
 
@@ -152,3 +230,9 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   a token, so a new route can't slip through. It fails on a pattern it can't turn into a path.
 - `test_web_settings.py`: production and dev settings in fresh Python processes.
 - `test_web_leaks.py`: no token or email in a refusal or its log.
+- `test_status_report.py`: the report builder (pure), the problem codes, and the release-file reader.
+- `test_web_status.py`: the status page, `collect_status()` with a failing database, disk or probe, and the
+  `status-report` command (also the exact `trailden-web status-report` call in a fresh process).
+- `test_status_leaks.py`: nothing planted shows up in the page, the report or the log.
+- `test_web_jobs.py`: the heartbeat task is registered and periodic, and a real worker
+  (`procrastinate worker --one-shot`) runs a queued heartbeat and deletes the finished job.

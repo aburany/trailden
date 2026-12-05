@@ -12,6 +12,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
 from trailden_web.access import athlete_of
+from trailden_web.report import build_report, page_rows, problems
+from trailden_web.status import collect_status
 
 LOGGER = logging.getLogger("trailden_web.health")
 
@@ -39,3 +41,15 @@ def healthz(request: HttpRequest) -> HttpResponse:
 @require_GET
 def home(request: HttpRequest) -> HttpResponse:
     return render(request, "home.html", {"email": athlete_of(request).email})
+
+
+@never_cache
+@require_GET
+def status(request: HttpRequest) -> HttpResponse:
+    """The status page: what runs, what is waiting, and a report to paste into the chat."""
+    current = collect_status()
+    return render(request, "status.html", {
+        "rows": page_rows(current),
+        "report": build_report(current),
+        "all_ok": not problems(current),
+    })

@@ -3,6 +3,8 @@
 The database is filled in by the throwaway PostgreSQL in conftest.py.
 """
 
+from pathlib import Path
+
 from trailden_web.settings_common import *  # noqa: F403 (the shared settings are meant to be re-exported)
 
 DEBUG = False
@@ -17,3 +19,7 @@ DATABASES = {"default": {**DATABASES["default"], "HOST": "/nonexistent/no-databa
 TRAILDEN_ACCESS_TEAM_DOMAIN = "testteam.cloudflareaccess.com"
 TRAILDEN_ACCESS_AUD = "f" * 64
 TRAILDEN_ALLOWED_EMAILS = ("owner@example.invalid",)
+
+# Never read the real data folder or release file of the machine the tests run on.
+TRAILDEN_DATA_DIR = Path("/nonexistent/trailden-data")
+TRAILDEN_RELEASE_FILE = Path("/nonexistent/trailden-release")

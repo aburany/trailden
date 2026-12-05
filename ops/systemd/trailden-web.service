@@ -1,0 +1,42 @@
+# The Trailden web app: gunicorn, listening on this machine only (127.0.0.1:8000).
+# The Cloudflare tunnel that makes it reachable comes in a later step. Installed by ops/bootstrap.sh.
+[Unit]
+Description=Trailden web app (gunicorn on 127.0.0.1:8000)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=training
+Group=training
+WorkingDirectory=/var/lib/training
+Environment=DJANGO_SETTINGS_MODULE=trailden_web.settings
+Environment=HOME=/var/lib/training
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Secrets (root-only file) and settings that are not secret. systemd reads them as root.
+EnvironmentFile=/etc/training/secrets.env
+EnvironmentFile=-/etc/training/app.env
+# No access log (it would hold query strings). The control socket is off: the app has no use for it.
+# An empty --forwarded-allow-ips: no peer may set the request's scheme or address by a header.
+ExecStart=/opt/training/venv/bin/gunicorn trailden_web.wsgi:application --bind 127.0.0.1:8000 --workers 2 --timeout 60 --no-control-socket --forwarded-allow-ips=
+Restart=on-failure
+RestartSec=5
+
+# Hardening. MemoryDenyWriteExecute stops anything that needs memory that is both writable and executable
+# (a JIT such as numba). Gunicorn, psycopg, cryptography, numpy and the worker were tried with it.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/training/data /var/lib/training
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

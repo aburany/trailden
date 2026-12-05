@@ -1,0 +1,276 @@
+"""The status page, collect_status() and the status-report command."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from importlib import metadata
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from django.core.management import call_command
+from django.db import OperationalError, connection
+from django.test import Client
+from pytest_django.fixtures import Settings
+
+from trailden_web import status as status_module
+from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
+from trailden_web.report import Check, Problem, problems
+from trailden_web.status import collect_status, package_version
+
+NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def folders(tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A data folder and a release file of our own for the test, and a disk that is never full."""
+    (tmp_path / "data").mkdir()
+    settings.TRAILDEN_DATA_DIR = tmp_path / "data"
+    settings.TRAILDEN_RELEASE_FILE = tmp_path / "release"
+    monkeypatch.setattr(status_module, "_free_gb", lambda folder: 500)
+    return tmp_path
+
+
+def insert_job(status: str, *, task_name: str = "trailden.heartbeat", lock: str | None = None) -> None:
+    # The Procrastinate models are read-only on purpose, so the test inserts with SQL.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO procrastinate_jobs (queue_name, task_name, lock, args, status, abort_requested) "
+            "VALUES ('default', %s, %s, '{}', %s::procrastinate_job_status, false)",
+            [task_name, lock, status])
+
+
+# --- the page -----------------------------------------------------------------------------------------
+
+def test_the_status_page_needs_a_login(client: Client) -> None:
+    response = client.get("/status")
+    assert response.status_code == 403
+    assert response.content == b"Forbidden\n"
+
+
+@pytest.mark.django_db
+def test_the_status_page_renders_with_a_database(client: Client, signed_in: dict[str, str],
+                                                 folders: Path) -> None:
+    (folders / "release").write_text("v0.4.1\n")
+    response = client.get("/status", headers=signed_in)
+    assert response.status_code == 200
+    assert "no-store" in response["Cache-Control"]
+    page = response.content.decode()
+    assert "<h1>Trailden status</h1>" in page
+    assert f"<td>{package_version()}</td>" in page
+    assert "<td>v0.4.1</td>" in page
+    assert "<td>never</td>" in page  # no worker has run
+    assert "<script" not in page
+    assert "Report for pasting" in page
+    assert "<pre>Trailden status report\n" in page
+    assert "worker_last_seen: never" in page
+
+
+@pytest.mark.django_db
+def test_the_page_says_so_when_the_worker_has_never_run(client: Client, signed_in: dict[str, str],
+                                                        folders: Path) -> None:
+    page = client.get("/status", headers=signed_in).content.decode()
+    row = re.search(r"<td>Worker last seen</td>\s*<td>(.*?)</td>\s*<td class=\"(\w+)\">", page)
+    assert row is not None
+    assert row.groups() == ("never", "check")
+    assert "problems: worker_never_seen" in page
+
+
+@pytest.mark.django_db
+def test_the_page_shows_a_recent_worker_as_fine(client: Client, signed_in: dict[str, str],
+                                                folders: Path) -> None:
+    WorkerHeartbeat.objects.create(name=WORKER_HEARTBEAT, seen_at=datetime.now(UTC) - timedelta(seconds=90))
+    page = client.get("/status", headers=signed_in).content.decode()
+    row = re.search(r"<td>Worker last seen</td>\s*<td>(.*?)</td>\s*<td class=\"(\w+)\">", page)
+    assert row is not None
+    assert row.groups() == ("1 min ago", "ok")
+    assert "Everything looks fine." in page
+    assert "problems: none" in page
+
+
+@pytest.mark.django_db
+def test_the_page_counts_waiting_and_failed_jobs(client: Client, signed_in: dict[str, str],
+                                                 folders: Path) -> None:
+    for status in ("todo", "todo", "failed", "succeeded", "doing"):
+        insert_job(status)
+    page = client.get("/status", headers=signed_in).content.decode()
+    assert "jobs_queued: 2" in page
+    assert "jobs_failed: 1" in page
+    assert "problems: worker_never_seen, jobs_failed" in page
+
+
+@pytest.mark.django_db
+def test_the_home_page_links_to_the_status_page(client: Client, signed_in: dict[str, str]) -> None:
+    page = client.get("/", headers=signed_in).content.decode()
+    assert '<a href="/status">Status</a>' in page
+
+
+@pytest.mark.django_db
+def test_only_get_is_allowed_on_the_status_page(client: Client, signed_in: dict[str, str]) -> None:
+    assert client.post("/status", headers=signed_in).status_code == 405
+
+
+# --- collect_status -----------------------------------------------------------------------------------
+
+@pytest.mark.django_db
+def test_collect_status_on_a_healthy_system(folders: Path, settings: Settings) -> None:
+    (folders / "release").write_text("v1.0.0\n")
+    WorkerHeartbeat.objects.create(name=WORKER_HEARTBEAT, seen_at=NOW - timedelta(minutes=2, seconds=59))
+    insert_job("todo")
+    insert_job("failed")
+    insert_job("failed")
+    got = collect_status(now=NOW)
+    assert got.database_ok is True
+    assert got.release == "v1.0.0"
+    assert got.version == metadata.version("trailden-web")
+    assert got.migrations_unapplied == 0
+    assert got.worker_minutes_ago == 2
+    assert (got.jobs_queued, got.jobs_failed) == (1, 2)
+    assert got.data_free_gb == 500
+    assert got.login_configured is True
+    assert got.unreadable == frozenset()
+
+
+@pytest.mark.django_db
+def test_collect_status_counts_migrations_not_applied(folders: Path) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("DELETE FROM django_migrations WHERE app = 'core' AND name = '0002_worker_heartbeat'")
+    assert collect_status(now=NOW).migrations_unapplied == 1
+
+
+@pytest.mark.django_db
+def test_the_worker_age_is_never_negative(folders: Path) -> None:
+    WorkerHeartbeat.objects.create(name=WORKER_HEARTBEAT, seen_at=NOW + timedelta(minutes=10))
+    assert collect_status(now=NOW).worker_minutes_ago == 0
+
+
+@pytest.mark.parametrize(("free_bytes", "gb"), [(5_999_999_999, 5), (5_000_000_000, 5), (4_999_999_999, 4),
+                                                 (999_999_999, 0)])
+def test_free_space_is_whole_gb_rounded_down(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                             free_bytes: int, gb: int) -> None:
+    usage = SimpleNamespace(total=0, used=0, free=free_bytes)
+    monkeypatch.setattr(status_module.shutil, "disk_usage", lambda folder: usage)
+    assert status_module._free_gb(tmp_path) == gb
+
+
+def test_a_missing_data_folder_is_unreadable_not_a_crash(settings: Settings, tmp_path: Path) -> None:
+    settings.TRAILDEN_DATA_DIR = tmp_path / "does-not-exist"
+    got = collect_status(now=NOW)
+    assert got.data_free_gb is None
+    assert Check.DISK in got.unreadable
+    assert Problem.DISK_UNREADABLE in problems(got)
+
+
+@pytest.mark.django_db
+def test_a_missing_procrastinate_table_is_unreadable_and_later_probes_still_work(
+        folders: Path) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("ALTER TABLE procrastinate_jobs RENAME TO procrastinate_jobs_away")
+    try:
+        got = collect_status(now=NOW)
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE procrastinate_jobs_away RENAME TO procrastinate_jobs")
+    assert Check.JOBS in got.unreadable
+    assert got.jobs_queued is None
+    assert got.database_ok is True
+    assert got.data_free_gb is not None  # the probes after the failed one still ran
+
+
+def test_collect_status_survives_a_database_that_is_down(monkeypatch: pytest.MonkeyPatch,
+                                                         folders: Path) -> None:
+    class Broken:
+        def cursor(self) -> None:
+            raise OperationalError("MARKER secret details from the database")
+
+    monkeypatch.setattr(status_module, "connection", Broken())
+    got = collect_status(now=NOW)
+    assert got.database_ok is False
+    assert got.migrations_unapplied is None
+    assert got.worker_minutes_ago is None
+    assert (got.jobs_queued, got.jobs_failed) == (None, None)
+    assert got.data_free_gb is not None  # the disk does not need the database
+    assert problems(got) == (Problem.DATABASE_DOWN,)
+
+
+@pytest.mark.django_db
+def test_a_probe_that_raises_anything_is_noted_by_name_only(monkeypatch: pytest.MonkeyPatch, folders: Path,
+                                                            caplog: pytest.LogCaptureFixture) -> None:
+    def boom() -> int:
+        raise ValueError("MARKER-probe-error-text")
+
+    monkeypatch.setattr(status_module, "_unapplied_migrations", boom)
+    got = collect_status(now=NOW)
+    assert Check.MIGRATIONS in got.unreadable
+    logged = "\n".join(f"{r.getMessage()} {r.exc_text} {r.args}" for r in caplog.records)
+    assert "migrations" in logged
+    assert "ValueError" in logged
+    assert "MARKER-probe-error-text" not in logged
+
+
+def test_package_version_is_the_installed_version() -> None:
+    assert package_version() == metadata.version("trailden-web")
+
+
+def test_package_version_is_unknown_when_not_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(name: str) -> str:
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(status_module.metadata, "version", missing)
+    assert package_version() == "unknown"
+
+
+# --- the command --------------------------------------------------------------------------------------
+
+@pytest.mark.django_db
+def test_the_command_prints_the_same_report_as_the_page(folders: Path, client: Client,
+                                                        signed_in: dict[str, str]) -> None:
+    out = StringIO()
+    call_command("status_report", stdout=out)
+    printed = out.getvalue()
+    page = client.get("/status", headers=signed_in).content.decode()
+    assert printed.startswith("Trailden status report\nstatus: ")
+    # Same lines, apart from the time (the minute can have changed between the two calls).
+    drop_time = re.compile(r"^time_utc: .*\n", re.MULTILINE)
+    assert drop_time.sub("", printed) in drop_time.sub("", page)
+
+
+def test_the_command_exists_under_its_hyphenated_name() -> None:
+    from django.core.management import get_commands
+
+    from trailden_web.manage import ALIASES
+
+    assert ALIASES == {"status-report": "status_report"}
+    assert "status_report" in get_commands()
+
+
+def run_console_script(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    code = f"from trailden_web.manage import main; main(['trailden-web', *{list(args)!r}])"
+    full = {"PATH": os.environ["PATH"], "TRAILDEN_SECRET_KEY": "k" * 40, **env}
+    return subprocess.run([sys.executable, "-I", "-c", code], env=full, capture_output=True, text=True,
+                          check=False)
+
+
+def test_trailden_web_status_report_works_when_the_database_is_down(tmp_path: Path) -> None:
+    # The exact invocation of the NAS, with production settings, and nothing to connect to.
+    reply = run_console_script("status-report", TRAILDEN_DB_HOST=str(tmp_path / "no-socket-here"),
+                               TRAILDEN_DATA_DIR=str(tmp_path), TRAILDEN_RELEASE_FILE=str(tmp_path / "r"))
+    assert reply.returncode == 0, reply.stderr
+    out = reply.stdout
+    assert out.startswith("Trailden status report\n")
+    assert "database: not ok\n" in out
+    assert "migrations_unapplied: unknown\n" in out
+    assert "problems: database_down, login_not_configured\n" in out
+    assert "status: not ok\n" in out
+    assert str(tmp_path) not in out + reply.stderr  # no path, whatever the error was
+
+
+def test_help_works_for_the_hyphenated_name() -> None:
+    reply = run_console_script("help", "status-report", TRAILDEN_DB_HOST="/nonexistent")
+    assert reply.returncode == 0, reply.stderr
+    assert "Print the status report" in reply.stdout

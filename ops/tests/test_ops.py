@@ -7,6 +7,7 @@ step prints one line, and a failure names the step.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -96,10 +97,343 @@ def test_set_secret_can_be_skipped(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="checks the refusal for non-root users")
-@pytest.mark.parametrize("script", ["bootstrap.sh", "garmin-check.sh"])
+@pytest.mark.parametrize("script", ["bootstrap.sh", "garmin-check.sh", "manage.sh"])
 def test_root_only_scripts_refuse_other_users(script: str) -> None:
     # Run by a relative path from another folder: the scripts must still find lib.sh.
     result = subprocess.run([f"ops/{script}", "--preflight"], cwd=ROOT, capture_output=True,  # noqa: S603
                             text=True, check=False)
     assert result.returncode == 2
     assert "as root" in result.stdout
+
+
+# --- the helpers of the web setup steps --------------------------------------------------------------
+
+def run_bash(snippet: str, conf: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", "-c", snippet], cwd=ROOT, capture_output=True, text=True, check=False,  # noqa: S603, S607
+                          env={**os.environ, "TRAINING_CONF_DIR": str(conf), **env})
+
+
+def lib(snippet: str, conf: Path) -> subprocess.CompletedProcess[str]:
+    return run_bash(f"source {OPS / 'lib.sh'}; {snippet}", conf)
+
+
+def stored_key(conf: Path) -> str:
+    line = next(line for line in (conf / "secrets.env").read_text().splitlines()
+                if line.startswith("TRAILDEN_SECRET_KEY="))
+    return line.removeprefix("TRAILDEN_SECRET_KEY='").removesuffix("'")
+
+
+def test_a_missing_secret_key_is_made_and_never_shown(tmp_path: Path) -> None:
+    (tmp_path / "secrets.env").write_text("GARMIN_API_KEY='keep-me-0123'\n")
+    result = lib("ensure_secret_key; echo \"status=$?\"", tmp_path)
+    assert result.stdout == "status=10\n"
+    assert result.stderr == ""
+    key = stored_key(tmp_path)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{64}", key)
+    assert key not in result.stdout + result.stderr
+    assert (tmp_path / "secrets.env").read_text().startswith("GARMIN_API_KEY='keep-me-0123'\n")
+    assert stat.S_IMODE((tmp_path / "secrets.env").stat().st_mode) == 0o600
+    # It passes the same check as a typed secret.
+    assert lib(f"valid_secret '{key}'", tmp_path).returncode == 0
+
+
+def test_the_secret_key_is_made_when_there_is_no_secrets_file_at_all(tmp_path: Path) -> None:
+    conf = tmp_path / "conf"
+    assert lib("ensure_secret_key; echo $?", conf).stdout == "10\n"
+    assert re.fullmatch(r"[A-Za-z0-9_-]{64}", stored_key(conf))
+    assert stat.S_IMODE(conf.stat().st_mode) == 0o700
+
+
+def test_an_existing_secret_key_is_kept_and_a_second_run_changes_nothing(tmp_path: Path) -> None:
+    lib("ensure_secret_key", tmp_path)
+    before = (tmp_path / "secrets.env").read_bytes()
+    result = lib("ensure_secret_key; echo $?", tmp_path)
+    assert result.stdout == "0\n"
+    assert (tmp_path / "secrets.env").read_bytes() == before
+
+
+def test_a_short_secret_key_is_refused_not_replaced(tmp_path: Path) -> None:
+    text = "TRAILDEN_SECRET_KEY='too-short-0123'\nGARMIN_API_KEY='x1234567'\n"
+    (tmp_path / "secrets.env").write_text(text)
+    result = lib("ensure_secret_key; echo $?", tmp_path)
+    assert result.stdout == "1\n"
+    assert (tmp_path / "secrets.env").read_text() == text
+
+
+def test_secret_length_prints_the_length_only(tmp_path: Path) -> None:
+    (tmp_path / "secrets.env").write_text("OTHER='abc'\nTRAILDEN_SECRET_KEY='LENGTHMARKER0123'\n")
+    result = lib("secret_length TRAILDEN_SECRET_KEY", tmp_path)
+    assert result.stdout == "16\n"
+    assert lib("secret_length NOT_THERE", tmp_path).returncode == 1
+
+
+def test_app_env_is_created_with_the_default_hosts(tmp_path: Path) -> None:
+    result = lib("ensure_app_env; echo $?", tmp_path)
+    assert result.stdout == "10\n"
+    app_env = tmp_path / "app.env"
+    assert app_env.read_text() == "TRAILDEN_ALLOWED_HOSTS='trailden.wolfsden.zone,127.0.0.1,localhost'\n"
+    assert stat.S_IMODE(app_env.stat().st_mode) == 0o600
+    assert not list(tmp_path.glob(".app.env.*"))
+
+
+def test_an_existing_app_env_is_never_rewritten(tmp_path: Path) -> None:
+    app_env = tmp_path / "app.env"
+    app_env.write_text("TRAILDEN_ALLOWED_HOSTS='mine.example.com'\nTRAILDEN_ACCESS_AUD='x'\n")
+    app_env.chmod(0o644)
+    result = lib("ensure_app_env; echo $?", tmp_path)
+    assert result.stdout == "0\n"
+    assert app_env.read_text() == "TRAILDEN_ALLOWED_HOSTS='mine.example.com'\nTRAILDEN_ACCESS_AUD='x'\n"
+    assert stat.S_IMODE(app_env.stat().st_mode) == 0o600  # only the mode is put right
+
+
+def test_the_default_hosts_match_the_apps_default(tmp_path: Path) -> None:
+    from trailden_web.envconf import DEFAULT_HOSTS
+
+    assert lib('echo "$DEFAULT_ALLOWED_HOSTS"', tmp_path).stdout == DEFAULT_HOSTS + "\n"
+
+
+def git(folder: Path, *args: str) -> None:
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(folder), *args]
+    subprocess.run(command, check=True, capture_output=True)  # noqa: S603
+
+
+def test_release_tag(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "one")
+    assert lib(f"release_tag '{repo}'", tmp_path).stdout == "unknown\n"
+    git(repo, "tag", "v1.2.3")
+    assert lib(f"release_tag '{repo}'", tmp_path).stdout == "v1.2.3\n"
+    git(repo, "commit", "-q", "--allow-empty", "-m", "two")
+    assert lib(f"release_tag '{repo}'", tmp_path).stdout == "unknown\n"  # not exactly on a tag any more
+    assert lib(f"release_tag '{tmp_path / 'not-a-repo'}'", tmp_path).stdout == "unknown\n"
+
+
+def test_write_text_if_changed(tmp_path: Path) -> None:
+    target = tmp_path / "release"
+    snippet = "write_text_if_changed '{t}' {m} '{x}'; echo $CHANGED"
+    first = lib(snippet.format(t=target, m=644, x="v1.0.0"), tmp_path)
+    assert first.stdout == "1\n"
+    assert target.read_text() == "v1.0.0\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    assert lib(snippet.format(t=target, m=644, x="v1.0.0"), tmp_path).stdout == "0\n"
+    assert lib(snippet.format(t=target, m=644, x="v1.0.1"), tmp_path).stdout == "1\n"
+    assert target.read_text() == "v1.0.1\n"
+    assert lib(snippet.format(t=target, m=600, x="v1.0.1"), tmp_path).stdout == "1\n"  # the mode changed
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("release.")]
+
+
+def test_install_if_changed(tmp_path: Path) -> None:
+    source = tmp_path / "unit"
+    target = tmp_path / "installed"
+    source.write_text("a\n")
+    snippet = "install_if_changed '{s}' '{t}' 644; echo $CHANGED"
+    assert lib(snippet.format(s=source, t=target), tmp_path).stdout == "1\n"
+    assert lib(snippet.format(s=source, t=target), tmp_path).stdout == "0\n"
+    source.write_text("b\n")
+    assert lib(snippet.format(s=source, t=target), tmp_path).stdout == "1\n"
+    assert target.read_text() == "b\n"
+    target.chmod(0o600)
+    assert lib(snippet.format(s=source, t=target), tmp_path).stdout == "1\n"  # only the mode was off
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+# --- the steps themselves (the ones that need no root, systemd or database) ---------------------------
+
+def step(name: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    return run_bash(f"source {OPS / 'bootstrap.sh'}; {name}", tmp_path, TRAINING_LOG=str(tmp_path / "log"),
+                    TRAINING_RELEASE_FILE=str(tmp_path / "release"))
+
+
+def test_the_secret_key_step_prints_one_line_and_never_the_key(tmp_path: Path) -> None:
+    first = step("step_secret_key", tmp_path)
+    assert re.fullmatch(r"secret key \(new\):\s+ok\n", first.stdout), first.stdout
+    key = stored_key(tmp_path)
+    second = step("step_secret_key", tmp_path)
+    assert re.fullmatch(r"secret key:\s+ok\n", second.stdout), second.stdout
+    assert stored_key(tmp_path) == key
+    for output in (first, second):
+        assert key not in output.stdout + output.stderr
+    assert key not in (tmp_path / "log").read_text()
+
+
+def test_the_secret_key_step_fails_by_name_on_a_short_key(tmp_path: Path) -> None:
+    (tmp_path / "secrets.env").write_text("TRAILDEN_SECRET_KEY='short-key-0123'\n")
+    result = step("step_secret_key", tmp_path)
+    assert result.returncode == 1
+    assert re.match(r"secret key:\s+FAILED: TRAILDEN_SECRET_KEY in .* is shorter than 32", result.stdout)
+    assert "short-key-0123" not in result.stdout + result.stderr
+
+
+def test_the_app_config_step(tmp_path: Path) -> None:
+    assert re.fullmatch(r"app config \(new\):\s+ok\n", step("step_app_config", tmp_path).stdout)
+    assert re.fullmatch(r"app config:\s+ok\n", step("step_app_config", tmp_path).stdout)
+
+
+def test_the_release_step_writes_the_tag_or_unknown(tmp_path: Path) -> None:
+    result = step("step_release", tmp_path)  # /opt/training/app is not here: no tag to find
+    assert re.fullmatch(r"release unknown:\s+ok\n", result.stdout), result.stdout
+    assert (tmp_path / "release").read_text() == "unknown\n"
+    assert stat.S_IMODE((tmp_path / "release").stat().st_mode) == 0o644
+
+
+def test_sourcing_bootstrap_does_not_run_it(tmp_path: Path) -> None:
+    result = run_bash(f"source {OPS / 'bootstrap.sh'}; echo sourced", tmp_path)
+    assert result.stdout == "sourced\n"
+
+
+def test_the_new_steps_come_after_the_database_and_before_the_garmin_key() -> None:
+    text = (OPS / "bootstrap.sh").read_text()
+    match = re.search(r"^\s*for step in ([a-z_ ]+); do$", text, re.MULTILINE)
+    assert match is not None
+    steps = match.group(1).split()
+    assert steps == ["packages", "uv", "user", "python", "database", "updates", "secret_key", "app_config",
+                     "release", "migrate", "services", "health", "secrets"]
+    for name in steps:
+        assert re.search(rf"^step_{name}\(\) \{{$", text, re.MULTILINE), name
+    assert steps.index("database") < steps.index("secret_key") < steps.index("migrate")
+    assert steps.index("migrate") < steps.index("services") < steps.index("health")
+    assert steps[-1] == "secrets"  # the Garmin key prompt stays last
+
+
+def test_bootstrap_still_has_its_preflight() -> None:
+    text = (OPS / "bootstrap.sh").read_text()
+    assert '[[ ${1:-} == --preflight ]] && exit 0' in text
+
+
+# --- manage.sh -----------------------------------------------------------------------------------------
+
+def test_manage_runs_the_app_as_the_app_user_with_the_settings_files() -> None:
+    text = (OPS / "manage.sh").read_text()
+    for part in ("require_root", "exec systemd-run --quiet --pipe --wait --collect",
+                 '--uid="$APP_UID" --gid="$APP_UID"', '--working-directory="$APP_HOME"',
+                 '--setenv=HOME="$APP_HOME"', "--setenv=DJANGO_SETTINGS_MODULE=trailden_web.settings",
+                 '--property=EnvironmentFile="$SECRETS"', '--property=EnvironmentFile=-"$APP_ENV"',
+                 "--property=NoNewPrivileges=yes", '"$VENV/bin/trailden-web" "$@"'):
+        assert part in text.replace("\\\n    ", " "), part
+    # No secret is read, shown or put on a command line here: the settings go through systemd only.
+    assert "cat " not in text
+    assert "GARMIN" not in text
+    assert "TRAILDEN_SECRET_KEY" not in text
+    constants = lib('echo "$APP_ENV $SECRETS $VENV $APP_HOME $APP_UID"', Path("/nonexistent")).stdout.split()
+    assert constants == ["/nonexistent/app.env", "/nonexistent/secrets.env", "/opt/training/venv",
+                         "/var/lib/training", "568"]
+
+
+# --- the systemd units ---------------------------------------------------------------------------------
+
+UNITS = OPS / "systemd"
+
+
+def parse_unit(path: Path) -> dict[str, dict[str, list[str]]]:
+    """A systemd unit as {section: {key: [values in order]}}. Fails on a line it does not understand."""
+    sections: dict[str, dict[str, list[str]]] = {}
+    current: dict[str, list[str]] | None = None
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        assert not line.endswith("\\"), f"line continuation in {path.name}"
+        if line.startswith("[") and line.endswith("]"):
+            current = sections.setdefault(line[1:-1], {})
+            continue
+        key, separator, value = line.partition("=")
+        assert separator, f"{path.name}: {line}"
+        assert current is not None, f"{path.name}: {line}"
+        current.setdefault(key, []).append(value)
+    return sections
+
+
+def unit_names() -> list[str]:
+    return sorted(path.name for path in UNITS.glob("*.service"))
+
+
+def test_the_two_units_exist() -> None:
+    assert unit_names() == ["trailden-web.service", "trailden-worker.service"]
+    text = (OPS / "bootstrap.sh").read_text()
+    assert "readonly UNITS=(trailden-web.service trailden-worker.service)" in text
+
+
+@pytest.mark.parametrize("name", ["trailden-web.service", "trailden-worker.service"])
+def test_unit_runs_as_the_app_user_with_its_settings_files(name: str) -> None:
+    unit = parse_unit(UNITS / name)
+    service = unit["Service"]
+    assert service["User"] == ["training"]
+    assert service["Group"] == ["training"]
+    assert service["WorkingDirectory"] == ["/var/lib/training"]
+    assert service["EnvironmentFile"] == ["/etc/training/secrets.env", "-/etc/training/app.env"]
+    assert service["Restart"] == ["on-failure"]
+    assert unit["Install"]["WantedBy"] == ["multi-user.target"]
+    assert service["ExecStart"][0].startswith("/opt/training/venv/bin/")
+    assert service["Environment"] == [
+        "DJANGO_SETTINGS_MODULE=trailden_web.settings", "HOME=/var/lib/training", "PYTHONDONTWRITEBYTECODE=1"]
+    assert "postgresql.service" in unit["Unit"]["After"][0]
+
+
+@pytest.mark.parametrize("name", ["trailden-web.service", "trailden-worker.service"])
+def test_unit_is_hardened(name: str) -> None:
+    service = parse_unit(UNITS / name)["Service"]
+    expected = {
+        "NoNewPrivileges": "yes", "ProtectSystem": "strict", "ProtectHome": "yes", "PrivateTmp": "yes",
+        "PrivateDevices": "yes", "LockPersonality": "yes", "MemoryDenyWriteExecute": "yes",
+        "RestrictSUIDSGID": "yes",
+        "RestrictRealtime": "yes", "SystemCallArchitectures": "native",
+        "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6", "UMask": "0027",
+        "ReadWritePaths": "/srv/training/data /var/lib/training",
+    }
+    for key, value in expected.items():
+        assert service[key] == [value], key
+
+
+@pytest.mark.parametrize("name", ["trailden-web.service", "trailden-worker.service"])
+def test_unit_holds_no_secret(name: str) -> None:
+    text = (UNITS / name).read_text()
+    # A key made by secrets.token_urlsafe is 40 or more of these characters in a row.
+    assert not re.search(r"[A-Za-z0-9_-]{40,}", text), "a long random-looking value"
+    for line in text.splitlines():
+        if line.startswith("Environment="):
+            assert not re.search(r"SECRET|KEY|TOKEN|PASSWORD|PASS=", line, re.IGNORECASE), line
+
+
+def test_the_web_unit_listens_on_this_machine_only() -> None:
+    command = parse_unit(UNITS / "trailden-web.service")["Service"]["ExecStart"][0].split()
+    assert command[0] == "/opt/training/venv/bin/gunicorn"
+    assert "trailden_web.wsgi:application" in command
+    assert command[command.index("--bind") + 1] == "127.0.0.1:8000"
+    assert command.count("--bind") == 1
+    text = (UNITS / "trailden-web.service").read_text()
+    for wrong in ("0.0.0.0", "[::", "::1", "unix:", "-b "):  # noqa: S104 (looking for it, not binding to it)
+        assert wrong not in text, wrong
+    assert command[command.index("--workers") + 1] == "2"
+    assert "--no-control-socket" in command  # the default socket would be written under HOME
+    assert "--forwarded-allow-ips=" in command  # empty: no header can say "this request was https"
+    assert not [part for part in command if part.startswith(("--access-log", "--log-file", "--error-log"))]
+
+
+def test_the_worker_unit_runs_the_procrastinate_worker() -> None:
+    command = parse_unit(UNITS / "trailden-worker.service")["Service"]["ExecStart"][0]
+    assert command == "/opt/training/venv/bin/trailden-web procrastinate worker"
+
+
+def test_unit_paths_agree_with_lib_sh(tmp_path: Path) -> None:
+    result = run_bash(f"source {OPS / 'lib.sh'}; echo \"$VENV $APP_HOME $SECRETS $APP_ENV $WEB_PORT $SRV\"",
+                      Path("/etc/training"))
+    venv, home, secrets, app_env, port, srv = result.stdout.split()
+    service = parse_unit(UNITS / "trailden-web.service")["Service"]
+    assert service["ExecStart"][0].startswith(venv + "/bin/gunicorn")
+    assert service["WorkingDirectory"] == [home]
+    assert service["EnvironmentFile"] == [secrets, "-" + app_env]
+    assert f"127.0.0.1:{port}" in service["ExecStart"][0]
+    assert service["ReadWritePaths"] == [f"{srv}/data {home}"]
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")
+def test_systemd_accepts_the_units() -> None:
+    """systemd 255 knows every directive. The two complaints left are about a machine that isn't the NAS."""
+    command = ["systemd-analyze", "verify", "--man=no", *(str(UNITS / name) for name in unit_names())]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
+    unexpected = [line for line in (result.stdout + result.stderr).splitlines()
+                  if line.strip() and "is not executable: No such file or directory" not in line]
+    assert unexpected == []

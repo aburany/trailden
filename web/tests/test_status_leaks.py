@@ -1,0 +1,123 @@
+"""The status page and the status report never show a name, an email, a file name, a path or raw text.
+
+Values that must never appear are planted everywhere the status code looks: the athletes, the login
+settings, the jobs (arguments, names, locks), the data folder, the release file, the secret key and a
+database error. Then the page and the command are read, and nothing planted may show up. The report's
+lines are also held to the fixed keys and a pattern per value.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from io import StringIO
+from pathlib import Path
+
+import pytest
+from access_helpers import OWNER
+from django.core.management import call_command
+from django.db import OperationalError, connection
+from django.test import Client
+from pytest_django.fixtures import Settings
+from status_helpers import assert_shapes, parse_report
+
+from trailden_web import status as status_module
+from trailden_web.core.models import Athlete
+
+MARKERS = (
+    "leak-marker-athlete@example.invalid",
+    "leak-marker-allowed@example.invalid",
+    "MARKER-queue",
+    "MARKER-task",
+    "MARKER-lock",
+    "MARKER-args",
+    "MARKER-file",
+    "MARKER-folder",
+    "MARKER-release",
+    "MARKER-db-error",
+)
+
+
+@pytest.fixture
+def planted(tmp_path: Path, settings: Settings) -> list[str]:
+    """Plant the markers. Returns every value that must not show up (the markers and a few more)."""
+    data = tmp_path / "MARKER-folder"
+    data.mkdir()
+    (data / "MARKER-file.fit").write_bytes(b"MARKER-file")
+    (tmp_path / "release").write_text("MARKER-release\n")
+    settings.TRAILDEN_DATA_DIR = data
+    settings.TRAILDEN_RELEASE_FILE = tmp_path / "release"
+    settings.TRAILDEN_ALLOWED_EMAILS = (OWNER, "leak-marker-allowed@example.invalid")
+    Athlete.objects.create(email="leak-marker-athlete@example.invalid")
+    with connection.cursor() as cursor:
+        for status in ("failed", "todo"):
+            cursor.execute(
+                "INSERT INTO procrastinate_jobs (queue_name, task_name, lock, args, status, "
+                "abort_requested) VALUES ('MARKER-queue', 'MARKER-task', %s, "
+                "'{\"note\": \"MARKER-args\"}', %s::procrastinate_job_status, false)",
+                [f"MARKER-lock-{status}", status])
+    return [*MARKERS, OWNER, str(tmp_path), settings.SECRET_KEY, settings.TRAILDEN_ACCESS_AUD]
+
+
+def assert_clean(text: str, planted: list[str]) -> None:
+    for value in planted:
+        assert value not in text, value
+
+
+@pytest.mark.django_db
+def test_the_page_and_the_command_show_none_of_it(client: Client, signed_in: dict[str, str],
+                                                  planted: list[str]) -> None:
+    page = client.get("/status", headers=signed_in).content.decode()
+    assert_clean(page, planted)
+    out = StringIO()
+    call_command("status_report", stdout=out)
+    assert_clean(out.getvalue(), planted)
+
+    values = parse_report(out.getvalue())
+    assert_shapes(values)
+    assert values["release"] == "unknown"  # the planted text is not a release tag
+    assert (values["jobs_queued"], values["jobs_failed"]) == ("1", "1")  # counted, never shown
+    # The report inside the page is the same text.
+    pre = re.search(r"<pre>(.*?)</pre>", page, re.DOTALL)
+    assert pre is not None
+    assert_shapes(parse_report(pre.group(1)))
+
+
+@pytest.mark.django_db
+def test_a_database_error_reaches_neither_the_report_nor_the_log(
+        monkeypatch: pytest.MonkeyPatch, planted: list[str], caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    class Broken:
+        def cursor(self) -> None:
+            raise OperationalError("MARKER-db-error: password authentication failed for user x")
+
+    monkeypatch.setattr(status_module, "connection", Broken())
+    out = StringIO()
+    call_command("status_report", stdout=out)
+    logged = "\n".join(f"{r.getMessage()} {r.exc_text} {r.args} {r.exc_info}" for r in caplog.records)
+    assert_clean(out.getvalue(), planted)
+    assert_clean(logged, [*planted, "password authentication"])
+    assert "database did not answer" in logged  # the failure was logged, as a class name only
+    values = parse_report(out.getvalue())
+    assert_shapes(values)
+    assert values["problems"] == "database_down"
+
+
+@pytest.mark.django_db
+def test_a_probe_error_text_reaches_neither_the_report_nor_the_log(
+        monkeypatch: pytest.MonkeyPatch, planted: list[str], caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    def boom() -> tuple[int, int]:
+        raise RuntimeError("MARKER-db-error in " + str(planted))
+
+    monkeypatch.setattr(status_module, "_job_counts", boom)
+    out = StringIO()
+    call_command("status_report", stdout=out)
+    logged = "\n".join(f"{r.getMessage()} {r.exc_text} {r.args}" for r in caplog.records)
+    assert_clean(out.getvalue(), planted)
+    assert_clean(logged, planted)
+    values = parse_report(out.getvalue())
+    assert_shapes(values)
+    assert (values["jobs_queued"], values["jobs_failed"]) == ("unknown", "unknown")
