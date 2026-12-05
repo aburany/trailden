@@ -361,8 +361,10 @@ A second faster than its sport can go is not that sport. Per family, the plausib
   not in the 80 % rule and not in the curves, where they count like a pause. The count is
   `implausible_speed_cut`; every method of that activity says `implausible_speed`; its pace method drops to low
   confidence; and **its pace is not used for any threshold** (`pace_excluded: "implausible_speed"`), because
-  the slow parts of a drive are still in it. A 50-minute run with a 10-minute drive after it scores exactly what
-  the run alone scores.
+  the slow parts of a drive are still in it. A 50-minute run with a **clean** 10-minute drive after it (all of
+  it over the limit) scores exactly what the run alone scores. A real drive with slow parts under the limit
+  still adds them: the review measured 101.3 points instead of 74.1. A ride is never cut by a car under
+  100 km/h, and the limit also applies to an indoor speed stream (one reading 105 km/h leaves 0 points).
 - **A shorter one is a glitch** (`speed_glitch`): a speed value is dropped; a GPS point that implies an
   impossible step from its neighbours is left out before the speed is made.
 - **Where the filter lives:** inside `load/`, on the 1 Hz distance, not in `track.py`. So the load, the curves
@@ -458,7 +460,9 @@ Manual values have basis `manual` and high confidence.
 behind it: easy rides say nothing about a threshold. An activity counts as a hard effort when:
 
 - **it has a usable heart rate and there is a max heart rate to hold it against: the heart rate decides.**
-  Hard = the best 20-minute heart rate (of a shorter activity: its best 10, 5 or 3 minutes) is at or over
+  Hard = the best 20-minute heart rate (of an activity with no 20-minute value, its best 10, 5 or 3 minutes;
+  that includes a long activity whose every 20-minute window holds a pause, e.g. with auto-pause, which the
+  review found makes easy rides count as hard) is at or over
   **85 % of max heart rate**. The max used is a typed-in one if there is one (it wins over any estimate), else
   the estimated max in force, at its last *witnessed* level. A max estimated from a window is only used, and
   only enters the history, when it is **established**: at least three activities, and the *median* best
@@ -480,6 +484,16 @@ the dates of its window.
 
 ### The threshold history
 
+> **Status (5 Dec 2026): parked, do not rely on the automatic values.** A second independent review (of
+> `94645bf`) found seven ordinary cases where the self-applying history gives wrong thresholds, some for the
+> whole history: two strap spikes before the first max heart rate block a sport for ever; auto-pause makes
+> easy rides "hard" (FTP −34 %, the same ride scores double); easy rides with short heart-rate ramps give a
+> high-confidence FTP; one long hot ride moves FTP down 32 %; an ordinary runner may never get a max heart
+> rate; the "+5 %, once" lift compounds. The cases below and in the tests use flat-line made-up data, which
+> hides these. Whether estimates should apply themselves at all, or only once the athlete accepts them, is
+> an open question for Ákos. Until it is answered, **load uses typed-in thresholds**; the per-activity load
+> itself was found sound with typed-in values. Scripts and reports: `/home/tft/trailden-work/5a/` (dev box).
+
 `build_history(all_curves, manual)` makes a list of `ThresholdSet`, each a full snapshot with `valid_from`.
 `thresholds_at(history, when)` gives the set in force, with the swim and "other" heart rates and the resting
 heart rate added. **`when` is the activity's start instant: an aware datetime**; a bare date or a naive time is
@@ -497,8 +511,10 @@ refused (`invalid_input`). Before the first entry the set holds only the assumed
   *without its most supportive activity*: for FTP and threshold heart rate the second-best activity, for max
   heart rate the third-highest peak, for critical speed the lowest estimate left when one of the runs that hold
   a best is taken away. If the witness is within **5 %**, the rise is taken in full. If not, **one activity
-  alone lifts the value by 5 % at most** (5 % over the last witnessed level, once; `single_activity`,
-  `rise_capped`). The rest comes when a second activity supports it, or with a manual value.
+  alone lifts the value by 5 % at most** (5 % over the last witnessed level; `single_activity`,
+  `rise_capped`). The rest comes when a second activity supports it, or with a manual value. **Not "once"
+  overall:** the level is re-based in between, so three wrong files with easy weeks between them lift FTP by
+  15.8 %.
 - **A hold, and its end** (our choice). When nothing in the window reaches the value in force any more (the
   activities that set it have left the window), the value **comes down only if the best of the window is a hard
   effort**, and then as soon as **two hard efforts agree** (within 5 %), or, with a single one, after **4
@@ -521,7 +537,8 @@ refused (`invalid_input`). Before the first entry the set holds only the assumed
 - **Manual values always win**, and are laid over the estimates last, from their `valid_from` on. Before that date
   the estimate (if any) is what is in force.
 
-How long each made-up case takes (all are tests in `tests/test_load_review_cases.py`):
+How long each made-up case takes (all are tests in `tests/test_load_review_cases.py`; flat-line data, see the
+status note above: with auto-pause, short heart-rate ramps or one long hot ride the outcomes differ):
 
 | Case | What happens |
 |---|---|
@@ -578,7 +595,11 @@ over 10 times the threshold is a wrong threshold"; the 100 m grade window; the c
 
 - **A first value may come from one hard effort.** If that one file is wrong, the value is wrong, dated back to
   the first activity, until the file has left the 90-day window and two honest hard efforts agree (13 weeks
-  in the test). A manual value ends it at once.
+  in the test for FTP). **For max heart rate it can last for ever:** against a wrong first max nothing reaches
+  85 %, so nothing is "hard" again. A manual value ends it at once.
+- **A chairlift or cable car inside a run is not caught** when its raw speed is under the run's top speed:
+  grade-adjusted speed has no ceiling, so 8 minutes on a lift scored 676 points instead of 49. Must be fixed
+  before `v0.3.0`, with or without the automatic history.
 - **A real jump of more than 5 % needs two efforts** inside 90 days (or a manual value); until the second one
   the value rises by 5 % only.
 - **"Hard" means a real effort, not an all-out one.** Weeks of sub-threshold work (heart rate over 85 % of max,
