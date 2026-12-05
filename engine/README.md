@@ -643,8 +643,16 @@ warning):
 | 7 | three wrong files, 20 % high | 323 W, later 332.5 W, both `single_activity` with the one file as evidence | FTP 332.5 instead of 266 (+25 %), for good: **worse than before** (+15.8 %) | FTP 266 (right) |
 
 So: with everything accepted, cases 1, 3 and 7 are wrong; with only the warning-free steps accepted, case 3
-still is. What is safe is to offer "accept the ones without a warning" **after** the max heart rate is typed
-in, and to make me look at each step that has a warning.
+still is.
+
+**With the max heart rate typed in first, then only the warning-free steps accepted** (`TYPED_MAX=…
+ACCEPT=clean`, output `out-recipe.txt`): cases 1, 3 and 5 come out right (a threshold heart rate is found, the
+easy rides give no FTP, a max in 12 of 12 years). **But a new wrong case appears, without a warning:** a
+runner who does only steady runs at 85-87 % of max for 20 weeks gets critical speed 2.95 instead of 3.70 and
+threshold heart rate 148 instead of 163, at high confidence and dated back, until a tempo run lifts them; a
+3-hour hike then scores 186 points instead of 129 (`s02c`). With a max set, a steady run counts as a hard
+effort ("hard by heart rate" is not "all-out", the review's design note). The evidence shows it (standout
+ratio 1.00), but nothing flags it. **So no import is safe with one click: I look at every step.**
 
 ### Results
 
