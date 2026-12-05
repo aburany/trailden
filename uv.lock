@@ -1026,7 +1026,7 @@ requires-dist = [{ name = "trailden-engine", editable = "engine" }]
 
 [[package]]
 name = "trailden-engine"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "engine" }
 dependencies = [
     { name = "defusedxml" },

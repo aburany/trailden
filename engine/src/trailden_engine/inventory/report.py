@@ -1,0 +1,379 @@
+"""The inventory report: plain data, rendered as text (lines of at most 100 characters) and as JSON.
+
+Both renderings come from the same data, and the data holds only whole numbers, fixed words, masked path
+patterns, CSV column names the header rule confirmed, JSON keys the key rule allows and Garmin's own FIT
+message and field names. Nothing else can get into a report.
+"""
+
+from __future__ import annotations
+
+import json
+import textwrap
+from dataclasses import asdict, dataclass, field
+
+LINE_WIDTH = 100
+FORMAT_VERSION = 1
+# The text report is cut to what can be pasted; the data (and the saved JSON) hold everything.
+TEXT_PATTERNS = 150
+TEXT_GROUPS = 60
+TEXT_JSON_PATHS = 200
+
+
+@dataclass
+class ArchiveFacts:
+    number: int
+    size_mb: int
+    files: int
+    folders: int
+    unpacked_mb: int
+    # What unpacking saw. None when the folder was not unpacked by this tool.
+    members: int | None = None
+    nested_archives: int | None = None
+    deepest_nesting: int | None = None
+    highest_ratio: int | None = None
+    names_not_utf8: int | None = None
+
+
+@dataclass
+class PatternRow:
+    pattern: str
+    files: int
+
+
+@dataclass
+class TypeRow:
+    ending: str
+    files: int
+    size_mb: int
+
+
+@dataclass
+class FitMessageRow:
+    name: str
+    files: int  # files that have this message type
+    messages: int  # how many messages in all
+    fields: dict[str, int]  # field name -> how many messages carry it
+    developer_fields: int
+
+
+@dataclass
+class FitTypeRow:
+    fit_type: str
+    files: int
+    messages: list[FitMessageRow]
+
+
+@dataclass
+class FitReport:
+    files: int = 0
+    gzipped: int = 0
+    not_readable: dict[str, int] = field(default_factory=dict)  # our error code -> files
+    not_fit_content: int = 0
+    types: list[FitTypeRow] = field(default_factory=list)
+    activities: int = 0
+    activities_read: int = 0
+    activities_not_read: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class XmlReport:
+    files: int = 0
+    gzipped: int = 0
+    read: int = 0
+    not_read: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class RepeatedName:
+    name: str
+    columns: list[int]
+
+
+@dataclass
+class CsvGroup:
+    pattern: str
+    files: int
+    rows_min: int
+    rows_max: int
+    columns: int
+    other_widths: bool  # some rows have a different number of cells
+    delimiter: str
+    encodings: dict[str, int]
+    header_confirmed: bool
+    header: list[str]
+    columns_not_shown: int
+    repeated_names: list[RepeatedName]
+    header_failed: list[str]  # fixed words: the header rules that were not met
+    header_cells: int
+    header_cells_not_names: int
+
+
+@dataclass
+class JsonPathRow:
+    path: str
+    types: dict[str, int]
+    array_min: int | None
+    array_max: int | None
+    files: int  # files of the group that have this path
+
+
+@dataclass
+class JsonGroup:
+    pattern: str
+    files: int
+    paths: list[JsonPathRow]
+    paths_capped_in_some_file: bool  # a file had more than 400 distinct paths: the rest were not followed
+    maps_collapsed: int
+    depth_capped: bool
+
+
+@dataclass
+class Duplicates:
+    groups: int = 0  # contents that exist more than once
+    extra_files: int = 0  # files beyond the first of each
+
+
+@dataclass
+class Inventory:
+    engine_version: str
+    archive: ArchiveFacts
+    header_rule: str  # "strict", or "lenient" (--lenient-headers)
+    patterns: list[PatternRow]
+    types: list[TypeRow]
+    fit: FitReport
+    gpx: XmlReport
+    tcx: XmlReport
+    csv: list[CsvGroup]
+    json: list[JsonGroup]
+    other_files_look_like: dict[str, int]
+    duplicates: Duplicates
+    problems: dict[str, int]
+    format_version: int = FORMAT_VERSION
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), indent=2, ensure_ascii=True)
+
+    def to_text(self) -> str:
+        return render_text(self)
+
+
+class _Text:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def add(self, text: str = "", indent: int = 0, hang: int = 4) -> None:
+        if not text:
+            self.lines.append("")
+            return
+        wrapped = textwrap.wrap(text, width=LINE_WIDTH, initial_indent=" " * indent,
+                                subsequent_indent=" " * (indent + hang), break_long_words=True,
+                                break_on_hyphens=False, drop_whitespace=True)
+        self.lines.extend(wrapped or [""])
+
+    def add_list(self, items: list[str], indent: int, separator: str = ", ", prefix: str = "") -> None:
+        """Items packed into lines of at most LINE_WIDTH, broken between items only (an item that is longer
+        than a line is cut)."""
+        pad = " " * indent
+        line = pad + prefix
+        started = False
+        for item in items:
+            piece = item if not started else separator + item
+            if started and len(line) + len(piece) > LINE_WIDTH:
+                self.lines.append(line.rstrip())
+                line, started, piece = pad + "    ", False, item
+            if len(line) + len(piece) > LINE_WIDTH:
+                for chunk in textwrap.wrap(piece, width=LINE_WIDTH - len(line), break_long_words=True,
+                                           drop_whitespace=False) or [piece]:
+                    self.lines.append((line + chunk).rstrip())
+                    line = pad + "    "
+                started = False
+                continue
+            line += piece
+            started = True
+        if started or prefix:
+            self.lines.append(line.rstrip())
+
+    def heading(self, title: str) -> None:
+        self.add()
+        self.add(f"== {title} ==")
+
+
+def _n(value: int) -> str:
+    return f"{value:,}"
+
+
+def _mb(size_mb: int, files: int = 1) -> str:
+    return "<1 MB" if size_mb == 0 and files else f"{_n(size_mb)} MB"
+
+
+def _codes(counts: dict[str, int]) -> str:
+    ranked = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    return ", ".join(f"{code} x{_n(count)}" for code, count in ranked)
+
+
+def render_text(inventory: Inventory) -> str:
+    text = _Text()
+    archive = inventory.archive
+    text.add(f"TRAILDEN INVENTORY (engine {inventory.engine_version}, report format "
+             f"{inventory.format_version})")
+    text.add("Built from counts, fixed words and masked name patterns. Shown as they are: column names of "
+             f"CSV files whose first row passed the header rule ({inventory.header_rule}), and JSON keys "
+             "that are plain identifiers.")
+    text.add()
+    text.add(f"archive #{archive.number}, {_mb(archive.size_mb)}, {_n(archive.files)} files")
+    text.add(f"{_n(archive.files)} files in {_n(archive.folders)} folders, {_mb(archive.unpacked_mb)} "
+             "unpacked", indent=2)
+    if archive.members is not None:
+        ratio = f"{_n(archive.highest_ratio)}x" if archive.highest_ratio else "none over 64 KB"
+        text.add(f"zip members seen: {_n(archive.members)}; zips inside the zip: "
+                 f"{_n(archive.nested_archives or 0)} (deepest level {archive.deepest_nesting or 0}); "
+                 f"highest compression: {ratio}; names not in UTF-8: {_n(archive.names_not_utf8 or 0)}",
+                 indent=2)
+
+    text.heading("Path patterns (files per pattern)")
+    text.add("a name is masked: <n> digits, <word> any word that is not a generic file word, <email>, "
+             "<uuid>, <hex>; a zip inside the zip shows as a folder", indent=2)
+    for pattern in inventory.patterns[:TEXT_PATTERNS]:
+        text.add(f"{pattern.pattern}  x {_n(pattern.files)}", indent=2)
+    left_out = inventory.patterns[TEXT_PATTERNS:]
+    if left_out:
+        text.add(f"... and {_n(len(left_out))} more patterns with {_n(sum(p.files for p in left_out))} files "
+                 "(all of them are in the saved .json)", indent=2)
+
+    text.heading("File types")
+    for kind in inventory.types:
+        text.add(f"{kind.ending:<12} {_n(kind.files):>9} files  {_mb(kind.size_mb, kind.files):>9}", indent=2)
+    if inventory.other_files_look_like:
+        text.add("files with no known ending look like: " + _codes(inventory.other_files_look_like), indent=2)
+
+    _render_fit(text, inventory.fit)
+    _render_xml(text, "GPX", inventory.gpx)
+    _render_xml(text, "TCX", inventory.tcx)
+    _render_csv(text, inventory)
+    _render_json(text, inventory)
+
+    text.heading("Duplicates")
+    duplicates = inventory.duplicates
+    text.add(f"{_n(duplicates.extra_files)} files hold the same content as an earlier file (after gunzip), "
+             f"in {_n(duplicates.groups)} groups", indent=2)
+
+    if inventory.problems:
+        text.heading("Files that could not be looked into (our codes, number of files)")
+        text.add(_codes(inventory.problems), indent=2)
+    return "\n".join(text.lines) + "\n"
+
+
+def _render_fit(text: _Text, fit: FitReport) -> None:
+    text.heading("FIT files")
+    if not fit.files:
+        text.add("none", indent=2)
+        return
+    text.add(f"{_n(fit.files)} files ({_n(fit.gzipped)} gzipped)", indent=2)
+    if fit.not_readable:
+        text.add("could not be decoded: " + _codes(fit.not_readable), indent=2)
+    if fit.not_fit_content:
+        text.add(f"name says FIT but content is not: {_n(fit.not_fit_content)}", indent=2)
+    text.add(f"activity files: {_n(fit.activities)}; our engine reads {_n(fit.activities_read)}, "
+             f"cannot read {_n(fit.activities - fit.activities_read)}", indent=2)
+    if fit.activities_not_read:
+        text.add("cannot read, by our code: " + _codes(fit.activities_not_read), indent=2)
+    text.add("by file_id.type (a number is a type Garmin's profile does not name):", indent=2)
+    for row in fit.types:
+        text.add(f"{row.fit_type}: {_n(row.files)} files", indent=4)
+        for message in row.messages:
+            line = f"{message.name}: in {_n(message.files)} files, {_n(message.messages)} messages"
+            if message.developer_fields:
+                line += f", {_n(message.developer_fields)} developer fields"
+            text.add(line, indent=6)
+            if message.fields:
+                text.add_list([f"{name} x{_n(count)}" for name, count in message.fields.items()], indent=8,
+                              prefix="fields: ")
+
+
+def _render_xml(text: _Text, title: str, report: XmlReport) -> None:
+    text.heading(f"{title} files")
+    if not report.files:
+        text.add("none", indent=2)
+        return
+    text.add(f"{_n(report.files)} files ({_n(report.gzipped)} gzipped); our engine reads "
+             f"{_n(report.read)}, cannot read {_n(report.files - report.read)}", indent=2)
+    if report.not_read:
+        text.add("cannot read, by our code: " + _codes(report.not_read), indent=2)
+
+
+def _top[T: (CsvGroup, JsonGroup)](groups: list[T]) -> tuple[list[T], int]:
+    """The groups with most files (as many as the text takes), in name order, and how many are left out."""
+    chosen = sorted(groups, key=lambda group: (-group.files, group.pattern))[:TEXT_GROUPS]
+    return sorted(chosen, key=lambda group: group.pattern), len(groups) - len(chosen)
+
+
+def _render_csv(text: _Text, inventory: Inventory) -> None:
+    text.heading("CSV files (by name pattern and shape)")
+    if not inventory.csv:
+        text.add("none", indent=2)
+        return
+    groups, left_out = _top(inventory.csv)
+    for group in groups:
+        rows = _n(group.rows_min) if group.rows_min == group.rows_max else \
+            f"{_n(group.rows_min)}..{_n(group.rows_max)}"
+        text.add(f"{group.pattern}  x {_n(group.files)} files", indent=2)
+        text.add(f"rows {rows}, columns {_n(group.columns)}"
+                 + (" (some rows differ)" if group.other_widths else "")
+                 + f", delimiter {group.delimiter}, encoding "
+                 + ", ".join(sorted(group.encodings)), indent=4)
+        if group.header_confirmed and group.header_cells_not_names:
+            text.add(f"first row is a header (lenient rule: {_n(group.header_cells_not_names)} of "
+                     f"{_n(group.header_cells)} cells are not name-shaped, masked); in order:", indent=4)
+        elif group.header_confirmed:
+            text.add("first row is a header; column names, in order:", indent=4)
+        else:
+            reasons = ", ".join(
+                f"{word} {_n(group.header_cells_not_names)} of {_n(group.header_cells)} cells"
+                if word == "cells_not_names" else word for word in group.header_failed)
+            text.add(f"first row is not confirmed as a header (not met: {reasons}); each cell by its "
+                     "length:", indent=4)
+        text.add_list([f"{index}:{name}" for index, name in enumerate(group.header, start=1)], indent=6,
+                      separator=" | ")
+        if group.columns_not_shown:
+            text.add(f"... and {_n(group.columns_not_shown)} more columns", indent=6)
+        if group.repeated_names:
+            repeated = "; ".join(f"{item.name} in columns {', '.join(map(str, item.columns))}"
+                                 for item in group.repeated_names)
+            text.add("repeated names: " + repeated, indent=6)
+    if left_out:
+        text.add(f"... and {_n(left_out)} more groups (all of them are in the saved .json)", indent=2)
+
+
+def _path_types(row: JsonPathRow) -> str:
+    parts: list[str] = []
+    for kind, count in sorted(row.types.items(), key=lambda pair: (-pair[1], pair[0])):
+        label = kind
+        if kind == "array" and row.array_min is not None:
+            label = f"array(len {_n(row.array_min)}..{_n(row.array_max or 0)})"
+        parts.append(f"{label} x{_n(count)}")
+    return ", ".join(parts)
+
+
+def _render_json(text: _Text, inventory: Inventory) -> None:
+    text.heading("JSON files (by name pattern and key set)")
+    if not inventory.json:
+        text.add("none", indent=2)
+        return
+    groups, left_out = _top(inventory.json)
+    for group in groups:
+        text.add(f"{group.pattern}  x {_n(group.files)} files", indent=2)
+        for row in group.paths[:TEXT_JSON_PATHS]:
+            where = f"  (in {_n(row.files)} of {_n(group.files)} files)" if row.files < group.files else ""
+            text.add(f"{row.path}  {_path_types(row)}{where}", indent=4)
+        if len(group.paths) > TEXT_JSON_PATHS:
+            text.add(f"... {_n(len(group.paths) - TEXT_JSON_PATHS)} more paths (all are in the saved .json)",
+                     indent=4)
+        if group.paths_capped_in_some_file:
+            text.add("a file had more paths than are followed (400)", indent=4)
+        if group.maps_collapsed:
+            text.add(f"{_n(group.maps_collapsed)} objects had keys that look like data: shown as <key>",
+                     indent=4)
+        if group.depth_capped:
+            text.add("deeper levels are not followed", indent=4)
+    if left_out:
+        text.add(f"... and {_n(left_out)} more groups (all of them are in the saved .json)", indent=2)

@@ -1,0 +1,649 @@
+"""Safe unpacking of an export ZIP (Strava, Garmin) into a new folder.
+
+The ZIP is untrusted, even when it is your own export: the unpacker never runs, imports or evaluates
+anything from it and never lets an entry write outside the target. It refuses, with a fixed code and with
+nothing left behind, anything it can't be sure of (see ``ArchiveErrorCode``). Unpacking happens in a hidden
+temporary folder next to the target and the finished tree is renamed into place at the very end, so a
+refusal (or a crash) never leaves a half-filled target. A killed run leaves ``.partial-*`` next to the
+target: ``ops/inventory.sh`` removes those.
+
+Limits (``ArchiveLimits``) are plain constants with defaults for multi-GB exports; ``--max-*`` flags of the
+command line override them. Sizes are counted three ways, because a ZIP's own header sizes can lie:
+
+- before anything is written, from the headers (a plain "this will not fit" answer);
+- while streaming, bytes actually written, shared by the ZIP and every ZIP nested in it;
+- the compression ratio, as bytes written over compressed bytes actually *read from the file* (not the
+  header's ``compress_size``), checked once a member passed ``ratio_floor_bytes``.
+
+``.gz`` members are NOT unpacked: ``open_binary`` reads them through gzip with the same caps when they are
+inspected.
+"""
+
+from __future__ import annotations
+
+import errno
+import gzip
+import io
+import os
+import shutil
+import stat
+import struct
+import tempfile
+import unicodedata
+import zipfile
+import zlib
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import BinaryIO
+
+from trailden_engine.version import ENGINE_VERSION
+
+KIB = 1024
+MIB = 1024 * KIB
+GIB = 1024 * MIB
+_CHUNK = 32 * KIB
+_ZIP_MAGIC = b"PK"
+
+
+class ArchiveErrorCode(StrEnum):
+    # The file itself
+    ARCHIVE_UNREADABLE = "archive_unreadable"  # missing, not a ZIP, or no readable central directory
+    ARCHIVE_CORRUPT = "archive_corrupt"  # a member fails its CRC or its data is damaged
+    ARCHIVE_UNSUPPORTED = "archive_unsupported"  # a compression method Python's zipfile can't read
+    # The target folder
+    TARGET_NOT_EMPTY = "target_not_empty"
+    WRITE_FAILED = "write_failed"
+    DISK_SPACE_LOW = "disk_space_low"
+    # Names
+    PATH_ABSOLUTE = "path_absolute"
+    PATH_TRAVERSAL = "path_traversal"  # a ".." or "." part
+    PATH_BACKSLASH = "path_backslash"
+    PATH_DRIVE = "path_drive"  # "C:" at the start of a part
+    PATH_INVALID = "path_invalid"  # empty name or empty part ("a//b")
+    PATH_TOO_DEEP = "path_too_deep"
+    NAME_CONTROL_CHARACTER = "name_control_character"
+    NAME_TOO_LONG = "name_too_long"
+    NAME_NOT_UTF8 = "name_not_utf8"  # flagged UTF-8 but is not
+    # Entries
+    ENTRY_SYMLINK = "entry_symlink"
+    ENTRY_SPECIAL = "entry_special"  # a device, pipe or socket
+    ENTRY_ENCRYPTED = "entry_encrypted"
+    ENTRY_DUPLICATE = "entry_duplicate"
+    ENTRY_CASE_COLLISION = "entry_case_collision"  # two names that differ only in case or Unicode form
+    ENTRY_CONFLICT = "entry_conflict"  # a name that is both a file and a folder
+    # Sizes
+    TOO_MANY_MEMBERS = "too_many_members"
+    TOTAL_TOO_LARGE = "total_too_large"
+    MEMBER_TOO_LARGE = "member_too_large"
+    RATIO_TOO_HIGH = "ratio_too_high"
+    SIZE_MISMATCH = "size_mismatch"  # a header size that does not match the data
+    NESTING_TOO_DEEP = "nesting_too_deep"
+    INTERNAL = "internal_error"
+
+
+# What each code means in plain words, and the command line flag that raises its limit (if it is a limit).
+RULES: Mapping[ArchiveErrorCode, tuple[str, str | None]] = {
+    ArchiveErrorCode.ARCHIVE_UNREADABLE: ("the file is missing or is not a readable ZIP", None),
+    ArchiveErrorCode.ARCHIVE_CORRUPT: ("a member of the ZIP is damaged (wrong checksum or data)", None),
+    ArchiveErrorCode.ARCHIVE_UNSUPPORTED: ("a member uses a compression method that is not supported", None),
+    ArchiveErrorCode.TARGET_NOT_EMPTY: ("the target folder exists and is not empty", None),
+    ArchiveErrorCode.WRITE_FAILED: ("a file or folder could not be written", None),
+    ArchiveErrorCode.DISK_SPACE_LOW: ("there is not enough free disk space for the unpacked files",
+                                      "--max-total-gb"),
+    ArchiveErrorCode.PATH_ABSOLUTE: ("a member name starts with a slash", None),
+    ArchiveErrorCode.PATH_TRAVERSAL: ("a member name goes up a folder ('..') or contains a '.' part", None),
+    ArchiveErrorCode.PATH_BACKSLASH: ("a member name contains a backslash", None),
+    ArchiveErrorCode.PATH_DRIVE: ("a member name starts with a drive letter", None),
+    ArchiveErrorCode.PATH_INVALID: ("a member name is empty or has an empty part", None),
+    ArchiveErrorCode.PATH_TOO_DEEP: ("a member name has too many folder levels", None),
+    ArchiveErrorCode.NAME_CONTROL_CHARACTER: ("a member name contains a control character", None),
+    ArchiveErrorCode.NAME_TOO_LONG: ("a member name is longer than the filesystem allows", None),
+    ArchiveErrorCode.NAME_NOT_UTF8: ("a member name is marked UTF-8 but is not valid UTF-8", None),
+    ArchiveErrorCode.ENTRY_SYMLINK: ("the ZIP holds a symbolic link", None),
+    ArchiveErrorCode.ENTRY_SPECIAL: ("the ZIP holds a device, pipe or socket entry", None),
+    ArchiveErrorCode.ENTRY_ENCRYPTED: ("a member is encrypted", None),
+    ArchiveErrorCode.ENTRY_DUPLICATE: ("two members have the same name", None),
+    ArchiveErrorCode.ENTRY_CASE_COLLISION: ("two members differ only in upper/lower case", None),
+    ArchiveErrorCode.ENTRY_CONFLICT: ("a name is both a file and a folder", None),
+    ArchiveErrorCode.TOO_MANY_MEMBERS: ("the ZIP holds more members than the limit", "--max-members"),
+    ArchiveErrorCode.TOTAL_TOO_LARGE: ("the unpacked files add up to more than the limit", "--max-total-gb"),
+    ArchiveErrorCode.MEMBER_TOO_LARGE: ("one member is larger than the limit", "--max-member-gb"),
+    ArchiveErrorCode.RATIO_TOO_HIGH: ("a member is compressed far more than any real file (zip bomb?)",
+                                      "--max-ratio"),
+    ArchiveErrorCode.SIZE_MISMATCH: ("a member's real size differs from the size in its header", None),
+    ArchiveErrorCode.NESTING_TOO_DEEP: ("ZIPs inside ZIPs go deeper than the limit", None),
+    ArchiveErrorCode.INTERNAL: ("an unexpected failure (the class name is in 'cause_type')", None),
+}
+
+
+class ArchiveError(Exception):
+    """A refusal with a fixed code. Safe to show and to paste: whole numbers and fixed words only."""
+
+    def __init__(self, code: ArchiveErrorCode, counts: Mapping[str, int] | None = None,
+                 cause: BaseException | None = None) -> None:
+        clean: dict[str, int] = {}
+        for key, value in (counts or {}).items():
+            if not key.isidentifier() or type(value) is not int:
+                raise TypeError("ArchiveError counts must be identifier names with int values")
+            clean[key] = value
+        self.code = code
+        self.counts = clean
+        self.cause_type = type(cause).__name__ if cause is not None else None
+        super().__init__(self._text())
+
+    def _text(self) -> str:
+        parts = [self.code.value]
+        if self.counts:
+            parts.append(", ".join(f"{k}={v}" for k, v in sorted(self.counts.items())))
+        if self.cause_type:
+            parts.append(f"cause {self.cause_type}")
+        return "; ".join(parts)
+
+    def report(self) -> dict[str, object]:
+        rule, flag = RULES[self.code]
+        return {
+            "error": self.code.value,
+            "rule": rule,
+            "raise_with": flag,
+            "counts": dict(sorted(self.counts.items())),
+            "cause_type": self.cause_type,
+            "engine_version": ENGINE_VERSION,
+        }
+
+
+@dataclass(frozen=True)
+class ArchiveLimits:
+    """The refusal limits. Defaults suit multi-GB exports (Strava with media, a Garmin full export)."""
+
+    max_members: int = 250_000  # entries of the ZIP and of every ZIP inside it, folders included
+    max_total_bytes: int = 64 * GIB  # bytes written to disk over the whole unpacking
+    max_member_bytes: int = 8 * GIB  # one member, unpacked (also the cap for reading one .gz)
+    max_ratio: int = 200  # unpacked bytes per compressed byte actually read
+    ratio_floor_bytes: int = 16 * MIB  # the ratio is only judged for members above this size
+    max_depth: int = 3  # ZIPs inside ZIPs: the export, and 3 levels inside it
+    max_component_bytes: int = 255  # one name part, UTF-8 (the usual filesystem limit)
+    max_path_bytes: int = 1024
+    max_path_parts: int = 32
+    free_space_reserve_bytes: int = 1 * GIB  # left free after unpacking
+
+    def with_overrides(self, *, members: int | None = None, total_gb: int | None = None,
+                       member_gb: int | None = None, ratio: int | None = None) -> ArchiveLimits:
+        changes: dict[str, int] = {}
+        if members is not None:
+            changes["max_members"] = members
+        if total_gb is not None:
+            changes["max_total_bytes"] = total_gb * GIB
+        if member_gb is not None:
+            changes["max_member_bytes"] = member_gb * GIB
+        if ratio is not None:
+            changes["max_ratio"] = ratio
+        return ArchiveLimits(**{**asdict(self), **changes})
+
+
+DEFAULT_LIMITS = ArchiveLimits()
+
+
+@dataclass
+class UnpackResult:
+    members: int = 0  # entries seen, folders included, in every ZIP
+    files: int = 0
+    folders: int = 0
+    nested_archives: int = 0
+    deepest_nesting: int = 0  # 0 = no ZIP inside the ZIP
+    bytes_written: int = 0
+    highest_ratio: int = 0
+    names_not_utf8: int = 0  # names the ZIP did not mark as UTF-8 and that are not UTF-8 either
+
+
+@dataclass
+class _Entry:
+    info: zipfile.ZipInfo
+    parts: tuple[str, ...]
+    is_dir: bool
+    nested: bool  # a ".zip" member: unpacked into a folder of its own
+
+
+@dataclass
+class _Context:
+    limits: ArchiveLimits
+    result: UnpackResult = field(default_factory=UnpackResult)
+    depth: int = 0
+    declared_bytes: int = 0
+    scratch: Path | None = None
+    scratch_counter: int = 0
+
+    def error(self, code: ArchiveErrorCode, counts: Mapping[str, int] | None = None,
+              cause: BaseException | None = None) -> ArchiveError:
+        base = {"depth": self.depth, "members_seen": self.result.members}
+        return ArchiveError(code, {**base, **(counts or {})}, cause)
+
+
+def _mb(size: int) -> int:
+    return size // 1_000_000
+
+
+# ------------------------------------------------------------------ the public entry point
+
+
+def unpack(archive: Path, into: Path, limits: ArchiveLimits = DEFAULT_LIMITS) -> UnpackResult:
+    """Unpack ``archive`` into the new, empty folder ``into``. Raises ``ArchiveError`` and nothing else;
+    on any failure ``into`` is exactly as it was and nothing is left next to it."""
+    workspace: Path | None = None
+    try:
+        _check_target(into)
+        into.parent.mkdir(parents=True, exist_ok=True)
+        workspace = Path(_make_workspace(into.parent))
+        tree, scratch = workspace / "tree", workspace / "scratch"
+        tree.mkdir(mode=0o750)
+        scratch.mkdir(mode=0o750)
+        context = _Context(limits, scratch=scratch)
+        _unpack_zip(archive, tree, context)
+        if into.exists():
+            into.rmdir()  # an empty folder: made by the caller, replaced by the finished tree
+        os.rename(tree, into)
+        shutil.rmtree(workspace, ignore_errors=True)
+        return context.result
+    except ArchiveError:
+        _discard(workspace)
+        raise
+    except OSError as exc:
+        _discard(workspace)
+        raise ArchiveError(ArchiveErrorCode.WRITE_FAILED, cause=exc) from exc
+    except BaseException as exc:
+        _discard(workspace)
+        if isinstance(exc, KeyboardInterrupt | SystemExit):
+            raise
+        raise ArchiveError(ArchiveErrorCode.INTERNAL, cause=exc) from exc
+
+
+def _make_workspace(parent: Path) -> str:
+    return tempfile.mkdtemp(prefix=".partial-", dir=parent)
+
+
+def _discard(workspace: Path | None) -> None:
+    if workspace is not None:
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _check_target(into: Path) -> None:
+    if into.is_symlink():
+        raise ArchiveError(ArchiveErrorCode.TARGET_NOT_EMPTY)
+    if not into.exists():
+        return
+    if not into.is_dir():
+        raise ArchiveError(ArchiveErrorCode.TARGET_NOT_EMPTY)
+    with os.scandir(into) as entries:
+        if any(True for _ in entries):
+            raise ArchiveError(ArchiveErrorCode.TARGET_NOT_EMPTY)
+
+
+# ------------------------------------------------------------------ one ZIP (and the ZIPs inside it)
+
+
+def _unpack_zip(path: Path, dest: Path, context: _Context) -> None:
+    _precheck_central_directory(path, context)
+    zf = _open_zip(path, context)
+    with zf:
+        entries = _plan(zf, context)
+        _check_space(dest, context, sum(e.info.file_size for e in entries if not e.is_dir))
+        for entry in entries:
+            target = dest.joinpath(*entry.parts)
+            if entry.is_dir:
+                context.result.folders += 1
+                _make_dirs(target, context)
+                continue
+            _make_dirs(target.parent, context)
+            if entry.nested:
+                _unpack_nested(zf, entry, target, context)
+            else:
+                _copy_member(zf, entry.info, target, context)
+                context.result.files += 1
+
+
+def _open_zip(path: Path, context: _Context) -> zipfile.ZipFile:
+    try:
+        return zipfile.ZipFile(path)
+    except UnicodeDecodeError as exc:
+        raise context.error(ArchiveErrorCode.NAME_NOT_UTF8, cause=exc) from exc
+    except NotImplementedError as exc:
+        raise context.error(ArchiveErrorCode.ARCHIVE_UNSUPPORTED, cause=exc) from exc
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, ValueError, struct.error, zlib.error,
+            OSError) as exc:
+        # The messages hold file names; only the class name is kept.
+        raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
+
+
+def _precheck_central_directory(path: Path, context: _Context) -> None:
+    """Refuse a ZIP that claims too many members before Python parses its (possibly huge) directory."""
+    limits = context.limits
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            tail_size = min(size, 22 + 65535)
+            handle.seek(size - tail_size)
+            tail = handle.read(tail_size)
+            position = tail.rfind(b"PK\x05\x06")
+            if position < 0 or len(tail) - position < 22:
+                raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE)
+            _, _, _, _, total, directory_size, directory_offset, _ = struct.unpack(
+                "<4sHHHHIIH", tail[position:position + 22])
+            if total == 0xFFFF or directory_size == 0xFFFFFFFF or directory_offset == 0xFFFFFFFF:
+                locator = tail[max(0, position - 20):position]
+                if len(locator) == 20 and locator[:4] == b"PK\x06\x07":
+                    record_offset = struct.unpack("<Q", locator[8:16])[0]
+                    handle.seek(record_offset)
+                    record = handle.read(56)
+                    if len(record) == 56 and record[:4] == b"PK\x06\x06":
+                        total, directory_size = struct.unpack("<QQ", record[32:48])
+    except OSError as exc:
+        raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
+    except struct.error as exc:
+        raise context.error(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
+    if context.result.members + total > limits.max_members \
+            or directory_size > limits.max_members * 512 + MIB:
+        raise context.error(ArchiveErrorCode.TOO_MANY_MEMBERS, {"limit": limits.max_members,
+                                                                "claimed": min(total, 2**31)})
+
+
+# ------------------------------------------------------------------ checking every entry first
+
+
+def _plan(zf: zipfile.ZipFile, context: _Context) -> list[_Entry]:
+    """Check every entry of one ZIP (names, types, sizes) before anything is written."""
+    limits, result = context.limits, context.result
+    registry: dict[str, tuple[str, str]] = {}
+    entries: list[_Entry] = []
+    declared = 0
+    for info in zf.infolist():
+        result.members += 1
+        if result.members > limits.max_members:
+            raise context.error(ArchiveErrorCode.TOO_MANY_MEMBERS, {"limit": limits.max_members})
+        name, not_utf8 = _decoded_name(info)
+        if not_utf8:
+            result.names_not_utf8 += 1
+        parts, is_dir = _split_name(name, context)
+        _check_type(info, context)
+        nested = not is_dir and parts[-1].lower().endswith(".zip")
+        if not is_dir:
+            if info.file_size > limits.max_member_bytes:
+                raise context.error(ArchiveErrorCode.MEMBER_TOO_LARGE, {
+                    "limit_mb": _mb(limits.max_member_bytes), "member_mb": _mb(info.file_size)})
+            declared += info.file_size
+            if context.declared_bytes + declared > limits.max_total_bytes:
+                raise context.error(ArchiveErrorCode.TOTAL_TOO_LARGE, {
+                    "limit_mb": _mb(limits.max_total_bytes),
+                    "declared_mb": _mb(context.declared_bytes + declared)})
+            if info.file_size >= limits.ratio_floor_bytes \
+                    and info.file_size > max(info.compress_size, 1) * limits.max_ratio:
+                ratio = info.file_size // max(info.compress_size, 1)
+                raise context.error(ArchiveErrorCode.RATIO_TOO_HIGH, {
+                    "limit": limits.max_ratio, "ratio": min(ratio, 10**9), "member_mb": _mb(info.file_size)})
+        _claim(registry, parts, "dir" if is_dir else ("nested" if nested else "file"), context)
+        entries.append(_Entry(info, parts, is_dir, nested))
+    context.declared_bytes += declared
+    return entries
+
+
+def _decoded_name(info: zipfile.ZipInfo) -> tuple[str, bool]:
+    """The member's name as text, and whether it is not UTF-8.
+
+    Python decodes a name without the UTF-8 flag as cp437, which never fails; many tools write plain UTF-8
+    without the flag, so that is tried first. A name that is neither is kept as cp437 and counted.
+    """
+    name = info.filename
+    if info.flag_bits & 0x800 or name.isascii():
+        return name, False
+    try:
+        return name.encode("cp437").decode("utf-8"), False
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return name, True
+
+
+def _split_name(name: str, context: _Context) -> tuple[tuple[str, ...], bool]:
+    limits = context.limits
+    if not name:
+        raise context.error(ArchiveErrorCode.PATH_INVALID)
+    if "\\" in name:
+        raise context.error(ArchiveErrorCode.PATH_BACKSLASH)
+    if name.startswith("/"):
+        raise context.error(ArchiveErrorCode.PATH_ABSOLUTE)
+    is_dir = name.endswith("/")
+    parts = tuple(name[:-1].split("/") if is_dir else name.split("/"))
+    for part in parts:
+        if part == "":
+            raise context.error(ArchiveErrorCode.PATH_INVALID)
+        if part in (".", ".."):
+            raise context.error(ArchiveErrorCode.PATH_TRAVERSAL)
+        if len(part) >= 2 and part[1] == ":" and part[0].isascii() and part[0].isalpha():
+            raise context.error(ArchiveErrorCode.PATH_DRIVE)
+        for character in part:
+            if _is_unsafe_character(character):
+                raise context.error(ArchiveErrorCode.NAME_CONTROL_CHARACTER)
+        try:
+            encoded = part.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise context.error(ArchiveErrorCode.NAME_CONTROL_CHARACTER, cause=exc) from exc
+        if len(encoded) > limits.max_component_bytes:
+            raise context.error(ArchiveErrorCode.NAME_TOO_LONG, {"limit": limits.max_component_bytes})
+    if len(parts) > limits.max_path_parts:
+        raise context.error(ArchiveErrorCode.PATH_TOO_DEEP, {"limit": limits.max_path_parts})
+    if len(name.encode("utf-8")) > limits.max_path_bytes:
+        raise context.error(ArchiveErrorCode.NAME_TOO_LONG, {"limit": limits.max_path_bytes})
+    return parts, is_dir
+
+
+_BIDI_CONTROLS = frozenset("‎‏‪‫‬‭‮⁦⁧⁨⁩")
+
+
+def _is_unsafe_character(character: str) -> bool:
+    """Control characters (also C1, line and paragraph separators), lone surrogates and the characters
+    that make a name display differently from what it is (right-to-left overrides)."""
+    return unicodedata.category(character) in {"Cc", "Cs", "Zl", "Zp"} or character in _BIDI_CONTROLS
+
+
+def _check_type(info: zipfile.ZipInfo, context: _Context) -> None:
+    if info.flag_bits & 0x1:  # bit 6 (strong encryption) always comes with bit 0
+        raise context.error(ArchiveErrorCode.ENTRY_ENCRYPTED)
+    if info.create_system != 3:  # only Unix ZIPs carry a file type in the attributes
+        return
+    kind = stat.S_IFMT((info.external_attr >> 16) & 0xFFFF)
+    if kind == stat.S_IFLNK:
+        raise context.error(ArchiveErrorCode.ENTRY_SYMLINK)
+    if kind in (stat.S_IFCHR, stat.S_IFBLK, stat.S_IFIFO, stat.S_IFSOCK):
+        raise context.error(ArchiveErrorCode.ENTRY_SPECIAL)
+    if kind == stat.S_IFDIR and not info.is_dir():
+        raise context.error(ArchiveErrorCode.ENTRY_SPECIAL)
+
+
+def _claim(registry: dict[str, tuple[str, str]], parts: tuple[str, ...], kind: str,
+           context: _Context) -> None:
+    """Record every parent folder and the entry itself; refuse names that collide on a filesystem that
+    ignores case or Unicode form (the NAS dataset may be one), and a name used as a file and as a folder."""
+    for depth in range(1, len(parts)):
+        _register(registry, parts[:depth], "dir", context)
+    _register(registry, parts, kind, context)
+
+
+def _register(registry: dict[str, tuple[str, str]], parts: tuple[str, ...], kind: str,
+              context: _Context) -> None:
+    key = "/".join(unicodedata.normalize("NFC", part).casefold() for part in parts)
+    spelling = "/".join(parts)
+    known = registry.get(key)
+    if known is None:
+        registry[key] = (spelling, kind)
+        return
+    known_spelling, known_kind = known
+    if known_spelling != spelling:
+        raise context.error(ArchiveErrorCode.ENTRY_CASE_COLLISION)
+    if known_kind == "dir" and kind == "dir":
+        return
+    if known_kind != "dir" and kind != "dir":
+        raise context.error(ArchiveErrorCode.ENTRY_DUPLICATE)
+    raise context.error(ArchiveErrorCode.ENTRY_CONFLICT)
+
+
+def _check_space(dest: Path, context: _Context, declared: int) -> None:
+    free = shutil.disk_usage(dest).free
+    needed = declared + context.limits.free_space_reserve_bytes
+    if free < needed:
+        raise context.error(ArchiveErrorCode.DISK_SPACE_LOW, {"needed_mb": _mb(needed), "free_mb": _mb(free)})
+
+
+# ------------------------------------------------------------------ writing
+
+
+def _make_dirs(path: Path, context: _Context) -> None:
+    try:
+        os.makedirs(path, mode=0o750, exist_ok=True)
+    except OSError as exc:
+        raise context.error(ArchiveErrorCode.WRITE_FAILED, cause=exc) from exc
+
+
+def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path, context: _Context) -> None:
+    limits, result = context.limits, context.result
+    written = 0
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        handle = os.open(target, flags, 0o640)
+    except OSError as exc:
+        raise context.error(ArchiveErrorCode.WRITE_FAILED, cause=exc) from exc
+    try:
+        with os.fdopen(handle, "wb") as out, zf.open(info) as source:
+            while True:
+                chunk = source.read(_CHUNK)
+                if not chunk:
+                    break
+                written += len(chunk)
+                result.bytes_written += len(chunk)
+                if result.bytes_written > limits.max_total_bytes:
+                    raise context.error(ArchiveErrorCode.TOTAL_TOO_LARGE, {
+                        "limit_mb": _mb(limits.max_total_bytes), "written_mb": _mb(result.bytes_written)})
+                if written > limits.max_member_bytes:
+                    raise context.error(ArchiveErrorCode.MEMBER_TOO_LARGE, {
+                        "limit_mb": _mb(limits.max_member_bytes), "member_mb": _mb(written)})
+                if written > info.file_size:
+                    raise context.error(ArchiveErrorCode.SIZE_MISMATCH)
+                if written >= limits.ratio_floor_bytes:
+                    _judge_ratio(zf, info, written, context)
+                out.write(chunk)
+            _note_ratio(zf, info, written, context)
+    except ArchiveError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+        raise context.error(ArchiveErrorCode.ARCHIVE_CORRUPT, cause=exc) from exc
+    except NotImplementedError as exc:
+        raise context.error(ArchiveErrorCode.ARCHIVE_UNSUPPORTED, cause=exc) from exc
+    except RuntimeError as exc:  # "File is encrypted, password required"
+        raise context.error(ArchiveErrorCode.ENTRY_ENCRYPTED, cause=exc) from exc
+    except OSError as exc:
+        code = ArchiveErrorCode.DISK_SPACE_LOW if exc.errno == errno.ENOSPC else ArchiveErrorCode.WRITE_FAILED
+        raise context.error(code, cause=exc) from exc
+    if written != info.file_size:
+        raise context.error(ArchiveErrorCode.SIZE_MISMATCH)
+
+
+def _consumed(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> int:
+    """Compressed bytes read from the file for this member so far: the file position minus where the
+    member starts. (The header's ``compress_size`` can lie, the position can't.) It runs ahead of the real
+    consumption by up to one read chunk."""
+    fp = zf.fp
+    if fp is None:  # pragma: no cover - the ZIP is open while a member is read
+        return max(info.compress_size, 1)
+    return max(fp.tell() - info.header_offset, 1)
+
+
+def _judge_ratio(zf: zipfile.ZipFile, info: zipfile.ZipInfo, written: int, context: _Context) -> None:
+    ratio = written // _consumed(zf, info)
+    if ratio > context.limits.max_ratio:
+        raise context.error(ArchiveErrorCode.RATIO_TOO_HIGH, {
+            "limit": context.limits.max_ratio, "ratio": min(ratio, 10**9), "member_mb": _mb(written)})
+
+
+def _note_ratio(zf: zipfile.ZipFile, info: zipfile.ZipInfo, written: int, context: _Context) -> None:
+    if written >= 64 * KIB:
+        context.result.highest_ratio = max(context.result.highest_ratio, written // _consumed(zf, info))
+        if written >= context.limits.ratio_floor_bytes:
+            _judge_ratio(zf, info, written, context)
+
+
+def _unpack_nested(zf: zipfile.ZipFile, entry: _Entry, target: Path, context: _Context) -> None:
+    """A ".zip" member: written to a scratch file, then unpacked into a folder named like the member."""
+    assert context.scratch is not None
+    context.scratch_counter += 1
+    scratch_file = context.scratch / f"nested-{context.scratch_counter}.zip"
+    _copy_member(zf, entry.info, scratch_file, context)
+    with scratch_file.open("rb") as handle:
+        magic = handle.read(2)
+    if magic != _ZIP_MAGIC:  # a file called .zip that is not one: kept as an ordinary file
+        os.replace(scratch_file, target)
+        context.result.files += 1
+        return
+    if context.depth + 1 > context.limits.max_depth:
+        raise context.error(ArchiveErrorCode.NESTING_TOO_DEEP, {"limit": context.limits.max_depth})
+    context.result.nested_archives += 1
+    context.result.deepest_nesting = max(context.result.deepest_nesting, context.depth + 1)
+    _make_dirs(target, context)
+    outer_depth = context.depth
+    context.depth = outer_depth + 1
+    try:
+        _unpack_zip(scratch_file, target, context)
+    finally:
+        context.depth = outer_depth
+    scratch_file.unlink()
+
+
+# ------------------------------------------------------------------ reading a member that is a .gz
+
+
+class _BoundedGzip(io.RawIOBase):
+    """A gzip file read with the same caps as unpacking: bytes out, and bytes out per compressed byte read."""
+
+    def __init__(self, path: Path, limits: ArchiveLimits) -> None:
+        super().__init__()
+        self._raw = path.open("rb")
+        self._gz = gzip.GzipFile(fileobj=self._raw)
+        self._limits = limits
+        self._out = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:  # type: ignore[override]
+        try:
+            data = self._gz.read(len(buffer))
+        except (OSError, EOFError, zlib.error) as exc:
+            raise ArchiveError(ArchiveErrorCode.ARCHIVE_CORRUPT, cause=exc) from exc
+        count = len(data)
+        buffer[:count] = data
+        self._out += count
+        limits = self._limits
+        if self._out > limits.max_member_bytes:
+            raise ArchiveError(ArchiveErrorCode.MEMBER_TOO_LARGE, {"limit_mb": _mb(limits.max_member_bytes)})
+        if self._out >= limits.ratio_floor_bytes and self._out // max(self._raw.tell(), 1) > limits.max_ratio:
+            raise ArchiveError(ArchiveErrorCode.RATIO_TOO_HIGH, {"limit": limits.max_ratio})
+        return count
+
+    def close(self) -> None:
+        try:
+            self._gz.close()
+            self._raw.close()
+        finally:
+            super().close()
+
+
+def open_binary(path: Path, limits: ArchiveLimits = DEFAULT_LIMITS) -> BinaryIO:
+    """The bytes of a file, gunzipped when it starts with the gzip magic. A .gz is never written to disk.
+    Raises ``ArchiveError`` while reading when a cap is passed; ``OSError`` if it can't be opened."""
+    handle = path.open("rb")
+    try:
+        magic = handle.read(2)
+    except OSError:
+        handle.close()
+        raise
+    if magic != b"\x1f\x8b":
+        handle.seek(0)
+        return handle
+    handle.close()
+    return io.BufferedReader(_BoundedGzip(path, limits))

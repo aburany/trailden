@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from collections.abc import Mapping
+from typing import Any
 from xml.etree.ElementTree import Element
 
 from trailden_engine.errors import EngineError, ErrorCode, Stage
@@ -46,10 +48,14 @@ def describe(loaded: LoadedFile) -> dict[str, object]:
     }
 
 
-def _describe_fit(data: bytes) -> dict[str, object]:
-    messages = decode_fit(data)
-    fit_type = fit_file_type(messages)
-    described: dict[str, object] = {}
+_KNOWN_TYPES = {"activity", "settings", "sport", "workout", "course", "schedules", "weight", "totals",
+                "goals", "blood_pressure", "monitoring_a", "activity_summary", "monitoring_daily",
+                "monitoring_b", "segment", "segment_list", "exd_configuration", "device"}
+
+
+def fit_message_structure(messages: Mapping[str, list[dict[str, Any]]]) -> dict[str, dict[str, object]]:
+    """Per message type: how many messages, and how many of them carry each field (names only, no values)."""
+    described: dict[str, dict[str, object]] = {}
     for kind, items in sorted(messages.items()):
         fields: Counter[str] = Counter()
         developer = 0
@@ -61,10 +67,14 @@ def _describe_fit(data: bytes) -> dict[str, object]:
                     fields[_name(key)] += 1
         described[_name(kind)] = {"count": len(items), "fields": dict(sorted(fields.items())),
                                   "developer_fields": developer}
-    known_types = {"activity", "settings", "sport", "workout", "course", "schedules", "weight", "totals",
-                   "goals", "blood_pressure", "monitoring_a", "activity_summary", "monitoring_daily",
-                   "monitoring_b", "segment", "segment_list", "exd_configuration", "device"}
-    return {"fit_type": fit_type if fit_type in known_types else "(other)", "messages": described}
+    return described
+
+
+def _describe_fit(data: bytes) -> dict[str, object]:
+    messages = decode_fit(data)
+    fit_type = fit_file_type(messages)
+    return {"fit_type": fit_type if fit_type in _KNOWN_TYPES else "(other)",
+            "messages": fit_message_structure(messages)}
 
 
 def _describe_xml(loaded: LoadedFile) -> dict[str, object]:

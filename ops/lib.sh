@@ -10,8 +10,11 @@ readonly OPT_DIR=/opt/training
 # This git checkout, owned by root: the app can't change its own code. Tests point TRAINING_CODE_DIR at a
 # throwaway clone (update.sh checks tags out in it); on the NAS it is always /opt/training/app.
 readonly CODE_DIR=${TRAINING_CODE_DIR:-$OPT_DIR/app}
-readonly VENV=$OPT_DIR/venv
+readonly VENV=${TRAINING_VENV:-$OPT_DIR/venv}  # tests point this at the dev checkout's virtualenv
 readonly SRV=/srv/training      # the two NAS datasets: inbox (read-only for the app) and data
+# Where your export ZIPs are dropped, and where inventory.sh unpacks them. Tests point these at temporary folders.
+readonly INBOX_DIR=${TRAINING_INBOX_DIR:-$SRV/inbox}
+readonly UNPACKED_DIR=${TRAINING_UNPACKED_DIR:-$SRV/data/unpacked}
 # Tests point this at a temporary folder; on the NAS it is always /etc/training.
 readonly CONF_DIR=${TRAINING_CONF_DIR:-/etc/training}
 readonly SECRETS=$CONF_DIR/secrets.env

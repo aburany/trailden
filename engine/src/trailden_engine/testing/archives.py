@@ -1,0 +1,486 @@
+"""Made-up export archives, for the tests of the unpacker and the inventory. No real data, ever.
+
+``build_strava_archive`` and ``build_garmin_archive`` write ZIPs shaped like the two exports, with a
+``Persona``'s made-up personal values planted in every place an export could carry them (file and folder
+names, an e-mail address in a folder path, CSV cells, JSON keys and values, FIT fields, GPX and TCX text,
+coordinates, heart rates, serial numbers). The leak tests assert that none of them reaches a report.
+
+``HOSTILE`` has one builder per hostile archive: zip bombs, lying sizes, names that try to leave the target,
+links, encrypted entries, name collisions, too deep nesting, too many members, bad encodings.
+"""
+
+from __future__ import annotations
+
+import csv
+import gzip
+import io
+import json
+import os
+import stat
+import struct
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from garmin_fit_sdk import Encoder, Profile
+
+from trailden_engine.archive import MIB, ArchiveLimits
+from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
+
+
+@dataclass(frozen=True)
+class Persona:
+    """Made-up values. Every one of them is planted in the archives; none may appear in a report."""
+
+    first_name: str = "Zorbald"
+    last_name: str = "Quixley"
+    email: str = "zorbald.quixley@mailzz.example"
+    gear: tuple[str, ...] = ("Gravelhawk", "Zyphox", "Quokkarider", "Blinkwheel", "Snorfle", "Vexbike",
+                             "akos_b")
+    city: str = "Pfeffernussville"
+    date: str = "2031-07-15"
+    date_compact: str = "20310715"
+    serial: int = 987650123
+    latitude: float = 47.123456
+    longitude: float = 19.654321
+    heart_rate: int = 219
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.first_name} {self.last_name}"
+
+    def text_markers(self) -> list[str]:
+        """Markers that are safe to look for as plain substrings."""
+        return [self.first_name, self.last_name, self.email, self.email.split("@")[0], "mailzz", *self.gear,
+                self.city, self.date, self.date_compact, str(self.serial), "47.1234", "19.6543", "Zorbald"]
+
+    def number_markers(self) -> list[str]:
+        """Short numbers: looked for as whole numbers only, because report counts are numbers too."""
+        return [str(self.heart_rate), self.date[:4]]
+
+
+PERSONA = Persona()
+_START = datetime(2031, 7, 15, 6, 0, tzinfo=UTC)
+
+# Limits the hostile archives are built for.
+TEST_LIMITS = ArchiveLimits(
+    max_members=40, max_total_bytes=64 * MIB, max_member_bytes=32 * MIB, max_ratio=50,
+    ratio_floor_bytes=1 * MIB, max_depth=3, free_space_reserve_bytes=0,
+)
+
+
+# ------------------------------------------------------------------ FIT, GPX, TCX files
+
+
+def activity_fit(persona: Persona = PERSONA, seconds: int = 90, index: int = 0) -> bytes:
+    scenario = Scenario(
+        (Leg(seconds, 3.0, heart_rate=persona.heart_rate - 40, power=persona.heart_rate, cadence=85,
+             climb_m=3),),
+        start=_START.replace(minute=index % 50), origin=(persona.latitude, persona.longitude),
+        serial_number=persona.serial, product_name=persona.gear[0])
+    return to_fit(scenario)
+
+
+def activity_gpx(persona: Persona = PERSONA, seconds: int = 90) -> bytes:
+    scenario = Scenario((Leg(seconds, 3.0, heart_rate=persona.heart_rate - 40),), start=_START,
+                        origin=(persona.latitude, persona.longitude))
+    text = to_gpx(scenario).decode()
+    text = text.replace("<name>made-up</name>", f"<name>{persona.full_name} in {persona.city}</name>"
+                        f"<desc>{persona.email} on {persona.gear[0]}</desc>")
+    return text.encode()
+
+
+def activity_tcx(persona: Persona = PERSONA, seconds: int = 90) -> bytes:
+    scenario = Scenario((Leg(seconds, 3.0, heart_rate=persona.heart_rate - 40),), start=_START,
+                        origin=(persona.latitude, persona.longitude))
+    text = to_tcx(scenario).decode()
+    text = text.replace("</Activity>", f"<Notes>{persona.full_name} {persona.email} {persona.city}</Notes>"
+                        "</Activity>")
+    return text.encode()
+
+
+def other_fit(kind: str | int, persona: Persona = PERSONA, index: int = 0) -> bytes:
+    """A small FIT file that is not an activity: ``kind`` is a file_id.type name or a number."""
+    mesg = Profile["mesg_num"]
+    moment = _START.replace(minute=index % 50)
+    encoder = Encoder()
+    encoder.write_mesg({"mesg_num": mesg["FILE_ID"], "type": kind, "manufacturer": "development",
+                        "product": 0, "serial_number": persona.serial, "time_created": moment})
+    if kind in ("monitoring_b", "monitoring_daily", "monitoring_a"):
+        encoder.write_mesg({"mesg_num": mesg["MONITORING_INFO"], "timestamp": moment,
+                            "local_timestamp": moment, "activity_type": ["walking"],
+                            "resting_metabolic_rate": 1700})
+        for step in range(3):
+            encoder.write_mesg({"mesg_num": mesg["MONITORING"], "timestamp": moment, "cycles": 10.0 + step,
+                                "active_time": 60.0, "heart_rate": persona.heart_rate})
+    elif kind == "settings":
+        encoder.write_mesg({"mesg_num": mesg["DEVICE_SETTINGS"], "utc_offset": 3600, "time_mode": "hour24"})
+        encoder.write_mesg({"mesg_num": mesg["USER_PROFILE"], "friendly_name": persona.full_name,
+                            "weight": 81.5, "height": 1.8})
+        encoder.write_mesg({"mesg_num": mesg["BIKE_PROFILE"], "name": persona.gear[0], "odometer": 1234.5})
+    elif kind == "weight":
+        encoder.write_mesg({"mesg_num": mesg["WEIGHT_SCALE"], "timestamp": moment, "weight": 81.5,
+                            "percent_fat": 17.2})
+    elif kind == "goals":
+        encoder.write_mesg({"mesg_num": mesg["GOAL"], "sport": "running", "type": "distance", "value": 1000})
+    else:  # a type number the profile does not name: only the shape counts
+        encoder.write_mesg({"mesg_num": mesg["HRV"], "time": 0.8})
+    return bytes(encoder.close())
+
+
+# ------------------------------------------------------------------ the two exports
+
+
+@dataclass(frozen=True)
+class Built:
+    path: Path
+    files: int  # files after unpacking (nested ZIPs are folders)
+    nested_zips: int
+
+
+def _jpeg(index: int) -> bytes:
+    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes([index % 256]) * 200 + b"\xff\xd9"
+
+
+def _csv_text(rows: list[list[str]], delimiter: str = ",") -> str:
+    buffer = io.StringIO()
+    csv.writer(buffer, delimiter=delimiter, lineterminator="\n").writerows(rows)
+    return buffer.getvalue()
+
+
+def build_strava_archive(path: Path, persona: Persona = PERSONA) -> Built:
+    """Like a Strava export: activities.csv (repeated column names), activities/<id>.fit.gz and friends,
+    media, and a few other CSVs, among them lists that have no header."""
+    header = ["Activity ID", "Activity Date", "Activity Name", "Activity Type", "Activity Description",
+              "Elapsed Time", "Distance", "Max Heart Rate", "Relative Effort", "Commute",
+              "Activity Private Note", "Activity Gear", "Filename", "Athlete Weight", "Bike Weight",
+              "Elapsed Time", "Moving Time", "Distance", "Max Speed", "Average Speed", "Elevation Gain"]
+    ids = [f"{persona.date_compact[2:]}{n:02d}" for n in range(1, 5)]  # 8-digit ids
+    rows = [header]
+    for index, activity_id in enumerate(ids):
+        extension = ("fit.gz", "gpx", "tcx.gz", "fit.gz")[index]
+        rows.append([activity_id, "Jul 15, 2031, 6:00:00 AM", f"{persona.first_name} in {persona.city}",
+                     "Run", f"with {persona.last_name}", "5400", "16.1", str(persona.heart_rate), "55",
+                     "false", persona.email, persona.gear[0], f"activities/{activity_id}.{extension}",
+                     "81.5", "9.0", "5400", "5300", "16.1", "4.5", "3.1", "120"])
+    entries: dict[str, bytes] = {
+        "activities.csv": _csv_text(rows).encode(),
+        f"activities/{ids[0]}.fit.gz": gzip.compress(activity_fit(persona, index=1)),
+        f"activities/{ids[1]}.gpx": activity_gpx(persona),
+        f"activities/{ids[2]}.tcx.gz": gzip.compress(activity_tcx(persona)),
+        # The same recording as the first one, not gzipped: the same content hash after gunzip.
+        f"activities/{ids[3]}.fit": activity_fit(persona, index=1),
+        "media/0f9e8d7c-6b5a-4321-8765-0123456789ab.jpg": _jpeg(1),
+        "media/1f9e8d7c-6b5a-4321-8765-0123456789ac.jpg": _jpeg(2),
+        f"media/{persona.city}_sunset.jpg": _jpeg(3),
+        "media/2f9e8d7c-6b5a-4321-8765-0123456789ad.mp4": b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64,
+        "profile.csv": _csv_text([["First Name", "Last Name", "Email Address", "Weight"],
+                                  [persona.first_name, persona.last_name, persona.email, "81.5"]]).encode(),
+        # A tidy list of bikes: a real header, but only one of its four columns holds digits, so the header
+        # rule masks it rather than risk showing a gear list's first row.
+        "bikes.csv": _csv_text([["Bike Name", "Bike Brand", "Bike Model", "Bike Weight"]]
+                               + [[name, "Cube", "Cross", f"{9 + i}.5"] for i, name in
+                                  enumerate(persona.gear[:4])]).encode(),
+        # Headerless, all text: nothing in it is a column name.
+        f"{persona.first_name}_{persona.last_name}_contacts.csv": _csv_text(
+            [[persona.first_name, persona.last_name, persona.city]] * 3
+            + [["Anna", "Berg", persona.city]]).encode(),
+        # Headerless, but names in the first row and a number in the second column of the rows below.
+        "gear_list.csv": _csv_text([
+            [persona.gear[0], persona.gear[1], persona.gear[2]],
+            ["Cube", "1200", "Giant"], ["Trek", "800", "Scott"], ["Canyon", "1500", "Specialized"],
+        ]).encode(),
+        "logins_cp1252.csv": _csv_text([["Datum", "Gewicht (kg)", "Gr\u00f6\u00dfe"],
+                                        ["15.07.2031", "81,5", "1,80"], ["16.07.2031", "81,0", "1,80"],
+                                        ["17.07.2031", "80,5", "1,80"]], ";").encode("cp1252"),
+        "reactions.csv.gz": gzip.compress(_csv_text(
+            [["Reaction Date", "Activity ID", "Reaction Count"]]
+            + [[f"2031-07-{day:02d}", ids[0], str(day)] for day in range(1, 8)]).encode()),
+    }
+    _write_zip(path, entries, comment=f"{persona.full_name} {persona.email}".encode())
+    return Built(path, files=len(entries), nested_zips=0)
+
+
+def build_garmin_archive(path: Path, persona: Persona = PERSONA, small_fit_files: int = 300) -> Built:
+    """Like a Garmin export: nested ZIPs, a folder path with an e-mail address, thousands (here
+    ``small_fit_files``) of tiny non-activity FIT files, activity FITs, and JSON with dates as keys."""
+    email_dir = f"DI_CONNECT/{persona.email}"
+    uploaded = "DI_CONNECT/DI-Connect-Fitness-Uploaded-Files"
+    activity_zip = _zip_bytes({
+        **{f"{persona.date_compact}_{n}.fit": activity_fit(persona, index=n) for n in range(1, 4)},
+        f"{persona.date_compact}_broken.fit": activity_fit(persona)[:40],
+    })
+    kinds: list[str | int] = ["monitoring_b", "monitoring_daily", "settings", "weight", "goals", 49]
+    small_zip = _zip_bytes({
+        f"{persona.city}/{n}.fit": other_fit(kinds[n % len(kinds)], persona, index=n)
+        for n in range(small_fit_files)
+    })
+    summarized = [{"summarizedActivitiesExport": [
+        {"activityId": 31071500 + n, "name": f"{persona.first_name} in {persona.city}",
+         "startTimeGmt": 1_920_000_000_000 + n, "distance": 16100.5, "avgHr": persona.heart_rate - 40,
+         "maxHr": persona.heart_rate, "deviceId": persona.serial, "gear": persona.gear[0],
+         "lat": persona.latitude, "lon": persona.longitude, "owner": persona.email, "manual": False,
+         "splits": [1, 2, 3][: n % 3 + 1], "note": None}
+        for n in range(6)]}]
+    sleep = [{"calendarDate": persona.date, "sleepStartGmt": persona.date_compact, "deepSleepSeconds": 5400,
+              "owner": persona.full_name, "scores": {"overall": 80, "restfulness": 70}} for _ in range(3)]
+    by_date = {persona.date: {"steps": 9000, "owner": persona.first_name},
+               persona.date_compact: {"steps": 9100, "owner": persona.last_name},
+               persona.full_name: {"steps": 9200, "owner": persona.city},
+               persona.email: {"steps": 9300, "owner": persona.email},
+               "2031-07-16": {"steps": 9400, "owner": persona.first_name}}
+    gear_map = {name: {"type": "bike", "odometer": 1000 + index, "retired": False}
+                for index, name in enumerate(persona.gear)}
+    profile = {"displayName": persona.full_name, "email": persona.email, "birthDate": "1990-05-05",
+               "weight": 81.5, "city": persona.city, "privacy": {"showProfile": True, "showMap": False}}
+    entries: dict[str, bytes] = {
+        f"{email_dir}/readme.txt": f"export for {persona.full_name}".encode(),
+        f"DI_CONNECT/DI-Connect-Fitness/{persona.email}_0_summarizedActivities.json":
+            _json(summarized),
+        f"{uploaded}/UploadedFiles_0-_Part1.zip": activity_zip,
+        f"{uploaded}/UploadedFiles_0-_Part2.zip": small_zip,
+        f"DI_CONNECT/DI-Connect-Wellness/{persona.date}_{persona.date}_{persona.serial}_sleepData.json":
+            _json(sleep),
+        f"DI_CONNECT/DI-Connect-Wellness/{persona.date}_{persona.date}_{persona.serial}_byDate.json":
+            _json({"days": by_date}),
+        "DI_CONNECT/DI-Connect-User/gear.json": _json({"gear": gear_map}),
+        "DI_CONNECT/DI-Connect-User/user_profile.json": _json(profile),
+        f"DI_CONNECT/DI-Connect-Metrics/MetricsMaxMetData_{persona.date_compact}.json":
+            _json([{"calendarDate": persona.date, "vo2MaxValue": 52.5, "sport": "running"}]),
+        "DI_CONNECT/DI-Connect-User/photo.jpg": _jpeg(7),
+        # Keys that are names and dates, in an object whose values differ (so it is not a map keyed by data):
+        # only the key rule keeps them out of the report.
+        "DI_CONNECT/DI-Connect-User/preferences.json": _json({
+            persona.full_name: 1, persona.date: "x", persona.email: None, persona.date_compact: [1],
+            f"{persona.city}, HU": {"a": 1}, f"{persona.first_name.lower()}_{persona.date[:4]}": True,
+            "units": "metric"}),
+    }
+    _write_zip(path, entries, comment=persona.email.encode())
+    # files after unpacking: the 5 plain entries + 3 + 1 + small_fit_files in the two nested ZIPs
+    plain = len(entries) - 2
+    return Built(path, files=plain + 4 + small_fit_files, nested_zips=2)
+
+
+def _json(value: object) -> bytes:
+    return json.dumps(value).encode()
+
+
+# ------------------------------------------------------------------ writing ZIPs
+
+
+def _write_zip(path: Path, entries: dict[str, bytes], comment: bytes = b"") -> None:
+    path.write_bytes(_zip_bytes(entries, comment))
+
+
+def _zip_bytes(entries: dict[str, bytes], comment: bytes = b"") -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            info = zipfile.ZipInfo(name, (2031, 7, 15, 6, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED if name.endswith((".gz", ".zip", ".jpg")) \
+                else zipfile.ZIP_DEFLATED
+            archive.writestr(info, data)
+        archive.comment = comment
+    return buffer.getvalue()
+
+
+def _zip_raw(path: Path, members: list[tuple[zipfile.ZipInfo, bytes]]) -> None:
+    """Write members with their ZipInfo exactly as given (names and flags that zipfile.write would fix)."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # "Duplicate name": that is the point
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as archive:
+            for info, data in members:
+                archive.writestr(info, data)
+
+
+def _member(name: str, *, compress: int = zipfile.ZIP_STORED, system: int = 3,
+            mode: int = 0o100644) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, (2031, 7, 15, 6, 0, 0))
+    info.compress_type = compress
+    info.create_system = system
+    info.external_attr = mode << 16
+    return info
+
+
+# ------------------------------------------------------------------ hostile archives
+
+
+def _with_name(name: str, *, system: int = 3, mode: int = 0o100644) -> Callable[[Path], None]:
+    def build(path: Path) -> None:
+        _zip_raw(path, [(_member("ok.txt"), b"fine"), (_member(name, system=system, mode=mode), b"x")])
+
+    return build
+
+
+def _bomb(path: Path) -> None:
+    """20 MiB of zeros in a few KB: far above the ratio limit already in the header."""
+    entry = _member("zeros.bin", compress=zipfile.ZIP_DEFLATED)
+    _zip_raw(path, [(entry, b"\0" * (20 * MIB))])
+
+
+def _patch_directory(raw: bytearray, *, csize: int | None = None, usize: int | None = None,
+                     index: int = 0) -> bytes:
+    position = -1
+    for _ in range(index + 1):
+        position = raw.find(b"PK\x01\x02", position + 1)
+    if csize is not None:
+        raw[position + 20:position + 24] = struct.pack("<I", csize)
+    if usize is not None:
+        raw[position + 24:position + 28] = struct.pack("<I", usize)
+    return bytes(raw)
+
+
+def _single(path: Path, data: bytes, compress: int = zipfile.ZIP_DEFLATED) -> bytearray:
+    _zip_raw(path, [(_member("data.bin", compress=compress), data)])
+    return bytearray(path.read_bytes())
+
+
+def _lying_unpacked_size_small(path: Path) -> None:
+    raw = _single(path, os.urandom(1000) * 300)
+    path.write_bytes(_patch_directory(raw, usize=10))
+
+
+def _lying_unpacked_size_big(path: Path) -> None:
+    data = bytes(range(256)) * 400
+    raw = _single(path, data)
+    path.write_bytes(_patch_directory(raw, usize=len(data) * 3))
+
+
+def _lying_packed_size_small(path: Path) -> None:
+    raw = _single(path, bytes(range(256)) * 400)
+    path.write_bytes(_patch_directory(raw, csize=10))
+
+
+def _lying_packed_size_hides_a_bomb(path: Path) -> None:
+    """A bomb whose header claims a compressed size 40 times larger than the data really is.
+
+    The directory says "20 MiB in 500 KB" (a ratio of 40, below the limit); the stream is really a few KB.
+    There is junk after the stream, inside the claimed size, so the ZIP is still well-formed. Only the
+    count of compressed bytes actually read gives it away."""
+    payload = b"\0" * (20 * MIB)
+    probe = io.BytesIO()
+    with zipfile.ZipFile(probe, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(_member("zeros.bin", compress=zipfile.ZIP_DEFLATED), payload)
+    first = probe.getvalue()
+    real_size = struct.unpack("<I", first[first.find(b"PK\x01\x02") + 20:][:4])[0]
+    padding = 500_000
+    # [local header + data][padding][second member][directory]: build with zipfile, then patch
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(_member("zeros.bin", compress=zipfile.ZIP_DEFLATED), payload)
+        archive.fp.write(b"\x01" * padding)  # type: ignore[union-attr]
+        archive.start_dir = archive.fp.tell()  # type: ignore[union-attr]
+        archive.writestr(_member("after.txt"), b"fine")
+    raw = bytearray(buffer.getvalue())
+    path.write_bytes(_patch_directory(raw, csize=real_size + padding))
+
+
+def _set_flags(raw: bytes, bits: int) -> bytes:
+    """Turn general-purpose flag bits on in every local header and every directory entry. (zipfile resets
+    the flags of what it writes, so a flag it would not write itself has to be put in afterwards.)"""
+    data = bytearray(raw)
+    for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        position = data.find(signature)
+        while position >= 0:
+            flags = struct.unpack("<H", data[position + offset:position + offset + 2])[0] | bits
+            data[position + offset:position + offset + 2] = struct.pack("<H", flags)
+            position = data.find(signature, position + 4)
+    return bytes(data)
+
+
+def _encrypted(path: Path) -> None:
+    """Flagged as encrypted (the bytes are not really: the flag alone is what the unpacker refuses)."""
+    _zip_raw(path, [(_member("secret.txt"), b"not really encrypted, only flagged")])
+    path.write_bytes(_set_flags(path.read_bytes(), 0x1))
+
+
+def _too_deep(path: Path) -> None:
+    inner = _zip_bytes({"leaf.txt": b"x"})
+    for level in range(5):
+        inner = _zip_bytes({f"level{level}.zip": inner})
+    path.write_bytes(inner)
+
+
+def _too_many(path: Path) -> None:
+    _zip_raw(path, [(_member(f"file{n}.txt"), b"x") for n in range(TEST_LIMITS.max_members + 1)])
+
+
+def _shared_total(path: Path) -> None:
+    """Two nested ZIPs that each fit; together with what is inside them they pass the total."""
+    random = os.urandom(2 * MIB + 200_000)
+    inner = _zip_bytes({"a.bin": random})
+    other = _zip_bytes({"b.bin": random[::-1]})
+    _zip_raw(path, [(_member("one.zip"), inner), (_member("two.zip"), other)])
+
+
+def _member_too_large(path: Path) -> None:
+    _zip_raw(path, [(_member("big.bin"), os.urandom(TEST_LIMITS.max_member_bytes + 1024))])
+
+
+def _non_utf8_flagged(path: Path) -> None:
+    """A name flagged as UTF-8 whose bytes are not."""
+    _zip_raw(path, [(_member("XXXXXXXX.txt"), b"x")])
+    raw = _set_flags(path.read_bytes(), 0x800).replace(b"XXXXXXXX", b"\xff\xfe\xfd\xfc\xfb\xfa\xf9\xf8")
+    path.write_bytes(raw)
+
+
+def _non_utf8_unflagged(path: Path) -> None:
+    """A Windows-1252 name with no flag: Python reads it as cp437 and never complains."""
+    _zip_raw(path, [(_member("caf_.txt"), b"x")])
+    raw = path.read_bytes().replace(b"caf_.txt", b"caf\xe9.txt")
+    path.write_bytes(raw)
+
+
+def _headerless_csv(path: Path) -> None:
+    """A table of plain text with no header: its first row is a name, like all the others."""
+    text = "".join(f"{PERSONA.first_name},{PERSONA.last_name},{PERSONA.city}\n" for _ in range(5))
+    _write_zip(path, {"people.csv": text.encode()})
+
+
+HOSTILE: dict[str, Callable[[Path], None]] = {
+    "bomb": _bomb,
+    "lying_unpacked_size_small": _lying_unpacked_size_small,
+    "lying_unpacked_size_big": _lying_unpacked_size_big,
+    "lying_packed_size_small": _lying_packed_size_small,
+    "lying_packed_size_hides_a_bomb": _lying_packed_size_hides_a_bomb,
+    "traversal": _with_name("../evil.txt"),
+    "traversal_inside": _with_name("a/../../evil.txt"),
+    "dot_part": _with_name("./evil.txt"),
+    "absolute": _with_name("/etc/evil.txt"),
+    "backslash": _with_name("dir\\evil.txt"),
+    "drive": _with_name("C:/evil.txt"),
+    "drive_relative": _with_name("c:evil.txt"),
+    "control_character": _with_name("bad\x07name.txt"),
+    "newline": _with_name("line\nbreak.txt"),
+    "bidi_override": _with_name("evil\u202etxt.fit"),
+    "name_too_long": _with_name("n" * 300 + ".txt"),
+    "path_too_long": _with_name("/".join(["d" * 200] * 6) + "/x.txt"),
+    "empty_part": _with_name("a//b.txt"),
+    "symlink": _with_name("link", mode=stat.S_IFLNK | 0o777),
+    "device": _with_name("dev", mode=stat.S_IFCHR | 0o600),
+    "fifo": _with_name("pipe", mode=stat.S_IFIFO | 0o600),
+    "encrypted": _encrypted,
+    "duplicate": lambda path: _zip_raw(path, [(_member("a.txt"), b"1"), (_member("a.txt"), b"2")]),
+    "case_collision": lambda path: _zip_raw(
+        path, [(_member("Data/A.fit"), b"1"), (_member("Data/a.fit"), b"2")]),
+    "case_collision_in_a_parent": lambda path: _zip_raw(
+        path, [(_member("Data/x.fit"), b"1"), (_member("data/y.fit"), b"2")]),
+    "unicode_form_collision": lambda path: _zip_raw(
+        path, [(_member("caf\u00e9.txt"), b"1"), (_member("cafe\u0301.txt"), b"2")]),
+    "file_and_folder": lambda path: _zip_raw(path, [(_member("a"), b"1"), (_member("a/b.txt"), b"2")]),
+    "too_deep": _too_deep,
+    "too_many_members": _too_many,
+    "shared_total": _shared_total,
+    "member_too_large": _member_too_large,
+    "non_utf8_flagged": _non_utf8_flagged,
+}
+
+# Archives that unpack fine and must be described, not refused.
+FINE: dict[str, Callable[[Path], None]] = {
+    "non_utf8_unflagged": _non_utf8_unflagged,
+    "headerless_csv": _headerless_csv,
+}

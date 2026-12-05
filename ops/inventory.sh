@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# Says what is in one of your export ZIPs (Strava, Garmin) WITHOUT any value from it, so the report can be
+# pasted into the chat. Run as root, in the container.
+#   ops/inventory.sh                lists the files in the inbox: sizes and numbers first (safe to paste), then
+#                                   the file names (for you only: they may hold your name)
+#   ops/inventory.sh 2              the inventory of #2 in that list
+#   ops/inventory.sh NAME.zip       the same, by file name (a plain file directly in the inbox, not a link)
+# Optional limits (whole numbers), when the report says an archive was refused for being too big:
+#   --max-members N   --max-total-gb N   --max-member-gb N   --max-ratio N
+# Optional, when a CSV header was masked only because of a few odd cells ("cells_not_names 3 of 91" in the report):
+#   --lenient-headers   confirm a header when 90 % of its cells are name-shaped (the odd cells stay masked)
+#
+# The ZIP is unpacked into /srv/training/data/unpacked/<UTC yyyymmddTHHMMSSZ>/ and described by
+# "trailden-engine inventory", which runs as the app user inside a systemd sandbox: no network, the inbox
+# read-only, and the only place it can write is the unpacked folder. The report (text and JSON) is saved next
+# to the unpacked folder. The ZIP's own file name is never printed by this script after the listing.
+set -euo pipefail
+umask 027
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+cd /
+# shellcheck source=ops/lib.sh
+source "$here/lib.sh"
+[[ -n ${TRAINING_CONF_DIR:-} ]] || require_root
+
+readonly UNIT=trailden-inventory.service
+NAMES=()
+SIZES=()
+
+usage() {
+    echo "Usage: ops/inventory.sh [NUMBER | FILE-NAME] [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N] [--lenient-headers]"
+}
+
+# read_inbox: NAMES and SIZES (bytes), the plain files directly in the inbox, sorted by name. Read as the app
+# user (the one user known to reach the NAS datasets). Links, folders and anything deeper are not listed.
+read_inbox() {
+    local record
+    NAMES=()
+    SIZES=()
+    as_app test -d "$INBOX_DIR" || {
+        echo "No inbox folder at $INBOX_DIR."
+        exit 2
+    }
+    while IFS= read -r -d '' record; do
+        SIZES+=("${record%%$'\t'*}")
+        NAMES+=("${record#*$'\t'}")
+    done < <(as_app find "$INBOX_DIR" -maxdepth 1 -mindepth 1 -type f -printf '%s\t%f\0' | LC_ALL=C sort -z -t $'\t' -k2)
+}
+
+size_text() {
+    local mb=$((($1 + 500000) / 1000000))
+    if ((mb == 0)); then echo "<1 MB"; else echo "$mb MB"; fi
+}
+
+# ext_text NAME: the ending as a fixed word. Only a few known endings are shown: an ending can be a name.
+ext_text() {
+    local name=$1 ext
+    if [[ $name != *.* ]]; then
+        echo "(none)"
+        return 0
+    fi
+    ext=${name##*.}
+    ext=${ext,,}
+    case $ext in
+        zip | gz | json | csv | fit | gpx | tcx | tar) echo ".$ext" ;;
+        *) echo "(other)" ;;
+    esac
+}
+
+show_list() {
+    local index
+    read_inbox
+    if ((${#NAMES[@]} == 0)); then
+        echo "The inbox is empty. Put the export ZIP in the training-inbox share first."
+        return 0
+    fi
+    echo "Files in the inbox. These lines hold no names, so they are safe to paste:"
+    for index in "${!NAMES[@]}"; do
+        printf '  #%-3d %9s  %s\n' "$((index + 1))" "$(size_text "${SIZES[index]}")" "$(ext_text "${NAMES[index]}")"
+    done
+    echo
+    echo "----- FILE NAMES BELOW: FOR YOUR EYES ONLY, DO NOT PASTE THEM (they may hold your name) -----"
+    for index in "${!NAMES[@]}"; do
+        printf '  #%-3d %s\n' "$((index + 1))" "${NAMES[index]//[[:cntrl:]]/?}"
+    done
+    echo "----- END OF NAMES -----"
+    echo
+    echo "Next: ops/inventory.sh 1     (the number of the file you want described)"
+}
+
+# select_archive SELECTION: sets NUMBER (its place in the list) and NAME. Exits 2 for anything that is not a
+# plain file directly in the inbox. It never prints what was typed.
+select_archive() {
+    local LC_ALL=C selection=$1 index
+    if [[ $selection =~ ^[0-9]+$ ]]; then
+        index=$((10#${selection:0:9}))
+        if ((${#selection} > 9 || index < 1 || index > ${#NAMES[@]})); then
+            echo "There is no such number in the inbox list. Run ops/inventory.sh with no argument to see it."
+            exit 2
+        fi
+        NUMBER=$index
+        NAME=${NAMES[index - 1]}
+        return 0
+    fi
+    if [[ -z $selection || $selection == . || $selection == .. || $selection == -* || $selection == */* ||
+        $selection =~ [[:cntrl:]] ]]; then
+        echo "That is not a file name: it must be a plain name directly in the inbox (no slashes)."
+        exit 2
+    fi
+    for index in "${!NAMES[@]}"; do
+        if [[ ${NAMES[index]} == "$selection" ]]; then
+            NUMBER=$((index + 1))
+            NAME=$selection
+            return 0
+        fi
+    done
+    echo "No such plain file in the inbox (links and folders are not taken). Run ops/inventory.sh to list it."
+    exit 2
+}
+
+main() {
+    local selection="" target stamp status=0
+    local -a limits=()
+    if (($# == 0)); then
+        show_list
+        exit 0
+    fi
+    case $1 in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --*) ;;
+        *)
+            selection=$1
+            shift
+            ;;
+    esac
+    while (($#)); do
+        case $1 in
+            --max-members | --max-total-gb | --max-member-gb | --max-ratio)
+                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,8}$ ]]; then
+                    usage
+                    exit 2
+                fi
+                limits+=("$1" "$2")
+                shift 2
+                ;;
+            --lenient-headers)
+                limits+=("$1")
+                shift
+                ;;
+            *)
+                usage
+                exit 2
+                ;;
+        esac
+    done
+    [[ -n $selection ]] || {
+        usage
+        exit 2
+    }
+
+    read_inbox
+    select_archive "$selection"
+
+    # One inventory at a time. The lock is held until this shell ends. A still-running unit (a run whose
+    # terminal was closed) counts too: it may be writing into a ".partial-*" folder.
+    take_lock inventory 0 || {
+        echo "inventory: another inventory is running, nothing done"
+        exit 75
+    }
+    if systemctl is-active --quiet "$UNIT"; then
+        echo "inventory: a previous inventory is still running ($UNIT), nothing done"
+        exit 75
+    fi
+    as_app install -d -m 750 -- "$UNPACKED_DIR" </dev/null || {
+        failed "inventory" "can't make $UNPACKED_DIR as the app user"
+        exit 1
+    }
+    # Holding the lock, any ".partial-*" folder is left over from a run that was killed.
+    as_app find "$UNPACKED_DIR" -maxdepth 1 -type d -name '.partial-*' -exec rm -rf -- {} + </dev/null || true
+
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    if as_app test -e "$UNPACKED_DIR/$stamp"; then
+        sleep 1
+        stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    fi
+    target=$UNPACKED_DIR/$stamp
+
+    trap 'systemctl stop "$UNIT" >/dev/null 2>&1 || true' INT TERM
+    echo "Unpacking and describing archive #$NUMBER (this can take a while for a big export)..."
+    # The sandbox: no network, the inbox read-only, nothing writable but the unpacked folder, no new
+    # privileges. The ZIP's name goes to the program as an argument; it never prints it.
+    systemd-run --quiet --pipe --wait --collect --unit="${UNIT%.service}" \
+        --uid="$APP_UID" --gid="$APP_UID" \
+        --working-directory="$APP_HOME" \
+        --setenv=HOME="$APP_HOME" \
+        --property=NoNewPrivileges=yes \
+        --property=ProtectSystem=strict \
+        --property=ReadWritePaths="$UNPACKED_DIR" \
+        --property=ReadOnlyPaths="$INBOX_DIR" \
+        --property=PrivateNetwork=yes \
+        --property=PrivateTmp=yes \
+        --property=PrivateDevices=yes \
+        --property=ProtectHome=yes \
+        --property=LockPersonality=yes \
+        --property=RuntimeMaxSec=14400 \
+        "$VENV/bin/trailden-engine" inventory "$INBOX_DIR/$NAME" --into "$target" --number "$NUMBER" \
+        "${limits[@]}" || status=$?
+    trap - INT TERM
+
+    echo
+    if ((status == 0)); then
+        ok "inventory (#$NUMBER)"
+        echo "Unpacked files:  $target"
+        echo "The report:      $target.inventory.txt (and $target.inventory.json)"
+        echo "Paste the report above into the chat. Delete the unpacked files when you are done: rm -r $target"
+    else
+        failed "inventory (#$NUMBER)" "exit $status. The lines above say why, in fixed words and numbers; paste them."
+        echo "If it says a limit was reached, run it again with the flag it names, for example: ops/inventory.sh $NUMBER --max-total-gb 200"
+    fi
+    return "$status"
+}
+
+main "$@"

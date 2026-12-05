@@ -38,6 +38,9 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   backups: the status page's Update button (`ops/update.sh`, with a rollback), a nightly database dump
   (`ops/backup.sh`), a monthly restore test (`ops/restore-test.sh`) and a real restore for a disaster
   (`ops/restore.sh`); see `ops/README.md`, "Updates", "Backups" and "After a disaster".
+- The archive inventory (step 4) is built: `ops/inventory.sh` unpacks one Strava or Garmin export ZIP on the NAS and
+  makes a report of what is in it without any personal value, to paste into the chat before the importers are written
+  (`engine/README.md`, "Archives and the inventory"; `ops/README.md`, "Describing an export").
 
 ## Working on it
 

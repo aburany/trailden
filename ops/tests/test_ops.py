@@ -103,6 +103,7 @@ def test_set_secret_can_be_skipped(tmp_path: Path) -> None:
     ("bootstrap.sh", "--non-interactive"), ("backup.sh", "--before-update"),
     ("restore.sh", "trailden-x.dump"),
     ("restore-test.sh", "--fresh"), ("update.sh", "--check"), ("update.sh", "--from-request"),
+    ("inventory.sh", "1"),
 ])
 def test_root_only_scripts_refuse_other_users(script: str, argument: str, tmp_path: Path) -> None:
     # Run by a relative path from another folder: the scripts must still find lib.sh. (TRAINING_CONF_DIR is

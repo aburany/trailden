@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from trailden_engine.errors import EngineError, ErrorCode, Stage
 from trailden_engine.loading import LoadedFile, load_bytes, load_path
 from trailden_engine.model import Activity, FileIdentity, SourceFormat
 from trailden_engine.readers.common import ReaderOutput
-from trailden_engine.readers.fit import read_fit
+from trailden_engine.readers.fit import read_fit, read_fit_messages
 from trailden_engine.readers.gpx import read_gpx
 from trailden_engine.readers.tcx import read_tcx
 from trailden_engine.resample import to_1hz
@@ -30,9 +31,24 @@ def read_activity(source: Path | bytes) -> Activity:
         raise EngineError(ErrorCode.INTERNAL, Stage.SUMMARY, cause=exc) from exc
 
 
-def _read_loaded(loaded: LoadedFile) -> Activity:
-    reader = {SourceFormat.FIT: read_fit, SourceFormat.GPX: read_gpx, SourceFormat.TCX: read_tcx}
-    out: ReaderOutput = reader[loaded.format](loaded.data)
+def read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]]] | None = None) -> Activity:
+    """Like ``read_activity``, from a file that was loaded already. ``fit_messages`` are the FIT messages
+    the caller decoded from ``loaded`` (so the inventory decodes each FIT file once). Raises ``EngineError``
+    only."""
+    try:
+        return _read_loaded(loaded, fit_messages)
+    except EngineError:
+        raise
+    except Exception as exc:
+        raise EngineError(ErrorCode.INTERNAL, Stage.SUMMARY, cause=exc) from exc
+
+
+def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]]] | None = None) -> Activity:
+    if loaded.format is SourceFormat.FIT and fit_messages is not None:
+        out: ReaderOutput = read_fit_messages(fit_messages)
+    else:
+        reader = {SourceFormat.FIT: read_fit, SourceFormat.GPX: read_gpx, SourceFormat.TCX: read_tcx}
+        out = reader[loaded.format](loaded.data)
     track = build_track(out)
     streams = to_1hz(track)
     summary = summarize(track, streams)

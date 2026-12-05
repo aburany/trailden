@@ -15,6 +15,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `set-secret.sh tunnel` | Asks for the Cloudflare tunnel token (hidden) and stores it in a file of its own. Run again to replace it, then run `bootstrap.sh` again. |
 | `set-config.sh access` | Asks for your Cloudflare team name, the Access application's AUD tag and your email (not secret, so they show as you type; nothing is printed back), checks them with the app's own rules, saves them in `app.env` and restarts the web app. |
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
+| `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
 | `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
 | `keys/cloudflare-main.gpg` | The key that signs Cloudflare's package repository. The NAS copies it from here and never downloads it (see "The signing key" below). |
@@ -45,6 +46,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/run/lock/trailden-update.lock`, `/run/lock/trailden-db.lock` | one update or check at a time; one backup, restore or restore test at a time | root |
 | `/srv/training/inbox` | NAS dataset: your exports. The app can read but never write | NAS ACL |
 | `/srv/training/data` | NAS dataset: the app's files and the nightly database dump | training, 750 |
+| `/srv/training/data/unpacked/<UTC time>/`, `<UTC time>.inventory.txt`, `.inventory.json` | what `inventory.sh` unpacked, and its report, next to it. Yours to delete | training, 750 |
 | `/var/log/training-bootstrap.log` | output of apt, uv and the database tools during setup | root, 600 |
 
 The app user is `training`, uid and gid **568**: on TrueNAS, the one id that is the same on the NAS and in
@@ -379,6 +381,45 @@ applied migrations. The tables that change every minute are left out: `procrasti
 `core_workerheartbeat`. The result is `ok`, `count_mismatch` (with the table names and numbers, never row contents),
 `restore_failed` or `no_backup`. Without `--fresh` it tests the newest nightly dump, so a row added since shows as a mismatch:
 run `ops/backup.sh` first if you want to try it by hand.
+
+## Describing an export
+
+Before the importers for the Strava archive and the Garmin export are written, the real layout of both has to be known.
+`ops/inventory.sh` unpacks one ZIP and makes a report that says what is in it **without any name, date, place, id or
+value from your files**, so you can paste it into the chat. The files never leave the NAS.
+
+1. Drop the ZIPs into the **training-inbox** share (the inbox, `/srv/training/inbox`). Don't rename them for this.
+2. In the container, as root (`ssh truenas`, then `sudo incus exec training -- bash`), from `/opt/training/app`:
+   ```
+   ops/inventory.sh             # the list
+   ops/inventory.sh 1           # the report for #1
+   ```
+   The list has two parts. The first (`#1   812 MB  .zip`) holds no names and is safe to paste. After the line
+   "FILE NAMES BELOW: FOR YOUR EYES ONLY" come the file names, because you need them to pick one: **do not paste
+   those**. You can also give the file name instead of the number (a plain file directly in the inbox, not a link).
+3. Wait: a big export takes minutes (about 0.1 s for each one-hour activity file, and the disk). It prints the report
+   and then where it saved it. **Paste the report** (everything from `TRAILDEN INVENTORY` on). It is also saved as
+   `/srv/training/data/unpacked/<UTC time>.inventory.txt` and `.json`.
+4. If it says a limit was reached (`total_too_large`, `member_too_large`, `ratio_too_high`, `too_many_members`) it names
+   the flag that raises it, for example `ops/inventory.sh 1 --max-total-gb 200`. Any other refusal is a rule (an odd
+   name, a link, an encrypted member): paste the lines, nothing was written. If a CSV's column names are hidden and the
+   report says `cells_not_names` with a few cells of many, run it again with `--lenient-headers`.
+5. When done, delete the unpacked copy: `rm -r /srv/training/data/unpacked/<UTC time>` (and the two report files).
+
+What the script does: reads the inbox as the app user, takes a lock (one at a time), removes any `.partial-*` folder a
+killed run left, and starts `trailden-engine inventory` as uid 568 with `systemd-run` in a sandbox: `ProtectSystem=strict`
+with only `/srv/training/data/unpacked` writable, the inbox `ReadOnlyPaths`, `PrivateNetwork=yes`, `NoNewPrivileges=yes`,
+`PrivateTmp`, `PrivateDevices`, `ProtectHome`, `LockPersonality`, and a 4-hour limit, under the unit name
+`trailden-inventory`. It never prints the ZIP's name after the list. The rules of the unpacking and of the report are in
+`engine/README.md`, "Archives and the inventory". Even so, read the report before you paste it: it shows CSV column names
+the header rule confirmed, and JSON keys that are plain identifiers (see the "not caught" notes there).
+
+What only the NAS can prove: that every sandbox property is accepted inside the Incus container (the web and worker units
+already use most of them; `ReadOnlyPaths` and `PrivateNetwork` are new here, and the tests only check that the script asks for
+them: if systemd refuses one, the script says `inventory (#N): FAILED` and the exit code, and that property is the first
+suspect); that uid 568 can read the
+inbox files through the NAS ACL and write the `unpacked` folder; that `systemd-run --wait` returns the program's exit code
+(the script relies on it to tell success from a refusal); how long a real export takes; and what the two real exports hold.
 
 ## After a disaster
 

@@ -90,7 +90,11 @@ def fit_file_type(messages: Mapping[str, list[dict[str, Any]]]) -> str | None:
 
 
 def read_fit(data: bytes) -> ReaderOutput:
-    messages = decode_fit(data)
+    return read_fit_messages(decode_fit(data))
+
+
+def read_fit_messages(messages: dict[str, list[dict[str, Any]]]) -> ReaderOutput:
+    """Like ``read_fit``, from messages that were decoded already (the inventory decodes each file once)."""
     fit_type = fit_file_type(messages)
     if fit_type != "activity":
         raise EngineError(ErrorCode.NOT_AN_ACTIVITY, Stage.FIT)
