@@ -490,9 +490,11 @@ the dates of its window.
 > easy rides "hard" (FTP −34 %, the same ride scores double); easy rides with short heart-rate ramps give a
 > high-confidence FTP; one long hot ride moves FTP down 32 %; an ordinary runner may never get a max heart
 > rate; the "+5 %, once" lift compounds. The cases below and in the tests use flat-line made-up data, which
-> hides these. Whether estimates should apply themselves at all, or only once the athlete accepts them, is
-> an open question for Ákos. Until it is answered, **load uses typed-in thresholds**; the per-activity load
-> itself was found sound with typed-in values. Scripts and reports: `/home/tft/trailden-work/5a/` (dev box).
+> hides these. **Decided by Ákos (5 Dec): estimates never apply themselves.** They become suggestions shown
+> with the activities behind them, and a value changes the numbers only once he accepts it (at import, the
+> history's suggestions can be accepted in one go). That rework comes next; until then **load uses typed-in
+> thresholds**, and the rules below describe the estimator, not what is in force. The per-activity load itself
+> was found sound with typed-in values. Scripts and reports: `/home/tft/trailden-work/5a/` (dev box).
 
 `build_history(all_curves, manual)` makes a list of `ThresholdSet`, each a full snapshot with `valid_from`.
 `thresholds_at(history, when)` gives the set in force, with the swim and "other" heart rates and the resting
