@@ -33,12 +33,14 @@ RESTORE_TEST_STALE_DAYS = 45
 UPDATE_RUNNING_MAX_MINUTES = 120
 
 # The outcome words ops/ writes (ops/update.sh, backup.sh, restore-test.sh). Anything else reads as "unknown".
-# "updated_with_warning": the update worked, but an optional step (the tunnel's package or the tunnel itself,
-# named in the step) did not. "tag_moved" is a fetch that failed because a release tag on GitHub was moved.
+# "updated_with_warning": the update worked, but an optional step (the recompute, the tunnel's package or the
+# tunnel itself, named in the step) did not. "tag_moved" is a fetch that failed because a release tag on
+# GitHub was moved.
 UPDATE_OUTCOMES = frozenset({"running", "updated", "updated_with_warning", "rolled_back", "rollback_failed",
                              "refused", "bad_request", "busy", "current"})
 UPDATE_STEPS = frozenset({"none", "request", "lock", "fetch", "tag_moved", "tag", "dirty", "backup",
-                          "checkout", "bootstrap", "restore", "rollback", "tunnel_package", "tunnel"})
+                          "checkout", "bootstrap", "restore", "rollback", "recompute", "tunnel_package",
+                          "tunnel"})
 CHECK_OUTCOMES = frozenset({"ok", "fetch_failed", "no_tags"})
 CHECK_STEPS = frozenset({"none", "fetch", "tag_moved"})
 BACKUP_OUTCOMES = frozenset({"ok", "dump_failed", "write_failed"})
@@ -450,6 +452,7 @@ _STEP_WORDS = {
     "checkout": "checking the new code out", "bootstrap": "setting the new release up",
     "restore": "restoring the database", "rollback": "setting the old release up again",
     "tag_moved": "fetching the release list (a release tag was moved on GitHub)",
+    "recompute": "queuing the recompute of stored workouts",
     "tunnel_package": "installing the tunnel program", "tunnel": "starting the tunnel",
 }
 _CHECK_WORDS = {"ok": "", "fetch_failed": " - the repository could not be reached",

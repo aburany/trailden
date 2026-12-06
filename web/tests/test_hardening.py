@@ -423,7 +423,8 @@ def test_the_card_tells_an_update_that_only_lost_an_optional_step() -> None:
 
 @pytest.mark.parametrize(
     ("step", "words"),
-    [("tunnel_package", "installing the tunnel program"), ("tunnel", "starting the tunnel")],
+    [("tunnel_package", "installing the tunnel program"), ("tunnel", "starting the tunnel"),
+     ("recompute", "queuing the recompute of stored workouts")],
 )
 def test_the_optional_steps_have_words(step: str, words: str) -> None:
     result = UpdateResult(1, "updated_with_warning", "v0.1.0", "v0.2.0", step, False)

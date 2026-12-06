@@ -6,7 +6,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 
 | Script | What it does |
 |---|---|
-| `bootstrap.sh` | Checks the container, then installs what is missing, starts the web app and the worker, and checks they answer. Safe to run again. `--preflight` only checks (and leaves nothing behind). `--non-interactive` asks no question (the Garmin key prompt is skipped): `update.sh` uses it. One at a time, and never while an update runs (a lock). Exit code `0`: every step worked; `1`: a core step failed; `3`: only the optional steps (`tunnel package`, `tunnel`) failed, and the app runs. |
+| `bootstrap.sh` | Checks the container, then installs what is missing, starts the web app and the worker, and checks they answer. Safe to run again. `--preflight` only checks (and leaves nothing behind). `--non-interactive` asks no question (the Garmin key prompt is skipped): `update.sh` uses it. One at a time, and never while an update runs (a lock). Exit code `0`: every step worked; `1`: a core step failed; `3`: only the optional steps (`recompute`, `tunnel package`, `tunnel`) failed, and the app runs. |
 | `update.sh` | Looks for a newer release and updates to it, with a backup first and a rollback if it fails. The status page's buttons start it. `update.sh --check` only looks, `update.sh vN.N.N` updates by hand. See "Updates". |
 | `backup.sh` | Dumps the database to the NAS dataset and enters the dump in the manifest. The nightly timer runs it. See "Backups". |
 | `restore-test.sh` | Proves the newest backup restores: into a scratch database, then compares the row counts. The monthly timer runs it. |
@@ -73,11 +73,12 @@ and a re-run changes only what is missing or different.
 | services | copies the two unit files into `/etc/systemd/system` if they differ, reloads systemd, enables both, and restarts them when a unit file changed, when the git commit is not the one recorded in `/opt/training/deployed-rev`, or when one isn't running |
 | timers | makes `/srv/training/data/backups` as the app user, installs the update path, the three timers and their four oneshot services, reloads systemd when a file changed, enables the four `.path` and `.timer` units and (re)starts those that changed or aren't running. It never restarts a `.service`: this step runs inside `trailden-update.service` during an update |
 | health | polls `http://127.0.0.1:8000/healthz` for up to 30 seconds and expects exactly `ok`; then checks both units are running. On failure it prints each unit's `ActiveState`, `SubState`, `Result` and `ExecMainStatus` (codes only, no journal text), which tells a sandbox failure from the app refusing to start |
+| recompute (optional) | `ops/manage.sh recompute --defer`: saves one job per athlete for the worker and comes back at once. The worker then works out again the numbers of every workout an older engine version worked out (a release with a new engine version), and does nothing for any other release. If the job can't be saved within 2 minutes, the step fails and the app runs on the numbers it has; the step's line says to run that command by hand later. The time limit ends only the waiting: the command may still save its jobs a moment later, which does no harm. A recompute is never a reason to roll an update back |
 | tunnel package (optional) | refuses if the container isn't Ubuntu noble. Copies `ops/keys/cloudflare-main.gpg` to `/usr/share/keyrings/` (only if its sha256 is the pinned one, and only if it differs), writes `cloudflared.list`, and asks apt for `cloudflared` if the program is missing, or says a version older than 2025.4.0 (apt then installs the newest). A program that is there and whose version line can't be read is **left as it is**: apt is not asked (it would upgrade it), the step passes, and its line and the log say so. The program must be `/usr/bin/cloudflared` (a link to it is fine): the unit file runs that path. Prints `tunnel package (cloudflared N.N.N)` |
 | tunnel (optional) | no token file yet: prints `tunnel: waiting for the token (ops/set-secret.sh tunnel)` and goes on (not a failure; nothing is installed). With a token: installs the unit, reloads systemd, enables it, and (re)starts it when the unit file changed, the token changed (its sha256 against the one in the marker) or it isn't running. Then it waits a few seconds and checks the unit is active and still the same process. The marker is written only after that works, so a bad token is tried again on the next run. A token file with odd characters is refused and never shown |
 | secrets | the Garmin key prompt, always last |
 
-If an optional step (`tunnel package`, `tunnel`) fails, the run goes on with the rest, says so, and ends with exit code **3**
+If an optional step (`recompute`, `tunnel package`, `tunnel`) fails, the run goes on with the rest, says so, and ends with exit code **3**
 instead of 0 (a failure of a core step still stops there with 1). With `update.sh` that is an update that worked
 (`updated_with_warning`, see "Updates"), never a rollback. (An optional step that **hangs** until the bootstrap's time
 limit is not a failed step: see "What rolls an update back, and what does not".) `bootstrap.sh` takes the lock `trailden-bootstrap.lock` after its
@@ -371,7 +372,7 @@ reads as `never`; anything else that is wrong reads as `unknown`. Nothing of a f
 `update-result`'s `outcome` is one of `running`, `updated`, `updated_with_warning`, `current`, `refused`, `rolled_back`,
 `rollback_failed`, `bad_request` and `busy`; its `step` is the part of the update that stopped (`fetch`, `tag_moved`, `tag`,
 `dirty`, `backup`, `checkout`, `bootstrap`, `restore`, `rollback`; also `request` and `lock`, and `none`; for
-`updated_with_warning` the optional step that failed, `tunnel_package` or `tunnel`); `restored` says whether the
+`updated_with_warning` the optional step that failed, `recompute`, `tunnel_package` or `tunnel`); `restored` says whether the
 database was put back from the dump. `rollback_failed` with the step `none` is an update that was **cut off** (the
 container was restarted, or `update.sh` was stopped or killed): nothing was rolled back. See "If an update was cut off". The status report (`ops/manage.sh status-report`) has the lines
 `update_available`, `last_update`, `last_check_age`, `last_backup`, `backups_kept` and `last_restore_test`. These are
@@ -432,10 +433,12 @@ An update, step by step (each step has a name in `update-result`):
    the folder".
 4. `checkout`: check the tag out (detached).
 5. `bootstrap`: run **the new checkout's** `ops/bootstrap.sh --non-interactive`: packages, migrate, services, health.
-   Exit code 0 is `updated`. Exit code **3** means only the optional steps (the tunnel's package or the tunnel) failed: the
+   Exit code 0 is `updated`. Exit code **3** means only the optional steps (the recompute, the tunnel's package or the tunnel) failed: the
    app, the worker and the database are fine, so that is **not** a failed update and never a rollback. The outcome is
-   `updated_with_warning` and the step names what failed (`tunnel_package` or `tunnel`); the status page says so in words. Look
+   `updated_with_warning` and the step names what failed (`recompute`, `tunnel_package` or `tunnel`); the status page says so in words. Look
    at the end of `/var/log/training-bootstrap.log` and run `ops/bootstrap.sh` again by hand. Any other failure is rolled back.
+   The first update to the release that added the `recompute` step runs the old `update.sh`, which doesn't know that
+   word: a failed recompute shows there as a warning at `bootstrap` instead.
    Mind where you can read that warning: the page that shows the warning is reached through that very tunnel. If the
    tunnel is what failed, the page does not open from outside at all, and you see the warning only on the NAS:
    `ops/manage.sh status-report` (the lines `last_update` and `tunnel`).
@@ -464,8 +467,8 @@ fails too, the outcome is `rollback_failed` and the services may be stopped: see
 An update is rolled back when:
 
 - the checkout of the new release fails (step `checkout`);
-- any core step of the new release's `bootstrap.sh` fails (step `bootstrap`). That is every step but the two tunnel
-  ones: `packages`, `uv`, `user`, `state`, `python`, `database`, `updates`, `secret key`, `app config`, `release`,
+- any core step of the new release's `bootstrap.sh` fails (step `bootstrap`). That is every step but the three optional
+  ones (`recompute` and the two tunnel ones): `packages`, `uv`, `user`, `state`, `python`, `database`, `updates`, `secret key`, `app config`, `release`,
   `migrate`, `services`, `timers`, `health`, `secrets`. The health check is only one of them;
 - the new release's bootstrap does not end within 15 minutes, or is killed (step `bootstrap` too). A tunnel step
   that **hangs** until then is a rollback like any other; in practice that can only be `apt-get` installing

@@ -7,8 +7,8 @@
 # Safe to run again: every step looks first and only changes what is missing. It never prints a
 # secret or anything from your data, so every line is safe to paste. Tool output goes to the log.
 #
-# Exit codes: 0 every step worked; 1 a core step failed (it stopped there); 3 only the optional steps (the tunnel
-# package and the tunnel) failed: the app, the worker and the database are fine, and update.sh does not roll back for
+# Exit codes: 0 every step worked; 1 a core step failed (it stopped there); 3 only the optional steps (the recompute,
+# the tunnel package and the tunnel) failed: the app, the worker and the database are fine, and update.sh does not roll back for
 # that. Only one bootstrap runs at a time (a lock of its own).
 set -euo pipefail
 umask 022
@@ -27,9 +27,12 @@ readonly DEPLOYED=$OPT_DIR/deployed-rev  # the commit the services were last (re
 readonly UNITS=(trailden-web.service trailden-worker.service)
 # How long the tunnel gets to settle after a (re)start before it is checked. Tests make it 0.
 readonly TUNNEL_SETTLE=${TRAINING_TUNNEL_SETTLE:-5}
+# How long saving the recompute's jobs may take (step recompute; it takes a second or two). Tests make it short.
+readonly RECOMPUTE_TIMEOUT=${TRAINING_RECOMPUTE_TIMEOUT:-120}
 readonly PACKAGES=(python3 postgresql-16 curl ca-certificates git openssh-client)
-# The steps that may fail without failing the setup: the web address is not what the app needs to run.
-readonly OPTIONAL_STEPS=(tunnel_package tunnel)
+# The steps that may fail without failing the setup: the web address is not what the app needs to run, and numbers
+# that wait for a recompute are no reason to roll an update back.
+readonly OPTIONAL_STEPS=(recompute tunnel_package tunnel)
 # Files an older release left in the app's own folder (it was root's state folder then). Nothing reads them any more
 # and nothing may trust them: the app user could have written them. They are only removed, by name, never read.
 readonly OLD_STATE_FILES=(release update-available update-check update-result backup-result restore-test-result)
@@ -277,6 +280,24 @@ step_migrate() {
     ok "migrate"
 }
 
+# recompute (optional): workouts whose numbers an older engine worked out are worked out again. A release with a new
+# ENGINE_VERSION needs that; any other release finds nothing to do. The command only saves one job per athlete for
+# the worker (--defer) and comes back at once: the worker does the work in the background, and the app answers
+# meanwhile. It runs after "health", so the database is migrated and the worker runs. Optional: if the job can't be
+# saved, the app still runs on the numbers it has, and the update is not rolled back; the step's line says what to
+# run by hand. It has its own time limit (RECOMPUTE_TIMEOUT), far inside the bootstrap's: a hang (say, the database
+# waits on a lock) must end as this failed optional step, not run into the bootstrap's limit, which update.sh treats
+# as a cut-off setup and rolls back. The limit ends the systemd-run client; the command's own unit may still finish
+# and save its jobs a moment later, which does no harm (a recompute does nothing twice).
+step_recompute() {
+    log "recompute --defer"
+    if ! timeout --kill-after=10 "$RECOMPUTE_TIMEOUT" "$here/manage.sh" recompute --defer </dev/null >>"$LOG" 2>&1; then
+        failed "recompute" "couldn't queue it, see the end of $LOG. Later, by hand: ops/manage.sh recompute --defer"
+        return 1
+    fi
+    ok "recompute (queued for the worker)"
+}
+
 # The services restart when a unit file or the code (the git commit) changed, or when one isn't running.
 # Changing app.env or secrets.env by hand does not restart them: run
 #   systemctl restart trailden-web trailden-worker
@@ -479,7 +500,7 @@ step_secrets() {
 run_setup_steps() {
     local step
     local -a warned=()
-    for step in packages uv user state python database updates secret_key app_config release migrate services timers health tunnel_package tunnel secrets; do
+    for step in packages uv user state python database updates secret_key app_config release migrate services timers health recompute tunnel_package tunnel secrets; do
         if "step_$step"; then continue; fi
         case " ${OPTIONAL_STEPS[*]} " in
             *" $step "*)

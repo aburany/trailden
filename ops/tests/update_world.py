@@ -28,7 +28,7 @@ RESULT_SHAPES = {
         r"running|updated|updated_with_warning|rolled_back|rollback_failed|refused|bad_request|busy|current"
     ),
     "step": (r"none|request|lock|fetch|tag_moved|tag|dirty|backup|checkout|bootstrap|restore|rollback"
-             r"|tunnel_package|tunnel"),
+             r"|recompute|tunnel_package|tunnel"),
     "restored": r"yes|no",
 }
 GIT_ENV = {

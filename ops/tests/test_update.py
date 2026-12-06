@@ -1018,6 +1018,18 @@ def test_a_bootstrap_that_only_failed_its_optional_steps_is_a_warning_not_a_roll
     )
 
 
+def test_a_recompute_that_could_not_be_queued_is_a_warning_not_a_rollback(tmp_path: Path) -> None:
+    only_the_recompute = 'echo recompute >"$TRAINING_BOOTSTRAP_WARNING_FILE"\nexit 3\n'
+    world = build_world(tmp_path, newest=only_the_recompute)
+    reply = world.update("--from-request", request="update v0.10.0\n")
+    assert reply.returncode == 0, reply.stdout
+    assert "a warning at 'recompute'" in reply.stdout
+    assert world.head() == "v0.10.0"  # the new release stays: the numbers wait, the app runs
+    assert ran(world) == ["backup", "bootstrap"]  # no restore, no old bootstrap
+    assert_result(world.box.state / "update-result", outcome="updated_with_warning", step="recompute",
+                  restored="no")
+
+
 def test_a_bootstrap_that_says_nothing_about_which_optional_step_gets_a_plain_word(tmp_path: Path) -> None:
     odd = "echo 'not a step; rm -rf /' >\"$TRAINING_BOOTSTRAP_WARNING_FILE\"\nexit 3\n"
     world = build_world(tmp_path, newest=odd)

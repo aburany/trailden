@@ -429,7 +429,8 @@ def run_steps(box: Sandbox, failing: list[str], **env: str) -> subprocess.Comple
     """run_setup_steps with every step a stand-in that only says its name; the named ones fail."""
     names = [
         *("packages", "uv", "user", "state", "python", "database", "updates", "secret_key", "app_config"),
-        *("release", "migrate", "services", "timers", "health", "tunnel_package", "tunnel", "secrets"),
+        *("release", "migrate", "services", "timers", "health", "recompute", "tunnel_package", "tunnel"),
+        "secrets",
     ]
     definitions = "; ".join(
         f"step_{name}() {{ echo ran:{name}; return {1 if name in failing else 0}; }}" for name in names
@@ -453,7 +454,8 @@ def test_a_core_step_that_fails_stops_the_setup_there(box: Sandbox) -> None:
 
 def test_a_failure_of_only_the_optional_steps_goes_on_to_the_end_and_says_3(box: Sandbox) -> None:
     warned = box.root / "warned"
-    for failing in (["tunnel"], ["tunnel_package"], ["tunnel_package", "tunnel"]):
+    for failing in (["tunnel"], ["tunnel_package"], ["tunnel_package", "tunnel"], ["recompute"],
+                    ["recompute", "tunnel"]):
         warned.unlink(missing_ok=True)
         reply = run_steps(box, failing, TRAINING_BOOTSTRAP_WARNING_FILE=str(warned))
         assert reply.stdout.endswith("ran:secrets\nstatus=3\n"), failing  # the last step still ran
@@ -467,9 +469,45 @@ def test_a_core_failure_wins_over_an_optional_one(box: Sandbox) -> None:
     assert reply.stdout.endswith("status=1\n")
 
 
-def test_the_optional_steps_are_exactly_the_tunnel_ones() -> None:
+def test_the_optional_steps_are_exactly_the_recompute_and_the_tunnel_ones() -> None:
     text = BOOTSTRAP.read_text()
-    assert "readonly OPTIONAL_STEPS=(tunnel_package tunnel)" in text
+    assert "readonly OPTIONAL_STEPS=(recompute tunnel_package tunnel)" in text
+
+
+# --- the recompute step -------------------------------------------------------------------------------------
+
+
+def test_the_recompute_step_only_queues_jobs_through_manage_sh(box: Sandbox) -> None:
+    # It saves a job per athlete for the worker and comes back: the work itself is the worker's. Like every
+    # command but migrate, it runs as a unit with a name systemd makes up.
+    reply = bash(box, "step_recompute && echo status=0 || echo status=$?", BOOTSTRAP)
+    assert reply.stdout.endswith("status=0\n"), reply.stdout + reply.stderr
+    assert re.match(r"recompute \(queued for the worker\):\s+ok\n", reply.stdout), reply.stdout
+    runs = [call for call in box.calls() if call.startswith("systemd-run")]
+    assert len(runs) == 1
+    assert runs[0].endswith("/bin/trailden-web recompute --defer")
+    assert "--unit" not in runs[0]
+
+
+def test_a_recompute_that_cant_be_queued_fails_the_step_and_says_what_to_run(box: Sandbox) -> None:
+    box.switch("migrate-fails")  # the stand-in for systemd-run then fails every command it is given
+    reply = bash(box, "step_recompute && echo status=0 || echo status=$?", BOOTSTRAP)
+    assert reply.stdout.endswith("status=1\n"), reply.stdout + reply.stderr
+    assert "recompute:" in reply.stdout
+    assert "FAILED: couldn't queue it" in reply.stdout
+    assert "ops/manage.sh recompute --defer" in reply.stdout
+
+
+def test_a_recompute_that_hangs_is_given_up_as_a_failed_optional_step(box: Sandbox) -> None:
+    # Without its own limit, a hang would run into the bootstrap's time limit, and update.sh rolls back (and
+    # restores the dump) after a bootstrap that was cut off. The step gives up first and fails: a warning.
+    box.switch("recompute-hangs")  # the stand-in sleeps 30 s
+    started = time.monotonic()
+    reply = bash(box, "step_recompute && echo status=0 || echo status=$?", BOOTSTRAP,
+                 TRAINING_RECOMPUTE_TIMEOUT="1")
+    assert time.monotonic() - started < 15, "the step waited for the hanging command"
+    assert reply.stdout.endswith("status=1\n"), reply.stdout + reply.stderr
+    assert "FAILED: couldn't queue it" in reply.stdout
 
 
 def test_only_one_bootstrap_runs_at_a_time(box: Sandbox) -> None:

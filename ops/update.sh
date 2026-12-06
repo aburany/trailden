@@ -15,7 +15,7 @@
 # tag out, run ITS bootstrap.sh --non-interactive. If that fails the old commit is checked out again, that very dump is
 # restored when the migrations changed, can't be compared, or the bootstrap was cut off by its time limit (then
 # the unit its migrate runs in is stopped first), and the OLD bootstrap runs: the virtualenv, the database and the
-# services end up as they were. A bootstrap that only failed in its optional steps (the tunnel) is
+# services end up as they were. A bootstrap that only failed in its optional steps (the recompute, the tunnel) is
 # not a failed update: the outcome is updated_with_warning. The outcome goes to /var/lib/trailden-state/update-result
 # for the status page, as fixed words only; the detail goes to /var/log/training-update.log (root only).
 #
@@ -353,7 +353,7 @@ run_bootstrap() {
         word=bootstrap
         if [[ -n $file ]]; then
             word=$(head -n 1 -- "$file" 2>/dev/null || true)
-            case $word in tunnel_package | tunnel) ;; *) word=bootstrap ;; esac
+            case $word in recompute | tunnel_package | tunnel) ;; *) word=bootstrap ;; esac
         fi
         BOOTSTRAP_WARNING=$word
     fi
@@ -392,7 +392,7 @@ rollback() {
         restored=yes
     fi
     log "bootstrap of the old release"
-    # 3 is fine here too: the old release's own optional steps (the tunnel) may not work, and it still runs.
+    # 3 is fine here too: the old release's own optional steps (the recompute, the tunnel) may not work, and it still runs.
     run_bounded "$BOOTSTRAP_TIMEOUT" "$CODE_DIR/ops/bootstrap.sh" --non-interactive || status=$?
     if ((status != 0 && status != 3)); then
         # The old release's own migrate must not be left running either, whatever is done by hand next.
@@ -476,7 +476,7 @@ run_update() {
     status=0
     run_bootstrap || status=$?
     if ((status == 3)); then
-        # Only the optional steps (the tunnel) failed. The app, the worker and the database are fine: never roll back for that.
+        # Only the optional steps (the recompute, the tunnel) failed. The app, the worker and the database are fine: never roll back for that.
         log "bootstrap of $tag: optional step failed ($BOOTSTRAP_WARNING)"
         finish updated_with_warning "$BOOTSTRAP_WARNING" no
         return 0

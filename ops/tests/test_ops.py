@@ -299,12 +299,14 @@ def test_the_steps_run_in_this_order_and_the_garmin_key_stays_last() -> None:
     assert match is not None
     steps = match.group(1).split()
     assert steps == ["packages", "uv", "user", "state", "python", "database", "updates", "secret_key",
-                     "app_config", "release", "migrate", "services", "timers", "health", "tunnel_package",
-                     "tunnel", "secrets"]
+                     "app_config", "release", "migrate", "services", "timers", "health", "recompute",
+                     "tunnel_package", "tunnel", "secrets"]
     for name in steps:
         assert re.search(rf"^step_{name}\(\) \{{$", text, re.MULTILINE), name
     assert steps.index("database") < steps.index("secret_key") < steps.index("migrate")
     assert steps.index("migrate") < steps.index("services") < steps.index("timers") < steps.index("health")
+    # The recompute's jobs go to a migrated database and a worker that runs.
+    assert steps.index("health") < steps.index("recompute")
     # The tunnel comes after the app answers, and the package before the service that runs it.
     assert (steps.index("health") < steps.index("tunnel_package") < steps.index("tunnel")
             < steps.index("secrets"))

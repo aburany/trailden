@@ -98,6 +98,8 @@ exit "$status"
 SYSTEMD_RUN = """#!/bin/bash
 echo "systemd-run $*" >>"$FAKE_STATE/calls"
 [[ -e $FAKE_STATE/migrate-fails ]] && exit 1
+# A command that never comes back (a database that waits on a lock): the client waits with it (--wait).
+[[ -e $FAKE_STATE/recompute-hangs && " $* " == *" recompute "* ]] && sleep 30
 exit 0
 """
 # A stand-in for systemd-run that really runs the command, the way systemd-run(1) says a transient service
