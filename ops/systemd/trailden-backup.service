@@ -11,7 +11,9 @@ ExecStart=/opt/training/app/ops/backup.sh
 TimeoutStartSec=3600
 Nice=10
 IOSchedulingClass=idle
-# NoNewPrivileges is left out on purpose: the script switches to the postgres user and the app user with runuser
-# and setpriv, and that has not been tried under it on the NAS.
+# The script steps down to the app user with setpriv: a system call that root makes, not a set-uid program, and
+# NoNewPrivileges only stops gaining rights through execve (systemd.exec(5)). Check on the NAS: if a night's
+# backup fails with this line and works without it, remove the line and tell Claude.
+NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes

@@ -24,7 +24,7 @@ from pytest_django.fixtures import Settings
 from update_world import World, build_world
 
 from trailden_web import statefiles, views
-from trailden_web.report import Stamped, Status, UpdateResult, update_card
+from trailden_web.report import Problem, Stamped, Status, UpdateResult, problems, update_card
 
 NOW = datetime.now(UTC)
 
@@ -127,6 +127,47 @@ def test_a_failed_update_is_told_by_the_page_in_words(tmp_path: Path, settings: 
     words = card_of(world).last_update  # type: ignore[attr-defined]
     assert "failed while setting the new release up" in words
     assert "Rolled back to v0.1.0; the database was restored from the backup" in words
+
+
+def problems_of(world: World) -> tuple[Problem, ...]:
+    """The problems the status report would list, from what root wrote (read by the app's own readers)."""
+    now = datetime.now(UTC)
+    return problems(
+        Status(
+            version="0.1.2",
+            release="v0.1.0",
+            now=now,
+            database_ok=True,
+            login_configured=True,
+            update_result=statefiles.read_update_result(world.box.state / "update-result", now=now),
+        )
+    )
+
+
+def test_an_update_that_was_cut_off_shows_as_a_problem_after_the_next_check(
+    tmp_path: Path, settings: Settings
+) -> None:
+    world = build_world(tmp_path)
+    point_settings_at(world, settings)
+    # An update was killed half-way (a reboot): its result still says "running", from yesterday.
+    (world.box.state / "update-result").write_text(
+        "time=2026-12-05T01:00:00Z\nfrom=v0.1.0\nto=v0.10.0\noutcome=running\nstep=none\nrestored=no\n"
+    )
+    assert Problem.UPDATE_ROLLBACK_FAILED not in problems_of(world)  # nothing tells anybody
+    assert world.update("--check").returncode == 0  # the daily check is the next run that gets the lock
+    got = statefiles.read_update_result(world.box.state / "update-result", now=datetime.now(UTC))
+    assert isinstance(got, UpdateResult)  # every word is one the web app knows
+    assert (got.outcome, got.from_tag, got.to_tag, got.step, got.restored) == (
+        "rollback_failed",
+        "v0.1.0",
+        "v0.10.0",
+        "none",
+        False,
+    )
+    assert Problem.UPDATE_ROLLBACK_FAILED in problems_of(world)
+    card = card_of(world)
+    assert card.good is False  # type: ignore[attr-defined]
+    assert "see \"If an update fails\" in ops/README.md" in card.last_update  # type: ignore[attr-defined]
 
 
 def test_a_hand_made_request_for_a_release_root_has_not_found_is_refused_by_root(

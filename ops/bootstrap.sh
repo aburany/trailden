@@ -356,10 +356,13 @@ step_health() {
 # UNITS: without a token there is no tunnel yet, and the web app and the worker must not wait for it.
 
 # Installs cloudflared from Cloudflare's own apt repository, which is checked with the key shipped in
-# ops/keys (pinned by sha256 in lib.sh). The program is installed when it is missing or older than
-# CLOUDFLARED_MIN_VERSION, and never upgraded by this script otherwise.
+# ops/keys (pinned by sha256 in lib.sh). apt is asked only when the program is missing, or when it says a version
+# older than CLOUDFLARED_MIN_VERSION ("apt-get install" of a package that is there upgrades it to the newest).
+# A program that is there and whose version line can't be read is left as it is, with a warning in the log and in
+# the step's line: if Cloudflare ever changes what --version prints, that must not upgrade cloudflared on every
+# bootstrap, and so on every update. Nothing else in this script ever upgrades it.
 step_tunnel_package() {
-    local codename found="" have="" words status=0 key="$here/keys/cloudflare-main.gpg"
+    local codename found="" have="" words status=0 ask_apt=0 key="$here/keys/cloudflare-main.gpg"
     codename=$(os_codename "$OS_RELEASE")
     if [[ $codename != noble ]]; then
         failed "tunnel package" "this isn't Ubuntu 24.04 (noble): Cloudflare's package line here is the one for noble"
@@ -375,8 +378,13 @@ step_tunnel_package() {
     ((CHANGED)) && log "wrote $APT_LIST"
 
     found=$(cloudflared_path)
-    [[ $found == "$CLOUDFLARED_BIN" ]] && have=$(cloudflared_version "$CLOUDFLARED_BIN" || true)
-    if [[ -z $have ]] || ! version_at_least "$have" "$CLOUDFLARED_MIN_VERSION"; then
+    if [[ $found != "$CLOUDFLARED_BIN" ]]; then
+        ask_apt=1  # missing (or somewhere else on the path)
+    else
+        have=$(cloudflared_version "$CLOUDFLARED_BIN" || true)
+        if [[ -n $have ]] && ! version_at_least "$have" "$CLOUDFLARED_MIN_VERSION"; then ask_apt=1; fi  # too old
+    fi
+    if ((ask_apt)); then
         log "apt: cloudflared"
         if ! { apt-get update -q && LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive \
             apt-get install -y -q --no-install-recommends cloudflared; } </dev/null >>"$LOG" 2>&1; then
@@ -390,9 +398,13 @@ step_tunnel_package() {
         failed "tunnel package" "cloudflared is ${found:-nowhere on the path}, the unit file runs $CLOUDFLARED_BIN"; return 1
     fi
     if [[ -z $have ]]; then
+        # The program is there, and nobody can say which version it is: it is not judged and not touched. (If
+        # it really is too old for --token-file, the next step says so: the tunnel does not stay up.)
         # The program's own first line, cut down to letters, digits and a few signs, so it can be pasted.
         words=$("$CLOUDFLARED_BIN" --version </dev/null 2>&1 | head -n 1 | tr -cd 'A-Za-z0-9 ._:()+-' | cut -c1-80 || true)
-        failed "tunnel package" "can't find N.N.N in what 'cloudflared --version' says: \"$words\""; return 1
+        log "warning: tunnel package: can't find N.N.N in what 'cloudflared --version' says (\"$words\"); cloudflared is left as it is"
+        ok "tunnel package (cloudflared is there, and left as it is: no N.N.N in what 'cloudflared --version' says: \"$words\")"
+        return 0
     fi
     if ! version_at_least "$have" "$CLOUDFLARED_MIN_VERSION"; then
         failed "tunnel package" "cloudflared $have is older than $CLOUDFLARED_MIN_VERSION, which --token-file needs"; return 1
@@ -452,6 +464,10 @@ step_secrets() {
         echo "Garmin key: not set. Later: ops/set-secret.sh garmin"
         return 0
     fi
+    # The lock is given back first: the setup is done, and this prompt may stay open for as long as the terminal
+    # does. Nothing from here on touches apt, uv, the units or the database. (A lock that update.sh handed down
+    # is not given back; but then nothing is asked either.)
+    release_lock bootstrap
     echo "Last step: the Garmin key. Paste it now; nothing is shown while you type."
     "$here/set-secret.sh" garmin || status=$?
     [[ $status == 0 || $status == 3 ]] # 3 = skipped on purpose
@@ -508,7 +524,9 @@ main() {
     [[ ${1:-} == --preflight ]] && exit 0
 
     # One bootstrap at a time: a hand run and the one an update starts would trip over each other (apt, uv, the units).
-    take_lock bootstrap "$LOCK_WAIT" || { lock_failure $? "bootstrap: another bootstrap"; exit $?; }
+    # An update holds this lock from before it changes anything until it is done, and hands it to the bootstraps
+    # it starts: they get it at once.
+    take_lock bootstrap "$LOCK_WAIT" || { lock_failure $? "bootstrap: another bootstrap, or an update,"; exit $?; }
 
     { touch "$LOG" && chmod 600 "$LOG"; } 2>/dev/null || true
     log "bootstrap start, version $(git -C "$CODE_DIR" describe --tags --always 2>/dev/null || echo unknown)"

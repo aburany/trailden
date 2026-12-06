@@ -12,7 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -335,6 +335,21 @@ def test_manage_runs_the_app_as_the_app_user_with_the_settings_files() -> None:
                          "/var/lib/training", "568"]
 
 
+def test_migrate_runs_as_a_unit_with_a_name_of_its_own_and_no_other_command_does(tmp_path: Path) -> None:
+    # update.sh has to find "migrate" again to stop it when a setup was cut off by its time limit: the time
+    # limit ends the script and systemd-run, never the unit they started.
+    from ops_helpers import Sandbox
+
+    box = Sandbox(tmp_path)
+    assert box.run("manage.sh", "migrate", "--noinput").returncode == 0
+    assert box.run("manage.sh", "status-report").returncode == 0
+    migrate, report = (call for call in box.calls() if call.startswith("systemd-run"))
+    assert "--unit=trailden-migrate " in migrate
+    assert migrate.endswith("/bin/trailden-web migrate --noinput")
+    assert "--unit" not in report
+    assert report.endswith("/bin/trailden-web status-report")
+
+
 # --- the systemd units ---------------------------------------------------------------------------------
 
 UNITS = OPS / "systemd"
@@ -381,7 +396,7 @@ def test_unit_runs_as_the_app_user_with_its_settings_files(name: str) -> None:
     service = unit["Service"]
     assert service["User"] == ["training"]
     assert service["Group"] == ["training"]
-    assert service["WorkingDirectory"] == ["/var/lib/training"]
+    assert service["WorkingDirectory"] == ["/opt/training/app"]  # root's checkout, not the app's home
     assert service["EnvironmentFile"] == ["/etc/training/secrets.env", "-/etc/training/app.env"]
     assert service["Restart"] == ["on-failure"]
     assert unit["Install"]["WantedBy"] == ["multi-user.target"]
@@ -441,15 +456,59 @@ def test_the_worker_unit_runs_the_procrastinate_worker() -> None:
 
 
 def test_unit_paths_agree_with_lib_sh(tmp_path: Path) -> None:
-    result = run_bash(f"source {OPS / 'lib.sh'}; echo \"$VENV $APP_HOME $SECRETS $APP_ENV $WEB_PORT $SRV\"",
-                      Path("/etc/training"))
-    venv, home, secrets, app_env, port, srv = result.stdout.split()
+    result = run_bash(
+        f"source {OPS / 'lib.sh'}; echo \"$VENV $APP_HOME $SECRETS $APP_ENV $WEB_PORT $SRV $CODE_DIR\"",
+        Path("/etc/training"))
+    venv, home, secrets, app_env, port, srv, code = result.stdout.split()
     service = parse_unit(UNITS / "trailden-web.service")["Service"]
     assert service["ExecStart"][0].startswith(venv + "/bin/gunicorn")
-    assert service["WorkingDirectory"] == [home]
+    assert service["WorkingDirectory"] == [code]
+    assert f"HOME={home}" in service["Environment"]
     assert service["EnvironmentFile"] == [secrets, "-" + app_env]
     assert f"127.0.0.1:{port}" in service["ExecStart"][0]
     assert service["ReadWritePaths"] == [f"{srv}/data {home}"]
+
+
+def _inside(path: str, folder: str) -> bool:
+    """Whether ``path`` is ``folder`` or somewhere below it."""
+    inner, outer = PurePosixPath(path), PurePosixPath(folder)
+    return inner == outer or outer in inner.parents
+
+
+def _app_writable(service: dict[str, list[str]]) -> list[str]:
+    """The folders the app user can write: the unit's own ReadWritePaths, and always its home and the data
+    dataset (lib.sh's values, with no test override)."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TRAINING_")}
+    reply = subprocess.run(["bash", "-c", f"source {OPS / 'lib.sh'}; echo \"$APP_HOME $SRV/data\""],  # noqa: S603, S607
+                           env=env, capture_output=True, text=True, check=True)
+    listed = [path.lstrip("-+") for value in service.get("ReadWritePaths", []) for path in value.split()]
+    return [*listed, *reply.stdout.split()]
+
+
+@pytest.mark.parametrize("name", unit_names())
+def test_no_unit_starts_in_a_folder_the_app_user_can_write(name: str) -> None:
+    # gunicorn runs ./gunicorn.conf.py from its working directory and puts that folder first on Python's
+    # module search path. In a folder the app user can write, a file left there once would run at every start,
+    # also after an update or a rollback. So no unit may start in one, whatever it runs.
+    service = parse_unit(UNITS / name)["Service"]
+    [working] = service.get("WorkingDirectory", ["/"])  # systemd starts a system service in / by default
+    working = working.removeprefix("-")
+    assert working.startswith("/"), working  # "~" would be the user's home
+    for folder in _app_writable(service):
+        assert not _inside(working, folder), f"{name} starts in {working}, which is inside {folder}"
+
+
+def test_nothing_at_or_below_the_web_apps_working_directory_is_writable_for_it() -> None:
+    # The module search path starts at the working directory: no part of that tree may be the app's to
+    # write.
+    service = parse_unit(UNITS / "trailden-web.service")["Service"]
+    [working] = service["WorkingDirectory"]
+    for folder in _app_writable(service):
+        assert not _inside(folder, working), f"{folder} is inside the working directory {working}"
+    assert "--chdir" not in service["ExecStart"][0]  # gunicorn's own switch would move it again
+    assert "--pythonpath" not in service["ExecStart"][0]
+    # HOME stays the app's own folder: the Garmin token cache is kept there, by name.
+    assert "HOME=/var/lib/training" in service["Environment"]
 
 
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")

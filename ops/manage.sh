@@ -21,7 +21,14 @@ if [[ ! -f $SECRETS ]]; then
     echo "No $SECRETS yet. Run ops/bootstrap.sh first."
     exit 2
 fi
+# systemd runs the command as a unit of its own, not as a child of this script: whatever ends this script (Ctrl-C,
+# the time limit update.sh gives a bootstrap) does not end the command. For "migrate" that matters, so it gets a
+# fixed unit name: update.sh stops it by that name after a bootstrap that was cut off, and
+# "systemctl stop trailden-migrate" does the same by hand. Every other command gets a name systemd makes up.
+unit=()
+if [[ $1 == migrate ]]; then unit=(--unit="$MIGRATE_UNIT"); fi
 exec systemd-run --quiet --pipe --wait --collect \
+    "${unit[@]}" \
     --uid="$APP_UID" --gid="$APP_UID" \
     --working-directory="$APP_HOME" \
     --setenv=HOME="$APP_HOME" \

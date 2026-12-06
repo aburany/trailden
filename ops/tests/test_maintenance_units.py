@@ -81,9 +81,88 @@ def test_the_path_unit_watches_the_request_file_the_web_app_writes() -> None:
     assert unit["Path"]["PathExists"] == [request_file] == ["/var/lib/training/update-request"]
     assert unit["Path"]["Unit"] == ["trailden-update.service"]
     assert unit["Install"]["WantedBy"] == ["multi-user.target"]
-    # A request that is never removed must not start the service for ever.
-    assert unit["Path"]["TriggerLimitBurst"] == ["5"]
-    assert unit["Path"]["TriggerLimitIntervalSec"] == ["60"]
+
+
+# --- how often the path unit may start the service ----------------------------------------------------------
+# Two limits can stop the watching for good, both from systemd.path(5):
+#   - the path unit's own TriggerLimitIntervalSec= / TriggerLimitBurst= ("If the limit is hit, the unit is
+#     placed into a failure mode, and will not watch the paths anymore until restarted");
+#   - the start limit of the service it starts, StartLimitIntervalSec= / StartLimitBurst= in systemd.unit(5)
+#     ("the error condition that the start rate limit is hit is propagated from the service unit to the path
+#     unit and causes the path unit to fail as well"). Its defaults are 5 starts in 10 s
+#     (systemd-system.conf(5)).
+# Nothing here runs systemd. The rule is modelled the way the man pages state it ("Units which are started
+# more than burst times within an interval time span are not permitted to start any more"): a window opens
+# with a start, holds at most BURST starts, and the next start after INTERVAL opens a new one.
+
+OLD_LIMITS = {"path": (60, 5), "service": (10, 5)}  # what the unit files gave before, the service by default
+
+
+def update_limits() -> dict[str, tuple[int, int]]:
+    path = parse_unit(UNITS / PATH_UNIT)["Path"]
+    service = parse_unit(UNITS / "trailden-update.service")["Unit"]
+    [path_interval], [path_burst] = path["TriggerLimitIntervalSec"], path["TriggerLimitBurst"]
+    # Left out of the service file, systemd's defaults apply.
+    [service_interval] = service.get("StartLimitIntervalSec", ["10"])
+    [service_burst] = service.get("StartLimitBurst", ["5"])
+    return {
+        "path": (int(path_interval), int(path_burst)),
+        "service": (int(service_interval), int(service_burst)),
+    }
+
+
+def first_start_refused(starts: list[float], interval: int, burst: int) -> float | None:
+    """The time of the first start one limit refuses, or None. 0 switches a limit off."""
+    if interval == 0 or burst == 0:
+        return None
+    opened, count = None, 0
+    for at in starts:
+        if opened is None or at - opened > interval:
+            opened, count = at, 1
+        elif count < burst:
+            count += 1
+        else:
+            return at
+    return None
+
+
+def watching_stops(starts: list[float], limits: dict[str, tuple[int, int]]) -> bool:
+    return any(first_start_refused(starts, *limit) is not None for limit in limits.values())
+
+
+SIX_IN_A_MINUTE = [0.0, 9.0, 18.0, 27.0, 36.0, 45.0]  # review 3, A1: a press, a reload, a press ...
+EVERY_SECOND_FOR_TEN_MINUTES = [float(second) for second in range(600)]  # faster than a person keeps up
+A_PROGRAM = [number * 0.035 for number in range(2000)]  # a junk request is dropped in about 35 ms
+
+
+def test_the_old_limits_were_reached_by_six_presses_in_a_minute() -> None:
+    assert watching_stops(SIX_IN_A_MINUTE, OLD_LIMITS)  # the model shows the finding
+
+
+def test_no_pressing_of_buttons_can_stop_the_watching_for_requests() -> None:
+    limits = update_limits()
+    assert not watching_stops(SIX_IN_A_MINUTE, limits)
+    assert not watching_stops(EVERY_SECOND_FOR_TEN_MINUTES, limits)
+    # Both limits are written into the unit files, with the same numbers: neither is left to a default.
+    assert limits["path"] == limits["service"]
+    service = parse_unit(UNITS / "trailden-update.service")
+    assert "StartLimitBurst" in service["Unit"]  # systemd reads these two in [Unit] only
+    assert "StartLimitIntervalSec" in service["Unit"]
+
+
+def test_a_limit_is_still_there_for_a_request_that_is_never_removed() -> None:
+    # Neither limit is switched off (0 would do that: "Set either to 0 to disable any form of trigger rate
+    # limiting"; "may be set to 0 to disable any kind of rate limiting"). A request that can't be removed, an
+    # update.sh that can't start, or a program that writes requests in a loop must not start root's script
+    # for ever, as fast as it goes: that still ends with the watching stopped.
+    limits = update_limits()
+    for interval, burst in limits.values():
+        assert interval > 0
+        assert burst > 0
+        assert burst / interval <= 2  # at most two starts a second, for ever, whatever writes the requests
+    assert watching_stops(A_PROGRAM, limits)
+
+
 
 
 @pytest.mark.parametrize(
@@ -162,6 +241,17 @@ def test_the_restore_test_comes_after_the_nightly_backup_and_takes_its_own_dump(
 def test_the_backup_services_reach_the_database_after_it_is_up() -> None:
     for name in ("trailden-backup.service", "trailden-restore-test.service"):
         assert "postgresql.service" in parse_unit(UNITS / name)["Unit"]["After"][0]
+
+
+@pytest.mark.parametrize(
+    "name", ["trailden-backup.service", "trailden-restore-test.service", "trailden-update-check.service"]
+)
+def test_a_job_that_only_ever_steps_down_to_another_user_can_never_gain_privileges(name: str) -> None:
+    # The scripts switch to the app user and to postgres with setpriv and runuser: a system call that root
+    # makes, not a set-uid program. NoNewPrivileges only stops gaining rights through execve
+    # (systemd.exec(5)), so it takes nothing from them. (The update service is left without it: it runs apt.)
+    assert parse_unit(UNITS / name)["Service"]["NoNewPrivileges"] == ["yes"]
+    assert "NoNewPrivileges" not in parse_unit(UNITS / "trailden-update.service")["Service"]
 
 
 def test_the_units_hold_no_secret() -> None:
@@ -362,6 +452,40 @@ def test_the_garmin_prompt_still_comes_last_and_only_without_the_flag() -> None:
 
 
 # --- the docs ---------------------------------------------------------------------------------------------
+
+
+def test_the_readme_says_what_the_scripts_really_do_about_rollbacks_backups_and_the_tunnel() -> None:
+    """Review 1, claims 1, 2, 4 and 5: sentences that were not true must not come back, and the true ones are
+    there. (What the scripts do is tested where the scripts are tested; this only keeps the words in step.)"""
+    text = " ".join((OPS / "README.md").read_text().split())  # where a line breaks does not matter
+    for not_true in (
+        "only if the list of applied migrations changed",  # claim 5: also when unreadable, or cut off
+        "bootstrap never upgrades it afterwards",  # claim 2: it does when the program says it is too old
+        "another bootstrap is running, nothing done",  # the line the script prints has changed
+        "TriggerLimitBurst=5",
+        "Nothing runs or fakes `cloudflared`",
+    ):
+        assert not_true not in text, not_true
+    for true in (
+        # claim 4: what rolls an update back is not only the health check
+        "### What rolls an update back, and what does not",
+        "any core step of the new release's `bootstrap.sh` fails",
+        "does not end within 15 minutes",
+        # claim 1: a tunnel step that hangs; where the warning can be seen
+        "A tunnel step that **hangs**",
+        "the page that shows the warning is reached through that very tunnel",
+        # claim 5: when the database is restored, and what the three numbers of the rotation mean
+        "the list of names in `django_migrations`",
+        "can't be read, before the update or after it",
+        "was cut off",
+        "the current month is one of them",
+        "counts among the 14",
+        # what the fixes of this round added
+        "### If an update was cut off",
+        "trailden-migrate.service",
+        "100 times in a minute",
+    ):
+        assert true in text, true
 
 
 def test_the_readme_describes_the_new_scripts_units_and_files() -> None:

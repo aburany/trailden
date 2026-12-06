@@ -6,7 +6,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 
 | Script | What it does |
 |---|---|
-| `bootstrap.sh` | Checks the container, then installs what is missing, starts the web app and the worker, and checks they answer. Safe to run again. `--preflight` only checks (and leaves nothing behind). `--non-interactive` asks no question (the Garmin key prompt is skipped): `update.sh` uses it. One at a time (a lock). Exit code `0`: every step worked; `1`: a core step failed; `3`: only the optional steps (`tunnel package`, `tunnel`) failed, and the app runs. |
+| `bootstrap.sh` | Checks the container, then installs what is missing, starts the web app and the worker, and checks they answer. Safe to run again. `--preflight` only checks (and leaves nothing behind). `--non-interactive` asks no question (the Garmin key prompt is skipped): `update.sh` uses it. One at a time, and never while an update runs (a lock). Exit code `0`: every step worked; `1`: a core step failed; `3`: only the optional steps (`tunnel package`, `tunnel`) failed, and the app runs. |
 | `update.sh` | Looks for a newer release and updates to it, with a backup first and a rollback if it fails. The status page's buttons start it. `update.sh --check` only looks, `update.sh vN.N.N` updates by hand. See "Updates". |
 | `backup.sh` | Dumps the database to the NAS dataset and enters the dump in the manifest. The nightly timer runs it. See "Backups". |
 | `restore-test.sh` | Proves the newest backup restores: into a scratch database, then compares the row counts. The monthly timer runs it. |
@@ -37,7 +37,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/usr/share/keyrings/cloudflare-main.gpg`, `/etc/apt/sources.list.d/cloudflared.list` | Cloudflare's signing key (copied from `ops/keys/`) and its package line | root, 644 |
 | `/usr/bin/cloudflared` | the program, from Cloudflare's package | root |
 | `/opt/training/deployed-rev` | the git commit the services were last (re)started on | root |
-| `/var/lib/trailden-state` | the one folder root writes for the status page. Only root can write there, so the app user (which could be compromised) reads what is in it and can never change or replace any of it. Made by `bootstrap.sh` (step `state`) and by every script that writes there, which refuses it if it is a link or anything but root's own | root, 755 |
+| `/var/lib/trailden-state` | the one folder root writes for the status page. Only root can write there, so the app user (which could be compromised) reads what is in it and can never change or replace any of it. Made by `bootstrap.sh` (step `state`), or by the first script that writes there, when it is missing. A folder that is there is looked at first and never put right: a link, a folder that isn't root's own, or one that anybody else could write is refused as it is | root, 755 |
 | `/var/lib/trailden-state/release` | one line, the release tag (`v1.2.3`, or `unknown`); the status page shows it | root, 644 |
 | `/var/lib/trailden-state/update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result` | what the scripts tell the status page, as `key=value` lines of fixed words (see "What the status page reads") | root, 644 |
 | `/var/lib/trailden-state/backups` | the **manifest**: one line for each dump `backup.sh` made (name, size, sha256, kind, time). Only a dump listed here, whose sha256 still matches, is restored, tested or rotated away. It lives on the container's own disk, so it is lost with the container (see "After a disaster") | root, 644 |
@@ -45,7 +45,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/var/lib/training/update-request` | the one line the status page's buttons leave for root: `check` or `update vN.N.N`. The only file in the app's home that root looks at: it reads it without blocking (a plain file, at most 64 bytes) and deletes it as soon as it is read. Files an older release kept in the app's home (`release`, `update-result` and the others above) are removed by `bootstrap.sh` and never read | training, 640 |
 | `/srv/training/data/backups` | the database dumps, `trailden-<UTC time>.dump`. Written by the app user: it is the one user known to reach the dataset. Nothing in it is believed unless the manifest lists it | training, 750 (files 640) |
 | `/var/log/training-update.log`, `/var/log/training-backup.log` | the tools' own output for `update.sh`, and for `backup.sh`, `restore.sh` and `restore-test.sh` (never printed) | root, 600 |
-| `/run/trailden/trailden-update.lock`, `trailden-db.lock`, `trailden-bootstrap.lock`, `trailden-inventory.lock` | one update or check at a time (a restore takes this one too); one backup, restore or restore test at a time; one bootstrap at a time; one inventory at a time. The folder `/run/trailden` is made by the scripts for root alone: a lock file in a folder the app user can write (`/run/lock`) could be a link it planted. A script that can't use the folder says so (exit 1); "busy" is exit 75 | root, 700 |
+| `/run/trailden/trailden-update.lock`, `trailden-db.lock`, `trailden-bootstrap.lock`, `trailden-inventory.lock` | one update or check at a time (a restore takes this one too); one backup, restore or restore test at a time; one bootstrap at a time (an update holds this one too, from before it changes anything until it is done); one inventory at a time. The folder `/run/trailden` is made by the scripts for root alone when it is missing (after every boot): a lock file in a folder the app user can write (`/run/lock`) could be a link it planted. A folder that is there is looked at first and never put right: if it is a link, not root's own, or writable by anybody else, the script says it can't use it (exit 1); "busy" is exit 75. The lock files are root's alone too, and no program that root starts as the app user gets a descriptor on one (see "What root starts as the app user") | root, 700 (files 600) |
 | `/srv/training/inbox` | NAS dataset: your exports. The app can read but never write | NAS ACL |
 | `/srv/training/data` | NAS dataset: the app's files and the nightly database dump | training, 750 |
 | `/srv/training/data/unpacked/<UTC time>/`, `<UTC time>.inventory.txt`, `.inventory.json` | what `inventory.sh` unpacked, and its report, next to it. Yours to delete | training, 750 |
@@ -64,24 +64,30 @@ and a re-run changes only what is missing or different.
 | Step | What it does |
 |---|---|
 | packages, uv, user, python, database | as before: apt packages, the pinned uv, the `training` user, `uv sync` into `/opt/training/venv`, the PostgreSQL role and database. `packages` asks apt only when a package is really missing (`dpkg-query`), so an update doesn't fail because a mirror is down for a day; when it does, it first brings Cloudflare's signing key up to date from `ops/keys/` (the `apt-get update` there reads Cloudflare's list too) and installs only what is missing |
-| state | makes `/var/lib/trailden-state` (root, 755; refused if it is a link or not root's own) and removes the files older releases left in the app's home (`release`, `update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`), by name, with `rm -f`: never read, never followed |
+| state | makes `/var/lib/trailden-state` if it is missing (root, 755; one that is there is refused if it is a link, not root's own, or writable by anybody else) and removes the files older releases left in the app's home (`release`, `update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`), by name, with `rm -f`: never read, never followed |
 | updates | points git at the read-only deploy key, with `BatchMode=yes` (git never waits for a question; set on every run, so an existing install gets it) |
 | secret key | if `TRAILDEN_SECRET_KEY` isn't in `secrets.env`, makes one (64 URL-safe characters from Python's `secrets`) and stores it. Never printed, never on a command line. A key that is there but shorter than 32 characters is not replaced: the step fails and says so |
 | app config | creates `app.env` with `TRAILDEN_ALLOWED_HOSTS` if the file is missing. An existing file is never rewritten (only its mode is put right) |
 | release | writes the checkout's exact git tag (or `unknown`) to `/var/lib/trailden-state/release` |
-| migrate | `ops/manage.sh migrate --noinput` (the app's tables and Procrastinate's) |
+| migrate | `ops/manage.sh migrate --noinput` (the app's tables and Procrastinate's). It runs as the unit `trailden-migrate.service`, so it can be found and stopped by name (see "If an update fails", point 4) |
 | services | copies the two unit files into `/etc/systemd/system` if they differ, reloads systemd, enables both, and restarts them when a unit file changed, when the git commit is not the one recorded in `/opt/training/deployed-rev`, or when one isn't running |
 | timers | makes `/srv/training/data/backups` as the app user, installs the update path, the three timers and their four oneshot services, reloads systemd when a file changed, enables the four `.path` and `.timer` units and (re)starts those that changed or aren't running. It never restarts a `.service`: this step runs inside `trailden-update.service` during an update |
 | health | polls `http://127.0.0.1:8000/healthz` for up to 30 seconds and expects exactly `ok`; then checks both units are running. On failure it prints each unit's `ActiveState`, `SubState`, `Result` and `ExecMainStatus` (codes only, no journal text), which tells a sandbox failure from the app refusing to start |
-| tunnel package (optional) | refuses if the container isn't Ubuntu noble. Copies `ops/keys/cloudflare-main.gpg` to `/usr/share/keyrings/` (only if its sha256 is the pinned one, and only if it differs), writes `cloudflared.list`, and installs `cloudflared` with apt if the program is missing or older than 2025.4.0. The program must be `/usr/bin/cloudflared` (a link to it is fine): the unit file runs that path. Prints `tunnel package (cloudflared N.N.N)` |
+| tunnel package (optional) | refuses if the container isn't Ubuntu noble. Copies `ops/keys/cloudflare-main.gpg` to `/usr/share/keyrings/` (only if its sha256 is the pinned one, and only if it differs), writes `cloudflared.list`, and asks apt for `cloudflared` if the program is missing, or says a version older than 2025.4.0 (apt then installs the newest). A program that is there and whose version line can't be read is **left as it is**: apt is not asked (it would upgrade it), the step passes, and its line and the log say so. The program must be `/usr/bin/cloudflared` (a link to it is fine): the unit file runs that path. Prints `tunnel package (cloudflared N.N.N)` |
 | tunnel (optional) | no token file yet: prints `tunnel: waiting for the token (ops/set-secret.sh tunnel)` and goes on (not a failure; nothing is installed). With a token: installs the unit, reloads systemd, enables it, and (re)starts it when the unit file changed, the token changed (its sha256 against the one in the marker) or it isn't running. Then it waits a few seconds and checks the unit is active and still the same process. The marker is written only after that works, so a bad token is tried again on the next run. A token file with odd characters is refused and never shown |
 | secrets | the Garmin key prompt, always last |
 
 If an optional step (`tunnel package`, `tunnel`) fails, the run goes on with the rest, says so, and ends with exit code **3**
 instead of 0 (a failure of a core step still stops there with 1). With `update.sh` that is an update that worked
-(`updated_with_warning`, see "Updates"), never a rollback. `bootstrap.sh` takes the lock `trailden-bootstrap.lock` after its
-checks, so a run by hand and the one an update starts can't overlap: the second waits up to 15 minutes, then says
-`bootstrap: another bootstrap is running, nothing done` (exit 75).
+(`updated_with_warning`, see "Updates"), never a rollback. (An optional step that **hangs** until the bootstrap's time
+limit is not a failed step: see "What rolls an update back, and what does not".) `bootstrap.sh` takes the lock `trailden-bootstrap.lock` after its
+checks, so two runs can't overlap: the second waits up to 15 minutes, then says
+`bootstrap: another bootstrap, or an update, is running, nothing done` (exit 75). An update takes the same lock itself,
+before it changes anything, and hands it to the bootstraps it starts (they never wait for it). So a `bootstrap.sh` by
+hand waits for a running update, and an update that finds a bootstrap running does nothing and says
+`update: a bootstrap (ops/bootstrap.sh) is running, nothing done` (exit 75; a request from the page is answered `busy`).
+A run by hand gives the lock back before the last step, the Garmin key prompt: the setup is done by then, and the
+prompt may stay open for as long as your terminal does.
 
 Changing `app.env` or `secrets.env` by hand does not restart anything. Run
 `systemctl restart trailden-web trailden-worker` afterwards.
@@ -94,6 +100,10 @@ readable), `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `RestrictAddressFamili
 `SystemCallFilter=@system-service` and `MemoryDenyWriteExecute`. That last one blocks code that needs memory that is both writable and executable
 (a JIT such as numba): if a future dependency needs it, remove that one line. Settings come
 from `secrets.env` and `app.env` through systemd's `EnvironmentFile=`; nothing secret is in a unit file.
+Both start in `/opt/training/app` (`WorkingDirectory=`), root's own checkout, and not in the app's home: gunicorn runs
+`./gunicorn.conf.py` from the folder it starts in and puts that folder first on Python's module search path, so it must
+be a folder the app user can't write, with nothing below it that it can write. `HOME` is still `/var/lib/training`.
+A test checks that no unit starts in a folder the app user can write.
 The tunnel is a third unit, `trailden-tunnel.service`. It is not in the list the `services` and `health`
 steps use: with no token there is no tunnel, and that must not stop the app or the worker.
 
@@ -127,8 +137,9 @@ whole app against a private PostgreSQL. These need the real container and are tr
 
 For the web address (step 2) the tests run the scripts and the bootstrap steps with stand-ins for `systemctl`,
 `curl` and `apt-get`, check the unit files (parsed; `systemd-analyze verify` finds no unknown directive), and
-check the pinned key (checksum, and the primary key's fingerprint with `gpg` in a throwaway home). Nothing runs
-or fakes `cloudflared` and nothing contacts Cloudflare. Only the NAS can show:
+check the pinned key (checksum, and the primary key's fingerprint with `gpg` in a throwaway home). The real
+`cloudflared` is never run and nothing contacts Cloudflare (for the version check a three-line script that prints a
+version line stands in for the program). Only the NAS can show:
 
 - that Cloudflare's repository accepts the shipped key and the line `... noble main`. (The dev machine's own
   `cloudflared.list` uses the suite `any` instead of `noble`: if apt says the `noble` suite isn't there, that is the
@@ -139,8 +150,8 @@ or fakes `cloudflared` and nothing contacts Cloudflare. Only the NAS can show:
   never runs.) Check the same on the NAS, and that no unit or timer named `cloudflared*` appears:
   `systemctl list-unit-files 'cloudflared*'`.
 - the words `cloudflared --version` prints. The check takes the first `N.N.N` in them (the dev machine's package is
-  version 2026.10.4, so the shape is `year.month.number`). If the step says it can't read a version, paste the line it
-  printed.
+  version 2026.10.4, so the shape is `year.month.number`). If the step says it found no `N.N.N` (it then leaves the
+  program as it is and goes on), paste the line it printed.
 - `DynamicUser=yes` and `LoadCredential=` inside the Incus container (a dynamic user needs a range of free user ids
   there). `${CREDENTIALS_DIRECTORY}` in `ExecStart=` was tried here with a stand-in program in a user systemd 255
   (the program saw the token file with exactly the token's bytes); the NAS's systemd is checked by the unit starting.
@@ -162,8 +173,9 @@ or fakes `cloudflared` and nothing contacts Cloudflare. Only the NAS can show:
   sandbox: tell Claude.
 - the Service URL `http://127.0.0.1:8000`. Cloudflare's own example uses `localhost`, but gunicorn listens on IPv4
   only, and `localhost` might be tried as IPv6 (`::1`) first.
-- the paths `bootstrap.sh` took here without a real program: it has never seen a successful install of cloudflared,
-  a "too old" version, or a version line it can't read. Those three branches of `tunnel package` are only tried on the NAS.
+- a real install of cloudflared by apt. The three branches of the version check (new enough: apt is not asked; too
+  old: apt is asked; a version line that can't be read: apt is not asked, a warning) are tried here with the stand-in
+  script, never with the real program.
 - the wording of the Cloudflare dashboard pages below (read on 4 December 2026; they change).
 
 For updates and backups (step 3) the tests run the real scripts against a made-up git repository (every release tag holds
@@ -172,13 +184,17 @@ role, filled with made-up rows), and stand-ins for `systemctl`, `systemd-run`, `
 files are parsed and `systemd-analyze verify` finds no unknown directive. Only the NAS can show:
 
 - that **root in the container can't be relied on** to write the dataset, so the scripts never ask it to: the dumps and the
-  backup folder are made by the app user (`setpriv`), and `pg_dump` runs as `postgres` and writes into a pipe. The test
-  stand-in for `setpriv` just runs the command, so "the file is owned by the app user, mode 640, on the dataset" is only
+  backup folder are made by the app user (`setpriv`), and `pg_dump` runs as the app user too and writes into a pipe. The test
+  stand-in for `setpriv` does not switch the user, so "the file is owned by the app user, mode 640, on the dataset" is only
   seen on the NAS: `ls -l /srv/training/data/backups` after the first `ops/backup.sh`. If the dataset has NFSv4 ACLs,
   look at what `chmod 640` really did there;
-- `systemd` itself: that `trailden-update.path` starts the service once per request, and again for a second request
-  after the first has finished, without ever hitting its start limit (`TriggerLimitBurst=5` in 60 seconds). Press
-  "Check for updates" twice, a minute apart, and look at `systemctl status trailden-update.path`;
+- `systemd` itself: that `trailden-update.path` starts the service once per request, and again for the next request
+  after the first has finished, and that a run of requests does not stop the watching. Both units allow 100 starts in
+  a minute (`TriggerLimitBurst=` in the path unit, `StartLimitBurst=` in the service; the tests only do the sums with
+  the rule as the man pages state it). To try it, as root (eight requests, five seconds apart, written the way the
+  page writes them; the old limit was 5 in a minute):
+  `for i in 1 2 3 4 5 6 7 8; do setpriv --reuid=568 --regid=568 --clear-groups sh -c 'printf "check\n" >/var/lib/training/.r && mv /var/lib/training/.r /var/lib/training/update-request'; sleep 5; done; systemctl is-active trailden-update.path; cat /var/lib/trailden-state/update-check`
+  should print `active` and a check from the last few seconds with `outcome=ok`;
 - that the web app's sandbox (`ProtectSystem=strict`, `UMask=0027`) really lets it write `/var/lib/training/update-request`
   and read `/srv/training/data/backups` and the files in `/var/lib/trailden-state`: the first press of a button, and
   `backups_kept` and the update and backup lines in the report;
@@ -195,14 +211,44 @@ files are parsed and `systemd-analyze verify` finds no unknown directive. Only t
 - the first real button press through Cloudflare. A browser there sends `Origin: https://trailden.wolfsden.zone` while the
   app sees plain http; the tests send that header with the test client and it passes only through
   `CSRF_TRUSTED_ORIGINS`, but only the real thing shows that Cloudflare doesn't change it;
-- that `trailden-backup.service` and `trailden-restore-test.service` work without `NoNewPrivileges` (left out on
-  purpose: `runuser` and `setpriv` switch users) and that adding it would not break them;
+- that `trailden-backup.service` and `trailden-restore-test.service` work with `NoNewPrivileges=yes`. It only stops
+  gaining rights through a set-uid program or file capabilities (`systemd.exec(5)`); `setpriv` and `runuser` step
+  down with a system call that root makes, and the scripts run no set-uid program. Not tried under the real system
+  manager: after the update, run `systemctl start trailden-backup.service && cat /var/lib/trailden-state/backup-result`
+  (it should say `outcome=ok`). If it fails with that line and works without it, remove the line;
+- how root's helpers are started as the app user (`as_app` in `lib.sh`): `setsid --fork --wait env -i ... setpriv
+  --reuid=568 --regid=568 --clear-groups --no-new-privs --pdeathsig KILL -- command`. The tests run all of it but the
+  switch of the user id (that needs root): the stand-in for `setpriv` drops those three options and hands the rest to
+  the real `setpriv`;
 - that `git fetch --tags --prune --prune-tags origin` with the read-only deploy key reaches GitHub from the container
   (`ops/update.sh --check`), and that `git checkout` of a tag then succeeds in `/opt/training/app` (owned by root);
 - the first real `ops/restore.sh` and `ops/restore-test.sh` on the NAS's PostgreSQL (the tests ran PostgreSQL 16.x from
   Ubuntu; the container has the same package), and how long the nightly dump and the monthly test take on the real data;
 - a rollback with a real failing release. Try it once on purpose before relying on it: tag a test release whose
   `bootstrap.sh` fails, and press the button.
+
+## What root starts as the app user
+
+Root never reads or writes the NAS dataset itself, and never talks to the app's database as itself: `ls`, `find`,
+`pg_dump`, `pg_restore`, `psql`, `python3` and the like are started **as the app user** (`as_app` in `lib.sh`). Such a
+helper has the app's own user id, so the app, if it is ever taken over, could look at it and signal it. So a helper
+gets nothing of root's:
+
+- **no open file**: every descriptor but input, output and error output is closed first. Above all that is root's
+  lock descriptors: with one of those the app could hold root's lock and stop backups, restores and updates;
+- **no environment**: only `PATH` and `HOME=/var/lib/training`, plus what a call adds for its own command. The
+  PostgreSQL programs need no variable: they use the local socket, and the role and the database are named on their
+  command line;
+- **no terminal and no input**: a session of its own, and `/dev/null` as input (the one helper that is fed through
+  a pipe, the writer of a dump, says so);
+- **no way up**: `--no-new-privs`.
+
+A helper never outlives the script that started it: it is killed when the script is (a time limit, Ctrl-C).
+What this does not change: the app user can still kill or stop such a helper (it has the same user id), so a
+taken-over app can make any backup or update fail. And a helper's output still goes where the script's goes; by
+hand that is your terminal. The kernel setting `kernel.yama.ptrace_scope` (1 or more) is what keeps another process
+of the app user from using it: `cat /proc/sys/kernel/yama/ptrace_scope /proc/sys/dev/tty/legacy_tiocsti` should print
+`1` and `0` in the container.
 
 ## How a secret travels
 
@@ -226,7 +272,9 @@ doesn't say whether a line end is trimmed.
 - Python packages from PyPI, every one pinned with its hash in `uv.lock`.
 - The code from GitHub over SSH, with GitHub's host key pinned in `/etc/training/known_hosts`.
 - `cloudflared` through apt from `https://pkg.cloudflare.com/cloudflared`, checked with the key in `ops/keys/`.
-  The version is not pinned: the first install takes the newest one, bootstrap never upgrades it afterwards.
+  The version is not pinned: the first install takes the newest one. After that bootstrap asks apt for it again
+  only if the installed program says a version older than 2025.4.0 (apt then installs the newest). It never does
+  for a program that is new enough, and never for one whose version line it can't read (it warns instead).
 
 ## The signing key
 
@@ -296,7 +344,7 @@ Later:
 - **Switch the tunnel off:** `systemctl disable --now trailden-tunnel`. Deleting the token file alone does not stop it.
 - **A newer cloudflared:** `apt-get update && apt-get install --only-upgrade cloudflared`, then
   `systemctl restart trailden-tunnel`. Bootstrap installs the program when it is missing or older than 2025.4.0 and
-  leaves it alone otherwise.
+  leaves it alone otherwise, also when it can't read its version (the `tunnel package` line then says so).
 - **Don't paste `systemctl status trailden-tunnel` or journal lines** without reading them first: the program's own
   messages are not filtered. What is safe: the lines `bootstrap.sh` prints, and `ops/manage.sh status-report`.
 - **The status page and report** have a `tunnel` line: `running`, `not running` (the unit is there and isn't running:
@@ -324,11 +372,20 @@ reads as `never`; anything else that is wrong reads as `unknown`. Nothing of a f
 `rollback_failed`, `bad_request` and `busy`; its `step` is the part of the update that stopped (`fetch`, `tag_moved`, `tag`,
 `dirty`, `backup`, `checkout`, `bootstrap`, `restore`, `rollback`; also `request` and `lock`, and `none`; for
 `updated_with_warning` the optional step that failed, `tunnel_package` or `tunnel`); `restored` says whether the
-database was put back from the dump. The status report (`ops/manage.sh status-report`) has the lines
+database was put back from the dump. `rollback_failed` with the step `none` is an update that was **cut off** (the
+container was restarted, or `update.sh` was stopped or killed): nothing was rolled back. See "If an update was cut off". The status report (`ops/manage.sh status-report`) has the lines
 `update_available`, `last_update`, `last_check_age`, `last_backup`, `backups_kept` and `last_restore_test`. These are
 problems: a backup that never ran, failed, can't be read or is more than 36 hours old; no dump in the folder; a restore
-test that failed or is more than 45 days old; an update whose rollback failed. A restore test that has never run is not (the
-first one runs on the first of the month).
+test that failed or is more than 45 days old; an update whose rollback failed, or that was cut off. A restore test that
+has never run is not (the first one runs on the first of the month).
+
+`update-result` is also the only record of an update that failed, and what is in a request is up to the app. So a
+request that changes nothing never wipes that record. While the file says `rollback_failed`, no answer to a request is
+written into it (`busy`, `bad_request`, `refused`, `current`): the answer is still printed (the journal of
+`trailden-update.service`) and noted in the update log. While it says `rolled_back`, `busy` and `bad_request` are not
+written; an update request that is refused is, so that the button does not seem to do nothing. The record is replaced by
+the next update that really starts (it has taken its dump and is about to switch the code), and by every
+`ops/update.sh vN.N.N` run by hand: that is how you clear it once the app is right again.
 
 ## Updates
 
@@ -346,12 +403,20 @@ The status page has an "Updates" box with two buttons. The web app can't run cod
    exact shapes are accepted. An update request is only believed when it names **the newest release root's own fetch
    finds** and that release is **newer than the one running**: a forged note can't send the app back to an old release.
    By hand (`ops/update.sh vN.N.N`) any release that exists is allowed.
-4. If another update or check holds the lock, the request is answered with `busy` and dropped: press the button again. If
+4. If another update or check holds the lock, the request is answered with `busy` and dropped: press the button again.
+   (`busy` is not written over the record of an update that failed: see "What the status page reads".)
+   The same goes for an update request while `ops/bootstrap.sh` runs by hand (a check is not held up by that). If
    the lock can't be used at all (`/run/trailden` isn't root's own folder), that is a refusal at step `lock`, not `busy`.
    The page itself also refuses a button press (409) while a request is waiting or an update is running.
 5. If the path unit is down, nothing picks the request up, and it stays in the folder: the page says "A request is
    waiting" and shows no buttons. Run `ops/update.sh --from-request` as root to take it by hand (or delete
-   `/var/lib/training/update-request`), and look at `systemctl status trailden-update.path`.
+   `/var/lib/training/update-request`), and look at `systemctl status trailden-update.path`. systemd stops the
+   watching by itself when the service was started more than **100 times in a minute**. Pressing buttons never gets
+   there. What does: a program that writes requests one after the other (the app, if it is ever taken over; then
+   the watching stops, which ends that), a request that can't be removed, or an `update.sh` that can't start. To watch
+   again: `systemctl reset-failed trailden-update.service trailden-update.path; systemctl restart trailden-update.path`
+   (`ops/bootstrap.sh` restarts the path unit too). Updates by hand (`ops/update.sh vN.N.N`) and the daily check do
+   not need the path unit.
 
 `trailden-update-check.timer` runs `ops/update.sh --check` every day at about 06:00. It only fetches the tags
 (`git fetch --tags --prune --prune-tags`, through the read-only deploy key) and notes the newest tag of the shape `vN.N.N`,
@@ -371,14 +436,20 @@ An update, step by step (each step has a name in `update-result`):
    app, the worker and the database are fine, so that is **not** a failed update and never a rollback. The outcome is
    `updated_with_warning` and the step names what failed (`tunnel_package` or `tunnel`); the status page says so in words. Look
    at the end of `/var/log/training-bootstrap.log` and run `ops/bootstrap.sh` again by hand. Any other failure is rolled back.
+   Mind where you can read that warning: the page that shows the warning is reached through that very tunnel. If the
+   tunnel is what failed, the page does not open from outside at all, and you see the warning only on the NAS:
+   `ops/manage.sh status-report` (the lines `last_update` and `tunnel`).
 
 Every step that can hang has a bound (fetch 2 minutes, a bootstrap 15, a dump or a restore 30; the processes it started
 are killed with it), so a hang is a failure that gets rolled back, not a kill of the whole update. The unit's own
-`TimeoutStartSec` (2 hours) is only the last stop.
+`TimeoutStartSec` (2 hours) is only the last stop. An update that is **killed as a whole** (that last stop, a restart
+of the container, `systemctl stop trailden-update`, a kill for memory) is not rolled back: nothing is left running
+that could. See "If an update was cut off".
 
-If step 4 or 5 fails, the update is rolled back: the old commit is checked out again; the pre-update dump is restored
-(`ops/restore.sh --yes --db-only`, which first checks it against the manifest and its sha256) **only if the list of applied
-migrations changed** (or can't be read to tell); then **the old checkout's** `bootstrap.sh --non-interactive` runs
+If step 4 or 5 fails, the update is rolled back: if the new release's bootstrap was cut off, `trailden-migrate.service` is
+stopped first; the old commit is checked out again; the pre-update dump is restored
+(`ops/restore.sh --yes --db-only`, which first checks it against the manifest and its sha256) **when the database may have
+been changed** (the three cases are listed below); then **the old checkout's** `bootstrap.sh --non-interactive` runs
 (its exit code 3 counts as fine here too), which puts the old packages, the old migrate and the old services
 back; then the web app and the worker are **restarted and asked** (`/healthz`), because the old bootstrap restarts them
 only when something changed, and a new release that failed early left them running with the new code in the virtualenv. The
@@ -388,11 +459,47 @@ database-only: the virtualenv holds the *new* release's code until the old boots
 there would apply the new migrations to the restored database again. If the restore or the old release's bootstrap
 fails too, the outcome is `rollback_failed` and the services may be stopped: see "If an update fails".
 
+### What rolls an update back, and what does not
+
+An update is rolled back when:
+
+- the checkout of the new release fails (step `checkout`);
+- any core step of the new release's `bootstrap.sh` fails (step `bootstrap`). That is every step but the two tunnel
+  ones: `packages`, `uv`, `user`, `state`, `python`, `database`, `updates`, `secret key`, `app config`, `release`,
+  `migrate`, `services`, `timers`, `health`, `secrets`. The health check is only one of them;
+- the new release's bootstrap does not end within 15 minutes, or is killed (step `bootstrap` too). A tunnel step
+  that **hangs** until then is a rollback like any other; in practice that can only be `apt-get` installing
+  `cloudflared`. Only a tunnel step that *fails* is a warning.
+
+It is not rolled back when:
+
+- only the tunnel steps failed: `updated_with_warning`;
+- it was refused before anything was changed: `refused` at `fetch`, `tag_moved`, `tag`, `dirty`, `backup` or `lock`, or
+  `busy` (another update or check, or a `bootstrap.sh` run by hand, was running);
+- `update.sh` itself was killed. Then nothing is left to do a rollback: see "If an update was cut off".
+
+In a rollback the database is put back from the pre-update dump when one of these is true:
+
+- the list of applied migrations is not what it was before the update. What is compared is the list of names in
+  `django_migrations` (app and migration), not the tables themselves: a migration that changes no table counts, a
+  change made outside a migration does not;
+- that list can't be read, before the update or after it: the database did not answer at that moment, or the program
+  that reads it was killed. It runs as the app user, so an app that was taken over can force a restore this way;
+- the new release's bootstrap was cut off (its 15 minutes, or a kill). Nobody knows then how far its migration
+  got, so the dump is always restored. This costs the data written since the dump (minutes), also when the hang was
+  in a step after `migrate`.
+
+In every other rollback the database is left as it is.
+
 `update.sh` is never changed under its own feet: every line is in a function and the last line runs `main` and exits,
 because `git checkout` replaces the file while it runs. The detail of every step goes to `/var/log/training-update.log`.
 What `update.sh` prints, and writes to `update-result`, is fixed words and release tags only. A log that can't be written to
 (a full disk) is replaced by nothing, for `update.sh`, `backup.sh`, `restore.sh` and `restore-test.sh` alike: it never stops an
-update, and above all never a rollback.
+update, and above all never a rollback. That also holds when the disk fills up **during** an update: what the scripts
+`update.sh` starts print (`backup.sh`, `bootstrap.sh`, `restore.sh`) goes through a pipe into the log, and a line
+that can't be written there is dropped instead of ending the script that printed it. What a full disk still does: the
+steps themselves may fail (a dump, `uv sync`), and `update-result` is on the same disk, so the page may go on saying
+`running` (then see "If an update was cut off").
 
 **The first update to the release that has the `/var/lib/trailden-state` folder.** The `update.sh` that runs it is still the
 old one, held in memory: it writes its result to the old place (`/var/lib/training/update-result`), which the new web app no
@@ -401,6 +508,18 @@ check). The old `update.sh` also treats exit code 3 as a failure; the new `boots
 failed, so if they do on that one update it is rolled back as before. The old dumps in the backup folder are not in the manifest
 (see "Backups"); the pre-update dump of that update is made by the old `backup.sh` and isn't either, and the old `restore.sh`
 restores it by itself. The new `bootstrap.sh` removes the old files in `/var/lib/training` (step `state`).
+
+**The first update to a release that changes `update.sh`.** The same holds every time: the `update.sh` that runs an update
+is the one of the release you are coming **from** (it is held in memory), while the `bootstrap.sh`, `manage.sh` and `lib.sh`
+it starts are the new release's. For the release that brought the `trailden-migrate` unit and the bootstrap lock held by
+the update, that means, for that one update only: the update does not hold the bootstrap lock (don't run
+`ops/bootstrap.sh` by hand while it runs: the update would be rolled back, or end as `rollback_failed`, as before); and if
+the new release's bootstrap runs into its 15 minutes, the old `update.sh` does not stop `trailden-migrate.service` and
+restores the dump only when the list of applied migrations has changed by then. After such a rollback look yourself:
+`systemctl is-active trailden-migrate` (see "If an update fails", point 4). The other things `update.sh` itself does
+since that release are not there for that one update either: a full disk can still end `restore.sh` in the middle of
+its rollback, and its own `busy` or `bad_request` can still replace an older record. The new `update.sh` runs from the
+next check or request on.
 
 The first release that has these scripts has to be installed by hand (the old checkout has no `update.sh` yet):
 `git -C /opt/training/app fetch --tags && git -C /opt/training/app checkout vN.N.N && /opt/training/app/ops/bootstrap.sh`.
@@ -433,9 +552,13 @@ dumps the manifest lists), and
 touches only names of exactly that shape (anything else in the folder is left alone):
 
 - the newest 14 nightly dumps,
-- and the newest nightly dump of each of the 12 newest months that have one (a gap in the backups doesn't cost the
-  history before it),
+- and the newest nightly dump of each of the 12 newest months that have one (the current month is one of them; a gap
+  in the backups doesn't cost the history before it),
 - and, apart from those, the newest 5 pre-update dumps.
+
+The dump the monthly restore test takes (`--fresh`) is a nightly dump like any other: it counts among the 14. Only
+dumps the manifest lists, and whose content is unchanged, are ever deleted. So the dumps that were in the folder before
+the release that brought the manifest are never rotated away: delete them by hand when you are sure you don't need them.
 
 **Secrets are not in a dump.** They are in `/etc/training` (the Garmin key, the tunnel token, the Access settings), on the
 container's own disk: type them again after a disaster. The folder is on the NAS dataset, so the dumps survive the loss of the
@@ -552,12 +675,48 @@ The status page says `rolled_back` (the old release is running again; look at `/
    `ops/restore.sh --db-only /srv/training/data/backups/trailden-<time>-pre-update.dump` (the newest `-pre-update` one),
    then `ops/bootstrap.sh` from the release you are on (`git -C /opt/training/app describe --tags`).
 3. If the `step` was `rollback`: the database is fine, the old release's setup failed. Run `ops/bootstrap.sh` and read what it says.
-4. A bootstrap that was killed by its time limit (15 minutes) can leave a transient `manage.sh` unit running (`systemctl list-units
-   'run-*.service'`): `migrate` was started through `systemd-run`, which the time limit does not reach. It ends by itself when the
-   command ends; `systemctl stop <unit>` ends it at once. The risk is a migration that is still running while the old release's
-   bootstrap starts: look at `ops/manage.sh status-report` (`migrations_unapplied`) before you trust the rollback.
+4. `migrate` runs as a unit of its own, `trailden-migrate.service` (`ops/manage.sh` hands it to `systemd-run`), so a time limit
+   or Ctrl-C ends the scripts that wait for it, never the migration itself. `update.sh` takes care of that: after a bootstrap that
+   was cut off (its 15 minutes, or a kill) it stops that unit, waits until it is down, and then **always restores the pre-update
+   dump**, because nobody knows how far the migration got. If it could not make sure the unit is down, the log says
+   `could not make sure that trailden-migrate.service has ended` and the rollback goes on: the restore ends every session of the
+   database before it replaces it. After a `bootstrap.sh` **run by hand** that you ended with Ctrl-C, look yourself:
+   `systemctl is-active trailden-migrate` says `active` while a migration still runs. Let it finish, or end it with
+   `systemctl stop trailden-migrate`, before you run anything else. Don't lean on `migrations_unapplied` in the status report
+   here: it counts the migrations the running code knows and the database lacks, so old code on a newer database reads 0.
 5. A rollback puts the old **code** back, but a unit file the newer release added (a new timer, say) stays installed and
    enabled until you remove it by hand (`systemctl disable --now <unit>`, delete the file in `/etc/systemd/system`, `daemon-reload`).
    The old release doesn't know it and never removes it.
 6. If nothing helps, check out the last good release (`git -C /opt/training/app checkout vN.N.N`) and run `ops/bootstrap.sh`;
    the dumps in `backups/` are the way back for the data.
+
+### If an update was cut off
+
+A restart of the container, `systemctl stop trailden-update`, the unit's two-hour limit or a kill for memory ends
+`update.sh` where it is. Nothing rolls that back, and `update-result` goes on saying `running`. The next `update.sh` that
+runs (the daily check, a button, or you) sees that nobody holds the update lock any more, prints
+`the last update, vA to vB, was cut off before it ended` and records it as `rollback_failed` with the step `none`: the
+status report then lists the problem `update_rollback_failed`. (Until that run the page says "running"; after two
+hours it shows the buttons again.) **Don't use the buttons for this.** A press that is refused, or that finds the
+release "already running", leaves the record as it is. But an "Update to ..." that does start is a whole new update on
+top of whatever the cut-off one left behind (if it was cut off inside a rollback, that can be an empty database, which
+the new update would dump, migrate and call `updated`), and its result replaces the record. Repair by hand first. As root:
+
+1. `systemctl is-active trailden-migrate`: if it says `active`, a migration is still running. Let it finish, or
+   `systemctl stop trailden-migrate`. (After a restart of the container it never is.)
+2. See how far the update got: `tail -n 20 /var/log/training-update.log` (don't paste it without reading it first), and
+   `git -C /opt/training/app describe --tags` for the release the code is on now.
+3. The last lines say `update vA -> vB` or `fetch`, and no `bootstrap of vB`: nothing was changed but a dump. Start the
+   update again.
+4. The last line is `bootstrap of vB`: the new release was being set up. Finish it with `ops/bootstrap.sh` (it does
+   only what is missing). Or go back: `git -C /opt/training/app checkout vA`, then
+   `ops/restore.sh --db-only /srv/training/data/backups/trailden-<time>-pre-update.dump` (the newest `-pre-update` one:
+   the dump this update took), then `ops/bootstrap.sh`.
+5. The last lines say `rolling back`, `restoring ...` or `bootstrap of the old release`: it was cut off inside the
+   rollback, and the database may be empty or half-way. Do the three "go back" commands of point 4 (the log line
+   `restoring ...` names the dump). Don't run `ops/bootstrap.sh` before the restore: it would make a new, empty database
+   if there is none.
+6. `ops/manage.sh status-report`, and look at the page.
+7. Last, when the app is right again: `ops/update.sh vN.N.N` with the release you are now on. It answers
+   `update (vN.N.N is already running): ok`, and that replaces the record, so the problem leaves the status report.
+   A button can't do that: only a run by hand, or a later update that really starts (see "What the status page reads").

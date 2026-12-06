@@ -52,10 +52,16 @@ BACKUP_LOG=${TRAINING_BACKUP_LOG:-/var/log/training-backup.log}
 # How long reading a dump for its sha256, and reading what the app user left behind, may take at most. Tests make them short.
 readonly HASH_TIMEOUT=${TRAINING_HASH_TIMEOUT:-1200}
 readonly READ_TIMEOUT=${TRAINING_READ_TIMEOUT:-5}
+# Names of variables that a helper started as the app user keeps besides PATH and HOME (as_app). Only the tests set
+# this (their stand-ins need to be told where they are); on the NAS it is empty.
+readonly AS_APP_KEEP=${TRAINING_AS_APP_KEEP:-}
 readonly WEB_PORT=8000                    # gunicorn listens on 127.0.0.1 only; the tunnel hands requests to it
 readonly DEFAULT_ALLOWED_HOSTS='trailden.wolfsden.zone,127.0.0.1,localhost'
 # How long the web app gets to answer /healthz after a (re)start. Tests make it short.
 readonly HEALTH_WAIT=${TRAINING_HEALTH_WAIT:-30}
+# The unit "migrate" runs in (manage.sh starts it with systemd-run, so it is a unit of its own: the time limit of
+# a bootstrap ends the scripts, never this unit). It has a fixed name, so that update.sh can stop it by name.
+readonly MIGRATE_UNIT=trailden-migrate
 
 # --- the Cloudflare tunnel ------------------------------------------------------------------------------
 readonly TUNNEL_UNIT=trailden-tunnel.service
@@ -87,9 +93,42 @@ require_root() {
     fi
 }
 
-# Run a command as the app user, with no extra groups. The environment is not cleaned here: never
-# use this for a command that needs secrets (ops/garmin-check.sh shows the way for those).
-as_app() { setpriv --reuid="$APP_UID" --regid="$APP_UID" --clear-groups -- "$@"; }
+# as_app COMMAND...: run a command as the app user, with no extra groups. The command (a "helper": ls, pg_dump,
+# python3 ...) runs with the app's own user id, so the app, if it is ever taken over, can look at it
+# (/proc/<pid>/fd, /proc/<pid>/environ) and signal it. So a helper gets nothing of root's:
+#   - no open file: every descriptor above 2 is closed first (in a subshell of its own: this script keeps them).
+#     Above all that is the lock descriptors (take_lock): anybody with the helper's user id could open one again
+#     through /proc/<pid>/fd and then hold root's lock for as long as it likes;
+#   - no environment: only PATH (to find the programs) and HOME (the app's own). A call that needs more says
+#     so itself ("as_app env NAME=value command", see as_app_pg). Never use this for a command that needs
+#     secrets (ops/garmin-check.sh shows the way for those);
+#   - no terminal: a session of its own (setsid), and its input is /dev/null;
+#   - no way up: --no-new-privs (a set-uid program would gain nothing).
+# A session of its own also takes the helper out of this script's process group, where "timeout" and Ctrl-C would
+# no longer reach it. So setsid always forks and waits, and the helper is killed when that waiting process
+# dies (--pdeathsig KILL): a helper never outlives the script that started it. If a signal kills a helper, the
+# status is the signal's number (setsid's way), not 128 + the number.
+as_app() { as_app_stdin "$@" </dev/null; }
+
+# as_app_stdin COMMAND...: the same, but the command reads what this call is given on standard input. Only for
+# a helper that is fed through a pipe.
+as_app_stdin() (
+    local fd name
+    local -a helper_env=("PATH=${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" "HOME=$APP_HOME")
+    # Tests name the variables their stand-ins need (TRAINING_AS_APP_KEEP). On the NAS it is never set.
+    for name in $AS_APP_KEEP; do
+        if [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $name != PATH && $name != HOME && -n ${!name+set} ]]; then
+            helper_env+=("$name=${!name}")
+        fi
+    done
+    [[ -d /proc/self/fd ]] || { echo "as_app: /proc is not there, so root's open files can't be closed" >&2; exit 1; }
+    for fd in /proc/self/fd/*; do
+        fd=${fd##*/}
+        if [[ $fd =~ ^[0-9]+$ ]] && ((fd > 2)); then exec {fd}>&-; fi
+    done
+    exec setsid --fork --wait env -i "${helper_env[@]}" \
+        setpriv --reuid="$APP_UID" --regid="$APP_UID" --clear-groups --no-new-privs --pdeathsig KILL -- "$@"
+)
 
 # A secret must be one line of printable ASCII without spaces, and without the characters that
 # systemd or a shell could read as something else. Then it can be stored in single quotes as is.
@@ -425,11 +464,21 @@ own_folder() {
     (((8#$mode & 8#022) == 0))
 }
 
-# ensure_result_dir: the folder of the status page's files exists and is root's own. It is made here, never
-# trusted blindly: a link or a folder somebody else can write to is refused. Returns 1 if it is not right.
+# make_if_missing DIR MODE: makes DIR with that mode if nothing is there (only DIR itself, never the folders above
+# it), and leaves whatever is there exactly as it is. 1 if it can't be made. Two scripts may do this at the same
+# moment (after a boot): the one that comes second finds the folder made, which is fine.
+make_if_missing() {
+    [[ -e $1 || -L $1 ]] && return 0
+    mkdir -m "$2" -- "$1" 2>/dev/null || [[ -d $1 ]]
+}
+
+# ensure_result_dir: the folder of the status page's files exists and is root's own. It is looked at first: a
+# folder that is there is used only if it is right as it is (own_folder), and is never put right: a link, or a
+# folder somebody else could write to (it may hold whatever they put there), is refused. Only a folder that is
+# missing is made. Returns 1 if it is not right.
 ensure_result_dir() {
     [[ ! -L $RESULT_DIR ]] || return 1
-    install -d -m 755 -- "$RESULT_DIR" 2>/dev/null || return 1
+    make_if_missing "$RESULT_DIR" 755 || return 1
     own_folder "$RESULT_DIR"
 }
 
@@ -484,22 +533,46 @@ restore_dump() {
     as_app_pg pg_restore --no-owner --no-acl --single-transaction --exit-on-error --dbname="$2" -- "$1"
 }
 
+# The locks this shell took itself (not the ones the script that started it handed down): release_lock gives back
+# only these.
+OWN_LOCKS=""
+
 # take_lock NAME WAIT_SECONDS: this shell holds the lock NAME (a file in LOCK_DIR) until it ends. Returns 0 when it holds it,
 # 75 if someone else holds it (after waiting WAIT_SECONDS; 0 = don't wait), 1 if the lock can't be used at all (the folder
 # can't be made or isn't root's own, the file can't be opened): that is a failure, never "busy". A script that was started
 # by one that holds the lock (update.sh runs restore.sh) inherits it open, and knows it from the variable
 # TRAINING_LOCK_FD_<NAME>: then it holds it too, and does not wait for itself.
 take_lock() {
-    local name=$1 wait=$2 fd held status=0 variable=TRAINING_LOCK_FD_${1^^}
+    local name=$1 wait=$2 fd held status=0 old_umask variable=TRAINING_LOCK_FD_${1^^}
+    # Looked at first, like the result folder (ensure_result_dir): never put right, made only when missing.
     if [[ -L $LOCK_DIR ]]; then return 1; fi
-    install -d -m 700 -- "$LOCK_DIR" 2>/dev/null || return 1
+    make_if_missing "$LOCK_DIR" 700 || return 1
     own_folder "$LOCK_DIR" || return 1
     held=${!variable:-}
     if [[ $held =~ ^[0-9]{1,4}$ ]] && same_file "/proc/self/fd/$held" "$LOCK_DIR/trailden-$name.lock"; then return 0; fi
-    exec {fd}>"$LOCK_DIR/trailden-$name.lock" || return 1
+    # The lock file is root's alone (600), also one that an older release left readable for everybody: a descriptor
+    # on it that somebody else got hold of can then not be opened again (opening checks the file's own mode).
+    old_umask=$(umask)
+    umask 077
+    exec {fd}>"$LOCK_DIR/trailden-$name.lock" || status=1
+    umask "$old_umask"
+    ((status == 0)) || return 1
+    chmod 600 -- "$LOCK_DIR/trailden-$name.lock" 2>/dev/null || { exec {fd}>&-; return 1; }
     if (($2 > 0)); then flock -w "$wait" -E 75 "$fd" || status=$?; else flock -n -E 75 "$fd" || status=$?; fi
     ((status == 0)) || return "$status"
     export "$variable=$fd"
+    OWN_LOCKS+=" $name "
+}
+
+# release_lock NAME: give the lock NAME back now, not only when this shell ends. Only a lock this shell took itself: one
+# that was handed down stays with the script that holds it (and this shell goes on counting it as held).
+release_lock() {
+    local name=$1 variable=TRAINING_LOCK_FD_${1^^} fd
+    [[ $OWN_LOCKS == *" $name "* ]] || return 0
+    fd=${!variable:-}
+    if [[ $fd =~ ^[0-9]{1,4}$ ]]; then exec {fd}>&-; fi
+    unset "$variable"
+    OWN_LOCKS=${OWN_LOCKS/ $name /}
 }
 
 # lock_failure STATUS WHAT [TAIL]: what a script says when take_lock returned STATUS (not 0): "WHAT is running, TAIL" (TAIL

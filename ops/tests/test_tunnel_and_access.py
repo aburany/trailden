@@ -531,6 +531,80 @@ def test_the_package_step_does_not_run_a_program_that_is_not_where_the_unit_expe
     assert result.returncode == 1
 
 
+# The three branches of the version check, with a stand-in for the installed program: a script that prints a
+# version line and nothing else, at the path the box is told the unit file runs. The real cloudflared is still
+# never started, and apt is the recording stand-in.
+
+
+def install_stand_in(box: Box, version_line: str) -> dict[str, str]:
+    program = box.root / "bin" / "cloudflared"
+    program.write_text(f"#!/bin/bash\nprintf '%s\\n' '{version_line}'\n")
+    program.chmod(0o755)
+    return {"TRAINING_CLOUDFLARED_BIN": str(program.resolve())}
+
+
+def test_an_installed_program_that_is_new_enough_is_left_alone(box: Box) -> None:
+    there = install_stand_in(box, "cloudflared version 2026.10.4 (built 2026-10-20-1200 UTC)")
+    result = box.step("step_tunnel_package", **there)
+    assert result.returncode == 0, result.stdout
+    assert re.fullmatch(r"tunnel package \(cloudflared 2026\.10\.4\): +ok\n", result.stdout)
+    assert box.calls() == []  # apt was not asked
+
+
+def test_an_installed_program_that_is_too_old_is_what_apt_is_asked_for(box: Box) -> None:
+    there = install_stand_in(box, "cloudflared version 2025.3.1 (built 2025-03-20-1200 UTC)")
+    result = box.step("step_tunnel_package", **there)
+    update, install = box.calls()
+    assert update.startswith("apt-get update -q ")
+    assert install.startswith("apt-get install -y -q --no-install-recommends cloudflared ")
+    # The stand-in apt installs nothing, so the program is still the old one.
+    assert result.returncode == 1
+    assert "cloudflared 2025.3.1 is older than 2025.4.0" in result.stdout
+
+
+def test_an_installed_program_whose_version_cannot_be_read_is_never_upgraded(box: Box) -> None:
+    # "apt-get install cloudflared" on a machine that has it upgrades it to the newest. If Cloudflare ever
+    # changes what --version prints, every bootstrap, and so every update, would do that.
+    there = install_stand_in(box, "cloudflared next (build a1b2c3)")
+    result = box.step("step_tunnel_package", **there)
+    assert box.calls() == []  # apt was not asked
+    assert result.returncode == 0, result.stdout  # and it is not a failed step: the program is there
+    [line] = result.stdout.splitlines()
+    assert line.startswith("tunnel package (cloudflared is there, and left as it is: no N.N.N in what")
+    assert '"cloudflared next (build a1b2c3)"' in line  # the words, to paste
+    assert line.endswith(" ok")
+    assert "warning: tunnel package: can't find N.N.N" in box.log_text()
+    # Run again: the same, still without apt.
+    again = box.step("step_tunnel_package", **there)
+    assert (again.returncode, again.stdout, box.calls()) == (0, result.stdout, [])
+
+
+def test_the_words_of_a_version_line_that_cannot_be_read_are_cut_down_before_they_are_printed(
+    box: Box,
+) -> None:
+    there = install_stand_in(box, "cloud\x1b[31mflared `id` $(id) <b>" + "x" * 200)
+    result = box.step("step_tunnel_package", **there)
+    assert result.returncode == 0
+    assert not re.search(r"[^A-Za-z0-9 ._:()+\-\"',/\n]", result.stdout), result.stdout
+    assert len(result.stdout) < 300
+
+
+def test_a_program_that_was_just_installed_and_cannot_be_read_is_not_a_failure_either(box: Box) -> None:
+    # The program is missing, so apt is asked; this apt "installs" one whose version line is not understood.
+    program = box.root / "bin" / "cloudflared"
+    (box.root / "bin" / "apt-get").write_text(
+        "#!/bin/bash\n"
+        'echo "apt-get $*" >>"$FAKE_STATE/calls"\n'
+        f"[[ $1 == install ]] && printf '#!/bin/bash\\necho cloudflared next\\n' >'{program}' "
+        f"&& chmod 755 '{program}'\n"
+        "exit 0\n"
+    )
+    result = box.step("step_tunnel_package", TRAINING_CLOUDFLARED_BIN=str(program.resolve()))
+    assert [call.split()[1] for call in box.calls()] == ["update", "install"]
+    assert result.returncode == 0, result.stdout
+    assert "left as it is" in result.stdout
+
+
 @pytest.mark.skipif(not Path("/usr/local/bin/cloudflared").is_symlink(), reason="no link of that kind here")
 def test_a_link_to_the_package_path_counts_as_the_package_path(tmp_path: Path) -> None:
     # This machine has /usr/local/bin/cloudflared -> /usr/bin/cloudflared: found by name, then resolved.

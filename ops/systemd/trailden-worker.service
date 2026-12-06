@@ -9,7 +9,9 @@ Wants=postgresql.service
 Type=simple
 User=training
 Group=training
-WorkingDirectory=/var/lib/training
+# The same folder as the web app, for the same reason: no service starts in a folder the app user can write
+# (see trailden-web.service). HOME stays the app's own folder.
+WorkingDirectory=/opt/training/app
 Environment=DJANGO_SETTINGS_MODULE=trailden_web.settings
 Environment=HOME=/var/lib/training
 Environment=PYTHONDONTWRITEBYTECODE=1

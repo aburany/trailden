@@ -10,7 +10,10 @@ Wants=postgresql.service
 Type=simple
 User=training
 Group=training
-WorkingDirectory=/var/lib/training
+# Root's own checkout, never the app's home: gunicorn runs ./gunicorn.conf.py from the folder it starts in and puts
+# that folder first on Python's module search path. The app user can't write this folder or anything below it, so
+# nothing it leaves behind is run at the next start. HOME stays the app's own folder.
+WorkingDirectory=/opt/training/app
 Environment=DJANGO_SETTINGS_MODULE=trailden_web.settings
 Environment=HOME=/var/lib/training
 Environment=PYTHONDONTWRITEBYTECODE=1

@@ -86,6 +86,46 @@ def test_a_folder_that_others_can_write_is_not_a_place_for_root_to_keep_things(
     assert reply.stdout.split() == ["before=0", "after=1"]
 
 
+def test_a_result_folder_that_is_there_and_not_right_is_refused_as_it_is_never_repaired(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    # A folder others could write may hold what they put there (a link, here). Making its mode right and then
+    # using it would trust all of that.
+    folder = tmp_path / "open-to-all"
+    folder.mkdir()
+    folder.chmod(0o777)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("not root's to touch\n")
+    (folder / "update-result").symlink_to(elsewhere)
+    reply = bash(
+        box,
+        'ensure_result_dir; echo "folder=$?"; write_state "$RESULT_DIR/update-result" a=b; echo "write=$?"',
+        TRAINING_RESULT_DIR=str(folder),
+    )
+    assert reply.stdout.split() == ["folder=1", "write=1"]
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o777  # looked at, not changed
+    assert (folder / "update-result").is_symlink()
+    assert elsewhere.read_text() == "not root's to touch\n"
+
+
+def test_a_result_folder_that_is_right_is_used_as_it_is(box: Sandbox, tmp_path: Path) -> None:
+    folder = tmp_path / "roots-own"
+    folder.mkdir()
+    folder.chmod(0o750)  # not what bootstrap makes (755), but root's own and closed to writers
+    reply = bash(box, "ensure_result_dir; echo status=$?", TRAINING_RESULT_DIR=str(folder))
+    assert reply.stdout == "status=0\n"
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o750
+
+
+def test_only_the_result_folder_itself_is_ever_made_never_the_folders_above_it(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    folder = tmp_path / "no" / "such" / "parent"
+    reply = bash(box, "ensure_result_dir; echo status=$?", TRAINING_RESULT_DIR=str(folder))
+    assert reply.stdout == "status=1\n"
+    assert not (tmp_path / "no").exists()
+
+
 def test_a_state_file_is_written_whole_and_replaces_what_was_there(box: Sandbox) -> None:
     reply = bash(box, 'write_state "$RESULT_DIR/thing" "time=now" "outcome=ok"; echo status=$?')
     assert reply.stdout == "status=0\n"
@@ -183,6 +223,54 @@ def test_the_lock_folder_is_created_when_it_is_missing_and_closed_to_everybody_e
     folder.parent.mkdir()
     assert bash(box, "take_lock db 0; echo $?", TRAINING_LOCK_DIR=str(folder)).stdout == "0\n"
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+
+def test_a_lock_folder_that_is_there_and_not_right_is_refused_as_it_is_never_repaired(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    # The same for the locks: in a folder others could write, the lock file may be a link they planted, and
+    # opening the lock would make, empty and chmod whatever it points at.
+    folder = tmp_path / "open-to-all"
+    folder.mkdir()
+    folder.chmod(0o777)
+    victim = tmp_path / "victim"
+    victim.write_text("not root's to touch\n")
+    victim.chmod(0o644)
+    (folder / "trailden-db.lock").symlink_to(victim)
+    reply = bash(box, "take_lock db 0; echo status=$?", TRAINING_LOCK_DIR=str(folder))
+    assert reply.stdout == "status=1\n"  # can't be used: a failure, never "busy"
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o777
+    assert victim.read_text() == "not root's to touch\n"
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o644
+    # The scripts say so in words.
+    backup = box.run("backup.sh", TRAINING_LOCK_DIR=str(folder))
+    assert backup.returncode == 1
+    assert "can't use the lock folder" in backup.stdout
+
+
+def test_a_lock_folder_that_is_right_is_used_as_it_is_and_two_scripts_can_make_it_at_once(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    folder = tmp_path / "roots-own"
+    folder.mkdir()
+    folder.chmod(0o755)  # others may look, nobody else may write: fine as it is (the lock files are 600)
+    assert bash(box, "take_lock db 0; echo $?", TRAINING_LOCK_DIR=str(folder)).stdout == "0\n"
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+    # After a boot /run is empty, and the timers may start two scripts in the same moment: both must get
+    # the folder, whoever makes it.
+    fresh = tmp_path / "fresh"
+    script = f"source {LIB}; take_lock job$1 0; echo $?"
+    jobs = [
+        subprocess.Popen(
+            ["bash", "-c", script, "_", str(number)],
+            env=box.env(TRAINING_LOCK_DIR=str(fresh)),
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        for number in range(8)
+    ]
+    assert [job.communicate(timeout=30)[0] for job in jobs] == ["0\n"] * 8
+    assert stat.S_IMODE(fresh.stat().st_mode) == 0o700
 
 
 def test_a_lock_a_parent_holds_is_held_by_the_children_it_started(box: Sandbox) -> None:
@@ -399,6 +487,57 @@ def test_only_one_bootstrap_runs_at_a_time(box: Sandbox) -> None:
         assert reply.stdout == "bootstrap: another bootstrap is running, nothing done\n"
     finally:
         stop_holder(holder)
+
+
+def test_the_bootstrap_lock_is_given_back_before_the_setup_waits_for_a_person(box: Sandbox) -> None:
+    # The Garmin key prompt is the last step and may stay open for hours: nothing after it needs the lock.
+    lock = box.locks / "trailden-bootstrap.lock"
+    script = (
+        f"source {BOOTSTRAP}; take_lock bootstrap 0 || exit 9; echo LOCKED; "
+        'step_secrets; echo "step=$?"'
+    )
+    job = subprocess.Popen(
+        ["bash", "-c", script],
+        env=box.env(TRAINING_LOG=str(box.root / "bootstrap.log")),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert job.stdout is not None
+        assert job.stdin is not None
+        assert job.stdout.readline() == "LOCKED\n"
+        assert subprocess.run(["flock", "-n", str(lock), "true"], check=False).returncode == 1  # held
+        assert job.stdout.readline().startswith("Last step: the Garmin key.")  # it now waits for the key
+        free = False
+        for _ in range(50):
+            if subprocess.run(["flock", "-n", str(lock), "true"], check=False).returncode == 0:
+                free = True
+                break
+            time.sleep(0.1)
+        assert free, "the lock is still held while the script waits at the prompt"
+        job.stdin.write("\n")  # Enter alone: skipped on purpose
+        job.stdin.close()
+        rest = job.stdout.read()
+        assert rest.endswith("step=0\n"), rest
+        assert job.wait(timeout=20) == 0
+    finally:
+        if job.poll() is None:
+            job.kill()
+            job.wait()
+
+
+def test_a_lock_that_was_handed_down_is_not_given_back_by_the_script_that_got_it(box: Sandbox) -> None:
+    lock = box.locks / "trailden-bootstrap.lock"
+    script = f"""take_lock bootstrap 0 || exit 3
+bash -c 'source {LIB}; take_lock bootstrap 0 || exit 4; release_lock bootstrap
+    flock -n "{lock}" true; echo free=$?'
+flock -n "{lock}" true; echo "still held by the parent: $?"
+release_lock bootstrap
+flock -n "{lock}" true; echo "given back: $?"
+"""
+    assert bash(box, script).stdout.splitlines() == ["free=1", "still held by the parent: 1", "given back: 0"]
 
 
 # --- the packages step only asks apt when something is missing --------------------------------------------

@@ -8,10 +8,15 @@ Description=Trailden: a request from the status page (check for updates, or upda
 [Path]
 PathExists=/var/lib/training/update-request
 Unit=trailden-update.service
-# A request that is never removed would start the service over and over: stop after a few starts in a minute
-# (the default allows 200 in two seconds).
+# How often the service may be started: at most 100 times in a minute. No pressing of buttons gets near that (the
+# page takes about a second a press), so the buttons can't switch the watching off; it was 5 in a minute, which six
+# presses reached. A limit has to stay all the same: when it is hit, this unit fails and stops watching until it is
+# restarted (systemd.path(5)), and that is what ends a loop: a request that can't be removed, an update.sh that
+# can't start, or a program that writes requests one after the other (the script drops one in about 35 ms).
+# trailden-update.service has the same numbers as its start limit: that one stops this unit too (systemd.path(5)),
+# and its default is 5 starts in 10 seconds. To watch again: ops/README.md, "Updates", point 5.
 TriggerLimitIntervalSec=60
-TriggerLimitBurst=5
+TriggerLimitBurst=100
 
 [Install]
 WantedBy=multi-user.target

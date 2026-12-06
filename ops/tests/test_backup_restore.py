@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1124,6 +1125,35 @@ def test_a_full_log_stops_none_of_the_three_database_scripts(box: Sandbox, clust
     assert box.run("backup.sh", **gone).returncode == 0
 
 
+def test_the_real_restore_run_the_way_a_rollback_runs_it_survives_an_update_log_on_a_full_disk(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    """update.sh starts restore.sh through run_bounded, with its output going to the update log. The update
+    log is looked at once, at the start of the update; here the disk has filled up since. restore.sh runs
+    under "set -e": with the full file as its output, its first printed line would end it (exit 1, after
+    the database was already put back), and the rollback would stop there as a failed one."""
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    damage(cluster)
+    script = f"""source {OPS / 'update.sh'}
+UPDATE_LOG=/dev/full
+status=0
+run_bounded 120 {OPS / 'restore.sh'} --yes --db-only '{name}' || status=$?
+echo "status=$status"
+"""
+    reply = subprocess.run(
+        ["bash", "-c", script],
+        env=box.env(),
+        cwd="/",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert reply.stdout == "status=0\n", reply.stdout + reply.stderr
+    assert cluster.sql("training", "SELECT count(*) FROM core_athlete") == "2"  # the dump's rows are back
+
+
 def test_a_restore_waits_for_an_update_and_for_a_backup_and_gives_up_busy(
     box: Sandbox, cluster: PrivateCluster
 ) -> None:
@@ -1188,3 +1218,49 @@ env -u TRAINING_LOCK_FD_UPDATE {OPS / "restore.sh"} --yes --db-only '{box.backup
         timeout=120,
     )
     assert stranger.returncode == 75, stranger.stdout + stranger.stderr
+
+
+# --- a session that is still in the database when it is restored ------------------------------------------
+
+
+def test_a_restore_ends_a_session_that_is_still_in_the_database_and_its_open_work_is_gone(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    """What update.sh counts on when a "migrate" could not be stopped before the rollback's restore: the
+    restore does not wait for other sessions and does not fail because of them. dropdb --force ends them, and
+    what they had not committed is gone with the old database."""
+    assert box.run("backup.sh").returncode == 0
+    [name] = backup_files(box)
+    damage(cluster)
+    # A migration in the middle of its work, as the app's role: a table made and not yet committed.
+    session = subprocess.Popen(
+        [str(PG_BIN / "psql"), "-Xq", "-d", "training", "-v", "ON_ERROR_STOP=1", "-c",
+         "BEGIN; CREATE TABLE left_by_a_migration (x int); SELECT pg_sleep(120); COMMIT"],
+        env={**os.environ, "PGHOST": str(cluster.socket), "PGUSER": "training"},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        waiting = (
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = 'training' "
+            "AND query LIKE '%left_by_a_migration%pg_sleep%'"
+        )
+        for _ in range(100):
+            if cluster.sql("postgres", waiting) == "1":
+                break
+            assert session.poll() is None, "the session ended before the restore started"
+            time.sleep(0.1)
+        assert cluster.sql("postgres", waiting) == "1"
+        result = box.run("restore.sh", "--yes", "--db-only", name)
+        assert result.returncode == 0, result.stdout + result.stderr
+        _, errors = session.communicate(timeout=30)
+        assert session.returncode != 0  # the session was ended, it did not finish
+        assert "terminat" in errors or "closed the connection" in errors, errors
+    finally:
+        if session.poll() is None:
+            session.kill()
+            session.wait()
+    assert cluster.sql("training", "SELECT count(*) FROM core_athlete") == "2"  # the dump's rows
+    assert cluster.sql("training", "SELECT to_regclass('left_by_a_migration') IS NULL") == "t"

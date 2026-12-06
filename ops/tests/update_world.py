@@ -77,6 +77,12 @@ exit 0
 RESTORE = (
     PREAMBLE.format(name="restore")
     + """echo "$*" >"$FAKE_STATE/restore-args"
+[[ -e $FAKE_STATE/restore-takes ]] && sleep "$(<"$FAKE_STATE/restore-takes")"
+if [[ -e $FAKE_STATE/restore-prints ]]; then  # the real restore.sh: "set -e", and it prints lines
+    set -e
+    echo "restore: a line the real script prints"
+    set +e
+fi
 if [[ -e $FAKE_STATE/restore-takes-the-lock ]]; then
     source "$TRAINING_REAL_LIB"
     take_lock update 1 || { echo "restore: could not take the update lock" >&2; exit 1; }

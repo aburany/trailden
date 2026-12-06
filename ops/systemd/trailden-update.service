@@ -6,6 +6,11 @@
 Description=Trailden: check for updates, or update (asked for on the status page)
 After=network-online.target postgresql.service
 Wants=network-online.target
+# The same numbers as in trailden-update.path, and for the same reason (see there). When a service that a path unit
+# starts hits its start limit, the path unit fails with it and stops watching (systemd.path(5)); left out, the
+# limit would be systemd's default, 5 starts in 10 seconds, which a few quick requests reach.
+StartLimitIntervalSec=60
+StartLimitBurst=100
 
 [Service]
 Type=oneshot

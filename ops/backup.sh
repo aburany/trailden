@@ -111,7 +111,7 @@ main() {
     log "dump $kind"
     # shellcheck disable=SC2016  # the $1 is for the inner sh: it is the file name, passed as an argument
     if ! as_app_pg pg_dump --format=custom --dbname="$APP_USER" </dev/null 2>>"$BACKUP_LOG" |
-        as_app sh -c 'cat >"$1"' _ "$partial" 2>>"$BACKUP_LOG"; then
+        as_app_stdin sh -c 'cat >"$1"' _ "$partial" 2>>"$BACKUP_LOG"; then
         finish dump_failed 0 "pg_dump didn't finish, see $BACKUP_LOG"
         return 1
     fi

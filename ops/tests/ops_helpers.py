@@ -39,34 +39,109 @@ shift
 export PGUSER=postgres
 exec "$@"
 """
+# setpriv: only the switch to the app user needs root, so those three options are dropped. Every other option
+# (no new privileges, the signal a helper gets when the script that started it dies) is left to the real
+# setpriv, so the tests see what the NAS would.
 SETPRIV = """#!/bin/bash
-while [[ $1 != -- ]]; do shift; done
-shift
+options=()
+while [[ $1 != -- ]]; do
+    case $1 in --reuid=* | --regid=* | --clear-groups) ;; *) options+=("$1") ;; esac
+    shift
+done
 export PGUSER=training
-exec "$@"
+exec /usr/bin/setpriv "${options[@]}" "$@"
 """
 # Records every call. Files in $FAKE_STATE are the switches:
 #   active-<unit>   the unit runs (start and restart make it so, stop removes it)
 #   stop-fails      "stop" fails        start-fails   "start" fails
+#   unit-<unit>.pid a transient unit that SYSTEMD_RUN_UNITS started, and its main process
+# What it copies from systemctl(1) for a transient unit: "stop" ends the unit's processes and comes back only
+# when they are gone (without --no-block systemctl waits for the job); it "will fail if the unit does not
+# exist", and a transient unit exists only while it runs; "show -p ActiveState --value" says active while it
+# runs and inactive when there is no such unit (the web app's status code notes the same: checked on the dev
+# machine).
 SYSTEMCTL = r"""#!/bin/bash
 echo "systemctl $*" >>"$FAKE_STATE/calls"
+transient() { [[ $1 == trailden-migrate.service || $1 == run-* ]]; }
+running() { [[ -s $FAKE_STATE/unit-$1.pid ]] && kill -0 "$(<"$FAKE_STATE/unit-$1.pid")" 2>/dev/null; }
+status=0
 case "$1" in
     is-active) [[ -e $FAKE_STATE/active-${@: -1} ]]; exit $? ;;
     is-enabled) exit 0 ;;
     stop)
         [[ -e $FAKE_STATE/stop-fails ]] && exit 1
-        for unit in "${@:2}"; do rm -f "$FAKE_STATE/active-$unit"; done ;;
+        for unit in "${@:2}"; do
+            rm -f "$FAKE_STATE/active-$unit"
+            if running "$unit"; then
+                [[ -e $FAKE_STATE/migrate-cannot-be-stopped ]] && exit 1
+                pid=$(<"$FAKE_STATE/unit-$unit.pid")
+                kill -TERM -- "-$pid" 2>/dev/null  # the whole unit: its main process and what that started
+                while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+                rm -f "$FAKE_STATE/unit-$unit.pid"
+            elif transient "$unit"; then
+                echo "Failed to stop $unit: Unit $unit not loaded." >&2
+                status=5
+            fi
+        done ;;
     start | restart)
         [[ -e $FAKE_STATE/start-fails ]] && exit 1
         for unit in "${@:2}"; do touch "$FAKE_STATE/active-$unit"; done ;;
-    show) printf 'ActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1\n' ;;
+    show)
+        if [[ " $* " == *" -p ActiveState --value "* ]]; then
+            if running "${@: -1}"; then echo active; else echo inactive; fi
+        else
+            printf 'ActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1\n'
+        fi ;;
 esac
-exit 0
+exit "$status"
 """
 SYSTEMD_RUN = """#!/bin/bash
 echo "systemd-run $*" >>"$FAKE_STATE/calls"
 [[ -e $FAKE_STATE/migrate-fails ]] && exit 1
 exit 0
+"""
+# A stand-in for systemd-run that really runs the command, the way systemd-run(1) says a transient service
+# with --pipe and --wait is run (a test puts it in the sandbox's bin folder in place of the one above):
+#   "It will run in a clean and detached execution environment, with the service manager as its parent
+#     process": the command gets a session of its own and is nobody's child here, so whatever ends this
+#     stand-in (a time limit that kills the script and everything in its process group) does not end it;
+#   --unit=NAME: "Use this unit name instead of an automatically generated one";
+#   --setenv=NAME=VALUE: the only variables the command gets (plus PATH, and FAKE_STATE for the stand-ins);
+#   --pipe: the command's input, output and error output are this stand-in's own;
+#   --wait: "Synchronously wait for the transient service to terminate"; "the return value will be propagated
+#     from the service". When the unit ends without an exit code of its own (it was stopped) this says 1: the
+#     real program gives a failure code then, and nothing here reads which.
+# The unit's main process is in $FAKE_STATE/unit-<name>.service.pid: the stand-in for systemctl stops it by
+# that.
+SYSTEMD_RUN_UNITS = r"""#!/bin/bash
+echo "systemd-run $*" >>"$FAKE_STATE/calls"
+unit="" variables=()
+while [[ $1 == --* ]]; do
+    case $1 in
+        --unit=*) unit=${1#--unit=} ;;
+        --setenv=*) variables+=("${1#--setenv=}") ;;
+    esac
+    shift
+done
+[[ -n $unit ]] || unit=run-u$$
+record=$FAKE_STATE/unit-$unit.service
+rm -f "$record.exit" "$record.pid"
+setsid --fork bash -c '
+    record=$1
+    shift
+    echo $$ >"$record.pid"
+    "$@"
+    echo $? >"$record.exit"
+    rm -f "$record.pid"
+' _ "$record" env -i PATH="$PATH" FAKE_STATE="$FAKE_STATE" "${variables[@]}" "$@"
+until [[ -e $record.pid || -e $record.exit ]]; do sleep 0.02; done
+while [[ ! -e $record.exit ]]; do
+    if [[ ! -s $record.pid ]] || ! kill -0 "$(<"$record.pid")" 2>/dev/null; then
+        [[ -e $record.exit ]] || exit 1
+    fi
+    sleep 0.05
+done
+exit "$(<"$record.exit")"
 """
 CURL = """#!/bin/bash
 echo "curl $*" >>"$FAKE_STATE/calls"
@@ -98,6 +173,10 @@ class Sandbox:
     def __post_init__(self) -> None:
         for name in ("bin", "fake", "conf", "state", "app-state", "backups", "locks", "units"):
             (self.root / name).mkdir(exist_ok=True)
+        # The two folders root keeps things in are what bootstrap and the scripts make them: the scripts look
+        # at them first and refuse one that others could write (a plain mkdir here would be 775).
+        self.state.chmod(0o755)
+        self.locks.chmod(0o700)
         for name, text in STAND_INS.items():
             write_script(self.bin / name, text)
         (self.conf / "secrets.env").write_text("TRAILDEN_SECRET_KEY='x'\n")  # manage.sh wants the file
@@ -151,6 +230,10 @@ class Sandbox:
                 "TRAINING_HEALTH_WAIT": "1",
                 "TRAINING_UNIT_DIR": str(self.root / "units"),
                 "TRAINING_RELEASE_FILE": str(self.root / "release"),
+                # A helper started as the app user gets a clean environment. These two are for the stand-ins
+                # and the private PostgreSQL of the tests: where the stand-ins keep their switches, and where
+                # the test's database listens. On the NAS the variable is never set.
+                "TRAINING_AS_APP_KEEP": "FAKE_STATE PGHOST",
                 "FAKE_STATE": str(self.fake),
                 "PATH": path,
                 **self.extra_env,

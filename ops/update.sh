@@ -13,8 +13,9 @@
 #
 # An update: fetch, take a pre-update dump (ops/backup.sh --before-update, which says which file it made), check the new
 # tag out, run ITS bootstrap.sh --non-interactive. If that fails the old commit is checked out again, that very dump is
-# restored when the migrations changed (or can't be compared), and the OLD bootstrap runs: the virtualenv, the
-# database and the services end up as they were. A bootstrap that only failed in its optional steps (the tunnel) is
+# restored when the migrations changed, can't be compared, or the bootstrap was cut off by its time limit (then
+# the unit its migrate runs in is stopped first), and the OLD bootstrap runs: the virtualenv, the database and the
+# services end up as they were. A bootstrap that only failed in its optional steps (the tunnel) is
 # not a failed update: the outcome is updated_with_warning. The outcome goes to /var/lib/trailden-state/update-result
 # for the status page, as fixed words only; the detail goes to /var/log/training-update.log (root only).
 #
@@ -40,6 +41,10 @@ readonly FETCH_TIMEOUT=${TRAINING_FETCH_TIMEOUT:-120}
 readonly BOOTSTRAP_TIMEOUT=${TRAINING_BOOTSTRAP_TIMEOUT:-900}  # bootstrap.sh: apt, uv sync, migrate, restart, health
 readonly DATABASE_TIMEOUT=${TRAINING_DATABASE_TIMEOUT:-1800}   # backup.sh and restore.sh: dump and load
 readonly KILL_AFTER=${TRAINING_KILL_AFTER:-30}                  # a step that ignores the first signal is killed
+# After a bounded step has ended: how long run_bounded waits for the last of its output to reach the log.
+readonly OUTPUT_WAIT=${TRAINING_OUTPUT_WAIT:-5}
+# "systemctl stop" of the migrate unit: systemd gives a unit 90 s to end before it kills it.
+readonly UNIT_STOP_TIMEOUT=${TRAINING_UNIT_STOP_TIMEOUT:-120}
 readonly MIGRATIONS_SQL="SELECT app || ' ' || name FROM django_migrations ORDER BY (app || ' ' || name) COLLATE \"C\""
 
 # Set while an update runs; the result file and the rollback read them.
@@ -48,9 +53,14 @@ TO=none
 FROM_REV=""
 MIGRATIONS_BEFORE=unreadable
 PRE_UPDATE_DUMP=""
+# 1 when the new release's bootstrap did not end by itself (its time limit, a kill): nobody knows then how far its
+# "migrate" got, and the rollback restores the dump whatever the list of applied migrations says.
+BOOTSTRAP_CUT_OFF=0
 REQUEST_KIND=bad
 REQUEST_TAG=""
 FETCH_PROBLEM=""
+# 1 while this run only answers a request and has changed nothing yet (see record_is_kept).
+REQUEST_ANSWER=0
 
 # A log that can't be written to is no reason to stop: the update, and above all its rollback, go on.
 log() { printf '%s %s\n' "$(utc_now)" "$*" >>"$UPDATE_LOG" 2>/dev/null || true; }
@@ -110,10 +120,64 @@ take_request() {
 
 # --- the result files ----------------------------------------------------------------------------------------
 
+# record_is_kept OUTCOME: whether the result file must stay as it is instead of being replaced by OUTCOME. The file is
+# the only record of an update that failed, and what is in the request file is up to the app user: a junk line, a
+# press that meets the lock, or "update" with a release that gets refused would each replace the record, and
+# "rollback_failed" (the one outcome the status report counts as a problem) would be gone with one write. So while
+# this run only answers a request and has changed nothing (REQUEST_ANSWER):
+#   - a failed rollback (rollback_failed, also one recorded for an update that was cut off) is replaced by nothing;
+#   - a plain rollback (rolled_back: not a problem, the old release runs) is not replaced by "busy" or
+#     "bad_request"; an update request that is refused does replace it, or the button would seem to do nothing.
+# An update that really starts (run_update, from the checkout on) and every run by hand write as always: that is
+# also how root clears the record.
+record_is_kept() {
+    ((REQUEST_ANSWER)) || return 1
+    case $(result_value outcome) in
+        rollback_failed) return 0 ;;
+        rolled_back) [[ $1 == busy || $1 == bad_request ]] ;;
+        *) return 1 ;;
+    esac
+}
+
 # write_result OUTCOME STEP RESTORED: update-result. FROM and TO are tags or fixed words, never anything else.
 write_result() {
+    if record_is_kept "$1"; then
+        log "result '$1' (step '$2') not recorded: the record of the update that failed is kept"
+        return 0
+    fi
     write_state "$UPDATE_RESULT_FILE" "time=$(utc_now)" "from=$FROM" "to=$TO" "outcome=$1" "step=$2" "restored=$3" ||
         echo "update: could not write $UPDATE_RESULT_FILE"
+}
+
+# result_value KEY: what the result file says for KEY right now, or nothing. The file is root's own (only root
+# can write its folder), and each caller still checks the value against the few shapes it may have.
+result_value() {
+    local line
+    [[ -f $UPDATE_RESULT_FILE && ! -L $UPDATE_RESULT_FILE ]] || return 0
+    line=$(grep -m1 -- "^$1=" "$UPDATE_RESULT_FILE" 2>/dev/null) || return 0
+    printf '%s' "${line#*=}"
+}
+
+# note_cut_off: called once this run holds the update lock, so no update is running now. A result that still says
+# "running" then is of an update that never ended: the container was restarted, the unit was stopped, or it was
+# killed (for memory, or by the unit's own time limit). update.sh has no way to roll back from that, so nothing
+# was. It is recorded at once as the one outcome the status report counts as a problem, rollback_failed, with
+# the step "none" (no step of a rollback failed: there was no rollback), and with the releases the cut-off update
+# named. Without this the page says "running" for two hours and then nothing at all.
+note_cut_off() {
+    local from to
+    [[ $(result_value outcome) == running ]] || return 0
+    from=$(result_value from)
+    to=$(result_value to)
+    [[ $from =~ $RE_TAG ]] || from=unknown
+    [[ $to =~ $RE_TAG ]] || to=none
+    log "the last update ($from -> $to) was cut off before it ended: recorded as rollback_failed"
+    FROM=$from
+    TO=$to
+    write_result rollback_failed none no
+    FROM=unknown
+    TO=none
+    failed "update" "the last update, $from to $to, was cut off before it ended, and nothing was rolled back. See \"If an update was cut off\" in ops/README.md"
 }
 
 # note_busy: a request that found another update or check running. A running update keeps its own result.
@@ -129,12 +193,59 @@ note_busy() {
     write_result busy lock no
 }
 
-# run_bounded SECONDS COMMAND...: the command, its output into the update log, killed (with everything it started)
-# when it takes longer than SECONDS: that is a failure (timeout says 124), like any other.
+# log_sink: copies what it reads into the update log, and goes on reading whatever happens to the log. It is what
+# stands between a bounded step and the log file: the scripts update.sh starts (restore.sh, bootstrap.sh, backup.sh)
+# run under "set -e" and print lines, so if their output were the file itself, the first line that can't be written
+# (the disk filled up during the update; choose_log only looked at the start) would end them, in the middle of
+# a rollback. Writing into this never fails. It keeps nothing of this script's: no lock descriptor (it may outlive
+# the script by a moment), no terminal. Only ever run as a process of its own, as run_bounded does (it closes the
+# descriptors of the process it runs in: a subshell inside it would leave them open in the process around it).
+# It ends when its input ends, and by nothing else: the step runs in a process group of its own ("timeout" makes
+# one), so Ctrl-C or the hang-up of a dropped ssh at a run by hand never reach a restore or a setup. This is in
+# update.sh's group. If one of those signals ended it, the step's next printed line would end the step.
+log_sink() {
+    local fd
+    trap '' INT QUIT HUP TERM
+    exec >/dev/null 2>&1
+    for fd in /proc/self/fd/*; do
+        fd=${fd##*/}
+        if [[ $fd =~ ^[0-9]+$ ]] && ((fd > 2)); then exec {fd}>&-; fi
+    done
+    cat >>"$UPDATE_LOG" || cat >/dev/null || true
+}
+
+# run_bounded SECONDS COMMAND...: the command, its output into the update log (through log_sink), killed (with
+# everything it started) when it takes longer than SECONDS: that is a failure (timeout says 124), like any other.
+# Returns the status "timeout" gives. The sink ends when the command and all it started have closed their output;
+# that is waited for, so that the log keeps its order, but only for OUTPUT_WAIT seconds: something the step left
+# behind with its output still open must not hold up an update or a rollback.
 run_bounded() {
-    local seconds=$1
+    local seconds=$1 status=0 sink tries
     shift
-    timeout --kill-after="$KILL_AFTER" "$seconds" "$@" </dev/null >>"$UPDATE_LOG" 2>&1
+    { timeout --kill-after="$KILL_AFTER" "$seconds" "$@" </dev/null || status=$?; } > >(log_sink) 2>&1
+    sink=$!
+    for ((tries = 0; tries < OUTPUT_WAIT * 20; tries++)); do
+        kill -0 "$sink" 2>/dev/null || break
+        sleep 0.05
+    done
+    return "$status"
+}
+
+# cut_off STATUS: whether a bounded step was ended from outside instead of ending by itself: by its time limit
+# (timeout says 124, or 137 when it had to kill), or by any other signal (128 + the signal's number).
+cut_off() { (($1 == 124 || $1 > 128)); }
+
+# stop_migrate: after a bootstrap that was cut off. Its "migrate" runs as a unit of its own (ops/manage.sh hands it
+# to systemd-run), and the time limit only ended the scripts that waited for it: a long migration would go on, and
+# finish, after the rollback has looked at the database. Stop that unit and wait until it is down ("systemctl stop"
+# comes back when it is). 0 when the unit is down, or was never there (then the stop fails, which is fine: only
+# the state asked for afterwards counts); 1 when that can't be told.
+stop_migrate() {
+    local state
+    log "stopping $MIGRATE_UNIT.service, in case the bootstrap that was cut off left it running"
+    timeout --kill-after=10 "$UNIT_STOP_TIMEOUT" systemctl stop "$MIGRATE_UNIT.service" </dev/null >>"$UPDATE_LOG" 2>&1 || true
+    state=$(timeout --kill-after=10 30 systemctl show -p ActiveState --value "$MIGRATE_UNIT.service" </dev/null 2>/dev/null) || state=""
+    [[ $state == inactive || $state == failed ]]
 }
 
 # restart_services: web app and worker, then ask the app. After a rollback this makes sure that what runs is the old
@@ -251,20 +362,28 @@ run_bootstrap() {
 }
 
 # rollback STEP: STEP is where the update failed. Back to the old commit, the database back if the migrations
-# changed, then the OLD release's bootstrap (virtualenv, migrate, services, health). Nothing in here may end the script
-# early: the callers say "rollback x || true", and every failure is a named outcome.
+# changed (or if nobody can know: see below), then the OLD release's bootstrap (virtualenv, migrate, services, health).
+# Nothing in here may end the script early: the callers say "rollback x || true", and every failure is a named outcome.
 rollback() {
     local step=$1 restored=no after status=0
     log "update failed at $step: rolling back to $FROM_REV"
+    # First of all, a migration the cut-off bootstrap may have left running is stopped. If that can't be made sure of,
+    # the rollback goes on all the same: the restore below ends every session of the database before it replaces it
+    # (dropdb --force), and a second "migrate" under the same unit name can't be started while the first is there.
+    if ((BOOTSTRAP_CUT_OFF)) && ! stop_migrate; then
+        log "could not make sure that $MIGRATE_UNIT.service has ended"
+    fi
     if ! in_code -c advice.detachedHead=false checkout -q -f "$FROM_REV" </dev/null >>"$UPDATE_LOG" 2>&1; then
         finish rollback_failed rollback no || true
         return 1
     fi
     after=$(migration_fingerprint) || after=unreadable
-    # Restore when the list of applied migrations differs, or when it can't be read to tell. When the new release
-    # had no migration the database is left alone: the minutes of data since the dump are kept, and the old code
-    # runs on the schema it knows. It is exactly the dump this update took (restore.sh checks it against its record).
-    if [[ $MIGRATIONS_BEFORE == unreadable || $after == unreadable || $after != "$MIGRATIONS_BEFORE" ]]; then
+    # Restore when the list of applied migrations differs, or when it can't be read to tell, or when the bootstrap
+    # was cut off (a migration that was stopped half-way, or that finished a moment after this look, would not show
+    # in the list). When the new release had no migration the database is left alone: the minutes of data since the
+    # dump are kept, and the old code runs on the schema it knows. It is exactly the dump this update took
+    # (restore.sh checks it against its record).
+    if ((BOOTSTRAP_CUT_OFF)) || [[ $MIGRATIONS_BEFORE == unreadable || $after == unreadable || $after != "$MIGRATIONS_BEFORE" ]]; then
         log "restoring $PRE_UPDATE_DUMP"
         if ! run_bounded "$DATABASE_TIMEOUT" "$CODE_DIR/ops/restore.sh" --yes --db-only "$PRE_UPDATE_DUMP"; then
             finish rollback_failed restore no || true
@@ -276,6 +395,8 @@ rollback() {
     # 3 is fine here too: the old release's own optional steps (the tunnel) may not work, and it still runs.
     run_bounded "$BOOTSTRAP_TIMEOUT" "$CODE_DIR/ops/bootstrap.sh" --non-interactive || status=$?
     if ((status != 0 && status != 3)); then
+        # The old release's own migrate must not be left running either, whatever is done by hand next.
+        if cut_off "$status" && ! stop_migrate; then log "could not make sure that $MIGRATE_UNIT.service has ended"; fi
         finish rollback_failed rollback "$restored" || true
         return 1
     fi
@@ -292,6 +413,19 @@ run_update() {
     local tag=$1 source=$2 newest dump name_file status=0
     FROM=$(current_release)
     TO=$tag
+    # A bootstrap run by hand works in the very checkout, virtualenv and units this update is about to change. So the
+    # update takes the bootstrap lock itself, before it changes anything, and the bootstraps it starts are handed it
+    # (take_lock): they never wait for it. A bootstrap that is running now makes this update "busy": nothing was
+    # changed, so there is nothing to roll back. (Before, the new release was checked out under the running
+    # bootstrap, its own bootstrap waited for the lock until the time limit, and so did the rollback's.)
+    take_lock bootstrap 0 || status=$?
+    if ((status != 0)); then
+        if [[ $source == request ]]; then
+            if ((status == 75)); then write_result busy lock no; else write_result refused lock no; fi
+        fi
+        lock_failure "$status" "update: a bootstrap (ops/bootstrap.sh)"
+        return $?
+    fi
     write_result running none no
     log "update $FROM -> $TO ($source)"
 
@@ -329,6 +463,10 @@ run_update() {
     PRE_UPDATE_DUMP=$BACKUP_DIR/$dump
     MIGRATIONS_BEFORE=$(migration_fingerprint)
     FROM_REV=$(in_code rev-parse HEAD)
+    # From here on things are changed: what this run writes now is the result of an update, not an answer to a
+    # request. If the "running" above was not recorded (the record of a failed rollback was kept), it is now.
+    REQUEST_ANSWER=0
+    if [[ $(result_value outcome) != running ]]; then write_result running none no; fi
 
     if ! in_code -c advice.detachedHead=false checkout -q "refs/tags/$tag" </dev/null >>"$UPDATE_LOG" 2>&1; then
         rollback checkout || true
@@ -343,6 +481,10 @@ run_update() {
         finish updated_with_warning "$BOOTSTRAP_WARNING" no
         return 0
     elif ((status != 0)); then
+        if cut_off "$status"; then
+            BOOTSTRAP_CUT_OFF=1
+            log "bootstrap of $tag was cut off (status $status): how far its migrate got is not known"
+        fi
         rollback bootstrap || true
         return 1
     fi
@@ -361,7 +503,10 @@ main() {
 
     # First of all, before the lock, the checks of the checkout and anything else that can fail or wait: the request
     # is read and deleted. A request left behind by a refusal would start this service again and again.
-    if [[ $mode == --from-request ]]; then take_request; fi
+    if [[ $mode == --from-request ]]; then
+        take_request
+        REQUEST_ANSWER=1
+    fi
     guard_code_dir
     take_lock update 0 || {
         status=$?
@@ -375,6 +520,7 @@ main() {
         lock_failure "$status" "update: another update or check"
         exit $?
     }
+    note_cut_off
 
     case $mode in
         --check) run_check ;;

@@ -9,12 +9,13 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
-from ops_helpers import OPS, ROOT, hold_lock_file, state_file, stop_holder
+from ops_helpers import OPS, ROOT, SYSTEMD_RUN_UNITS, hold_lock_file, state_file, stop_holder, write_script
 from update_world import (
     MIGRATIONS,
     RESULT_SHAPES,
@@ -373,24 +374,139 @@ def test_a_setup_that_hangs_is_stopped_and_rolled_back_instead_of_hanging_the_up
     assert time.monotonic() - started < 20
     assert reply.returncode == 1
     assert bad.head() == "v0.1.0"
-    assert ran(bad) == ["backup", "bootstrap", "bootstrap"]
-    assert_result(bad.box.state / "update-result", outcome="rolled_back", step="bootstrap")
+    # A setup that was cut off may have changed the database without anybody knowing how far it got (its
+    # "migrate" runs outside the time limit's reach): the dump is always restored, whatever the list of
+    # applied migrations says at that moment.
+    assert ran(bad) == ["backup", "bootstrap", "restore", "bootstrap"]
+    assert "(database restored)" in reply.stdout
+    assert_result(bad.box.state / "update-result", outcome="rolled_back", step="bootstrap", restored="yes")
     # What the hung setup had started is gone too, not only the setup itself.
     assert not process_running(b"sleep\x0031")
+    # No "migrate" unit was left this time: asking systemd to stop it fails ("not loaded"), and that is fine.
+    assert STOP_MIGRATE in bad.calls()
+
+
+# The release's setup, as far as it matters here: it runs "migrate" the way the real bootstrap.sh does
+# (through the real ops/manage.sh, which hands the command to systemd-run) and waits for it.
+RUNS_MIGRATE = (
+    '"$(dirname "$TRAINING_REAL_LIB")/manage.sh" migrate --noinput </dev/null '
+    '>>"$FAKE_STATE/bootstrap.log" 2>&1 || exit 1\n'
+)
+# "trailden-web migrate" with a long data migration: it is recorded as applied only at its very end.
+SLOW_MIGRATE = """#!/bin/bash
+echo "trailden-web $*" >>"$FAKE_STATE/calls"
+if [[ $1 == migrate && -e $FAKE_STATE/migrate-takes ]]; then
+    sleep "$(<"$FAKE_STATE/migrate-takes")"
+    echo "core 0003_new" >>"$FAKE_STATE/migrations"
+fi
+"""
+STOP_MIGRATE = "systemctl stop trailden-migrate.service"
+MIGRATE_TAKES = "7.25"  # seconds: longer than the setup's time limit in these tests
+
+
+def world_with_a_slow_migrate(tmp_path: Path) -> tuple[World, dict[str, str]]:
+    """A release whose setup runs a migration that takes longer than the setup's time limit. systemd-run is
+    the stand-in that really starts the command as a unit of its own (see ops_helpers.SYSTEMD_RUN_UNITS)."""
+    bad = build_world(tmp_path, newest=RUNS_MIGRATE)
+    write_script(bad.box.bin / "systemd-run", SYSTEMD_RUN_UNITS)
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    write_script(venv / "bin" / "trailden-web", SLOW_MIGRATE)
+    (bad.box.fake / "migrate-takes").write_text(MIGRATE_TAKES)
+    return bad, {"TRAINING_VENV": str(venv), "TRAINING_BOOTSTRAP_TIMEOUT": "2", "TRAINING_KILL_AFTER": "2"}
+
+
+def end_the_migrate_unit(world: World) -> None:
+    """Whatever a test left of the made-up unit is ended (its own session: main process and the sleep)."""
+    record = world.box.fake / "unit-trailden-migrate.service.pid"
+    if record.exists():
+        subprocess.run(["pkill", "-KILL", "-s", record.read_text().strip()], check=False)
+
+
+def test_a_setup_cut_off_by_its_time_limit_cannot_leave_migrate_running_into_the_old_release(
+    tmp_path: Path,
+) -> None:
+    bad, settings = world_with_a_slow_migrate(tmp_path)
+    started = time.monotonic()
+    try:
+        reply = bad.update("v0.10.0", **settings)
+        assert reply.returncode == 1
+        assert bad.head() == "v0.1.0"
+        # The migration really was started as a unit of its own, under the fixed name ...
+        [started_unit] = [call for call in bad.calls() if call.startswith("systemd-run")]
+        assert "--unit=trailden-migrate " in started_unit
+        # ... and it would have gone on after the setup was killed. Wait until it would have finished.
+        time.sleep(max(0.0, float(MIGRATE_TAKES) + 3 - (time.monotonic() - started)))
+        assert bad.migrations() == MIGRATIONS  # the old release never ends up on the new release's tables
+        assert not process_running(b"sleep\x00" + MIGRATE_TAKES.encode())
+        calls = bad.calls()
+        restore = next(index for index, call in enumerate(calls) if call.startswith("restore "))
+        assert calls.index(STOP_MIGRATE) < restore  # stopped first, then the database is put back
+        assert "(database restored)" in reply.stdout
+        assert_result(
+            bad.box.state / "update-result", outcome="rolled_back", step="bootstrap", restored="yes"
+        )
+    finally:
+        end_the_migrate_unit(bad)
+
+
+def test_a_migrate_unit_that_cannot_be_stopped_does_not_stop_the_rollback_and_is_noted(
+    tmp_path: Path,
+) -> None:
+    bad, settings = world_with_a_slow_migrate(tmp_path)
+    bad.box.switch("migrate-cannot-be-stopped")
+    try:
+        reply = bad.update("v0.10.0", **settings)
+        assert reply.returncode == 1
+        # The database is put back all the same (the real restore ends every session of the database first).
+        assert ran(bad) == ["backup", "bootstrap", "restore", "bootstrap"]
+        assert "could not make sure" in (bad.box.root / "update.log").read_text()
+    finally:
+        end_the_migrate_unit(bad)
+
+
+def test_a_setup_that_fails_by_itself_is_not_taken_for_one_that_was_cut_off(tmp_path: Path) -> None:
+    bad = build_world(tmp_path, newest="exit 1\n")
+    assert bad.update("v0.10.0").returncode == 1
+    assert STOP_MIGRATE not in bad.calls()
+    assert_result(bad.box.state / "update-result", outcome="rolled_back", step="bootstrap", restored="no")
+
+
+def test_the_unit_migrate_runs_in_has_one_name_in_every_script() -> None:
+    reply = subprocess.run(
+        ["bash", "-c", f"source {OPS / 'lib.sh'}; echo $MIGRATE_UNIT"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert reply.stdout == "trailden-migrate\n"
+    assert '--unit="$MIGRATE_UNIT"' in (OPS / "manage.sh").read_text()
+    assert 'systemctl stop "$MIGRATE_UNIT.service"' in (OPS / "update.sh").read_text()
 
 
 def test_every_bound_of_the_update_fits_inside_the_units_timeout() -> None:
     text = (OPS / "update.sh").read_text()
     bound = {
         name: int(re.search(rf"readonly {name}=\$\{{TRAINING_{name}:-(\d+)\}}", text).group(1))  # type: ignore[union-attr]
-        for name in ("FETCH_TIMEOUT", "BOOTSTRAP_TIMEOUT", "DATABASE_TIMEOUT", "KILL_AFTER")
+        for name in (
+            "FETCH_TIMEOUT",
+            "BOOTSTRAP_TIMEOUT",
+            "DATABASE_TIMEOUT",
+            "KILL_AFTER",
+            "UNIT_STOP_TIMEOUT",
+            "OUTPUT_WAIT",
+        )
     }
     # fetch, a dump, a bootstrap, then (rollback) a restore and a bootstrap, each allowed to be killed late
+    # and to leave something behind that keeps its output open; and after each of the two bootstraps, if
+    # it was cut off, the stop of the migrate unit
     longest = (
         bound["FETCH_TIMEOUT"]
         + 2 * bound["DATABASE_TIMEOUT"]
         + 2 * bound["BOOTSTRAP_TIMEOUT"]
         + 5 * bound["KILL_AFTER"]
+        + 4 * bound["OUTPUT_WAIT"]
+        + 2 * (bound["UNIT_STOP_TIMEOUT"] + 60)
     )
     unit = (OPS / "systemd" / "trailden-update.service").read_text()
     timeout = int(re.search(r"^TimeoutStartSec=(\d+)$", unit, re.MULTILINE).group(1))  # type: ignore[union-attr]
@@ -475,6 +591,305 @@ def test_a_busy_request_does_not_overwrite_the_result_of_a_running_update(world:
         assert not (world.box.app_state / "update-request").exists()
     finally:
         stop_holder(holder)
+
+
+# --- an update that was cut off ---------------------------------------------------------------------------
+# A reboot of the container, "systemctl stop", the unit's own time limit or a kill for memory ends update.sh
+# where it is: no rollback, and the result file goes on saying "running". The next run that gets the update
+# lock knows nobody is running any more.
+
+RUNNING = "time=2026-12-05T01:00:00Z\nfrom=v0.1.0\nto=v0.10.0\noutcome=running\nstep=none\nrestored=no\n"
+CUT_OFF = "the last update, v0.1.0 to v0.10.0, was cut off before it ended"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "request_text"), [(["--check"], None), (["--from-request"], "check\n")]
+)
+def test_a_result_left_at_running_is_recorded_as_a_problem_by_the_next_run_that_gets_the_lock(
+    world: World, arguments: list[str], request_text: str | None
+) -> None:
+    result = world.box.state / "update-result"
+    result.write_text(RUNNING)
+    reply = world.update(*arguments, request=request_text)
+    assert reply.returncode == 0, reply.stdout  # the check itself went fine
+    assert CUT_OFF in reply.stdout
+    assert 'See "If an update was cut off" in ops/README.md' in reply.stdout
+    # The one outcome the status report counts as a problem, with the words the web app knows. "none": no
+    # step of a rollback failed; there was no rollback.
+    values = assert_result(result, outcome="rollback_failed", step="none", restored="no")
+    assert (values["from"], values["to"]) == ("v0.1.0", "v0.10.0")  # which update it was is kept
+    assert values["time"] != "2026-12-05T01:00:00Z"  # the time it was found
+    assert "was cut off" in (world.box.root / "update.log").read_text()
+    # It is said once: the next check has nothing to add, and leaves the record alone.
+    again = world.update("--check")
+    assert CUT_OFF not in again.stdout
+    assert state_file(result) == values
+
+
+def test_a_running_result_is_left_alone_while_somebody_holds_the_lock(world: World) -> None:
+    result = world.box.state / "update-result"
+    result.write_text(RUNNING)
+    holder = hold_lock(world)
+    try:
+        assert world.update("--check").returncode == 75
+        assert world.update("v0.10.0").returncode == 75
+    finally:
+        stop_holder(holder)
+    assert result.read_text() == RUNNING
+
+
+def test_an_update_by_hand_after_one_that_was_cut_off_says_so_and_then_runs(world: World) -> None:
+    (world.box.state / "update-result").write_text(RUNNING)
+    reply = world.update("v0.10.0")
+    assert reply.returncode == 0, reply.stdout
+    assert CUT_OFF in reply.stdout
+    assert world.head() == "v0.10.0"
+    assert_result(world.box.state / "update-result", outcome="updated")  # a run by hand replaces the record
+
+
+def test_what_the_cut_off_result_says_about_releases_is_only_kept_if_it_is_a_release(world: World) -> None:
+    result = world.box.state / "update-result"
+    result.write_text("from=../../etc\nto=$(id)\noutcome=running\n")
+    reply = world.update("--check")
+    assert reply.returncode == 0
+    assert "the last update, unknown to none, was cut off" in reply.stdout
+    assert_result(result, outcome="rollback_failed", step="none", **{"from": "unknown", "to": "none"})
+
+
+@pytest.mark.parametrize("outcome", ["updated", "rolled_back", "refused", "busy", "current"])
+def test_a_result_that_does_not_say_running_is_never_taken_for_a_cut_off_update(
+    world: World, outcome: str
+) -> None:
+    result = world.box.state / "update-result"
+    text = RUNNING.replace("outcome=running", f"outcome={outcome}")
+    result.write_text(text)
+    reply = world.update("--check")
+    assert reply.returncode == 0
+    assert "cut off" not in reply.stdout
+    assert result.read_text() == text
+
+
+# --- the record of an update that failed is not wiped by a request that changes nothing ------------------
+# update-result is one file. "rollback_failed" in it is the one update outcome the status report counts as
+# a problem, and the app user decides what is in the request file: a junk line, a press that meets the lock,
+# or "update" with a release that will be refused must not make that record go away.
+
+SWITCHED = '[[ -e "$FAKE_STATE/{name}-fails" ]] && exit 1\n'
+
+
+def world_after_a_failed_rollback(tmp_path: Path) -> World:
+    world = build_world(tmp_path, old=SWITCHED.format(name="old"), newest=SWITCHED.format(name="new"))
+    world.box.switch("old-fails")
+    world.box.switch("new-fails")
+    assert world.update("v0.10.0").returncode == 1
+    world.box.switch("old-fails", on=False)
+    world.box.switch("new-fails", on=False)
+    assert_result(world.box.state / "update-result", outcome="rollback_failed", step="rollback")
+    world.box.clear_calls()
+    return world
+
+
+def world_after_a_rollback(tmp_path: Path) -> World:
+    world = build_world(tmp_path, newest=SWITCHED.format(name="new"))
+    world.box.switch("new-fails")
+    assert world.update("v0.10.0").returncode == 1
+    world.box.switch("new-fails", on=False)
+    assert_result(world.box.state / "update-result", outcome="rolled_back", step="bootstrap")
+    world.box.clear_calls()
+    return world
+
+
+FAILED_BEFORE = {"rollback_failed": world_after_a_failed_rollback, "rolled_back": world_after_a_rollback}
+
+
+@pytest.mark.parametrize("before", ["rollback_failed", "rolled_back"])
+def test_a_request_that_is_not_understood_does_not_wipe_the_record_of_a_failed_update(
+    tmp_path: Path, before: str
+) -> None:
+    world = FAILED_BEFORE[before](tmp_path)
+    record = (world.box.state / "update-result").read_text()
+    reply = world.update("--from-request", request="anything at all\n")
+    assert reply.returncode == 1
+    assert "wasn't one of the two known shapes" in reply.stdout  # the answer is still given (the journal)
+    assert (world.box.state / "update-result").read_text() == record
+    assert not (world.box.app_state / "update-request").exists()
+    assert "not recorded" in (world.box.root / "update.log").read_text()
+
+
+@pytest.mark.parametrize("before", ["rollback_failed", "rolled_back"])
+def test_a_request_that_meets_the_lock_does_not_wipe_the_record_of_a_failed_update(
+    tmp_path: Path, before: str
+) -> None:
+    world = FAILED_BEFORE[before](tmp_path)
+    record = (world.box.state / "update-result").read_text()
+    holder = hold_lock(world)
+    try:
+        for request in ("check\n", "update v0.10.0\n"):
+            assert world.update("--from-request", request=request).returncode == 75
+            assert (world.box.state / "update-result").read_text() == record
+    finally:
+        stop_holder(holder)
+
+
+@pytest.mark.parametrize(
+    "request_text", ["update v9.9.9\n", "update v0.2.0\n", "update v0.1.0\n", "update v0.0.1\n"]
+)
+def test_an_update_request_that_ends_without_changing_anything_does_not_wipe_a_failed_rollback(
+    tmp_path: Path, request_text: str
+) -> None:
+    # The same hole by another road: "update" with a release that does not exist, is not the newest, or is
+    # the one running. Such a request used to write "running" at once and "refused" (or "current") after.
+    world = world_after_a_failed_rollback(tmp_path)
+    record = (world.box.state / "update-result").read_text()
+    world.update("--from-request", request=request_text)
+    assert (world.box.state / "update-result").read_text() == record
+    assert world.calls() == []
+    assert world.head() == "v0.1.0"
+
+
+def test_a_request_refused_for_its_lock_or_its_dump_does_not_wipe_a_failed_rollback(tmp_path: Path) -> None:
+    world = world_after_a_failed_rollback(tmp_path)
+    record = (world.box.state / "update-result").read_text()
+    # A bootstrap runs by hand: the update is busy.
+    holder = hold_lock_file(world.box.locks / "trailden-bootstrap.lock")
+    try:
+        assert world.update("--from-request", request="update v0.10.0\n").returncode == 75
+    finally:
+        stop_holder(holder)
+    assert (world.box.state / "update-result").read_text() == record
+    # The lock folder can't be used at all.
+    plain = tmp_path / "a-file"
+    plain.write_text("x")
+    reply = world.update("--from-request", request="check\n", TRAINING_LOCK_DIR=str(plain))
+    assert reply.returncode == 1
+    assert (world.box.state / "update-result").read_text() == record
+    # The newest release, asked for properly, but the dump before it fails: still nothing was changed.
+    world.box.switch("backup-fails")
+    reply = world.update("--from-request", request="update v0.10.0\n")
+    assert reply.returncode == 1
+    assert "refused at 'backup'" in reply.stdout
+    assert (world.box.state / "update-result").read_text() == record
+    assert world.head() == "v0.1.0"
+
+
+def test_an_update_from_a_request_that_really_starts_replaces_the_record_of_a_failed_rollback(
+    tmp_path: Path,
+) -> None:
+    world = build_world(
+        tmp_path,
+        old=SWITCHED.format(name="old"),
+        newest=SWITCHED.format(name="new")
+        + 'cp "$TRAINING_RESULT_DIR/update-result" "$FAKE_STATE/result-seen-by-the-new-setup"\n',
+    )
+    world.box.switch("old-fails")
+    world.box.switch("new-fails")
+    assert world.update("v0.10.0").returncode == 1
+    world.box.switch("old-fails", on=False)
+    world.box.switch("new-fails", on=False)
+    assert_result(world.box.state / "update-result", outcome="rollback_failed")
+    reply = world.update("--from-request", request="update v0.10.0\n")
+    assert reply.returncode == 0, reply.stdout
+    # From the moment it changed something (the checkout) it said "running" ...
+    assert_result(world.box.fake / "result-seen-by-the-new-setup", outcome="running", to="v0.10.0")
+    # ... and its own end is the new record.
+    assert_result(world.box.state / "update-result", outcome="updated", to="v0.10.0")
+
+
+def test_a_run_by_hand_replaces_the_record_of_a_failed_rollback_so_root_can_clear_it(tmp_path: Path) -> None:
+    world = world_after_a_failed_rollback(tmp_path)
+    reply = world.update("v0.1.0")  # the release the code is on
+    assert reply.returncode == 0
+    assert "v0.1.0 is already running" in reply.stdout
+    assert_result(world.box.state / "update-result", outcome="current", to="v0.1.0")
+
+
+def test_an_update_request_that_is_refused_does_replace_a_plain_rollback(tmp_path: Path) -> None:
+    # "rolled_back" is not a problem: the old release runs. A press of "Update" that is then refused (the
+    # dump failed, say) is an answer the page must show, or the button seems to do nothing.
+    world = world_after_a_rollback(tmp_path)
+    world.box.switch("backup-fails")
+    assert world.update("--from-request", request="update v0.10.0\n").returncode == 1
+    assert_result(world.box.state / "update-result", outcome="refused", step="backup", to="v0.10.0")
+
+
+def test_a_request_right_after_a_cut_off_update_cannot_wipe_what_was_just_recorded(tmp_path: Path) -> None:
+    # The update was cut off after the checkout: the code is on the new release, half set up. The page may
+    # still offer "Update to v0.10.0"; root's answer would be "already running", and the problem would be
+    # gone.
+    world = build_world(tmp_path)
+    git(world.code, "fetch", "-q", "--tags", "origin")
+    git(world.code, "checkout", "-q", "v0.10.0")
+    (world.box.state / "update-result").write_text(RUNNING)
+    reply = world.update("--from-request", request="update v0.10.0\n")
+    assert CUT_OFF in reply.stdout
+    assert "v0.10.0 is already running" in reply.stdout
+    assert_result(world.box.state / "update-result", outcome="rollback_failed", step="none", to="v0.10.0")
+
+
+# --- an update and a bootstrap run by hand ------------------------------------------------------------------
+
+# What the real bootstrap.sh does first: it takes the bootstrap lock (the real take_lock), waiting for it.
+TAKES_THE_BOOTSTRAP_LOCK = (
+    'source "$TRAINING_REAL_LIB"\n'
+    'take_lock bootstrap "$LOCK_WAIT" || exit 75\n'
+    'echo "$version" >>"$FAKE_STATE/bootstrap-held-the-lock"\n'
+)
+
+
+def test_an_update_does_not_start_while_a_bootstrap_runs_and_changes_nothing(tmp_path: Path) -> None:
+    # A bootstrap run by hand works in the same checkout, virtualenv and units. Before, the update checked the
+    # new release out under it, the new release's bootstrap then waited for the lock until it was killed, the
+    # update was rolled back, and the old release's bootstrap waited again: a failed rollback with nothing
+    # wrong.
+    world = build_world(tmp_path, old=TAKES_THE_BOOTSTRAP_LOCK, newest=TAKES_THE_BOOTSTRAP_LOCK)
+    holder = hold_lock_file(world.box.locks / "trailden-bootstrap.lock")
+    try:
+        reply = world.update("--from-request", request="update v0.10.0\n")
+        assert reply.returncode == 75, reply.stdout
+        assert reply.stdout == "update: a bootstrap (ops/bootstrap.sh) is running, nothing done\n"
+        assert world.calls() == []  # no dump, no setup, no rollback
+        assert world.head() == "v0.1.0"  # and the checkout was not touched
+        assert_result(
+            world.box.state / "update-result", outcome="busy", step="lock", to="v0.10.0", restored="no"
+        )
+        assert not (world.box.app_state / "update-request").exists()
+        by_hand = world.update("v0.10.0")
+        assert by_hand.returncode == 75
+        assert world.calls() == []
+        assert world.head() == "v0.1.0"
+        # A check changes nothing in the checkout: it does not need that lock.
+        assert world.update("--check").returncode == 0
+    finally:
+        stop_holder(holder)
+
+
+def test_the_bootstraps_an_update_starts_are_handed_the_bootstrap_lock_and_never_wait_for_it(
+    tmp_path: Path,
+) -> None:
+    world = build_world(tmp_path, old=TAKES_THE_BOOTSTRAP_LOCK, newest=TAKES_THE_BOOTSTRAP_LOCK)
+    reply = world.update("v0.10.0")
+    assert reply.returncode == 0, reply.stdout
+    assert (world.box.fake / "bootstrap-held-the-lock").read_text() == "v0.10.0\n"
+    assert_result(world.box.state / "update-result", outcome="updated")
+    # While it ran, the update itself held the lock: a bootstrap by hand would have waited.
+    assert (world.box.locks / "trailden-bootstrap.lock").exists()
+
+
+def test_the_old_releases_bootstrap_in_a_rollback_is_handed_the_lock_too(tmp_path: Path) -> None:
+    bad = build_world(tmp_path, old=TAKES_THE_BOOTSTRAP_LOCK, newest=TAKES_THE_BOOTSTRAP_LOCK + "exit 1\n")
+    assert bad.update("v0.10.0").returncode == 1
+    assert (bad.box.fake / "bootstrap-held-the-lock").read_text().split() == ["v0.10.0", "v0.1.0"]
+    assert_result(bad.box.state / "update-result", outcome="rolled_back", step="bootstrap")
+
+
+def test_an_update_that_cannot_use_the_bootstrap_lock_is_refused_not_busy(tmp_path: Path) -> None:
+    world = build_world(tmp_path)
+    (world.box.locks / "trailden-bootstrap.lock").mkdir()  # it can't be opened as a lock file
+    reply = world.update("--from-request", request="update v0.10.0\n")
+    assert reply.returncode == 1
+    assert "can't use the lock folder" in reply.stdout
+    assert world.calls() == []
+    assert_result(world.box.state / "update-result", outcome="refused", step="lock", to="v0.10.0")
 
 
 # --- where it is allowed to run ---------------------------------------------------------------------------
@@ -651,6 +1066,171 @@ def test_a_full_log_does_not_stop_an_update_or_its_rollback(tmp_path: Path) -> N
     assert bad.head() == "v0.1.0"
     assert bad.migrations() == MIGRATIONS
     assert_result(bad.box.state / "update-result", outcome="rolled_back", step="bootstrap", restored="yes")
+
+
+# The disk fills up DURING the update: the log could be written at the start (so it was chosen), and from some
+# point on every write to it fails. The real restore.sh and bootstrap.sh run under "set -e" and print lines:
+# if their output went straight into that file, the first line would end them, in the middle of the rollback.
+THE_DISK_FILLS_UP = 'ln -sfn /dev/full "$TRAINING_UPDATE_LOG"\n'
+PRINTS_LIKE_THE_REAL_ONE = 'set -e\necho "Setup:"\nset +e\n'
+
+
+@pytest.mark.parametrize("which", ["restore", "bootstrap"])
+def test_a_log_that_fills_up_during_the_update_cannot_end_a_script_of_the_rollback(
+    tmp_path: Path, which: str
+) -> None:
+    old = PRINTS_LIKE_THE_REAL_ONE if which == "bootstrap" else ""
+    bad = build_world(tmp_path, old=old, newest=THE_DISK_FILLS_UP + FAILS_AFTER_MIGRATING)
+    if which == "restore":
+        bad.box.switch("restore-prints")
+    reply = bad.update("v0.10.0")
+    assert reply.returncode == 1
+    assert ran(bad) == ["backup", "bootstrap", "restore", "bootstrap"]  # the rollback ran to its end
+    assert "rolled back to v0.1.0 (database restored)" in reply.stdout, reply.stdout
+    assert bad.migrations() == MIGRATIONS
+    assert_result(bad.box.state / "update-result", outcome="rolled_back", step="bootstrap", restored="yes")
+
+
+def test_what_a_step_prints_still_reaches_the_log_and_its_exit_code_is_its_own(tmp_path: Path) -> None:
+    script = f"""source {OPS / 'update.sh'}
+UPDATE_LOG={tmp_path}/log
+status=0; run_bounded 20 bash -c 'echo to-output; echo to-errors >&2; exit 7' || status=$?
+echo "plain=$status"
+status=0; run_bounded 1 bash -c 'echo started; sleep 30' || status=$?
+echo "time-limit=$status"
+status=0; run_bounded 1 bash -c 'trap "" TERM; echo deaf; sleep 30' || status=$?
+echo "killed=$status"
+status=0; run_bounded 20 bash -c 'for i in $(seq 30000); do echo "line $i"; done' || status=$?
+echo "many=$status"
+UPDATE_LOG=/dev/full
+status=0; run_bounded 20 bash -c 'set -e; echo one; echo two; exit 3' || status=$?
+echo "full=$status"
+"""
+    reply = subprocess.run(
+        ["bash", "-c", script],
+        env={**os.environ, "TRAINING_CONF_DIR": str(tmp_path), "TRAINING_KILL_AFTER": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    # 124 and 137 are what "timeout" says; update.sh tells a step that was cut off by exactly these.
+    assert reply.stdout.split() == ["plain=7", "time-limit=124", "killed=137", "many=0", "full=3"], reply
+    lines = (tmp_path / "log").read_text().splitlines()
+    assert lines[:4] == ["to-output", "to-errors", "started", "deaf"]
+    # The shell's own note about the step it had to kill is in the log too (it used to go to the screen).
+    assert re.search(r"Killed +timeout --kill-after", lines[4]), lines[4]
+    assert lines[5:] == [f"line {number}" for number in range(1, 30001)]
+    assert reply.stderr == ""
+
+
+def test_a_process_a_step_left_behind_does_not_hold_up_the_update_or_keep_its_lock(tmp_path: Path) -> None:
+    # The setup starts something that goes on after it (a session of its own, so the time limit's kill
+    # misses it) and that still has the setup's output open. The update must not wait for it, and when
+    # update.sh has ended its lock must be free (whatever collects the output must not sit on it).
+    leaves_one_behind = (
+        "setsid --fork bash -c '"
+        'for fd in /proc/self/fd/*; do fd=${fd##*/}; ((fd > 2)) && eval "exec $fd>&-"; done; '
+        "exec sleep 47'\n"
+    )
+    world = build_world(tmp_path, newest=leaves_one_behind)
+    started = time.monotonic()
+    try:
+        job = subprocess.Popen(
+            [str(world.copy / "ops" / "update.sh"), "v0.10.0"],
+            env=world.env(),
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        assert job.wait(timeout=40) == 0
+        assert time.monotonic() - started < 20
+        assert process_running(b"sleep\x0047")  # it is still there ...
+        lock = world.box.locks / "trailden-update.lock"
+        free = subprocess.run(["flock", "-n", str(lock), "true"], check=False)
+        assert free.returncode == 0  # ... and the lock is free
+        assert_result(world.box.state / "update-result", outcome="updated")
+    finally:
+        subprocess.run(["pkill", "-KILL", "-f", "^sleep 47$"], check=False)
+
+
+# A step runs in a process group of its own ("timeout" makes one), so what a terminal sends to update.sh's
+# group (Ctrl-C, Ctrl-\\, the hang-up of a dropped ssh) never reached restore.sh or bootstrap.sh: they ran to
+# their end. Whatever collects their output sits in update.sh's group. If one of those signals ended it, the
+# step's next printed line would end the step (a broken pipe), half-way through a setup or a restore.
+PRINTS_AFTER_A_WHILE = (
+    "sleep 2\n"
+    "set -e\n"
+    'echo "a line printed after the signal"\n'
+    'echo done >"$FAKE_STATE/the-step-ran-to-its-end"\n'
+)
+
+
+def start_in_a_terminals_group(world: World, *args: str) -> subprocess.Popen[bytes]:
+    """update.sh as the leader of a process group of its own, the way a shell starts it at a terminal."""
+    return subprocess.Popen(
+        [str(world.copy / "ops" / "update.sh"), *args],
+        env=world.env(),
+        cwd=ROOT,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def wait_for_call(world: World, start: str) -> None:
+    for _ in range(300):
+        if any(call.startswith(start) for call in world.calls()):
+            return
+        time.sleep(0.05)
+    pytest.fail(f"{start} never ran")
+
+
+@pytest.mark.parametrize("name", ["SIGINT", "SIGHUP", "SIGQUIT"])
+def test_a_signal_from_the_terminal_does_not_end_the_step_that_is_running(tmp_path: Path, name: str) -> None:
+    world = build_world(tmp_path, newest=PRINTS_AFTER_A_WHILE)
+    job = start_in_a_terminals_group(world, "v0.10.0")
+    try:
+        wait_for_call(world, "bootstrap v0.10.0")
+        os.killpg(job.pid, getattr(signal, name))  # update.sh's group: the step is not in it
+        marker = world.box.fake / "the-step-ran-to-its-end"
+        for _ in range(200):
+            if marker.exists():
+                break
+            time.sleep(0.05)
+        assert marker.exists(), "the setup was ended by its own next line of output"
+        job.wait(timeout=30)
+        if name == "SIGINT":
+            # bash goes on after Ctrl-C when the command it waited for did not die of it: the update
+            # ends well.
+            assert job.returncode == 0
+            assert_result(world.box.state / "update-result", outcome="updated")
+    finally:
+        if job.poll() is None:
+            os.killpg(job.pid, signal.SIGKILL)
+            job.wait()
+
+
+def test_ctrl_c_during_the_restore_of_a_rollback_does_not_cut_the_restore_short(tmp_path: Path) -> None:
+    bad = build_world(tmp_path, newest=FAILS_AFTER_MIGRATING)
+    bad.box.switch("restore-prints")
+    (bad.box.fake / "restore-takes").write_text("2")
+    job = start_in_a_terminals_group(bad, "v0.10.0")
+    try:
+        wait_for_call(bad, "restore v0.1.0")
+        os.killpg(job.pid, signal.SIGINT)
+        assert job.wait(timeout=60) == 1
+        assert ran(bad) == ["backup", "bootstrap", "restore", "bootstrap"]
+        assert bad.migrations() == MIGRATIONS
+        assert_result(
+            bad.box.state / "update-result", outcome="rolled_back", step="bootstrap", restored="yes"
+        )
+    finally:
+        if job.poll() is None:
+            os.killpg(job.pid, signal.SIGKILL)
+            job.wait()
 
 
 def test_a_log_in_a_folder_that_is_not_there_does_not_stop_a_good_update_either(tmp_path: Path) -> None:
