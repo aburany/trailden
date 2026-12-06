@@ -1,0 +1,154 @@
+"""Working derived rows out again.
+
+- ``recompute_marked_load``: after a threshold changed. The load of every activity whose start is on or after
+  the athlete's ``LoadRecomputeMark`` is worked out again from the stored streams (curves don't depend on
+  thresholds). Every sport: the swim and "other" heart rates are copies of the run and ride ones.
+- ``recompute_stale``: after an engine version bump (or for everything, ``everything=True``). An activity
+  whose own row, curves or load were made by another engine version is read again from its raw file:
+  streams, activity and derived rows. A raw file that failed under another engine version (or with an
+  internal error) is tried again, and one still waiting is processed. Idempotent: run twice, the second run
+  finds nothing to do.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from django.db import transaction
+from django.db.models import Q
+
+from trailden_engine.errors import ErrorCode
+from trailden_engine.version import ENGINE_VERSION
+from trailden_web.core.models import Athlete
+from trailden_web.training import files, history, locks, processing
+from trailden_web.training.codes import RawFileStatus
+from trailden_web.training.models import Activity, ActivityLoad, ActivitySource, LoadRecomputeMark, RawFile
+
+LOGGER = logging.getLogger("trailden_web.training")
+
+
+@dataclass
+class Counts:
+    """What a recompute did, in numbers only (safe to print and paste)."""
+
+    activities: int = 0  # activities whose rows were worked out again
+    retried: int = 0  # raw files without an activity that were read again
+    failed: int = 0  # files refused or failing (nothing of theirs changed)
+    errors: dict[str, int] = field(default_factory=dict)
+
+    def add_error(self, code: str) -> None:
+        self.failed += 1
+        self.errors[code] = self.errors.get(code, 0) + 1
+
+    def line(self) -> str:
+        errors = ", ".join(f"{code}={n}" for code, n in sorted(self.errors.items())) or "none"
+        return f"activities={self.activities} retried={self.retried} failed={self.failed} errors={errors}"
+
+
+def mark_from(athlete: Athlete, since: datetime) -> bool:
+    """Note that the load must be worked out again from ``since`` on (the caller holds the athlete's lock).
+    Returns whether any activity is affected: if none, nothing is noted."""
+    if not Activity.objects.of(athlete).filter(start_time__gte=since).exists():
+        return False
+    mark = LoadRecomputeMark.objects.of(athlete).select_for_update().first()
+    if mark is None:
+        LoadRecomputeMark.objects.create(athlete=athlete, since=since)
+    elif since < mark.since:
+        mark.since = since
+        mark.save(update_fields=["since"])
+    return True
+
+
+@dataclass
+class LoadRecompute:
+    """What a load recompute did: activities worked out again, and activities whose streams could not be read
+    (their load row was removed: it was made with thresholds that no longer hold, and the version recompute
+    reads their raw file again, streams and all)."""
+
+    done: int = 0
+    unreadable: int = 0
+
+
+def recompute_marked_load(athlete_id: int) -> LoadRecompute:
+    """Work out the load of the activities from the athlete's mark on, and clear the mark. Nothing to do when
+    there is no mark (a later job did the work already)."""
+    with transaction.atomic():
+        locks.lock_athlete(athlete_id)
+        mark = LoadRecomputeMark.objects.of(athlete_id).select_for_update().first()
+        if mark is None:
+            return LoadRecompute()
+        since = mark.since
+        mark.delete()
+        return recompute_load_since(athlete_id, since)
+
+
+def recompute_load_since(athlete_id: int, since: datetime) -> LoadRecompute:
+    """The load of every activity starting at or after ``since``, from the stored streams. The caller holds
+    the athlete's lock, in a transaction. An activity whose streams can't be read loses its (outdated) load
+    row, so the version recompute picks it up; the others go on."""
+    threshold_history = history.history_for(athlete_id)
+    result = LoadRecompute()
+    affected = Activity.objects.of(athlete_id).filter(start_time__gte=since).order_by("start_time", "id")
+    for activity in affected:
+        try:
+            processing.rederive(activity, threshold_history, curves=False)
+        except files.StorageError as exc:
+            LOGGER.warning("activity %s: load not recomputed: %s", activity.pk, exc.code)
+            ActivityLoad.objects.of(athlete_id).filter(activity=activity).delete()
+            result.unreadable += 1
+            continue
+        result.done += 1
+    LOGGER.info("load recomputed for %s activities (%s unreadable)", result.done, result.unreadable)
+    return result
+
+
+def stale_raw_files(athlete_id: int, *, everything: bool) -> list[int]:
+    """The raw files to read again, oldest first."""
+    activities = Activity.objects.of(athlete_id)
+    if not everything:
+        activities = activities.filter(
+            ~Q(engine_version=ENGINE_VERSION) | Q(curves__isnull=True) | Q(load__isnull=True)
+            | ~Q(curves__engine_version=ENGINE_VERSION) | ~Q(load__engine_version=ENGINE_VERSION))
+    from_activities = set(ActivitySource.objects.of(athlete_id).filter(activity__in=activities)
+                          .values_list("raw_file_id", flat=True))
+    failed = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.FAILED.value,
+                                                   stored_path__isnull=False)
+    if not everything:
+        failed = failed.filter(~Q(engine_version=ENGINE_VERSION) | Q(error_code=ErrorCode.INTERNAL.value))
+    waiting = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.WAITING.value)
+    ids = from_activities | set(failed.values_list("id", flat=True))
+    ids |= set(waiting.values_list("id", flat=True))
+    return sorted(ids)
+
+
+def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
+    """Read again the raw files of stale activities, and retry failed or waiting files. Each file in a
+    transaction of its own."""
+    counts = Counts()
+    for raw_file_id in stale_raw_files(athlete_id, everything=everything):
+        had_activity = ActivitySource.objects.of(athlete_id).filter(raw_file_id=raw_file_id).exists()
+        try:
+            outcome = processing.process_raw_file(athlete_id, raw_file_id, force=True)
+        except processing.ProcessingRefused as refused:
+            counts.add_error(refused.code)
+            continue
+        except Exception as exc:  # noqa: BLE001 (one file's failure stops no other: its class name only)
+            LOGGER.error("recompute of raw file %s failed: %s", raw_file_id, type(exc).__name__)
+            counts.add_error(ErrorCode.INTERNAL.value)
+            continue
+        if outcome.result == RawFileStatus.FAILED.value:
+            counts.add_error(outcome.code)
+        elif outcome.result == RawFileStatus.PROCESSED.value:
+            if had_activity:
+                counts.activities += 1
+            else:
+                counts.retried += 1
+    LOGGER.info("recompute: %s", counts.line())
+    return counts
+
+
+def athletes_with_data() -> list[int]:
+    """The athletes that have raw files: the ones a recompute of everybody looks at."""
+    return sorted(set(RawFile.objects.values_list("athlete_id", flat=True).distinct()))

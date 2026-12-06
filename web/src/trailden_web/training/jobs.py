@@ -1,0 +1,66 @@
+"""The training app's background tasks. Thin: each one calls one function and turns a failure into a code.
+
+Registered when Django starts (``TrainingConfig.ready`` imports this module), so the worker knows them. A
+job's arguments are integer ids only: Procrastinate logs them, and a log must never hold a value from a file.
+
+A failure no one expected (a full disk, a lost database) is logged with the error's class name only, never its
+text (an ``OSError`` names a path, an ``IntegrityError`` quotes key values), and the job then fails with a
+fixed text, so it is counted on the status page. A file the engine refuses is not a failed job: its raw file
+is marked ``failed`` with the engine's code.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from procrastinate.contrib.django import app
+
+from trailden_web.training import processing, recompute
+
+LOGGER = logging.getLogger("trailden_web.training")
+
+PROCESS_TASK = "trailden.process_raw_file"
+RECOMPUTE_LOAD_TASK = "trailden.recompute_load"
+RECOMPUTE_TASK = "trailden.recompute"
+INTERNAL = "internal_error"
+
+
+class JobFailed(Exception):
+    """A job that failed. Its text is a fixed code: Procrastinate logs it with the traceback."""
+
+
+@app.task(name=PROCESS_TASK)
+def process_raw_file(athlete_id: int, raw_file_id: int) -> None:
+    """Read one stored file and make its activity (see processing.process_raw_file)."""
+    try:
+        processing.process_raw_file(athlete_id, raw_file_id)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("process_raw_file failed: %s", type(exc).__name__)
+        try:
+            processing.record_internal_failure(athlete_id, raw_file_id, INTERNAL)
+        except Exception as again:  # noqa: BLE001 (the database itself may be the problem)
+            LOGGER.error("process_raw_file could not record the failure: %s", type(again).__name__)
+        raise JobFailed(INTERNAL) from None
+
+
+@app.task(name=RECOMPUTE_LOAD_TASK)
+def recompute_load(athlete_id: int) -> None:
+    """After a threshold changed: the load from the athlete's mark on."""
+    try:
+        result = recompute.recompute_marked_load(athlete_id)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("recompute_load failed: %s", type(exc).__name__)
+        raise JobFailed(INTERNAL) from None
+    if result.unreadable:
+        # Their streams could not be read: read their raw files again (the version recompute does).
+        recompute_stale.defer(athlete_id=athlete_id, everything=False)
+
+
+@app.task(name=RECOMPUTE_TASK)
+def recompute_stale(athlete_id: int, everything: bool) -> None:
+    """Rows of another engine version (or all, ``everything``) worked out again."""
+    try:
+        recompute.recompute_stale(athlete_id, everything=everything)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("recompute failed: %s", type(exc).__name__)
+        raise JobFailed(INTERNAL) from None

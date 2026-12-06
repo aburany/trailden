@@ -22,6 +22,8 @@ from garmin_fit_sdk import Encoder, Profile
 from trailden_engine.geo import EARTH_RADIUS_M
 
 _DEG_TO_SEMICIRCLE = 2**31 / 180.0
+# The name a GPX track gets when a scenario has no title of its own (TCX then gets no <Notes>).
+DEFAULT_TITLE = "made-up"
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,9 @@ class Scenario:
     timer_events: bool = True  # FIT only
     serial_number: int = 3_000_000_001
     product_name: str | None = None
+    # Free text written into the file: the GPX track's <name> and the TCX activity's <Notes>. Tests plant a
+    # marker here to check that nothing from inside a file reaches a log.
+    title: str = DEFAULT_TITLE
 
 
 @dataclass(frozen=True)
@@ -206,7 +211,7 @@ def to_gpx(scenario: Scenario) -> bytes:
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<gpx version="1.1" creator="trailden-engine synth" xmlns="http://www.topografix.com/GPX/1/1"'
         ' xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">',
-        f"<trk><name>made-up</name><type>{escape(scenario.sport)}</type>",
+        f"<trk><name>{escape(scenario.title)}</name><type>{escape(scenario.sport)}</type>",
     ]
     for first, last in built.segments:
         lines.append("<trkseg>")
@@ -271,5 +276,6 @@ def to_tcx(scenario: Scenario) -> bytes:
             parts.append(f"<Extensions><ns3:TPX>{ext}</ns3:TPX></Extensions>")
             lines.append(f"<Trackpoint>{''.join(parts)}</Trackpoint>")
         lines.append("</Track>")
-    lines.append("</Lap></Activity></Activities></TrainingCenterDatabase>")
+    notes = f"<Notes>{escape(scenario.title)}</Notes>" if scenario.title != DEFAULT_TITLE else ""
+    lines.append(f"</Lap>{notes}</Activity></Activities></TrainingCenterDatabase>")
     return "\n".join(lines).encode()

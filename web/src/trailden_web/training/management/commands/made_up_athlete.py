@@ -1,0 +1,103 @@
+"""``trailden-web made_up_athlete``: one made-up athlete with a year of workouts, for development and tests.
+
+It creates the athlete (a fixed made-up email under ``example.invalid``), types in its thresholds, builds the
+workouts with ``trailden_engine.testing.synth`` and stores them through the real store path, then runs the
+real jobs (a worker that stops when the queue is empty). Every value is made up.
+
+It refuses:
+- unless the settings allow made-up data (only ``settings_dev`` does, ``TRAILDEN_MADE_UP_DATA_ALLOWED``), and
+  always under the production settings;
+- an email outside ``example.invalid``;
+- an athlete that exists already: nothing is changed then (delete the development database to start again).
+
+Prints counts only.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from django.conf import settings
+from django.core.management import call_command
+from django.core.management.base import BaseCommand, CommandError, CommandParser
+
+from trailden_web.core.models import Athlete
+from trailden_web.envconf import normalize_email
+from trailden_web.training import batches, files, store, thresholds
+from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.models import ImportBatch
+
+DEFAULT_EMAIL = "made-up-athlete@example.invalid"
+ALLOWED_DOMAIN = "example.invalid"
+PRODUCTION_SETTINGS = "trailden_web.settings"
+PRODUCTION_DATA = Path("/srv/training")
+
+
+def refuse_unless_allowed() -> None:
+    """Made-up data never goes near the real copy."""
+    module = getattr(settings, "SETTINGS_MODULE", "") or os.environ.get("DJANGO_SETTINGS_MODULE", "")
+    if module == PRODUCTION_SETTINGS or getattr(settings, "TRAILDEN_MADE_UP_DATA_ALLOWED", False) is not True:
+        raise CommandError("refused: made-up data is for the development settings only")
+    data = Path(settings.TRAILDEN_DATA_DIR)
+    if data == PRODUCTION_DATA or PRODUCTION_DATA in data.parents:
+        raise CommandError("refused: the data folder is the production one")
+
+
+def checked_email(raw: str) -> str:
+    email = normalize_email(raw)
+    if email is None or email.rpartition("@")[2] != ALLOWED_DOMAIN:
+        raise CommandError(f"refused: the email must be an address under {ALLOWED_DOMAIN}")
+    return email
+
+
+class Command(BaseCommand):
+    help = "Create one made-up athlete with a year of made-up workouts (development and tests only)."
+    requires_system_checks: list[str] = []  # noqa: RUF012 (Django reads it; the refusal comes first)
+
+    def add_arguments(self, parser: CommandParser) -> None:
+        from trailden_web.training import madeup  # the synth code is loaded only here
+
+        parser.add_argument("--email", default=DEFAULT_EMAIL)
+        parser.add_argument("--seed", type=int, default=madeup.DEFAULT_SEED)
+        parser.add_argument("--start", type=date.fromisoformat, default=madeup.DEFAULT_START,
+                            help="the first day, YYYY-MM-DD (default: the fixed start of the made-up year)")
+        parser.add_argument("--days", type=int, default=madeup.DEFAULT_DAYS)
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        refuse_unless_allowed()
+        email = checked_email(options["email"])
+        days = int(options["days"])
+        if not 1 <= days <= 3660:
+            raise CommandError("refused: --days must be between 1 and 3660")
+        from trailden_web.training import madeup  # the synth code is loaded only here
+
+        start: date = options["start"]
+        workouts = madeup.plan(int(options["seed"]), start, days)
+        data_dir = Path(settings.TRAILDEN_DATA_DIR)
+        if not data_dir.exists():
+            data_dir.mkdir(mode=0o700, parents=True)  # development and tests only: production never gets here
+        files.data_dir()
+
+        athlete, created = Athlete.objects.get_or_create(email=email)
+        if not created:
+            raise CommandError("refused: this made-up athlete exists already; nothing was changed")
+        first = datetime.combine(start, datetime.min.time(), tzinfo=UTC)
+        thresholds.type_in(athlete, first, madeup.FIRST_THRESHOLDS)
+        change = madeup.ftp_change_day(days)
+        if change is not None:
+            later = first + timedelta(days=change)
+            thresholds.type_in(athlete, later, {"ride.ftp": madeup.FTP_AFTER_HARD_BLOCK})
+
+        batch = batches.open_batch(athlete, ConnectionKind.MADE_UP)
+        for number, workout in enumerate(workouts, start=1):
+            store.store_file(athlete, workout.file_bytes(), batch, source_id=f"made-up-{number}")
+        batches.close_batch(athlete, batch)
+        # The real jobs, by a real worker that stops when the queue is empty.
+        call_command("procrastinate", "worker", "--one-shot")
+        report = ImportBatch.objects.of(athlete).get(pk=batch.pk).report
+        counts = " ".join(f"{key}={report[key]}" for key in ("received", "new", "duplicate", "processed",
+                                                              "failed", "waiting"))
+        self.stdout.write(f"made-up athlete {athlete.pk}: {counts}")

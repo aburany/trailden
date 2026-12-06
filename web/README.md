@@ -100,7 +100,7 @@ Only that exact path and only GET: `HEAD /healthz`, `/healthz/` and every other 
 | `TRAILDEN_DB_NAME`, `TRAILDEN_DB_USER` | PostgreSQL database and role                                  | `training` |
 | `TRAILDEN_DB_HOST`             | A folder means a unix socket (peer login, no password)                | `/var/run/postgresql` |
 | `TRAILDEN_DB_PORT`             | Optional                                                              | none |
-| `TRAILDEN_DATA_DIR`            | Where the app's files live. For now only its free space is read       | `/srv/training/data` |
+| `TRAILDEN_DATA_DIR`            | Where the app's files live: the workout files (see "Workouts") and the backups. Never created by the app | `/srv/training/data` |
 | `TRAILDEN_RESULT_DIR`          | The folder only root can write, where `ops/` leaves its small result files (`update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`, and the backup manifest `backups`). The app only reads them | `/var/lib/trailden-state` |
 | `TRAILDEN_RELEASE_FILE`        | One line with the release tag, written by `ops/bootstrap.sh`          | `<TRAILDEN_RESULT_DIR>/release` |
 | `TRAILDEN_STATE_DIR`           | The app's own folder: where the update buttons write their request (`update-request`), the only file the app writes there for `ops/` | `/var/lib/training` |
@@ -276,6 +276,173 @@ its module name (`status_report`) in `manage.py`.
 To try the worker too: run it in a second terminal with the same environment,
 `DJANGO_SETTINGS_MODULE=trailden_web.settings_dev .venv/bin/trailden-web procrastinate worker`, and watch
 http://127.0.0.1:8102/status.
+
+## Workouts: storing and load (step 6)
+
+Workouts are stored in the database with their load. Code: `src/trailden_web/training/` (its own Django app).
+No pages or API endpoints yet (step 7): everything below is called from code, the jobs and three commands.
+Each point says whether the plan named it ("named in the plan") or we picked it ("our choice").
+
+### The tables
+
+Every table has `athlete`, and every query names one athlete (`Model.objects.of(athlete)`; a test reads the
+code to check) (named in the plan).
+
+| Table | What it holds |
+|---|---|
+| `SourceConnection` | where files come from: `made_up`, `file_upload`, `strava_archive`, `garmin_export`, `garmin_api` (named in the plan). One per kind per athlete (our choice) |
+| `ImportBatch` | one import: its connection, status (`storing`, `processing`, `done`), start and finish time, and a report (named in the plan). The report holds counts and fixed codes only: `received`, `new`, `duplicate`, `processed`, `failed`, `waiting`, and `errors` (code -> count) (our choice of keys) |
+| `RawFile` | one file as it came: sha256 (one per athlete), size, format, gzipped, the stored path (relative to `TRAILDEN_DATA_DIR`), the source's own id, the FIT file_id (type, maker, product, serial number, time created), status (`waiting`, `processed`, `failed`) and error code, and the engine version that gave the outcome (named in the plan, apart from the version: our choice) |
+| `Activity` | the canonical record (named in the plan): start (UTC), sport, sub sport, family, indoor, the engine's summary, the path of its streams, `engine_version` |
+| `ActivitySource` | which raw file gave the activity, and which parts of it (`start_time`, `sport`, `indoor`, `summary`, `streams`) (named in the plan; the part names are our choice). A raw file gives at most one activity |
+| `ActivityEdit` | Ákos' own values, kept apart so a recompute never overwrites them (named in the plan): a name, a sport override, the RPE of a strength session. The sport override names an engine family (`run`, `ride`, `strength` ...), because the load is worked out per family (our choice) |
+| `ActivityCurves` | the activity's mean-maximal curves, `curves_of(...).to_dict()` as jsonb, with `engine_version` |
+| `ActivityLoad` | the engine's load result, `to_dict()` as jsonb, plus as columns: picked method, points, confidence, family, the `valid_from` of the threshold set used, `engine_version`. One per activity |
+| `ThresholdEntry` | the engine's `ThresholdEntry`, field for field: key, value, valid_from, basis (`manual` or `accepted_suggestion`), confidence, the Monday the suggestion was made, back-dated. A round trip gives back equal engine objects |
+| `Dismissal` | the engine's `Dismissal`: key, value, the instant |
+| `LoadRecomputeMark` | one per athlete: the earliest start whose load must be worked out again after a threshold change (our choice: see "Thresholds") |
+| `MetricSnapshot` | long and narrow (named in the plan): date, scope, key, value, low, high, model_version, explanation. **Empty**: fitness, fatigue and form come in step 5b, which only writes rows. Which local day a `date` is stays open |
+
+The database checks what it can (our choice): one raw file per sha256 per athlete; one load and one curves
+row per activity; a failed raw file has a known code, and only a failed one has a code; a sha256 is 64
+lower-case hex digits; stored paths are relative and never contain `..`; known families, methods, statuses
+and threshold keys; a threshold value is positive and finite; a typed-in entry has no suggestion and high
+confidence, an accepted one has its suggestion's date and is not low; an RPE is over 0 and at most 10.
+**A child row's athlete is always its parent's**: besides Django's foreign key, each child table has a second
+one on (parent id, athlete id) (migration 0002). So a raw file can't sit in another athlete's batch, a
+source can't join one athlete's activity to another's file, a load row can't belong to another athlete's
+activity.
+
+Times: the start is stored in UTC only. Which local day a workout belongs to is open (steps 5b and 7): no
+time-zone rule is in this step.
+
+Not in this step: `Lap` (the engine outputs no laps yet), `Gear`, `BestEffort` (step 5c), `StrengthSet`,
+`BodyMeasurement`, `Dashboard`, `Widget`, `Achievement`. The file's own totals (`DeviceTotals`) are not stored
+yet.
+
+### Where files go
+
+```
+<TRAILDEN_DATA_DIR>/workouts/<athlete id>/<first two hex of sha256>/<sha256>.<fit|gpx|tcx|unknown>[.gz]
+<TRAILDEN_DATA_DIR>/workouts/<athlete id>/<first two hex of sha256>/<sha256>.streams.npz
+```
+
+- Content-addressed (named in the plan): the name is the sha256 of the file's content after gzip (the
+  engine's), so `x.fit` and `x.fit.gz` are the same file. The raw file is kept exactly as it came.
+- Streams: one compressed numpy file per activity, next to its raw file (named in the plan; numpy `.npz`
+  instead of Parquet is Ákos' decision of 6 Dec: no new package). Streams are always rebuilt from the kept raw
+  file, so switching to Parquet later is a recompute. The file holds `start_epoch`, `active`, one float64
+  array per channel, a format number and the engine version, and is read with `allow_pickle=False`.
+- Written to a temporary name in the same folder, flushed and renamed; files 0600, folders 0700; never read or
+  written through a link (our choice).
+- The data folder itself is never created by the app: if it is missing (a dataset not mounted), storing stops
+  with `data_dir_missing` (our choice).
+- The production data folder is `/srv/training/data` (as before). The development settings use `data/dev` in
+  the checkout (git ignores `/data/`), and the tests a temporary folder each (the test settings point at a
+  folder that doesn't exist).
+
+### Storing a file
+
+One function, `store.store_file(athlete, data, batch, source_id=...)`, for the made-up athlete now and the
+upload and the importers later (a batch comes from `batches.open_batch(athlete, kind)`; `close_batch` says no
+more files come):
+
+1. The engine's loader looks at the bytes (size limits, gzip, format, sha256). Nothing is parsed yet.
+2. The same sha256 for this athlete already: a **duplicate**. No new row, no new file, no job; the batch counts
+   it (our choice: a duplicate is the same content, whatever its name or gzip).
+3. Else the file is written, the `RawFile` row made and the processing job saved, **in one transaction**
+   (named in the plan). The transaction is the function's own (Django's `durable`): one file, one transaction.
+4. Bytes the loader refuses (empty, over 64 MiB, a broken gzip, not FIT, GPX or TCX) get a `RawFile` marked
+   `failed` with the engine's code and no job. They are kept, so a later engine can try them, except an empty
+   file and one over the size limit (our choice).
+
+**A rollback leaves no file:** when the transaction rolls back, the function deletes the file it wrote
+before letting go of the file's lock (a PostgreSQL advisory lock per file), so nobody else can have written the
+same name in between. A process killed between the write and the commit can still leave one: `trailden-web
+sweep_files` deletes files no row refers to, if older than an hour (`--minutes`) (our choice).
+
+### The jobs
+
+Procrastinate, as before. The training app registers its tasks itself when Django starts (its
+`AppConfig.ready()`), because `PROCRASTINATE_IMPORT_PATHS` names only `trailden_web.jobs` and a test keeps it
+so. A job's arguments are integer ids only: Procrastinate logs them.
+
+| Task | Does |
+|---|---|
+| `trailden.process_raw_file(athlete_id, raw_file_id)` | reads the kept file with the engine, then in one transaction: the activity and its source, its curves and load, and last the streams file. A file the engine refuses: `RawFile` `failed` with the `EngineError` code, no activity. Idempotent: a file processed by this engine version is left alone |
+| `trailden.recompute_load(athlete_id)` | after a threshold change: the load from the athlete's mark on |
+| `trailden.recompute(athlete_id, everything)` | rows of another engine version (or all) |
+
+Only the file itself can be refused: the engine's verdict, or our stored copy gone or changed
+(`raw_file_missing`, `raw_file_changed`). A failure no one expected (a full disk, no permission, the data
+folder not there) is not the file's fault: it is logged with the error's class name only, the raw file is
+marked `internal_error` (a recompute tries it again), and the job fails with a fixed text, so the status page
+counts it. Errors are stored as fixed codes, never as an exception's text (named in the plan).
+
+The load uses the engine's default settings and the `cascade` policy: which method counts for a sport is still
+open, and there is no profile yet to say so (our choice for now). Curves and load are always worked out from
+the stored activity and its streams, so the first result and every recompute come from the same inputs.
+
+### Thresholds
+
+`thresholds.py`: `history_of`, `type_in(athlete, valid_from, {key: value})`, `accept(athlete, *suggestions)`
+(the engine's `accept`), `dismiss(athlete, key, value, at)`, and `open_suggestions(athlete, as_of)` /
+`import_steps(athlete)` (the engine's `suggest` / `suggest_history` over the stored curves). A change is checked
+by the engine first (a refused one writes nothing), then stored, and **the load of every activity that starts
+on or after the earliest changed `valid_from` is worked out again by a job**, saved in the same transaction
+(named in the plan): every sport, as swim and "other" heart rates are copies of run and ride ones. Past load
+keeps the thresholds valid at its start.
+
+Our choices: each change holds the athlete's lock (a PostgreSQL advisory lock) while it reads, checks and
+writes, so two changes at once can't store a history the engine would refuse; the processing of a new file and
+every recompute take the same lock before reading the thresholds, so the last one to write always used the
+newest history. The instant to recompute from is kept in `LoadRecomputeMark`, not in the job's arguments,
+because job arguments are logged and that instant can be a workout's start. A change before every activity
+saves no job. An activity whose streams file can't be read (say, after a restore of the database alone) loses
+its outdated load row, and a version recompute job is saved that reads its raw file again, streams and all.
+
+### Recompute
+
+`trailden-web recompute` (and the job `trailden.recompute`): an activity whose row, curves or load were made
+by another engine version is read again from its raw file (streams, activity, derived rows); a raw file that
+failed under another version, or with `internal_error`, is tried again; one still waiting is processed.
+`--all` does every activity, `--athlete-id` one athlete, `--defer` saves a job per athlete instead. It prints
+counts only. Idempotent: run twice, the second run finds nothing to do. When the engine can't read again the
+file of an activity that exists (it changed on disk, or a new engine refuses it), the activity stays as it
+was and the run counts it as failed (our choice). One file's failure stops no other (counted as
+`internal_error`, logged by its class name). Nothing runs it by itself after an update yet.
+
+### The made-up athlete
+
+`trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
+its thresholds (not suggestions), builds a year of workouts with the engine's `testing/synth.py` and stores
+them through the real store path, then runs the real jobs (a worker that stops when the queue is empty).
+Deterministic from `--seed` (default 1); `--start` (default 2025-12-01, a Monday) and `--days` (default 365).
+The weekly pattern: Monday rest; intervals on Tuesday (FIT); an indoor ride with power on Wednesday (FIT, no
+GPS); hills (GPX) or an easy run (FIT) on Thursday; a pool swim (FIT) every other Friday; a long ride with
+power (FIT) or without (TCX, some gzipped) on Saturday; a hike (GPX, gzipped) every fourth Sunday, else a long
+run. An easy block (30 to 45 % of the days) and a hard block (60 to 80 %); after the hard block a higher FTP is
+typed in. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about 110 MB, about a minute
+on the dev box.
+
+It refuses: unless the settings allow made-up data (`TRAILDEN_MADE_UP_DATA_ALLOWED`, only in
+`settings_dev`), and always under the production settings or with the production data folder; an email outside
+`example.invalid`; and a second run (the athlete exists: nothing is changed; delete the development database to
+start again).
+
+### Tests of this part
+
+In `tests/training/` (a conftest gives each test its own data folder): store to activity for FIT, GPX and TCX
+(in the test's transaction, and once through a real worker); duplicates; refused files; a rollback leaves no
+file, row or job; the sweep; thresholds typed in and accepted recompute exactly the activities from their
+`valid_from` on; the same input gives the same rows; every jsonb column is plain JSON and gives back the
+engine's results (equal to a fresh read of the file); the threshold tables round-trip exactly; a second
+athlete's rows never show up, and the database refuses a row that mixes two athletes; the version recompute
+and its idempotence; the RPE and the sport override of an edit; the made-up athlete on three weeks; no planted
+marker reaches a log (also through an unexpected failure at the real place, a rename on a full disk); a full
+disk or a missing data folder is not a refused file; unreadable streams are read again from the raw file;
+nothing is written outside the data folder (Python audit hooks). Together about 16 s. No test runs two
+workers at once: the locks are proven by design, not by a race test.
 
 ## Tests
 

@@ -12,7 +12,8 @@ from trailden_web.envconf import parse_audience, parse_emails, parse_team_domain
 BASE_DIR = Path(__file__).resolve().parent
 
 # procrastinate.contrib.django comes first: the app must be ready before ours use it.
-INSTALLED_APPS = ["procrastinate.contrib.django", "trailden_web.core"]
+# The training app (workouts, load, thresholds) registers its background tasks itself when Django starts.
+INSTALLED_APPS = ["procrastinate.contrib.django", "trailden_web.core", "trailden_web.training"]
 
 # Background jobs: Procrastinate keeps its queue in the same PostgreSQL database. The worker imports
 # trailden_web.jobs by itself. No automatic search for "tasks" modules: one place, named here.

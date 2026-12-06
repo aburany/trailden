@@ -1,0 +1,100 @@
+"""Shared by the training tests: made-up workout files, and running the queued jobs in the test's transaction.
+
+The files are built with ``trailden_engine.testing.synth``: short, so a test stays fast. Every value is made
+up.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from django.db import connection
+from procrastinate.contrib.django import app
+
+from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
+from trailden_web.core.models import Athlete
+from trailden_web.training import batches, store
+from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.models import ImportBatch
+
+T0 = datetime(2026, 3, 2, 7, 0, tzinfo=UTC)  # a Monday
+ORIGIN = (46.2, 14.1)
+
+
+def ride(start: datetime, *, minutes: int = 20, watts: int = 200, hard_watts: int | None = None,
+         serial: int = 3_200_000_001, **extra: Any) -> bytes:
+    """A FIT ride with power and heart rate. ``hard_watts``: 20 hard minutes in the middle of it."""
+    parts: tuple[Leg | Pause, ...] = (Leg(minutes * 60, 8.0, 135, power=watts, cadence=88),)
+    if hard_watts is not None:
+        parts = (Leg(600, 8.0, 130, power=watts), Leg(1200, 9.0, 168, power=hard_watts),
+                 Leg(600, 8.0, 132, power=watts))
+    scenario = Scenario(parts, "cycling", "road", start=start, origin=ORIGIN, serial_number=serial, **extra)
+    return to_fit(scenario)
+
+
+def run(start: datetime, *, minutes: int = 20, fmt: str = "fit", **extra: Any) -> bytes:
+    """A run with heart rate and a gentle hill, as FIT, GPX or TCX."""
+    parts = (Leg(minutes * 30, 3.2, 150, cadence=84, climb_m=20.0),
+             Leg(minutes * 30, 3.3, 152, cadence=84, climb_m=-20.0))
+    scenario = Scenario(parts, "running", start=start, origin=ORIGIN, **extra)
+    return {"fit": to_fit, "gpx": to_gpx, "tcx": to_tcx}[fmt](scenario)
+
+
+def strength(start: datetime, *, minutes: int = 30) -> bytes:
+    """A FIT strength session (no movement, heart rate only)."""
+    parts = (Leg(minutes * 60, 0.0, 110),)
+    return to_fit(Scenario(parts, "training", "strength_training", start=start, origin=None,
+                           start_altitude_m=None))
+
+
+def days(n: float) -> timedelta:
+    return timedelta(days=n)
+
+
+def store_all(athlete: Athlete, *files: bytes, kind: ConnectionKind = ConnectionKind.FILE_UPLOAD,
+              close: bool = True) -> tuple[ImportBatch, list[store.StoreOutcome]]:
+    batch = batches.open_batch(athlete, kind)
+    outcomes = [store.store_file(athlete, data, batch) for data in files]
+    if close:
+        batches.close_batch(athlete, batch)
+    return batch, outcomes
+
+
+def queued() -> list[tuple[str, dict[str, Any]]]:
+    """The jobs waiting in the queue: (task name, arguments)."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT task_name, args FROM procrastinate_jobs WHERE status = 'todo' ORDER BY id")
+        return [(name, _args(args)) for name, args in cursor.fetchall()]
+
+
+def _args(raw: object) -> dict[str, Any]:
+    # Django reads jsonb as text (its JSONField decodes it itself).
+    value = json.loads(raw) if isinstance(raw, str) else raw
+    assert isinstance(value, dict)
+    return value
+
+
+def run_jobs() -> int:
+    """Run the queued jobs here, in the test's own transaction, oldest first, until none is left (a job may
+    queue another). The real worker can't see a transaction that never commits; a test of the real worker
+    is in test_training_store.py."""
+    app.perform_import_paths()
+    count = 0
+    while True:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT id, task_name, args FROM procrastinate_jobs WHERE status = 'todo' "
+                           "ORDER BY id LIMIT 1")
+            row = cursor.fetchone()
+            if row is None:
+                return count
+            cursor.execute("DELETE FROM procrastinate_jobs WHERE id = %s", [row[0]])
+        app.tasks[row[1]](**_args(row[2]))
+        count += 1
+
+
+def store_and_process(athlete: Athlete, *files: bytes) -> tuple[ImportBatch, list[store.StoreOutcome]]:
+    batch, outcomes = store_all(athlete, *files)
+    run_jobs()
+    return ImportBatch.objects.of(athlete).get(pk=batch.pk), outcomes

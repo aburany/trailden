@@ -1,0 +1,68 @@
+"""The fixed words of the training app: kinds, statuses and error codes. Stored as they are; never free text.
+
+An error is stored as one of these codes, never as an exception's text: a library's message can quote a value
+from a file (a position, a name, a serial number) or a path.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from trailden_engine.errors import ErrorCode
+from trailden_engine.load.codes import FAMILIES, Confidence
+from trailden_engine.load.thresholds import ALL_KEYS, ENTRY_BASES
+from trailden_engine.model import SourceFormat
+
+
+class ConnectionKind(StrEnum):
+    """Where files come from (named in the plan)."""
+
+    MADE_UP = "made_up"
+    FILE_UPLOAD = "file_upload"
+    STRAVA_ARCHIVE = "strava_archive"
+    GARMIN_EXPORT = "garmin_export"
+    GARMIN_API = "garmin_api"
+
+
+class BatchStatus(StrEnum):
+    STORING = "storing"  # files are still being added
+    PROCESSING = "processing"  # closed: some files wait for their job
+    DONE = "done"  # closed: every file was processed or failed
+
+
+class RawFileStatus(StrEnum):
+    WAITING = "waiting"  # stored, its job has not run yet
+    PROCESSED = "processed"  # read: it gave an activity
+    FAILED = "failed"  # refused: error_code says why; no activity
+
+
+class StoreError(StrEnum):
+    """Our own codes, next to the engine's (``ErrorCode``)."""
+
+    RAW_FILE_MISSING = "raw_file_missing"  # the stored file is not where its row says
+    RAW_FILE_CHANGED = "raw_file_changed"  # the stored file no longer has the sha256 of its row
+
+
+# Every code a RawFile may carry: the engine's and ours.
+ERROR_CODES: tuple[str, ...] = (*(code.value for code in ErrorCode), *(code.value for code in StoreError))
+
+FORMATS: tuple[str, ...] = tuple(f.value for f in SourceFormat)
+# An empty format: the loader refused the bytes before it could tell what they are.
+FORMAT_UNKNOWN = ""
+
+# Which parts of an activity a source gave (ActivitySource.fields). A file gives all of them; a later source
+# (a Strava title, a Garmin summary) may give only some.
+SOURCE_FIELDS: tuple[str, ...] = ("start_time", "sport", "indoor", "summary", "streams")
+
+# The report of an import batch: counts under these keys, and the error codes of its failed files.
+REPORT_COUNTS: tuple[str, ...] = ("received", "new", "duplicate", "processed", "failed", "waiting")
+
+THRESHOLD_KEYS: tuple[str, ...] = ALL_KEYS
+THRESHOLD_BASES: tuple[str, ...] = ENTRY_BASES
+CONFIDENCES: tuple[str, ...] = tuple(c.value for c in Confidence)
+SPORT_FAMILIES: tuple[str, ...] = FAMILIES
+
+
+def choices(values: tuple[str, ...]) -> list[tuple[str, str]]:
+    """Django choices from fixed words: the stored value is the label."""
+    return [(value, value) for value in values]

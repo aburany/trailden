@@ -1,0 +1,143 @@
+"""Recompute after an engine version bump (command and job), and the athlete's own values (ActivityEdit)."""
+
+from __future__ import annotations
+
+import io
+
+import pytest
+from django.core.management import call_command
+from training_helpers import T0, days, queued, ride, run, run_jobs, store_and_process, strength
+
+from trailden_web.core.models import Athlete
+from trailden_web.training import files, processing, thresholds
+from trailden_web.training.jobs import RECOMPUTE_TASK
+from trailden_web.training.models import (
+    Activity,
+    ActivityCurves,
+    ActivityEdit,
+    ActivityLoad,
+    RawFile,
+)
+
+OLD = "0.0.0-old"
+
+
+def recompute(*args: str) -> str:
+    out = io.StringIO()
+    call_command("recompute", *args, stdout=out)
+    return out.getvalue()
+
+
+def snapshot(athlete: Athlete) -> dict[int, tuple[object, ...]]:
+    return {row.activity_id: (row.computed_at, row.data, row.engine_version)
+            for row in ActivityLoad.objects.of(athlete)}
+
+
+@pytest.mark.django_db
+def test_rows_of_another_engine_version_are_worked_out_again_and_a_second_run_does_nothing(
+        athlete: Athlete) -> None:
+    thresholds.type_in(athlete, T0 - days(30), {"ride.ftp": 250.0, "run.critical_speed": 3.5})
+    broken = bytearray(ride(T0 + days(9)))
+    broken[-1] ^= 0xFF
+    store_and_process(athlete, ride(T0), run(T0 + days(1)), ride(T0 + days(2)), bytes(broken))
+    first, second, third = Activity.objects.of(athlete).order_by("start_time")
+    # As if these had been made by an older engine.
+    Activity.objects.of(athlete).filter(pk=first.pk).update(engine_version=OLD)
+    ActivityLoad.objects.of(athlete).filter(activity=second).update(engine_version=OLD)
+    RawFile.objects.of(athlete).filter(status="failed").update(engine_version=OLD)
+    before = snapshot(athlete)
+
+    out = recompute()
+    assert out == f"athlete {athlete.pk}: activities=2 retried=0 failed=1 errors=fit_integrity_failed=1\n"
+    after = snapshot(athlete)
+    assert {a for a in after if after[a][0] != before[a][0]} == {first.pk, second.pk}
+    assert after[third.pk] == before[third.pk]
+    for activity in Activity.objects.of(athlete):
+        assert activity.engine_version != OLD
+        assert after[activity.pk][1] == before[activity.pk][1]  # the same engine: the same numbers
+    assert RawFile.objects.of(athlete).get(status="failed").engine_version != OLD
+    # Idempotent: nothing is left to do.
+    assert recompute() == f"athlete {athlete.pk}: activities=0 retried=0 failed=0 errors=none\n"
+    assert snapshot(athlete) == after
+
+
+@pytest.mark.django_db
+def test_all_recomputes_every_activity_to_the_same_rows_and_the_job_does_the_same(athlete: Athlete) -> None:
+    store_and_process(athlete, ride(T0), run(T0 + days(1), fmt="gpx"))
+    before = snapshot(athlete)
+    assert recompute("--all", "--athlete-id", str(athlete.pk)).startswith(
+        f"athlete {athlete.pk}: activities=2 retried=0 failed=0")
+    after = snapshot(athlete)
+    assert all(after[a][0] != before[a][0] and after[a][1:] == before[a][1:] for a in before)
+
+    assert recompute("--all", "--defer") == f"athlete {athlete.pk}: job saved\n"
+    assert queued() == [(RECOMPUTE_TASK, {"athlete_id": athlete.pk, "everything": True})]
+    run_jobs()
+    again = snapshot(athlete)
+    assert all(again[a][0] != after[a][0] and again[a][1:] == after[a][1:] for a in after)
+
+
+@pytest.mark.django_db
+def test_a_file_changed_on_disk_is_refused_and_its_activity_stays_as_it_was(athlete: Athlete) -> None:
+    store_and_process(athlete, ride(T0))
+    raw = RawFile.objects.of(athlete).get()
+    assert raw.stored_path is not None
+    files.write_atomic(raw.stored_path, run(T0))  # not the bytes its sha256 names
+    before = snapshot(athlete)
+    assert recompute("--all").endswith("failed=1 errors=raw_file_changed=1\n")
+    assert snapshot(athlete) == before
+    raw.refresh_from_db()
+    assert raw.status == "processed"
+
+
+@pytest.mark.django_db
+def test_the_load_reads_the_rpe_from_the_athletes_edit(athlete: Athlete) -> None:
+    store_and_process(athlete, strength(T0, minutes=30))
+    activity = Activity.objects.of(athlete).get()
+    load = ActivityLoad.objects.of(athlete).get()
+    assert (activity.family, load.picked_method) == ("strength", "fallback")
+    assert "no_rpe" in load.data["methods"][0]["reasons"]
+
+    processing.save_edit(activity, name="Legs", sport_override="", rpe=8.0)
+    load = ActivityLoad.objects.of(athlete).get()
+    seconds = load.data["seconds_active"]
+    assert load.picked_method == "rpe"
+    assert load.picked_points == pytest.approx(seconds / 60 * 8 * 100 / (60 * 7))
+    # A recompute never overwrites the edit, and the load keeps reading it.
+    recompute("--all")
+    assert ActivityEdit.objects.of(athlete).get().rpe == 8.0
+    assert ActivityLoad.objects.of(athlete).get().picked_method == "rpe"
+
+
+@pytest.mark.django_db
+def test_the_load_and_the_curves_read_the_sport_override_from_the_athletes_edit(athlete: Athlete) -> None:
+    thresholds.type_in(athlete, T0 - days(30), {"run.critical_speed": 3.5, "run.max_hr": 190.0,
+                                               "run.threshold_hr": 170.0})
+    store_and_process(athlete, run(T0))
+    activity = Activity.objects.of(athlete).get()
+    assert ActivityLoad.objects.of(athlete).get().picked_method == "grade_adjusted_pace"
+    assert "grade_adjusted_speed" in ActivityCurves.objects.of(athlete).get().data["curves"]
+
+    processing.save_edit(activity, name="", sport_override="walk_hike", rpe=None)
+    load = ActivityLoad.objects.of(athlete).get()
+    curves = ActivityCurves.objects.of(athlete).get()
+    assert (load.family, load.picked_method, curves.family) == ("walk_hike", "heart_rate", "walk_hike")
+    assert "grade_adjusted_speed" not in curves.data["curves"]  # a pace marker only for runs
+    activity.refresh_from_db()
+    assert activity.family == "run"  # the file's own value stays: the edit is kept apart
+    recompute("--all")
+    assert ActivityLoad.objects.of(athlete).get().family == "walk_hike"
+
+
+@pytest.mark.django_db
+def test_streams_that_cant_be_read_hand_the_activity_to_the_version_recompute(athlete: Athlete) -> None:
+    thresholds.type_in(athlete, T0 - days(30), {"ride.ftp": 250.0})
+    store_and_process(athlete, ride(T0), ride(T0 + days(1)))
+    lost, kept = Activity.objects.of(athlete).order_by("start_time")
+    files.absolute(lost.streams_path).unlink()  # e.g. after a restore of the database alone
+    thresholds.type_in(athlete, T0 - days(1), {"ride.ftp": 300.0})
+    assert run_jobs() == 2  # the load recompute, then the version recompute it saved
+    for activity in (lost, kept):
+        load = ActivityLoad.objects.of(athlete).get(activity=activity)
+        assert load.thresholds_valid_from == T0 - days(1)
+    assert files.absolute(lost.streams_path).exists()  # rebuilt from the kept raw file
