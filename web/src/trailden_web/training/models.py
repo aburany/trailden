@@ -12,12 +12,14 @@ A child row's athlete is always its parent's: besides Django's foreign key, the 
 
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
+from django.db.models.lookups import Exact
 from django.utils import timezone
 
+from trailden_engine.days import MAX_OFFSET_MIN, MIN_OFFSET_MIN, OFFSET_STEP_MIN
 from trailden_engine.load.codes import Method
 from trailden_web.core.models import Athlete
 from trailden_web.training.codes import (
@@ -32,6 +34,13 @@ from trailden_web.training.codes import (
     ConnectionKind,
     RawFileStatus,
     choices,
+)
+from trailden_web.training.zones import (
+    DEFAULT_HOME_ZONE,
+    MAX_ZONE_NAME,
+    NOT_A_PLACE,
+    ZONE_NAME_SHAPE,
+    checked_zone,
 )
 
 _M = TypeVar("_M", bound=models.Model)
@@ -173,6 +182,10 @@ class Activity(models.Model):
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     start_time = models.DateTimeField()  # UTC
+    # The offset from UTC the device recorded, in minutes (the engine's Activity.utc_offset_min). None: the
+    # file recorded none, and the athlete's home zone decides the day. No local date is stored: for a file
+    # without an offset it would go stale when the home zone changes. Which day: days.day_of.
+    utc_offset_min = models.SmallIntegerField(null=True, blank=True)
     sport = models.TextField(null=True, blank=True)  # as the file says
     sub_sport = models.TextField(null=True, blank=True)
     family = models.CharField(max_length=16, choices=choices(SPORT_FAMILIES))
@@ -207,6 +220,12 @@ class Activity(models.Model):
                                    name="training_activity_family_known"),
             models.CheckConstraint(condition=_relative_path("streams_path"),
                                    name="training_activity_streams_relative"),
+            # The engine's bounds (trailden_engine.days): UTC-12:00 to UTC+14:00, in 15-minute steps.
+            models.CheckConstraint(
+                condition=Q(utc_offset_min__isnull=True)
+                | (Q(utc_offset_min__gte=MIN_OFFSET_MIN) & Q(utc_offset_min__lte=MAX_OFFSET_MIN)
+                   & Q(Exact(F("utc_offset_min") % OFFSET_STEP_MIN, 0))),
+                name="training_activity_offset_plausible"),
         ]
         indexes = [models.Index(fields=["athlete", "start_time"], name="training_activity_start")]  # noqa: RUF012
 
@@ -386,11 +405,41 @@ class LoadRecomputeMark(models.Model):
         return f"LoadRecomputeMark {self.pk}"
 
 
+class AthleteProfile(models.Model):
+    """The athlete's own settings for the training app. At most one row; no row means the defaults.
+
+    ``home_time_zone``: a named IANA zone (``Europe/Budapest`` unless changed). It decides the day of a
+    workout whose file recorded no offset (``days.day_of``). It is checked whenever the row is saved
+    (``save``, and so ``days.set_home_zone``); the database checks its shape. Changing it rewrites nothing:
+    the day is worked out each time it is asked for."""
+
+    athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
+    home_time_zone = models.CharField(max_length=MAX_ZONE_NAME, default=DEFAULT_HOME_ZONE)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.CheckConstraint(
+                condition=Q(home_time_zone__regex=ZONE_NAME_SHAPE) & ~Q(home_time_zone__in=list(NOT_A_PLACE)),
+                name="training_profile_zone_shape"),
+        ]
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        checked_zone(self.home_time_zone)  # raises ZoneRefused: a name that is not a zone is never stored
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"AthleteProfile {self.pk}"  # never the zone: it would end up in logs
+
+
 class MetricSnapshot(models.Model):
     """Long and narrow (named in the plan): one number per day, scope and key, e.g. fitness of all sports.
 
-    Empty in this step: fitness, fatigue and form come in step 5b, which only writes rows. Which local day a
-    ``date`` is (the athlete's time zone) is still open."""
+    Empty in this step: fitness, fatigue and form come in step 5b, which only writes rows. A ``date`` is the
+    local day of ``days.day_of``: the recorded offset, else the athlete's home zone. When the home zone
+    changes, the rows of the days it moves must be worked out again (5b's job: nothing here rewrites them)."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     date = models.DateField()

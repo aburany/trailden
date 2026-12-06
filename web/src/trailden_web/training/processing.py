@@ -100,6 +100,8 @@ def activity_values(engine: EngineActivity, streams_path: str) -> dict[str, Any]
         "max_power": _finite(s.max_power), "avg_cadence": _finite(s.avg_cadence), "has_gps": s.has_gps,
         "sample_count": int(s.sample_count), "streams_path": streams_path,
         "engine_version": engine.engine_version,
+        # Read again from the file by every version recompute; a threshold recompute never touches it.
+        "utc_offset_min": engine.utc_offset_min,
     }
 
 
@@ -120,7 +122,8 @@ def rebuilt(activity: Activity, raw: RawFile, stream_data: Streams1Hz) -> Engine
     return EngineActivity(
         identity=identity, sport=activity.sport, sub_sport=activity.sub_sport, sport_family=activity.family,
         indoor=activity.indoor, track=track, streams=stream_data, summary=summary,
-        device_totals=DeviceTotals(), engine_version=activity.engine_version)
+        device_totals=DeviceTotals(), engine_version=activity.engine_version,
+        utc_offset_min=activity.utc_offset_min)
 
 
 def edit_of(activity: Activity) -> ActivityEdit | None:

@@ -8,7 +8,7 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,7 +18,7 @@ from django.db import connection
 from pytest_django.fixtures import Settings
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import madeup
+from trailden_web.training import days, madeup
 from trailden_web.training.models import (
     Activity,
     ActivityCurves,
@@ -72,6 +72,23 @@ def test_the_plan_of_three_weeks_counted_by_hand() -> None:
     assert madeup.DEFAULT_DAYS == 365
 
 
+def test_the_trip_of_three_weeks_counted_by_hand() -> None:
+    """The trip: nine days from day 3 (the first at 10 % of 21), in New York. The watch's files there carry
+    UTC-5: the Thursday run, the Friday swim, the Saturday ride, the next Tuesday's run. At home a watch's
+    file carries Budapest's +1 (December); GPX, TCX and the three indoor rides carry none."""
+    assert madeup.trip_days(DAYS) == range(3, 12)
+    plan = madeup.plan(days=DAYS)
+    offsets = {w.day: w.scenario.utc_offset_s for w in plan}
+    assert [day for day, offset in offsets.items() if offset == -5 * 3600] == [3, 4, 5, 8]
+    assert Counter(offsets.values()) == {3600: 7, None: 6, -5 * 3600: 4}
+    # The runs on the trip are at 23:15 in New York: 04:15 UTC the next day.
+    runs = {w.day: w.scenario.start for w in plan if w.family == "run" and w.day in madeup.trip_days(DAYS)}
+    assert runs == {3: datetime(2025, 12, 5, 4, 15, tzinfo=UTC), 8: datetime(2025, 12, 10, 4, 15, tzinfo=UTC),
+                    10: datetime(2025, 12, 12, 4, 15, tzinfo=UTC)}  # day 10: the hills, a GPX file
+    assert madeup.trip_days(365) == range(37, 46)
+    assert madeup.trip_days(5) == range(1, 5)  # a short span still has one, cut at its end
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("allowed")
 def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir: Path) -> None:
@@ -97,6 +114,16 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
             assert load.picked_method == "power" or load.activity.avg_power is None
     assert ActivityLoad.objects.of(athlete).filter(family="run", picked_method="grade_adjusted_pace").exists()
     assert ActivityLoad.objects.of(athlete).filter(family="ride", picked_method="heart_rate").exists()
+    # Which day: every workout on the day it was planned for (the trip's runs too, at 04:15 UTC the next day),
+    # except the GPX run on the trip: its file recorded no offset, so the home zone puts it on the next day.
+    activities = list(Activity.objects.of(athlete))
+    assert Counter(a.utc_offset_min for a in activities) == {60: 7, None: 6, -300: 4}
+    found = days.days_of(athlete, activities)
+    by_start = {a.start_time: found[a.pk] for a in activities}
+    planned = {w.scenario.start: madeup.DEFAULT_START + timedelta(days=w.day) for w in madeup.plan(days=DAYS)}
+    planned[datetime(2025, 12, 12, 4, 15, tzinfo=UTC)] = date(2025, 12, 12)  # day 10 is the 11th
+    assert by_start == planned
+    assert by_start[datetime(2025, 12, 5, 4, 15, tzinfo=UTC)] == date(2025, 12, 4)  # it crosses midnight
 
     before = everything(data_dir)
     with pytest.raises(CommandError, match="exists already"):

@@ -293,7 +293,7 @@ code to check) (named in the plan).
 | `SourceConnection` | where files come from: `made_up`, `file_upload`, `strava_archive`, `garmin_export`, `garmin_api` (named in the plan). One per kind per athlete (our choice) |
 | `ImportBatch` | one import: its connection, status (`storing`, `processing`, `done`), start and finish time, and a report (named in the plan). The report holds counts and fixed codes only: `received`, `new`, `duplicate`, `processed`, `failed`, `waiting`, and `errors` (code -> count) (our choice of keys) |
 | `RawFile` | one file as it came: sha256 (one per athlete), size, format, gzipped, the stored path (relative to `TRAILDEN_DATA_DIR`), the source's own id, the FIT file_id (type, maker, product, serial number, time created), status (`waiting`, `processed`, `failed`) and error code, and the engine version that gave the outcome (named in the plan, apart from the version: our choice) |
-| `Activity` | the canonical record (named in the plan): start (UTC), sport, sub sport, family, indoor, the engine's summary, the path of its streams, `engine_version` |
+| `Activity` | the canonical record (named in the plan): start (UTC), the offset from UTC the watch recorded (`utc_offset_min`, often none: see "Which day a workout belongs to"), sport, sub sport, family, indoor, the engine's summary, the path of its streams, `engine_version` |
 | `ActivitySource` | which raw file gave the activity, and which parts of it (`start_time`, `sport`, `indoor`, `summary`, `streams`) (named in the plan; the part names are our choice). A raw file gives at most one activity |
 | `ActivityEdit` | Ákos' own values, kept apart so a recompute never overwrites them (named in the plan): a name, a sport override, the RPE of a strength session. The sport override names an engine family (`run`, `ride`, `strength` ...), because the load is worked out per family (our choice) |
 | `ActivityCurves` | the activity's mean-maximal curves, `curves_of(...).to_dict()` as jsonb, with `engine_version` |
@@ -301,24 +301,68 @@ code to check) (named in the plan).
 | `ThresholdEntry` | the engine's `ThresholdEntry`, field for field: key, value, valid_from, basis (`manual` or `accepted_suggestion`), confidence, the Monday the suggestion was made, back-dated. A round trip gives back equal engine objects |
 | `Dismissal` | the engine's `Dismissal`: key, value, the instant |
 | `LoadRecomputeMark` | one per athlete: the earliest start whose load must be worked out again after a threshold change (our choice: see "Thresholds") |
-| `MetricSnapshot` | long and narrow (named in the plan): date, scope, key, value, low, high, model_version, explanation. **Empty**: fitness, fatigue and form come in step 5b, which only writes rows. Which local day a `date` is stays open |
+| `AthleteProfile` | the athlete's own settings: for now only the home time zone (see "Which day a workout belongs to"). At most one row; no row means the defaults (our choice) |
+| `MetricSnapshot` | long and narrow (named in the plan): date, scope, key, value, low, high, model_version, explanation. **Empty**: fitness, fatigue and form come in step 5b, which only writes rows. A `date` is the local day `days.day_of` gives |
 
 The database checks what it can (our choice): one raw file per sha256 per athlete; one load and one curves
 row per activity; a failed raw file has a known code, and only a failed one has a code; a sha256 is 64
 lower-case hex digits; stored paths are relative and never contain `..`; known families, methods, statuses
 and threshold keys; a threshold value is positive and finite; a typed-in entry has no suggestion and high
-confidence, an accepted one has its suggestion's date and is not low; an RPE is over 0 and at most 10.
+confidence, an accepted one has its suggestion's date and is not low; an RPE is over 0 and at most 10; an
+offset is none, or from UTC-12:00 to UTC+14:00 in 15-minute steps; a home time zone has the shape of a zone
+name.
 **A child row's athlete is always its parent's**: besides Django's foreign key, each child table has a second
 one on (parent id, athlete id) (migration 0002). So a raw file can't sit in another athlete's batch, a
 source can't join one athlete's activity to another's file, a load row can't belong to another athlete's
 activity.
 
-Times: the start is stored in UTC only. Which local day a workout belongs to is open (steps 5b and 7): no
-time-zone rule is in this step.
+Times: the start is stored in UTC, with the offset the watch recorded next to it. No local date is stored
+(see the next section).
 
 Not in this step: `Lap` (the engine outputs no laps yet), `Gear`, `BestEffort` (step 5c), `StrengthSet`,
 `BodyMeasurement`, `Dashboard`, `Widget`, `Achievement`. The file's own totals (`DeviceTotals`) are not stored
 yet.
+
+### Which day a workout belongs to
+
+Ákos' rule (6 Dec): **a workout belongs to the local day of its start, in the time zone the watch recorded.**
+A run at 23:30 in New York counts on that day, not on the next day in Budapest. **A file that recorded no time
+zone uses the home time zone**, at that instant: so a GPX file follows summer and winter time.
+
+- **What is stored:** only the offset the device recorded, on the activity (`utc_offset_min`, in minutes, east
+  positive: UTC-5 is `-300`). It comes from the FIT file's `activity` message (`engine/README.md`, "Which day
+  a workout belongs to"). GPX and TCX never carry one, and many FIT files don't (an indoor app, an older
+  device): then it is empty, which is normal, not an error. **No local date is stored** (Ákos' decision): for a
+  file without an offset it would go stale when the home zone changes.
+- **The bounds** (our choice): an offset outside UTC-12:00 to UTC+14:00, or not a whole multiple of 15
+  minutes, counts as none (the home zone decides). The database refuses one too.
+- **The home time zone:** a named zone from the IANA database, such as `Europe/Budapest`, per athlete, in
+  `AthleteProfile`. **The default is `Europe/Budapest`** (no row needed). It is checked whenever it is saved:
+  it must be one of the zones Python knows and must load (`localtime` and `Factory` are refused: they are not
+  places). There is no page or command for it yet (step 7): for now it is changed in a Django shell with
+  `trailden_web.training.days.set_home_zone(athlete, "America/New_York")`, which returns the zone or refuses a
+  name that is not a zone (`ZoneRefused`, nothing stored). **Open for Ákos:** on the NAS, `ops/manage.sh shell
+  -c "..."` would put the zone's name on a command line that systemd may keep in its journal, so how to change
+  it there (that, a small command, or wait for the page) is his call. Not tried here: `ops/manage.sh` needs
+  `systemd-run`.
+
+  Changing it rewrites nothing: the day of a file without an offset simply follows the new zone the next time
+  it is asked for. (Step 5b's per-day numbers will have to be worked out again for the days that move.)
+- **The one function:** `trailden_web.training.days.days_of(athlete, activities)` gives each activity's day,
+  with the home zone looked up once; `day_of(activity, home)` does one. Both call the engine's
+  `trailden_engine.days.local_day(start, offset, zone)`, where the rule lives, so engine code (step 5b's
+  suggestions on local weeks) can use the same rule. Steps 5b (`MetricSnapshot.date`), 5c and 7 call these;
+  nothing else decides a day.
+- **Recomputes:** a version recompute reads the raw file again and fills the offset; a threshold recompute
+  keeps the stored one. An activity stored before this change gets its offset from `recompute --all`, or from
+  the next version recompute.
+- **Time zone data:** Python's `zoneinfo` reads the system's zone files or, without them, the `tzdata`
+  package. On the NAS that package comes in only through `procrastinate` -> `python-dateutil` (`uv.lock`); a
+  test loads a zone with the system's files switched off, so losing it shows in the tests, not on the NAS.
+- **Privacy:** the offset and the home zone say where Ákos was. Neither goes into a log line, an error text, a
+  job's arguments or a batch report (the leak test plants both).
+- **A known limit:** a GPX or TCX file recorded on a trip has no offset, so its day comes from the home zone
+  (the made-up athlete has one such run).
 
 ### Where files go
 
@@ -422,8 +466,11 @@ The weekly pattern: Monday rest; intervals on Tuesday (FIT); an indoor ride with
 GPS); hills (GPX) or an easy run (FIT) on Thursday; a pool swim (FIT) every other Friday; a long ride with
 power (FIT) or without (TCX, some gzipped) on Saturday; a hike (GPX, gzipped) every fourth Sunday, else a long
 run. An easy block (30 to 45 % of the days) and a hard block (60 to 80 %); after the hard block a higher FTP is
-typed in. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about 110 MB, about a minute
-on the dev box.
+typed in. Its home is Budapest (the default home zone): the watch's FIT files carry Budapest's offset, the
+indoor rides (an app) and GPX and TCX files none. **A trip** of nine days from 10 % of the span on is in New
+York: the watch's files there carry UTC-5, and its runs start at 23:15 local, so their day is the day before
+in UTC and in Budapest. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about 110 MB, about
+a minute on the dev box.
 
 It refuses: unless the settings allow made-up data (`TRAILDEN_MADE_UP_DATA_ALLOWED`, only in
 `settings_dev`), and always under the production settings or with the production data folder; an email outside
@@ -439,9 +486,12 @@ file, row or job; the sweep; thresholds typed in and accepted recompute exactly 
 engine's results (equal to a fresh read of the file); the threshold tables round-trip exactly; a second
 athlete's rows never show up, and the database refuses a row that mixes two athletes; the version recompute
 and its idempotence; the RPE and the sport override of an edit; the made-up athlete on three weeks; no planted
-marker reaches a log (also through an unexpected failure at the real place, a rename on a full disk); a full
-disk or a missing data folder is not a refused file; unreadable streams are read again from the raw file;
-nothing is written outside the data folder (Python audit hooks). Together about 16 s. No test runs two
+marker reaches a log (also through an unexpected failure at the real place, a rename on a full disk; the
+planted markers include an offset and a home zone, and job arguments are checked to be ids only); the day of
+workouts near midnight, abroad, around the start of summer time and after a change of home zone
+(`test_training_days.py`); a zone loads without the system's zone files; a full disk or a missing data
+folder is not a refused file; unreadable streams are read again from the raw file; nothing is written outside
+the data folder (Python audit hooks). Together about 16 s, and the day tests about 5 s more. No test runs two
 workers at once: the locks are proven by design, not by a race test.
 
 ## Tests

@@ -13,9 +13,11 @@ from pathlib import Path
 
 import pytest
 
+from trailden_engine.days import plausible_offset_min
 from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.loading import load_bytes
 from trailden_engine.pipeline import read_activity
+from trailden_engine.readers.fit import decode_fit, utc_offset_min
 from trailden_engine.structure import describe
 
 HERE = Path(__file__).parent
@@ -52,6 +54,16 @@ def test_real_activity_reads(name: str) -> None:
     device_timer = activity.device_totals.timer_s
     if device_timer and device_timer > 60:
         assert s.timer_s == pytest.approx(device_timer, rel=0.05, abs=30)
+    # The offset the watch recorded: none, or one a real zone could have (never its value here).
+    assert activity.utc_offset_min is None or plausible_offset_min(activity.utc_offset_min)
+
+
+def test_real_watches_record_their_offset() -> None:
+    """Most of these files carry activity.local_timestamp: the reader must find an offset in some of them."""
+    offsets = [utc_offset_min(decode_fit(_load(name)).get("activity_mesgs") or [])
+               for name in _cases("activity")]
+    assert any(offset is not None for offset in offsets)
+    assert all(offset is None or plausible_offset_min(offset) for offset in offsets)
 
 
 @pytest.mark.parametrize("name", _cases("not_an_activity"))

@@ -7,6 +7,13 @@ Traps found while building it (Garmin SDK 21.221):
   which real devices write. So the integrity check is ours (``integrity_ok``).
 - Records with compressed timestamp headers (older devices) are "not currently supported".
 - Positions are semicircles (whole numbers): degrees = semicircles * 180 / 2**31.
+- ``activity.timestamp`` (type ``date_time``) comes back as an aware UTC datetime, but
+  ``activity.local_timestamp`` (type ``local_date_time``) as a raw integer: seconds since 1989-12-31 00:00 on
+  the watch's local clock. The decoder converts ``date_time`` fields only. So the offset the watch recorded is
+  ``local_timestamp - timestamp`` in FIT seconds (``utc_offset_min``).
+- The encoder's mirror trap: a datetime written into a ``local_date_time`` field goes through
+  ``.timestamp()``, so an aware one comes out as UTC (offset 0) and a naive one in the computer's own zone.
+  Write the integer.
 """
 
 from __future__ import annotations
@@ -17,11 +24,14 @@ from typing import Any, cast
 
 from garmin_fit_sdk import CrcCalculator, Decoder, Stream
 
+from trailden_engine.days import offset_min_from_seconds
 from trailden_engine.errors import EngineError, ErrorCode, Stage
 from trailden_engine.model import DeviceTotals, PauseSource
 from trailden_engine.readers.common import ReaderOutput, SampleBuffer, TimerEventKind, epoch, number
 
 SEMICIRCLE_TO_DEG = 180.0 / 2**31
+# FIT times count seconds from 1989-12-31 00:00 (UTC for date_time, the local clock for local_date_time).
+FIT_EPOCH_S = 631_065_600
 
 _START_EVENTS = {"start"}
 _STOP_EVENTS = {"stop", "stop_all", "stop_disable", "stop_disable_all"}
@@ -168,7 +178,39 @@ def read_fit_messages(messages: dict[str, list[dict[str, Any]]]) -> ReaderOutput
         product=_text(file_id.get("garmin_product") or file_id.get("product_name") or file_id.get("product")),
         serial_number=serial if isinstance(serial, int) and not isinstance(serial, bool) else None,
         time_created=created if isinstance(created, datetime) else None,
+        utc_offset_min=utc_offset_min(messages.get("activity_mesgs") or []),
     )
+
+
+def utc_offset_min(activities: Iterable[Mapping[str, Any]]) -> int | None:
+    """The offset from UTC the device recorded, in minutes, from the ``activity`` messages; None when there is
+    none or it can't be trusted.
+
+    Each activity message that has both ``timestamp`` and ``local_timestamp`` gives an offset in whole
+    seconds. They must all agree (chained files have several messages); if two disagree, nothing is trusted.
+    The offset must then be plausible (``days.offset_min_from_seconds``), or it counts as missing."""
+    found: set[int] = set()
+    for message in activities:
+        seconds = _offset_seconds(message.get("timestamp"), message.get("local_timestamp"))
+        if seconds is not None:
+            found.add(seconds)
+    if len(found) != 1:
+        return None
+    return offset_min_from_seconds(found.pop())
+
+
+def _offset_seconds(utc: object, local: object) -> int | None:
+    if not isinstance(utc, datetime):
+        return None
+    if isinstance(local, datetime):
+        # Not what SDK 21.221 does (it hands back an integer); a later SDK might convert the field the way it
+        # converts date_time ones, as if the local clock were UTC.
+        difference = epoch(local) - epoch(utc)
+        return int(difference) if difference.is_integer() else None
+    if isinstance(local, bool) or not isinstance(local, int):
+        return None
+    utc_fit = epoch(utc) - FIT_EPOCH_S
+    return local - int(utc_fit) if utc_fit.is_integer() else None
 
 
 def _first_number(message: Mapping[str, Any], *names: str) -> float | None:

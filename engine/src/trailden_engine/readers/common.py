@@ -51,6 +51,8 @@ class ReaderOutput:
     product: str | None = None
     serial_number: int | None = None
     time_created: datetime | None = None
+    # FIT only: the offset from UTC the device recorded, in minutes (``days.py``). None: the file has none.
+    utc_offset_min: int | None = None
 
 
 def number(value: object) -> float | None:

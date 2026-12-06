@@ -44,9 +44,44 @@ out by the engine and the file's own totals kept next to them. Plain Python: no 
 - Compressed timestamp headers (older devices) are not supported: such files get
   `fit_unsupported_feature`. A second reader is only worth it if real archives contain many.
 - Positions are semicircles: degrees = semicircles × 180 / 2³¹.
+- `activity.timestamp` comes back as an aware UTC datetime, but `activity.local_timestamp` as a bare
+  integer: seconds since 1989-12-31 00:00 on the watch's own clock (the decoder converts only `date_time`
+  fields, and this one is `local_date_time`). The difference of the two is the offset the watch recorded.
+- The encoder's side of the same trap: a datetime written into `local_timestamp` goes through
+  `.timestamp()`, so an aware one is written as UTC (offset 0) and a naive one in the computer's own zone. Our
+  made-up files write the integer (`Scenario.utc_offset_s`).
 - Licence: the SDK is under Garmin's FIT Protocol License (use in your own software; no redistribution
   of the SDK itself, and nothing that would put it under a copyleft licence). Matters for an open-source
   engine at the product stage.
+
+## Which day a workout belongs to
+
+My rule (6 Dec): **a workout belongs to the local day of its start, in the time zone the watch recorded.** A
+run at 23:30 in New York counts on that day, not on the next day in Budapest. A file that recorded no time zone
+uses **my home time zone** at that instant (set in the web app, `Europe/Budapest` unless I change it), so a GPX
+file follows summer and winter time.
+
+- **`Activity.utc_offset_min`**: the offset from UTC the device recorded, in minutes, east positive (UTC−5 is
+  `-300`). Read from the FIT `activity` message: `local_timestamp − timestamp`. All activity messages that
+  carry both must agree (chained files have several); if they don't, there is none.
+- **`None` is normal**, never an error: GPX and TCX never carry an offset, and many FIT files don't (3 of the
+  14 public sample activities). A GPX time written with an explicit offset (`+02:00`, not `Z`) is not read as
+  one: it may be the offset of the computer that wrote the file, not of the place.
+- **An implausible offset counts as missing** (our choice): outside UTC−12:00 to UTC+14:00 (the range of the
+  world's zones), or not a whole multiple of 15 minutes, checked in seconds (so 3599 s is not "one hour"). Every
+  zone in use is a multiple of 15 minutes (India +5:30, Nepal +5:45, Chatham +12:45); a watch computes its
+  local time as UTC plus that offset, so anything else is a broken or hand-made file. All 11 public samples
+  that carry one are whole multiples of 15 minutes, to the second. An offset of 0 is kept: it is London in
+  winter, and a watch set to UTC can't be told apart.
+- **The rule itself** is `trailden_engine.days.local_day(start, utc_offset_min, home)` (and `local_start`, the
+  clock time): the recorded offset when it is plausible, else the named home zone at that instant. It takes a
+  `tzinfo`, so the caller looks the home zone up once. It refuses a naive start. Every later step uses it (the
+  web app's `trailden_web.training.days.day_of` wraps it).
+- **The offset is a hint at where I was.** It is shown by `inspect` (my eyes only) and nowhere else: not in
+  `structure`, the inventory or an error report (`tests/test_privacy.py` plants one), not in a log or a job's
+  arguments.
+- The load code (`load/`) doesn't read the offset yet: suggestions are still made on UTC Mondays, and
+  `PreparedActivity` carries no offset. Step 5b changes that.
 
 ## Archives and the inventory
 

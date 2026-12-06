@@ -22,6 +22,7 @@ from garmin_fit_sdk import Encoder, Profile
 from trailden_engine.geo import EARTH_RADIUS_M
 
 _DEG_TO_SEMICIRCLE = 2**31 / 180.0
+FIT_EPOCH_S = 631_065_600  # 1989-12-31 00:00: where FIT times count from
 # The name a GPX track gets when a scenario has no title of its own (TCX then gets no <Notes>).
 DEFAULT_TITLE = "made-up"
 
@@ -57,6 +58,9 @@ class Scenario:
     # Free text written into the file: the GPX track's <name> and the TCX activity's <Notes>. Tests plant a
     # marker here to check that nothing from inside a file reaches a log.
     title: str = DEFAULT_TITLE
+    # FIT only: the offset from UTC the watch recorded, in seconds (east is positive), written as the activity
+    # message's local_timestamp. None: no local_timestamp, as before. Any number: tests write broken ones too.
+    utc_offset_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -189,9 +193,13 @@ def to_fit(scenario: Scenario) -> bytes:
         "total_elapsed_time": float(built.elapsed_s), "total_timer_time": float(built.timer_s),
         "total_distance": built.distance_m,
     })
-    encoder.write_mesg({"mesg_num": mesg["ACTIVITY"], "timestamp": end,
-                        "total_timer_time": float(built.timer_s), "num_sessions": 1,
-                        "type": "manual", "event": "activity", "event_type": "stop"})
+    activity: dict[str, object] = {"mesg_num": mesg["ACTIVITY"], "timestamp": end,
+                                   "total_timer_time": float(built.timer_s), "num_sessions": 1,
+                                   "type": "manual", "event": "activity", "event_type": "stop"}
+    if scenario.utc_offset_s is not None:
+        # The local clock as a whole number of FIT seconds: the SDK's encoder would turn a datetime into UTC.
+        activity["local_timestamp"] = int(end.timestamp()) - FIT_EPOCH_S + scenario.utc_offset_s
+    encoder.write_mesg(activity)
     return bytes(encoder.close())
 
 

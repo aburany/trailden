@@ -132,3 +132,7 @@ class Activity:
     summary: Summary
     device_totals: DeviceTotals
     engine_version: str
+    # The offset from UTC the device recorded, in minutes (east is positive): what says which local day the
+    # workout belongs to (``days.py``). None when the file has none: GPX and TCX never do, and many FIT files
+    # don't. A hint at where the athlete was: never in a report meant for pasting.
+    utc_offset_min: int | None = None

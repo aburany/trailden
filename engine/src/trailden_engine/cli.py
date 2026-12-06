@@ -48,6 +48,7 @@ def _inspect(path: Path) -> dict[str, object]:
         "pause_source": activity.track.pause_source.value,
         "dropped": activity.track.dropped,
         "summary": asdict(activity.summary),
+        "utc_offset_min": activity.utc_offset_min,  # where the watch was: your eyes only, like the rest here
         "device_totals": asdict(activity.device_totals),
         "seconds": len(activity.streams),
         "channels": sorted(activity.streams.channels),

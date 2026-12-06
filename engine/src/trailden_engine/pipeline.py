@@ -73,4 +73,5 @@ def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]
         summary=summary,
         device_totals=out.device_totals,
         engine_version=ENGINE_VERSION,
+        utc_offset_min=out.utc_offset_min,
     )

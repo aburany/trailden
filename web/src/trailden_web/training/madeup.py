@@ -16,14 +16,22 @@ watts, start times), so the same seed always gives the same files:
 
 Two blocks, placed as a share of the span so that a short span has them too: an **easy block** (30 % to 45 %
 of the days: everything short and easy) and a **hard block** (60 % to 80 %: harder intervals, longer climbs).
+
+Where the athlete was (``days.day_of`` decides the day from it). At home, in Budapest (the default home
+zone), the start times are as planned, and a file from the watch (FIT, but not the indoor rides: they come
+from an app) records Budapest's offset. **A trip**: nine days from 10 % of the span on (so a short span has it
+too), in New York. The same clock times are read there, the runs are at 23:15 (jet lag, so their local day is
+the day before in UTC and in Budapest), and the watch's files record New York's offset. GPX, TCX and the
+indoor rides record no offset anywhere, as in real life: their day comes from the home zone.
 """
 
 from __future__ import annotations
 
 import gzip
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
 
@@ -42,6 +50,12 @@ DEFAULT_DAYS = 365
 DEFAULT_SEED = 1
 # Somewhere made up, far from anyone (a GPX file needs positions).
 ORIGIN = (46.2, 14.1)
+# Where the athlete is: at home (the default home zone), or on the trip.
+HOME_ZONE = "Europe/Budapest"
+TRIP_ZONE = "America/New_York"
+TRIP_SHARE = 0.10  # the trip starts on the first day at or after this share of the span
+TRIP_DAYS = 9
+TRIP_RUN_CLOCK = time(23, 15)  # runs on the trip start late in the evening
 
 
 @dataclass(frozen=True)
@@ -73,10 +87,17 @@ def ftp_change_day(days: int) -> int | None:
     return next((day for day in range(days) if day / days >= HARD_BLOCK[1]), None)
 
 
+def trip_days(days: int) -> range:
+    """The days of the trip (days from the start): nine days from 10 % of the span on, or fewer at its end."""
+    first = next((day for day in range(days) if day / days >= TRIP_SHARE), days)
+    return range(first, min(first + TRIP_DAYS, days))
+
+
 def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
          days: int = DEFAULT_DAYS) -> list[PlannedWorkout]:
     """The workouts of ``days`` days from ``start``, in order. Pure: the same arguments, the same plan."""
     rng = random.Random(seed)  # noqa: S311 (made-up workouts, not a secret)
+    away = trip_days(days)
     out: list[PlannedWorkout] = []
     for day in range(days):
         when = start + timedelta(days=day)
@@ -87,8 +108,32 @@ def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
         workout = _day(when, week, weekday, block, jitter, seed)
         if workout is not None:
             family, fmt, gzipped, scenario = workout
+            scenario = _recorded(scenario, family, fmt, abroad=day in away)
             out.append(PlannedWorkout(day, family, fmt, gzipped, scenario))
     return out
+
+
+def _offset_s(moment: datetime) -> int:
+    offset = moment.utcoffset()
+    if offset is None:
+        raise ValueError("an aware time")
+    return int(offset.total_seconds())
+
+
+def _recorded(scenario: Scenario, family: str, fmt: str, *, abroad: bool) -> Scenario:
+    """Where and when the workout was recorded (see the module's text): its start, and the offset its file
+    carries (only a file from the watch carries one)."""
+    from_watch = fmt == "fit" and scenario.sub_sport != "indoor_cycling"
+    if not abroad:
+        if not from_watch:
+            return scenario
+        return replace(scenario, utc_offset_s=_offset_s(scenario.start.astimezone(ZoneInfo(HOME_ZONE))))
+    clock = scenario.start.replace(tzinfo=None)  # the planned clock time, read in New York
+    if family == "run":
+        clock = datetime.combine(clock.date(), TRIP_RUN_CLOCK)
+    local = clock.replace(tzinfo=ZoneInfo(TRIP_ZONE))
+    offset = _offset_s(local) if from_watch else None
+    return replace(scenario, start=local.astimezone(UTC), utc_offset_s=offset)
 
 
 def _start(when: date, hour: int, jitter: float) -> datetime:
