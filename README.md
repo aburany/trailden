@@ -59,6 +59,12 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   one freshness answer per athlete (`freshness`: updating, stuck, outdated), shown as a notice on every page.
   The cleaned numbers everywhere; a workout still being worked out is pending, with no numbers. The look waits
   for Ákos' first visual round (`web/README.md`, "The API"; `ui/README.md`).
+- The route-line step is built: the engine makes each workout's route line (two simplified lines, 3 m for its
+  map and 25 m for the heatmap; a car drive kept as a segment of its own, drawn dimmed, never on the heatmap)
+  and thins its streams for charts (`engine/README.md`, "The route line and the chart streams"); the web app
+  keeps the lines in the database, one row per workout, always up to date, with plain readers for step 7b and
+  7c: one workout's route, the heatmap's lines and a workout's chart; no pages yet (`web/README.md`, "Route
+  lines and charts"). The database, and so the nightly dumps, now hold where I train.
 
 ## Working on it
 

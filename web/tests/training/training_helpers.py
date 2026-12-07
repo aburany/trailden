@@ -7,6 +7,7 @@ up.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -14,16 +15,27 @@ from django.db import connection
 from procrastinate.contrib.django import app
 
 from trailden_engine.days import local_day
+from trailden_engine.display import ActivityRoute as EngineRoute
+from trailden_engine.display import route_of
 from trailden_engine.fitness import FitnessSettings, LoadRecord, MetricRow, daily_load, rows_of, run_model
 from trailden_engine.load import ActivityLoad as EngineLoad
+from trailden_engine.load import prepare_activity
+from trailden_engine.pipeline import read_activity
 from trailden_engine.records import ActivityEfforts, HistoryItem, RecordEntry, RecordSettings
 from trailden_engine.records import records_of as engine_records_of
 from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, fitness, store
+from trailden_web.training import batches, files, fitness, routes, store
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.days import home_zone_of
-from trailden_web.training.models import Achievement, ActivityLoad, BestEffort, ImportBatch
+from trailden_web.training.models import (
+    Achievement,
+    ActivityLoad,
+    ActivityRoute,
+    ActivitySource,
+    BestEffort,
+    ImportBatch,
+)
 
 T0 = datetime(2026, 3, 2, 7, 0, tzinfo=UTC)  # a Monday
 ORIGIN = (46.2, 14.1)
@@ -46,6 +58,33 @@ def run(start: datetime, *, minutes: int = 20, fmt: str = "fit", **extra: Any) -
              Leg(minutes * 30, 3.3, 152, cadence=84, climb_m=-20.0))
     scenario = Scenario(parts, "running", start=start, origin=ORIGIN, **extra)
     return {"fit": to_fit, "gpx": to_gpx, "tcx": to_tcx}[fmt](scenario)
+
+
+def car_run(start: datetime, *, origin: tuple[float, float] = ORIGIN) -> bytes:
+    """A FIT run with a car drive in the middle (five minutes at 20 m/s): the cleaning cuts it out, and the
+    route keeps it as a segment of its own (``kind`` ``cut``)."""
+    parts = (Leg(600, 3.0, 150, cadence=84), Leg(300, 20.0, 110), Leg(600, 3.0, 150, cadence=84))
+    return to_fit(Scenario(parts, "running", start=start, origin=origin))
+
+
+def virtual_ride(start: datetime) -> bytes:
+    """An indoor ride whose file has positions (an app's virtual world): a route for its own page only."""
+    parts = (Leg(1200, 8.0, 140, power=200, cadence=88),)
+    return to_fit(Scenario(parts, "cycling", "indoor_cycling", start=start, origin=ORIGIN))
+
+
+def trainer_ride(start: datetime) -> bytes:
+    """An indoor ride with power and no positions: no route."""
+    parts = (Leg(1200, 0.0, 140, power=200, cadence=88),)
+    return to_fit(Scenario(parts, "cycling", "indoor_cycling", start=start, origin=None,
+                           start_altitude_m=None))
+
+
+def pool_swim(start: datetime) -> bytes:
+    """A pool swim (no positions): no route."""
+    parts = (Leg(240, 1.0), *((Leg(80, 1.25), Leg(20, 0.0)) * 6))
+    return to_fit(Scenario(parts, "swimming", "lap_swimming", start=start, origin=None,
+                           start_altitude_m=None))
 
 
 def strength(start: datetime, *, minutes: int = 30) -> bytes:
@@ -150,3 +189,20 @@ def stored_records(athlete: Athlete) -> list[RecordEntry]:
                                row.day, row.value, row.score, row.rank_at_time, row.rank_now,
                                row.engine_version, row.settings_version))
     return out
+
+
+def fresh_route(athlete: Athlete, activity_id: int, family: str | None = None) -> EngineRoute:
+    """The engine's route of an activity, made here from a fresh read of its raw file (not with
+    ``processing``), with ``family`` as an override. It holds positions: name it in no assert."""
+    raw = ActivitySource.objects.of(athlete).select_related("raw_file").get(activity_id=activity_id).raw_file
+    assert raw.stored_path is not None
+    read = read_activity(files.absolute(raw.stored_path).read_bytes())
+    if family is not None:
+        read = replace(read, sport_family=family)
+    return route_of(read, routes.ROUTE_SETTINGS, prepared=prepare_activity(read))
+
+
+def stored_route(athlete: Athlete, activity_id: int) -> EngineRoute:
+    """The stored route of an activity, read back by the engine. It holds positions: name it in no assert."""
+    row = ActivityRoute.objects.of(athlete).get(activity_id=activity_id)
+    return EngineRoute.from_dict(routes.route_dict(row))

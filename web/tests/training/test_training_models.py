@@ -14,6 +14,7 @@ from trailden_web.training.models import (
     Achievement,
     Activity,
     ActivityEdit,
+    ActivityRoute,
     BestEffort,
     Dismissal,
     ImportBatch,
@@ -124,3 +125,37 @@ def test_the_records_tables_keep_one_row_per_activity_and_one_per_key_of_sane_va
     refused(change(family="yoga"))
     refused(change(rank_at_time=0))
     refused(change(rank_at_time=3, rank_now=2))  # today's rank is never better than the one at the time
+
+
+@pytest.mark.django_db
+def test_a_route_row_is_one_per_activity_and_holds_a_box_and_both_lines_or_none(athlete: Athlete) -> None:
+    store_and_process(athlete, ride(T0, minutes=30))
+    route = ActivityRoute.objects.of(athlete).get()
+    assert route.south is not None
+    assert route.west is not None
+    columns = {f.attname: getattr(route, f.attname) for f in ActivityRoute._meta.concrete_fields
+               if f.attname != "id"}
+    refused(lambda: ActivityRoute.objects.create(**columns))  # one per activity
+
+    def change(**values: object) -> Callable[[], object]:
+        return lambda: ActivityRoute.objects.filter(pk=route.pk).update(**values)
+
+    refused(change(family="yoga"))
+    refused(change(seconds=-1))
+    for name in ("south", "west", "north", "east"):
+        refused(change(**{name: None}))  # a box is four numbers or none
+    refused(change(detail=None))  # a route has both lines and a box
+    refused(change(overview=None))
+    refused(change(detail=None, overview=None))  # ... and no route has a box
+    refused(change(north=route.south - 1.0))  # south above north
+    refused(change(north=90.5))
+    refused(change(south=-90.5))
+    refused(change(east=route.west - 1.0))  # west above east
+    for name in ("south", "west", "north", "east"):
+        refused(change(**{name: float("nan")}))
+    refused(change(east=float("inf")))
+    refused(change(west=float("-inf")))
+    # Past the date line is a place (longitudes are continuous along a workout); no route is a row too.
+    change(west=179.5, east=180.5)()
+    change(west=-180.5, east=-179.5)()
+    change(detail=None, overview=None, south=None, west=None, north=None, east=None)()

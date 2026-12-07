@@ -527,6 +527,7 @@ code to check) (named in the plan).
 | `AthleteProfile` | the athlete's own settings: for now only the home time zone (see "Which day a workout belongs to"). At most one row; no row means the defaults (our choice) |
 | `MetricSnapshot` | long and narrow (named in the plan): date, scope, key, value, low, high, model_version, explanation. The engine's fitness, fatigue and form rows, one per day, scope (`all` or `sport:<family>`) and key (`load`, `fitness`, `fatigue`, `form`), kept up to date by a job (see "Fitness, fatigue and form"). A `date` is the local day `days.day_of` gives |
 | `BestEffort` | the plan's table, as one row per activity (our choice): its best efforts and own totals, `efforts_of(...).to_dict()` as jsonb, `engine_version`, `settings_version`, and as columns the values streaks and totals read (family, start, offset, distance, moving time, climbing). See "Best efforts, records, streaks and totals" |
+| `ActivityRoute` | the route line of each workout (our name: after the engine's `route_of` result, as `ActivityCurves` and `ActivityLoad`; the plan names no table): one row per activity, also when it has no route. The two lines in two jsonb columns (`detail` for the workout's map, `overview` for the heatmap), and as columns the box (`south`, `west`, `north`, `east`), `indoor`, the family, the grid's length, the counts, `engine_version`, `settings_version`. **It holds positions.** See "Route lines and charts" |
 | `Achievement` | named in the plan: one row per athlete and record key (the engine's `RecordEntry`, column for column: family, effort, period, activity, start, day, value, score, ranks, versions), with when the key was first found, whether it was announced as new, and when it was retired. Kept up to date by a job |
 | `RecordsRecomputeMark` | one per athlete: its records must be worked out again (our choice, as `FitnessRecomputeMark`) |
 
@@ -536,7 +537,9 @@ lower-case hex digits; stored paths are relative and never contain `..`; known f
 and threshold keys; a threshold value is positive and finite; a typed-in entry has no suggestion and high
 confidence, an accepted one has its suggestion's date and is not low; an RPE is over 0 and at most 10; an
 offset is none, or from UTC-12:00 to UTC+14:00 in 15-minute steps; a home time zone has the shape of a zone
-name.
+name; a route's box is four finite numbers or none, south not above north and both within ±90, west not above
+east (no range on west and east: past the date line they go beyond ±180), and a route has both lines and a box
+or none of them.
 **A child row's athlete is always its parent's**: besides Django's foreign key, each child table has a second
 one on (parent id, athlete id) (migration 0002). So a raw file can't sit in another athlete's batch, a
 source can't join one athlete's activity to another's file, a load row can't belong to another athlete's
@@ -644,7 +647,7 @@ so. A job's arguments are integer ids only: Procrastinate logs them.
 
 | Task | Does |
 |---|---|
-| `trailden.process_raw_file(athlete_id, raw_file_id)` | reads the kept file with the engine, then in one transaction: the activity and its source, its curves and load, and last the streams file. A file the engine refuses: `RawFile` `failed` with the `EngineError` code, no activity. Idempotent: a file processed by this engine version is left alone |
+| `trailden.process_raw_file(athlete_id, raw_file_id)` | reads the kept file with the engine, then in one transaction: the activity and its source, its curves, best efforts, route line and load, and last the streams file. A file the engine refuses: `RawFile` `failed` with the `EngineError` code, no activity. Idempotent: a file processed by this engine version is left alone |
 | `trailden.recompute_load(athlete_id)` | after a threshold change: the load from the athlete's mark on |
 | `trailden.recompute_fitness(athlete_id)` | after a load or a workout's day changed: the fitness rows from the athlete's mark on. At most one waits per athlete, and it runs after the other jobs (see "Fitness, fatigue and form") |
 | `trailden.recompute_records(athlete_id)` | after a best-efforts row was written or removed, a day moved, or a setting or the engine version changed: the athlete's records, from every stored best-efforts row. At most one waits per athlete, and it runs after the other jobs (see "Best efforts, records, streaks and totals") |
@@ -694,6 +697,10 @@ made by other settings or another engine version, or loads without rows, are mar
 at the records (step 5c): an activity without a best-efforts row, or with one of another engine version or
 other effort settings, is read again (so the first update with step 5c fills in the rows of the workouts stored
 before it), and entries of other record settings or another engine version are marked for the records job.
+And at the route lines: an activity without a route row, or with one of another engine version, other route
+settings, or made for another sport than its rows are worked out for (an override it wasn't made for), is
+read again, so the first update with that step fills in the routes of the workouts stored before it (see
+"Route lines and charts").
 
 ### Fitness, fatigue and form (step 5b)
 
@@ -944,6 +951,97 @@ Three rules, decided here once:
 - **A list is one query** for the workouts (edit, load and best efforts joined; their jsonb not read), plus the
   home zone. The review measured 101 queries for a page of 50 read naively.
 
+### Route lines and charts (the route-line step)
+
+The engine makes a workout's route line and thins its streams for charts (`engine/README.md`, "The route line
+and the chart streams"); the web app keeps the lines in the database, always up to date, and gives the pages
+plain read functions (7b: the workout page with its map and charts; 7c: the heatmap). No endpoint and no page
+here. Code: `training/routes.py` (storing) and `training/display_read.py` (what the pages read).
+
+**The table** (`ActivityRoute`, our name: after the engine's result, as `ActivityCurves` and `ActivityLoad`;
+the plan names no table): one row per workout, `route_of(...).to_dict()` laid out so the heatmap never loads
+what it doesn't draw:
+
+- `detail` and `overview`, two jsonb columns (each the line's tolerance and its segments: `kind`, `lat`, `lon`,
+  and in the detail each point's second `t`, for a chart's hover). The heatmap reads `overview` only.
+- As plain columns: the box (`south`, `west`, `north`, `east`, of the training segments), `indoor`, the family
+  the line was made for (an override counts), the grid's length, the counts, `engine_version` and
+  `settings_version` (`RouteSettings.version()`). `routes.route_dict` puts `to_dict()` back together.
+- **A row also when a workout has no route** (indoors, a pool, no position): both lines and the box are
+  NULL. So "no route" (a row) differs from "not worked out yet" (no row).
+
+**When it is written:** in `processing.derive`, right after the best efforts, on the same prepared activity
+(the sport override applied). Not with `curves=False` (a threshold recompute): no threshold changes a line.
+If the engine refuses a route (it never should), the workout keeps its other rows, has no route row (pages
+say "pending"), and every version recompute tries again; the log line names its id and the code (our
+choice, as the best efforts).
+
+**When it is stale** (part 1's rule): no row; another engine version or other route settings; a family that
+is not the one its rows are worked out for (the sport changed, e.g. an override it wasn't made for); new
+streams (the file read again, which writes the row again anyway). Nothing else changes a line: no threshold,
+no home zone, no other workout. `recompute.stale_raw_files` finds them, so **the first update with this step
+reads every stored file again** (`recompute --defer`): 0.14 s a file on the dev box, measured on 33 made-up
+files through the real path; extrapolated, ten years of a workout a day take about 8 minutes, of which the
+route itself is about 6 ms a workout (measured on the ten years). It works out every other row of the workout again too (equal values), and the fitness
+and records jobs run once after.
+
+**What the pages read** (`display_read`; plain functions, no views):
+
+- `route(athlete, activity_id)`: one workout's route for its map: `state` `route`, `none` (worked out,
+  nothing to draw) or `pending` (not worked out yet); `route`, the engine's `ActivityRoute` (its `detail`
+  line: segments with `kind` (`route`, or `cut`: a car drive or a lift, to draw dimmed), `lat`, `lon`,
+  `seconds`, and `coordinates()` in GeoJSON's order; `bbox`; `indoor`); `outdated` (made by another engine
+  version or other settings: drawn as it is, the next update makes it again). None for no such workout,
+  another athlete's too. One query.
+- `heatmap(athlete, box, *, sport=None, first=None, last=None)`: the overview lines of every outdoor workout
+  whose box meets `box` (`(south, west, north, east)`; `(-90, -180, 90, 180)` is the whole world), oldest
+  first, **without cut segments** (a workout that is only a car drive is left out) and **without indoor
+  workouts** (Ákos, 7 Dec: a virtual ride's route is for its own page only). `sport`: the family the line was
+  made for; `first`, `last`: local days (`days.py`'s rule, read with two days to spare). Each line has the
+  workout's id and family and its segments (`lat`, `lon`, `coordinates()`); `pending` says a workout of the
+  athlete has no route row yet, `outdated` that a row is of another version (drawn as it is). Two queries,
+  three with days. **It never loads a detail line**: the query names its columns, and a test runs it under a
+  database role that may not read `detail`.
+- `chart(athlete, activity_id, *, max_points=1000, first_s=0, last_s=None)`: the engine's `chart_of` on the
+  workout's stored streams, worked out as its rows are (`processing.worked_out_as`: the sport override
+  counts); a page that zooms in asks again with a window. **No table** (part 1: 2 ms). `problem` is a fixed
+  code (`streams_missing`, ...) when the streams file can't be read. One query and the file.
+
+**Boxes meet across the date line.** Longitudes are continuous along a workout, so a box past the date line
+reaches beyond ±180, and so may the box a map asks for. Two boxes meet when their latitudes overlap and their
+longitudes overlap on the circle (one's west side lies within the other's span, modulo 360), worked out in SQL.
+
+**Up to date?** The readers say it themselves (`outdated`, the heatmap's `pending`). The athlete's one
+freshness answer (`freshness_read`, step 7a) does not look at routes yet (our choice: left to Ákos).
+
+**Privacy: positions are in the database now** (Ákos, 7 Dec), so the nightly dumps hold where Ákos trains,
+like the raw files on the same dataset. A position never goes into a log line, a job's arguments (there is
+no route job), an error text, the status report or a test failure message: the readers' results print as
+counts and compare with a written-out `==` (pytest drills into a dataclass's generated one and would print the
+points), the engine's `Activity` and `Streams1Hz` print as counts too (`repr`); the leak test plants a place in the files and
+looks for every stored latitude, longitude and box value in the logs, the commands' output, the status report
+and what the readers print, also through a failure inside the engine, in our code as the row is written, in a
+recompute and in a reader of a broken row. Known gap, not ours to fix here: **PostgreSQL's own log** prints a
+failed statement with its values (Django sends them inline) and a refused row's values, so a failed write of a
+route row (a bug, a full disk) would leave a place in the server's log (`ops/`: `log_min_error_statement`).
+
+**Ten years, measured** (3650 made-up daily workouts, 2608 with a line, inserted directly on a throwaway
+PostgreSQL; a scratch run on the dev box):
+
+| What | Result |
+|---|---|
+| The table on disk | 24.4 MB (detail 17.7 MB stored, 35.5 MB as JSON text; overview 3.5 MB) |
+| Heatmap, whole world (2347 lines, 163,000 points) | 96 ms (19 ms the database, 54 ms parsing the jsonb); 3.5 MB as JSON, 1.2 MB gzipped |
+| Heatmap, one year / runs only | 15 ms (0.34 MB) / 25 ms (0.66 MB) |
+| Heatmap, a 20 km box around home (most workouts start there) | 91 ms, 2137 lines, 3.2 MB |
+| Heatmap, a 20 km box around a place of trips | 8 ms, 105 lines, 0.13 MB |
+| One workout's route (the longest: 847 detail points) | 1.7 ms |
+| A 10-hour ride's chart, end to end | 12 ms (8 ms reading its 2 MB streams file, 1.6 ms `chart_of`); 103 kB of JSON |
+
+**What only real data will show:** how big ten real years of lines are; whether the whole-world heatmap of a
+real history stays near 100 ms or 7c should send a year at a time (or the jsonb's text unparsed); how many
+segments auto-pause makes; whether the 20 km around home holds nearly everything, as here.
+
 ### The made-up athlete
 
 `trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
@@ -958,8 +1056,12 @@ typed in. Its home is Budapest (the default home zone): the watch's FIT files ca
 indoor rides (an app) and GPX and TCX files none. **A trip** of nine days from 10 % of the span on is in New
 York: the watch's files there carry UTC-5, and its runs start at 23:15 local, so their day is the day before
 in UTC and in Budapest. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about 110 MB, about
-a minute on the dev box. It ends with its fitness rows, its best efforts and its records in place: the worker
-runs the one fitness job and the one records job after the files.
+a minute on the dev box. It ends with its fitness rows, its best efforts, its records and its route lines in
+place: the worker runs the one fitness job and the one records job after the files. **Its routes are plain:**
+the files carry positions (`testing/synth.py`), but every line runs due north from the same made-up spot, so a
+line is two points a segment and the heatmap draws them on top of each other; the indoor rides and the pool
+swims have no route; there is no car drive and no virtual ride. A curvier made-up route needs `synth.py` (the
+engine) to take a shape; the route tests build the other cases themselves.
 
 It refuses: unless the settings allow made-up data (`TRAILDEN_MADE_UP_DATA_ALLOWED`, only in
 `settings_dev`), and always under the production settings or with the production data folder; an email outside
@@ -1008,6 +1110,22 @@ makes an entry come back as new; a year of history announces nothing and yesterd
 the records, an activity's badges, the new entries, and streaks and totals equal to the engine's over the full
 rows (weeks, months and years at their ends, a trip west, a workout without a load row). The stored best
 efforts equal stage A on a fresh read of the file (`test_training_roundtrip.py`).
+
+The route lines (`test_training_routes.py`, `test_training_display_read.py`, about 10 s): one row per workout
+(FIT, GPX and TCX runs, a ride, a run with a car drive, a virtual ride, an indoor ride, a pool swim, strength),
+equal to the engine's on a fresh read of the file, also after a sport override and back; a threshold recompute
+leaves them; missing rows, another engine version, other settings and another sport are stale, and `recompute
+--defer` fills them in; a refused route leaves the workout and is tried again. Reading: pending, no route and a
+line (the cut segment's kind, the box, indoor, outdated); the heatmap's boxes against a plain rule of its own
+on 300 random boxes past ±180, the cut and indoor rules, sport and local days, pending and outdated; the
+heatmap's SQL never names `detail` and it runs under a database role without that column; the chart equal to
+the engine's, zoomed, with an override, without its streams file; query counts, taken as numbers (a failed
+`django_assert_num_queries` would print the box); a failed assert on two results prints counts. Twenty wrong
+changes to the code (a plain overlap of longitudes, cut segments or indoor workouts drawn, the detail read, the
+UTC date instead of the local day, no override for the chart or the line, the line written on a threshold
+recompute, a sport change not stale, the old line kept after a refusal, a half-empty box let through, the
+engine's default `repr`, the dataclass's own `==` ...) each fail them, but one: a missing route row is stale
+through the other rules too.
 
 ## Tests
 
@@ -1065,6 +1183,9 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   when `ui/node_modules` is missing.
 - `training/test_training_activities_read.py` and `training/test_training_fitness_chart.py`: the readers of
   step 7.0, with their query counts.
+- `training/test_training_routes.py` and `training/test_training_display_read.py` (the route-line step): the
+  route lines stored, kept up to date and read (one workout's route, the heatmap, the chart), with their query
+  counts.
 - Step 7a: `test_api_workouts.py` (the three endpoints: what they hold, the bounds of what they take, each week's
   totals equal to the sum of the workouts the same answer lists, query counts), `training/test_training_calendar_read.py`
   (the grid, the week totals and how they compare with the records' totals), `training/test_training_freshness_read.py`

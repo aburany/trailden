@@ -19,12 +19,13 @@ from pytest_django.fixtures import Settings
 from training_helpers import fresh_records, scratch, stored_records
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, fitness, fitness_read, madeup, records_read
+from trailden_web.training import days, display_read, fitness, fitness_read, madeup, recompute, records_read
 from trailden_web.training.models import (
     Achievement,
     Activity,
     ActivityCurves,
     ActivityLoad,
+    ActivityRoute,
     BestEffort,
     FitnessRecomputeMark,
     ImportBatch,
@@ -58,7 +59,7 @@ def make(*args: str) -> str:
 def everything(data_dir: Path) -> tuple[object, ...]:
     """What the command could change: the rows and the files."""
     tables = (Athlete, RawFile, Activity, ActivityLoad, ActivityCurves, ImportBatch, ThresholdEntry,
-              MetricSnapshot, BestEffort, Achievement)
+              MetricSnapshot, BestEffort, Achievement, ActivityRoute)
     return (tuple(model.objects.count() for model in tables),
             sorted(str(p) for p in data_dir.rglob("*") if p.is_file()))
 
@@ -150,6 +151,23 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     assert records_read.streaks(athlete).streaks.days_longest.length >= 2
     months = records_read.totals(athlete, "month", madeup.DEFAULT_START, max(found.values())).totals
     assert sum(t.count for t in months) == 17
+    # The route lines (step 7): one row per workout, a line for each outdoor one (the runs, the outdoor rides,
+    # the hike), none for the indoor rides and the pool swims (no positions); the heatmap draws the lines.
+    # The made-up files' positions run due north from one made-up spot: two points a segment.
+    lines = ActivityRoute.objects.of(athlete)
+    assert lines.count() == 17
+    assert lines.filter(detail__isnull=False).count() == 12
+    assert sorted(lines.filter(detail__isnull=True).values_list("family", "indoor")) == [
+        ("ride", True)] * 3 + [("swim", True)] * 2  # a pool is indoors
+    assert recompute.stale_raw_files(athlete.pk, everything=False) == []
+    heatmap = display_read.heatmap(athlete, (-90.0, -180.0, 90.0, 180.0))
+    assert (len(heatmap.lines), heatmap.pending, heatmap.outdated) == (12, False, False)
+    assert {len(segment) for line in heatmap.lines for segment in line.segments} == {2}
+    first_run = lines.filter(family="run").order_by("activity__start_time").first()
+    assert first_run is not None
+    page = display_read.route(athlete, first_run.activity_id)
+    assert page is not None
+    assert page.state == display_read.ROUTE
 
     before = everything(data_dir)
     with pytest.raises(CommandError, match="exists already"):

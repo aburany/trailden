@@ -1,0 +1,356 @@
+"""What the pages read to draw a workout (7b: the workout page with its map and charts; 7c: the heatmap):
+plain functions, no views. The maths is the engine's (``trailden_engine.display``); the lines are stored in
+``ActivityRoute`` (``routes``).
+
+- ``route(athlete, activity_id)``: one workout's route for its map: the engine's ``ActivityRoute``, whose
+  ``detail`` line is the segments with their kinds (``route``, and ``cut``: a car drive or a lift, for the
+  map to draw dimmed), with each point's second; the box; indoor or not. Or "no route" (worked out, nothing
+  to draw) or "pending" (not worked out yet). One query.
+- ``heatmap(athlete, box, *, sport=None, first=None, last=None)``: the overview lines of every outdoor
+  workout whose box meets ``box`` (and of one sport, and from the local day ``first`` to ``last``), without
+  their cut segments. **It never loads a detail line**: the query names its columns, and a test runs it
+  under a database role that may not read the ``detail`` column. Two queries, three with days.
+- ``chart(athlete, activity_id, *, max_points=1000, first_s=0, last_s=None)``: the engine's ``chart_of`` on
+  the workout's stored streams, as its rows are worked out (the athlete's sport override counts). No table:
+  worked out when asked. One query and the streams file.
+
+Rules decided here once:
+
+- **Indoor workouts are never on the heatmap** (Ákos, 7 Dec): a virtual ride with positions has a route for
+  its own page only. **Cut segments are never on the heatmap** either; a workout that has nothing else is
+  left out. Its page draws them (the ``kind``).
+- **Boxes meet across the date line.** Longitudes are continuous along a workout, so a stored box can reach
+  past ±180, and so can the box asked for (a map that wraps). Two boxes meet when their latitudes overlap and
+  their longitudes overlap on the circle: one's west side lies within the other's span, counted modulo 360
+  (``LON_TURN``). A box 360° wide or more is all longitudes.
+- **The days** are local days, as everywhere (``days.py`` and the engine's ``local_day``): rows are read with
+  two days to spare and kept by their day, as ``activities_read.between`` does.
+- **Up to date?** Each result says ``outdated`` (a line of another engine version or other settings: drawn as
+  it is; the next update makes it again), and the heatmap says ``pending`` (some workout of the athlete has
+  no route row yet: the next update's recompute fills it in). The athlete's freshness answer
+  (``freshness_read``) does not look at routes: left to Ákos (the report).
+
+**Positions.** Everything returned here holds where the athlete trains, so every result prints as counts
+(``repr``), never a position; nothing here logs, and an error names no value. A test that checks a result
+asserts on a local yes/no or count, never on the result itself (pytest prints what an assert names).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+
+from django.core.exceptions import ObjectDoesNotExist
+from django.db.models import Exists, ExpressionWrapper, F, FloatField, Q, QuerySet, Value
+from django.db.models.functions import Floor
+
+from trailden_engine.days import local_day
+from trailden_engine.display import KIND_ROUTE, ActivityChart, ChartSettings, chart_of
+from trailden_engine.display import ActivityRoute as EngineRoute
+from trailden_engine.display.chart import DEFAULT_MAX_POINTS
+from trailden_engine.load import prepare_activity
+from trailden_engine.load.codes import FAMILIES
+from trailden_engine.load.serial import is_number
+from trailden_engine.version import ENGINE_VERSION
+from trailden_web.core.models import Athlete
+from trailden_web.training import days, files, processing, routes, streams
+from trailden_web.training.activities_read import RANGE_BOUNDS
+from trailden_web.training.models import Activity, ActivityEdit, ActivityRoute, ActivitySource
+
+ROUTE = "route"  # worked out: a line to draw
+NO_ROUTE = "none"  # worked out: nothing to draw (no position, or nothing that makes a line)
+PENDING = "pending"  # not worked out yet (no row): the next update's recompute, or the worker, fills it in
+STATES = (ROUTE, NO_ROUTE, PENDING)
+
+LON_TURN = 360.0
+# A workout's local day is at most 14 hours from its UTC start (``trailden_engine.days``).
+MARGIN = timedelta(days=2)
+
+Box = tuple[float, float, float, float]  # south, west, north, east: degrees, as the engine's ``bbox``
+
+
+def _athlete_id(athlete: Athlete | int) -> int:
+    athlete_id = athlete.pk if isinstance(athlete, Athlete) else athlete
+    if type(athlete_id) is not int:
+        raise TypeError("an athlete, or the id of one")
+    return athlete_id
+
+
+def _activity_id(activity_id: object) -> int:
+    if type(activity_id) is not int:
+        raise TypeError("the id of an activity")
+    return activity_id
+
+
+# ------------------------------------------------------------------ one workout's route
+
+
+@dataclass(frozen=True, repr=False)
+class WorkoutRoute:
+    """One workout's route. ``route`` is the engine's result (``detail``: the line for the map, segments with
+    ``kind``, ``lat``, ``lon``, ``seconds`` and ``coordinates()``; ``bbox``; ``indoor``; ``family``), None
+    while ``state`` is ``pending``. Prints as counts."""
+
+    activity_id: int
+    state: str  # ROUTE, NO_ROUTE or PENDING
+    route: EngineRoute | None
+    outdated: bool  # made by another engine version or other settings: the next update makes it again
+
+    def __repr__(self) -> str:  # the route prints as counts too
+        return (f"WorkoutRoute(activity_id={self.activity_id!r}, state={self.state!r}, route={self.route!r}, "
+                f"outdated={self.outdated!r})")
+
+    # Written out, not the dataclass's: pytest drills into a generated ``==`` field by field when an
+    # assert fails, and would print the points.
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, WorkoutRoute):
+            return NotImplemented
+        return ((self.activity_id, self.state, self.route, self.outdated)
+                == (other.activity_id, other.state, other.route, other.outdated))
+
+
+def route(athlete: Athlete | int, activity_id: int) -> WorkoutRoute | None:
+    """One workout's route; None when the athlete has no such workout (another athlete's id too). One query:
+    the activity with its route row (both lines: the engine reads them back together, and checks them)."""
+    athlete_id = _athlete_id(athlete)
+    activity_id = _activity_id(activity_id)
+    names = ("route__id", *(f"route__{name}" for name in routes.COLUMNS))
+    found = Activity.objects.of(athlete_id).filter(pk=activity_id).values_list(*names).first()
+    if found is None:
+        return None
+    if found[0] is None:
+        return WorkoutRoute(activity_id, PENDING, None, outdated=False)
+    values = dict(zip(routes.COLUMNS, found[1:], strict=True))
+    stored = EngineRoute.from_dict(routes.route_dict(values))  # EngineError (a fixed code) if broken
+    return WorkoutRoute(activity_id, ROUTE if stored.has_route else NO_ROUTE, stored,
+                        outdated=not routes.is_current(stored.engine_version, stored.settings_version))
+
+
+# ------------------------------------------------------------------ the heatmap
+
+
+@dataclass(frozen=True, repr=False)
+class HeatmapSegment:
+    """One unbroken piece of a workout's overview line (a training one: never a cut). Degrees; longitudes
+    are continuous along the workout (past ±180 across the date line)."""
+
+    lat: tuple[float, ...]
+    lon: tuple[float, ...]
+
+    def __len__(self) -> int:
+        return len(self.lat)
+
+    def __repr__(self) -> str:  # never the points
+        return f"HeatmapSegment(points={len(self.lat)})"
+
+    # Written out, not the dataclass's: pytest drills into a generated ``==`` field by field when an
+    # assert fails, and would print the points.
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, HeatmapSegment):
+            return NotImplemented
+        return (self.lat, self.lon) == (other.lat, other.lon)
+
+    def coordinates(self) -> list[list[float]]:
+        """The points as GeoJSON wants them: ``[longitude, latitude]`` pairs."""
+        return [[lon, lat] for lat, lon in zip(self.lat, self.lon, strict=True)]
+
+
+@dataclass(frozen=True, repr=False)
+class HeatmapLine:
+    """One workout on the heatmap: its id (a click opens it), the family its line was made for, and its
+    training segments."""
+
+    activity_id: int
+    family: str
+    segments: tuple[HeatmapSegment, ...]
+
+    @property
+    def points(self) -> int:
+        return sum(len(segment) for segment in self.segments)
+
+    def __repr__(self) -> str:
+        return (f"HeatmapLine(activity_id={self.activity_id!r}, family={self.family!r}, "
+                f"segments={len(self.segments)}, points={self.points})")
+
+    # Written out, not the dataclass's: pytest drills into a generated ``==`` field by field when an
+    # assert fails, and would print the points.
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, HeatmapLine):
+            return NotImplemented
+        return ((self.activity_id, self.family, self.segments)
+                == (other.activity_id, other.family, other.segments))
+
+
+@dataclass(frozen=True, repr=False)
+class Heatmap:
+    lines: tuple[HeatmapLine, ...]  # oldest first
+    pending: bool  # a workout of the athlete has no route row yet: it is missing here
+    outdated: bool  # a route row of another engine version or other settings (drawn as it is)
+
+    @property
+    def points(self) -> int:
+        return sum(line.points for line in self.lines)
+
+    def __repr__(self) -> str:
+        return (f"Heatmap(lines={len(self.lines)}, points={self.points}, pending={self.pending!r}, "
+                f"outdated={self.outdated!r})")
+
+    # Written out, not the dataclass's: pytest drills into a generated ``==`` field by field when an
+    # assert fails, and would print the points.
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Heatmap):
+            return NotImplemented
+        return (self.lines, self.pending, self.outdated) == (other.lines, other.pending, other.outdated)
+
+
+def checked_box(box: Sequence[float]) -> Box:
+    """``(south, west, north, east)`` as four finite numbers: south not above north, both within ±90, west
+    not above east (east may be past 180: a map that wraps). The message never holds a value."""
+    if not isinstance(box, Sequence) or isinstance(box, str) or len(box) != 4:
+        raise ValueError("a box is four numbers: south, west, north, east")
+    if not all(is_number(value) for value in box):
+        raise ValueError("a box is four finite numbers")
+    south, west, north, east = (float(value) for value in box)
+    if not (-90.0 <= south <= north <= 90.0 and west <= east):
+        raise ValueError("a box has south not above north, both within -90 to 90, and west not above east")
+    return south, west, north, east
+
+
+def _turned(value: Any) -> ExpressionWrapper[Any]:
+    """``value`` modulo 360, from 0 up to (not including) 360: where a longitude lies on the circle."""
+    turns = Value(LON_TURN, output_field=FloatField())
+    return ExpressionWrapper(value - turns * Floor(value / turns), output_field=FloatField())
+
+
+def meeting(rows: QuerySet[ActivityRoute], box: Box) -> QuerySet[ActivityRoute]:
+    """The rows whose box meets ``box`` (both checked): their latitudes overlap, and their longitudes overlap
+    on the circle (the module's text)."""
+    south, west, north, east = box
+    rows = rows.filter(north__gte=south, south__lte=north)
+    span = east - west
+    if span >= LON_TURN:
+        return rows  # every longitude
+    asked_west = Value(west, output_field=FloatField())
+    return rows.alias(
+        # Where the box's west side lies along the row's span, and the row's west side along the box's span.
+        box_west_along=_turned(asked_west - F("west")),
+        row_west_along=_turned(F("west") - asked_west),
+    ).filter(Q(box_west_along__lte=F("east") - F("west")) | Q(row_west_along__lte=span))
+
+
+def _segments(overview: Mapping[str, Any] | None) -> tuple[HeatmapSegment, ...]:
+    """The training segments of a stored overview line (``RouteLine.to_dict()``): a cut one is left out."""
+    if overview is None:  # the query asks for rows with a line: never here
+        return ()
+    return tuple(HeatmapSegment(tuple(segment["lat"]), tuple(segment["lon"]))
+                 for segment in overview["segments"] if segment["kind"] == KIND_ROUTE)
+
+
+def heatmap(athlete: Athlete | int, box: Sequence[float], *, sport: str | None = None,
+            first: date | None = None, last: date | None = None) -> Heatmap:
+    """The overview lines of the athlete's outdoor workouts whose box meets ``box`` (``(south, west, north,
+    east)`` in degrees; ``(-90, -180, 90, 180)`` is the whole world), oldest first, without cut segments.
+    ``sport``: one family only (the one the line was made for: an override counts). ``first`` and ``last``:
+    local days, both included (either may be left out)."""
+    athlete_id = _athlete_id(athlete)
+    asked = checked_box(box)
+    if sport is not None and sport not in FAMILIES:
+        raise ValueError("not a sport family")
+    for day in (first, last):
+        if day is not None and type(day) is not date:
+            raise TypeError("a day is a date")
+        if day is not None and not RANGE_BOUNDS[0] <= day <= RANGE_BOUNDS[1]:
+            raise ValueError(f"a day is from {RANGE_BOUNDS[0]} to {RANGE_BOUNDS[1]}")
+    if first is not None and last is not None and first > last:
+        raise ValueError("the first day is after the last")
+    rows = meeting(ActivityRoute.objects.of(athlete_id).filter(indoor=False, overview__isnull=False), asked)
+    if sport is not None:
+        rows = rows.filter(family=sport)
+    if first is not None:
+        rows = rows.filter(activity__start_time__gte=datetime.combine(first, time.min, tzinfo=UTC) - MARGIN)
+    if last is not None:
+        after = datetime.combine(last + timedelta(days=1), time.min, tzinfo=UTC)
+        rows = rows.filter(activity__start_time__lt=after + MARGIN)
+    # The columns by name: never ``detail``.
+    found = rows.order_by("activity__start_time", "activity_id").values_list(
+        "activity_id", "family", "overview", "activity__start_time", "activity__utc_offset_min")
+    home = days.home_zone_of(athlete_id) if first is not None or last is not None else None
+    lines = []
+    for activity_id, family, overview, start, offset in found:
+        if home is not None:
+            day = local_day(start, offset, home)
+            if (first is not None and day < first) or (last is not None and day > last):
+                continue
+        segments = _segments(overview)
+        if segments:  # a workout with cut segments only is not on the heatmap
+            lines.append(HeatmapLine(activity_id, family, segments))
+    pending, outdated = _flags(athlete_id)
+    return Heatmap(tuple(lines), pending, outdated)
+
+
+def _flags(athlete_id: int) -> tuple[bool, bool]:
+    """Whether a workout of the athlete has no route row yet, and whether a row is of another engine version
+    or other settings. One query."""
+    found = Athlete.objects.filter(pk=athlete_id).values_list(
+        Exists(Activity.objects.of(athlete_id).filter(route__isnull=True)),
+        Exists(ActivityRoute.objects.of(athlete_id).exclude(
+            engine_version=ENGINE_VERSION, settings_version=routes.ROUTE_SETTINGS.version()))).first()
+    if found is None:
+        return False, False  # no such athlete: nothing of theirs is stored
+    return bool(found[0]), bool(found[1])
+
+
+# ------------------------------------------------------------------ one workout's chart
+
+
+@dataclass(frozen=True)
+class WorkoutChart:
+    """One workout's thinned streams: the engine's ``ActivityChart`` (prints as counts), or None when its
+    streams can't be read (``problem``: a fixed code, such as ``streams_missing`` after a restore of the
+    database alone; the next version recompute reads the raw file again)."""
+
+    activity_id: int
+    chart: ActivityChart | None
+    problem: str  # "" or a fixed code
+
+
+def _edit_of(activity: Activity) -> ActivityEdit | None:
+    try:
+        edit = activity.edit
+    except ObjectDoesNotExist:
+        return None
+    return edit if isinstance(edit, ActivityEdit) else None
+
+
+def chart(athlete: Athlete | int, activity_id: int, *, max_points: int = DEFAULT_MAX_POINTS,
+          first_s: int = 0, last_s: int | None = None) -> WorkoutChart | None:
+    """The engine's ``chart_of`` on one workout's stored streams: at most ``max_points`` buckets per channel,
+    of the grid's seconds from ``first_s`` up to (not including) ``last_s`` (the end when None: a page that
+    zooms in asks again with a window). None when the athlete has no such workout. Worked out as its rows
+    are (``processing.worked_out_as``: the sport override counts). One query, then the streams file."""
+    athlete_id = _athlete_id(athlete)
+    activity_id = _activity_id(activity_id)
+    if type(max_points) is not int or max_points < 1:
+        raise ValueError("max_points is a whole number of at least 1")
+    if type(first_s) is not int or first_s < 0 or (last_s is not None and (type(last_s) is not int
+                                                                         or last_s < first_s)):
+        raise ValueError("a window is two whole seconds, the first not after the last")
+    source = (ActivitySource.objects.of(athlete_id).filter(activity_id=activity_id)
+              .select_related("activity", "activity__edit", "raw_file").order_by("id").first())
+    if source is None:
+        return None
+    activity = source.activity
+    try:
+        stored = streams.read(activity.streams_path)
+    except files.StorageError as exc:
+        return WorkoutChart(activity_id, None, exc.code)
+    last = len(stored) if last_s is None else last_s
+    if last > len(stored) or first_s > last:
+        raise ValueError("the window ends after the workout, or starts after it")
+    rebuilt = processing.rebuilt(activity, source.raw_file, stored)
+    engine = processing.worked_out_as(rebuilt, _edit_of(activity))
+    found = chart_of(engine, ChartSettings(max_points=max_points), prepared=prepare_activity(engine),
+                     first_s=first_s, last_s=last)
+    return WorkoutChart(activity_id, found, "")

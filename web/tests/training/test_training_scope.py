@@ -18,6 +18,7 @@ from trailden_web.training.models import (
     Achievement,
     Activity,
     ActivityLoad,
+    ActivityRoute,
     ActivitySource,
     BestEffort,
     ImportBatch,
@@ -112,6 +113,8 @@ def test_the_database_refuses_a_row_that_mixes_two_athletes(athlete: Athlete, ot
     # The records (step 5c): a best-efforts row and an entry are their activity's athlete's.
     _refused_at_commit(lambda: BestEffort.objects.filter(activity=mine).update(athlete=other_athlete))
     _refused_at_commit(lambda: Achievement.objects.filter(activity=mine).update(athlete=other_athlete))
+    # The route line (step 7): its activity's athlete's.
+    _refused_at_commit(lambda: ActivityRoute.objects.filter(activity=mine).update(athlete=other_athlete))
     # One raw file per sha256 per athlete, and one load row per activity.
     _refused_at_commit(lambda: RawFile.objects.create(
         athlete=athlete, batch=my_raw.batch, sha256=my_raw.sha256, size_bytes=1, format="fit", gzipped=False))

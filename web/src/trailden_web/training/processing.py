@@ -12,7 +12,7 @@ RPE scores a strength session.
 Every load row written here marks the athlete's fitness rows as stale from the workout's local day
 (``fitness.mark_workouts``), in the same transaction; a workout whose day moved when its file was read again
 marks its old day too. With the curves, the activity's best efforts (stage A of the records, step 5c) are
-written too, and the athlete's records are marked as stale (``records``).
+written too, and the athlete's records are marked as stale (``records``); and its route line (``routes``).
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ from trailden_engine.model import (
 )
 from trailden_engine.pipeline import read_activity
 from trailden_engine.version import ENGINE_VERSION
-from trailden_web.training import batches, files, fitness, history, locks, records, streams
+from trailden_web.training import batches, files, fitness, history, locks, records, routes, streams
 from trailden_web.training.codes import SOURCE_FIELDS, RawFileStatus, StoreError
 from trailden_web.training.models import (
     Activity,
@@ -136,15 +136,23 @@ def edit_of(activity: Activity) -> ActivityEdit | None:
     return ActivityEdit.objects.of(activity.athlete_id).filter(activity=activity).first()
 
 
+def worked_out_as(engine: EngineActivity, edit: ActivityEdit | None) -> EngineActivity:
+    """The engine's activity as its derived rows are worked out: with the athlete's sport override, if any
+    (the cleaning, the curves and the load depend on the family). The chart reader does the same."""
+    if edit is not None and edit.sport_override:
+        return replace(engine, sport_family=edit.sport_override)
+    return engine
+
+
 def derive(activity: Activity, engine: EngineActivity, threshold_history: ThresholdHistory,
            edit: ActivityEdit | None, *, curves: bool = True) -> None:
-    """Write the activity's curves and best efforts (unless ``curves`` is False: a threshold recompute, which
-    changes neither) and its load, and mark the athlete's fitness rows as stale from the activity's local day,
-    and the records when the best efforts were written. Raises ``EngineError`` (the curves or the load); best
-    efforts the engine refuses leave the activity without them (``records.store_efforts``). The caller holds
-    the athlete's lock, in a transaction."""
-    if edit is not None and edit.sport_override:
-        engine = replace(engine, sport_family=edit.sport_override)
+    """Write the activity's curves, best efforts and route line (unless ``curves`` is False: a threshold
+    recompute, which changes none of them) and its load, and mark the athlete's fitness rows as stale from the
+    activity's local day, and the records when the best efforts were written. Raises ``EngineError`` (the
+    curves or the load); best efforts or a route the engine refuses leave the activity without them
+    (``records.store_efforts``, ``routes.store_route``). The caller holds the athlete's lock, in a
+    transaction."""
+    engine = worked_out_as(engine, edit)
     prepared = prepare_activity(engine)
     now = timezone.now()
     if curves:
@@ -154,6 +162,7 @@ def derive(activity: Activity, engine: EngineActivity, threshold_history: Thresh
             defaults={"family": found.family, "data": found.to_dict(), "engine_version": found.engine_version,
                       "computed_at": now})
         records.store_efforts(activity, engine, prepared, found, now)
+        routes.store_route(activity, engine, prepared, now)
     rpe = edit.rpe if edit is not None else None
     in_force = thresholds_at(threshold_history, prepared.start)
     load = compute_load(prepared, in_force, LOAD_SETTINGS, LOAD_POLICY, rpe=rpe)

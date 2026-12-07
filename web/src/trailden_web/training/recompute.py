@@ -7,11 +7,13 @@
   whose own row, curves or load were made by another engine version is read again from its raw file:
   streams, activity and derived rows. So is one whose best efforts (stage A of the records, step 5c) are
   missing or of another engine version or other effort settings: an update fills in the rows of workouts
-  stored before step 5c. A raw file that failed under another engine version (or with an internal error) is
-  tried again, and one still waiting is processed. Then the fitness rows and the records: those made by other
-  settings or another engine version are marked to be worked out again by their jobs
-  (``fitness.mark_if_outdated``, ``records.mark_if_outdated``). Idempotent: run twice, the second run finds
-  nothing to do.
+  stored before step 5c. And one whose route line is missing, of another engine version or other route
+  settings, or made for another sport than its rows are worked out for (``routes``): an update fills in the
+  routes of workouts stored before that step. A raw file that failed under another engine version (or with
+  an internal error) is tried again, and one still waiting is processed. Then the fitness rows and the
+  records: those made by other settings or another engine version are marked to be worked out again by their
+  jobs (``fitness.mark_if_outdated``, ``records.mark_if_outdated``). Idempotent: run twice, the second run
+  finds nothing to do.
 
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
@@ -23,12 +25,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q, Value
+from django.db.models.functions import Coalesce, NullIf
 
 from trailden_engine.errors import ErrorCode
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import files, fitness, history, locks, processing, records
+from trailden_web.training import files, fitness, history, locks, processing, records, routes
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.models import Activity, ActivityLoad, ActivitySource, LoadRecomputeMark, RawFile
 
@@ -120,7 +123,11 @@ def stale_raw_files(athlete_id: int, *, everything: bool) -> list[int]:
             ~Q(engine_version=ENGINE_VERSION) | Q(curves__isnull=True) | Q(load__isnull=True)
             | ~Q(curves__engine_version=ENGINE_VERSION) | ~Q(load__engine_version=ENGINE_VERSION)
             | Q(best_efforts__isnull=True) | ~Q(best_efforts__engine_version=ENGINE_VERSION)
-            | ~Q(best_efforts__settings_version=records.EFFORT_SETTINGS.version()))
+            | ~Q(best_efforts__settings_version=records.EFFORT_SETTINGS.version())
+            | Q(route__isnull=True) | ~Q(route__engine_version=ENGINE_VERSION)
+            | ~Q(route__settings_version=routes.ROUTE_SETTINGS.version())
+            # The family its rows are worked out for: the override, else the file's (``processing``).
+            | ~Q(route__family=Coalesce(NullIf(F("edit__sport_override"), Value("")), F("family"))))
     from_activities = set(ActivitySource.objects.of(athlete_id).filter(activity__in=activities)
                           .values_list("raw_file_id", flat=True))
     failed = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.FAILED.value,

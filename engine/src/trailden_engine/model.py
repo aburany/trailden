@@ -2,6 +2,11 @@
 
 Times are UTC seconds since the Unix epoch, as floats in ``RawTrack`` and whole seconds on the 1 Hz grid.
 Missing values are NaN. Positions are in degrees, distances in metres, speeds in m/s.
+
+``Activity`` and ``Streams1Hz`` print as counts (``repr``): their arrays hold positions, and a log line, an
+f-string or a failed test that names one must not show a place. What they print: the family, the length of
+the grid, the number of samples and the names of the channels, never a value, a time, an offset or anything
+that identifies the device.
 """
 
 from __future__ import annotations
@@ -28,6 +33,34 @@ CHANNELS: tuple[str, ...] = (
     "power",
     "temperature",
 )
+
+
+def _count(values: object) -> int:
+    """How many values an array or a sequence holds; -1 when it is neither (a broken caller). Never raises:
+    a ``repr`` must not fail."""
+    try:
+        shape = getattr(values, "shape", None)
+        if isinstance(shape, tuple):
+            return int(shape[0]) if len(shape) >= 1 else -1
+        return len(values)  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001 (any object a broken caller put there)
+        return -1
+
+
+def _channel_names(channels: object) -> tuple[str, ...]:
+    """The names of the channels that are among ``CHANNELS`` (fixed names), with ``other`` for any other key:
+    a key a broken caller made up is never printed."""
+    if not isinstance(channels, dict):
+        return ()
+    known = sorted(name for name in channels if isinstance(name, str) and name in CHANNELS)
+    other = len(channels) - len(known)
+    return (*known, *(("other",) if other else ()))
+
+
+def _family(value: object) -> str:
+    from trailden_engine.load.codes import FAMILIES  # here: the load package imports this module
+
+    return value if isinstance(value, str) and value in FAMILIES else "?"
 
 
 class SourceFormat(StrEnum):
@@ -85,9 +118,10 @@ class RawTrack:
     derived: tuple[str, ...] = ()  # channels the engine computed because the file had none
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Streams1Hz:
-    """Second-by-second data. Index i is ``start_epoch + i``. Paused seconds are inactive and NaN."""
+    """Second-by-second data. Index i is ``start_epoch + i``. Paused seconds are inactive and NaN. Prints as
+    counts (the module's text)."""
 
     start_epoch: int
     active: BoolArray
@@ -95,6 +129,9 @@ class Streams1Hz:
 
     def __len__(self) -> int:
         return int(self.active.shape[0])
+
+    def __repr__(self) -> str:  # never the values: the positions are among them
+        return f"Streams1Hz(seconds={_count(self.active)}, channels={_channel_names(self.channels)!r})"
 
 
 @dataclass(frozen=True)
@@ -118,9 +155,9 @@ class Summary:
     sample_count: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Activity:
-    """One workout file, read and cleaned."""
+    """One workout file, read and cleaned. Prints as counts (the module's text)."""
 
     identity: FileIdentity
     sport: str | None
@@ -136,3 +173,10 @@ class Activity:
     # workout belongs to (``days.py``). None when the file has none: GPX and TCX never do, and many FIT files
     # don't. A hint at where the athlete was: never in a report meant for pasting.
     utc_offset_min: int | None = None
+
+    def __repr__(self) -> str:  # never a value, a time, an offset or the device: the positions are among them
+        streams, track = self.streams, self.track
+        return (f"Activity(family={_family(self.sport_family)!r}, "
+                f"seconds={_count(getattr(streams, 'active', None))}, "
+                f"samples={_count(getattr(track, 't', None))}, "
+                f"channels={_channel_names(getattr(streams, 'channels', None))!r})")

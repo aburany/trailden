@@ -7,6 +7,12 @@ imports, a threshold change recomputes, a home-zone change marks the fitness row
 (step 5c) and their jobs work them out, and the recompute and sweep commands run. None of the markers may show
 up in the log, the commands' output, a stored error code or a batch report; nor may a workout's day (the
 fitness mark's day), a stored fitness number, or a record's key or value. A job's arguments are ids only.
+
+The route lines (step 7) put positions in the database: every stored latitude, longitude and box value is
+looked for too, in the log, the commands' output, the status report and in what the page readers print
+(``display_read``: they return the places, and print counts). A route that fails in the middle (inside the
+engine, in our own code as its row is written, in a recompute, in a reader of a broken row) logs and says no
+position. The leaks of a position are counted into a local, so not even this test's failure prints one.
 """
 
 from __future__ import annotations
@@ -24,9 +30,22 @@ from django.core.management import call_command
 from django.db import connection
 from training_helpers import run_jobs, store_all
 
+from trailden_engine.errors import EngineError
 from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, days, files, fitness, jobs, records, store, thresholds
+from trailden_web.training import (
+    batches,
+    days,
+    display_read,
+    files,
+    fitness,
+    jobs,
+    recompute,
+    records,
+    routes,
+    store,
+    thresholds,
+)
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.jobs import (
     PROCESS_TASK,
@@ -37,6 +56,7 @@ from trailden_web.training.jobs import (
 from trailden_web.training.models import (
     Achievement,
     Activity,
+    ActivityRoute,
     BestEffort,
     FitnessRecomputeMark,
     ImportBatch,
@@ -103,6 +123,39 @@ def record_markers(athlete: Athlete) -> list[str]:
     return sorted({key for key, _ in rows} | {repr(v) for v in values if len(repr(v)) >= 8})
 
 
+def route_markers(athlete: Athlete) -> list[str]:
+    """Every stored position of the routes (step 7): each latitude, longitude and box value as Python prints
+    it, and to four decimals (long enough not to be anything else by chance)."""
+    values: set[float] = set()
+    for row in ActivityRoute.objects.of(athlete):
+        values |= {v for v in (row.south, row.west, row.north, row.east) if v is not None}
+        for line in (row.detail, row.overview):
+            for segment in (line or {}).get("segments", ()):
+                values |= set(segment["lat"]) | set(segment["lon"])
+    forms = {repr(v) for v in values} | {f"{v:.4f}" for v in values}
+    return sorted(form for form in forms if len(form) >= 7)
+
+
+def reader_texts(athlete: Athlete) -> tuple[list[str], int]:
+    """What the page readers print for every workout (the route, the heatmap, the chart), and how many of
+    their points hold the planted place (the readers return it: the test is meaningless otherwise)."""
+    texts: list[str] = []
+    held = 0
+    world = display_read.heatmap(athlete, (-90.0, -180.0, 90.0, 180.0))
+    texts += [repr(world), str(world), *(repr(line) for line in world.lines),
+              *(repr(segment) for line in world.lines for segment in line.segments)]
+    held += sum(str(segment.coordinates()).count("11.11")
+                for line in world.lines for segment in line.segments)
+    for activity_id in Activity.objects.of(athlete).values_list("id", flat=True):
+        found = display_read.route(athlete, activity_id)
+        chart = display_read.chart(athlete, activity_id)
+        texts += [repr(found), str(found), repr(chart), str(chart)]
+        if found is not None and found.route is not None and found.route.detail is not None:
+            texts += [repr(found.route.detail), repr(found.route.detail.segments)]
+            held += str(found.route.to_dict()).count("11.11")
+    return texts, held
+
+
 @pytest.mark.django_db(transaction=True)
 def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCaptureFixture,
                                          capsys: pytest.CaptureFixture[str],
@@ -144,8 +197,11 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         assert not FitnessRecomputeMark.objects.of(athlete).exists()
         numbers = stored_numbers(athlete)
         keys = record_markers(athlete)
+        places = route_markers(athlete)
+        shown, held = reader_texts(athlete)
         call_command("recompute", "--all", stdout=out)
         call_command("sweep_files", "--minutes", "0", stdout=out)
+        call_command("status_report", stdout=out)
     finally:
         with connection.cursor() as cursor:
             cursor.execute("DELETE FROM procrastinate_periodic_defers")
@@ -172,8 +228,16 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
     assert "JobFailed: internal_error" in caplog.text
     printed = capsys.readouterr()
     everything = "\n".join([caplog.text, out.getvalue(), printed.out, printed.err, json.dumps(report),
-                            json.dumps(codes),
+                            json.dumps(codes), *shown,
                             *(str(r.msg) for r in caplog.records), *(repr(r.args) for r in caplog.records)])
+    # The routes held the planted place, in the database and in what the readers return (a count in a local:
+    # an assert that named the list would print it). The made-up lines run due north: two points a line.
+    forms = len(places)
+    assert forms >= 4
+    assert held >= 3
+    assert ActivityRoute.objects.of(athlete).filter(detail__isnull=False).count() == 3
+    leaked = sum(1 for place in places if place in everything)
+    assert leaked == 0
     assert len(keys) >= 10  # the records were there, with keys and values worth looking for
     for marker in (*MARKERS, *DAY_FORMS, *numbers, *keys):
         assert marker not in everything, marker
@@ -222,3 +286,54 @@ def test_a_failing_records_job_logs_its_class_name_only(athlete: Athlete, caplog
                             *(repr(r.args) for r in caplog.records)])
     for marker in ("PLANTEDRECORDSq7", "0123456789abcdef", "2026-01-01", "1234.56789"):
         assert marker not in everything, marker
+
+
+@pytest.mark.django_db
+def test_a_route_that_fails_in_the_middle_says_no_position(athlete: Athlete, caplog: pytest.LogCaptureFixture,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failure with the place in its text: inside the engine (its guard keeps the class name; the workout is
+    kept without a route), in our own code as the row is written (the job fails with the class name only, and
+    so does a recompute), and in a reader of a broken row (the engine's fixed code)."""
+    caplog.set_level(logging.DEBUG)
+    planted = f"PLANTEDROUTEq7: no line through {LAT}, {LON}"
+
+    def boom(*args: object, **kwargs: object) -> object:
+        raise ValueError(planted)  # what a library's message could say
+
+    def legs(day: int) -> bytes:
+        return to_fit(Scenario((Leg(900, 3.1, 150, cadence=84),), "running", start=T0.replace(day=day),
+                               origin=(LAT, LON)))
+
+    errors: list[str] = []
+    with monkeypatch.context() as patch:  # inside the engine
+        patch.setattr("trailden_engine.display.route.simplify", boom)
+        store_all(athlete, legs(1))
+        run_jobs()
+    first = Activity.objects.of(athlete).get()
+    assert not ActivityRoute.objects.of(athlete).exists()
+    assert f"activity {first.pk}: route not worked out: internal_error" in caplog.text
+    with monkeypatch.context() as patch:  # in our own code, as the row is written: the job and a recompute
+        patch.setattr(routes, "route_columns", boom)
+        store_all(athlete, legs(2))
+        with pytest.raises(jobs.JobFailed) as failed:
+            run_jobs()
+        errors.append(str(failed.value))
+        recompute.recompute_stale(athlete.pk)
+    assert "process_raw_file failed: ValueError" in caplog.text
+    assert "failed: ValueError" in caplog.text.split("process_raw_file failed", 1)[1]  # the recompute's
+    assert Activity.objects.of(athlete).count() == 1  # the failing file got none
+    recompute.recompute_stale(athlete.pk)  # nothing fails now: both workouts get their routes
+    assert ActivityRoute.objects.of(athlete).filter(detail__isnull=False).count() == 2
+    row = ActivityRoute.objects.of(athlete).get(activity=first)
+    assert row.detail is not None
+    segments = row.detail["segments"]
+    broken = {**row.detail, "segments": [{**segments[0], "lat": [str(v) for v in segments[0]["lat"]]}]}
+    ActivityRoute.objects.of(athlete).filter(pk=row.pk).update(detail=broken)
+    with pytest.raises(EngineError) as caught:
+        display_read.route(athlete, first.pk)
+    errors += [str(caught.value), repr(caught.value), json.dumps(caught.value.report())]
+    everything = "\n".join([caplog.text, *errors, *(str(r.msg) for r in caplog.records),
+                            *(repr(r.args) for r in caplog.records)])
+    leaked = sum(1 for marker in ("PLANTEDROUTEq7", "11.1122", "22.3344", "11,1122", "22,3344")
+                 if marker in everything)
+    assert leaked == 0

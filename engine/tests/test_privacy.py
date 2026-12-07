@@ -136,6 +136,52 @@ def main_output(path: Path) -> dict[str, object]:
     return printed
 
 
+def test_an_activity_and_its_streams_print_as_counts() -> None:
+    """An ``Activity`` and its ``Streams1Hz`` hold the place, the time and the device: a log line, an f-string
+    or a failed assert that names one prints none of them (the web app keeps routes since step 7)."""
+    import logging
+
+    from _pytest._io.saferepr import saferepr
+
+    activity = planted_activity()
+    # Guards the test itself: the planted values really are in the object (what a plain dataclass printed).
+    channels = activity.streams.channels
+    inside = " ".join([str(channels["lat"].tolist()), str(channels["lon"].tolist()), repr(activity.identity),
+                       repr(activity.summary)])
+    holds_the_values = all(marker in inside for marker in ("47.1234", "19.6543", "987650123", "2031"))
+    assert holds_the_values
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, "activity %s, streams %r",
+                               (activity, activity.streams), None)
+    shown = [repr(activity), str(activity), f"{activity}", f"{activity!r}", repr(activity.streams),
+             str(activity.streams), repr([activity, activity.streams]), repr({"activity": activity}),
+             saferepr(activity), saferepr(activity.streams), record.getMessage()]
+    for text in shown:
+        assert_clean(text)
+    # What a failed assert prints (pytest rewrites the asserts of this module): the object's repr.
+    for failing in (lambda: activity is None, lambda: activity.streams == 0):
+        with pytest.raises(AssertionError) as caught:
+            assert failing()
+        assert_clean(str(caught.value))
+    with pytest.raises(AssertionError) as caught:
+        assert activity is None
+    message = str(caught.value)
+    names_it = "Activity(family='run'" in message
+    assert names_it  # the message did name the activity, as counts
+    assert_clean(message)
+    # The counts and fixed names are there; an unknown family or channel name is never printed.
+    seconds = len(activity.streams)
+    assert repr(activity.streams).startswith(f"Streams1Hz(seconds={seconds}, channels=(")
+    odd = replace(activity, sport_family="ZZMARKERZZ",
+                  streams=replace(activity.streams, channels={"lat": activity.streams.channels["lat"],
+                                                              "47.1234": activity.streams.channels["lon"]}))
+    for text in (repr(odd), repr(odd.streams)):
+        assert_clean(text)
+        assert "'other'" in text
+    broken = replace(activity, streams=replace(activity.streams, active=None, channels=None),  # type: ignore[arg-type]
+                     track=None)  # type: ignore[arg-type]
+    assert repr(broken) == "Activity(family='run', seconds=-1, samples=-1, channels=())"
+
+
 def test_error_counts_refuse_anything_but_whole_numbers() -> None:
     from trailden_engine.errors import Stage
 

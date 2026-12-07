@@ -3,8 +3,8 @@
 The import chain (named in the plan): ``SourceConnection`` -> ``ImportBatch`` (holds the report) ->
 ``RawFile`` (sha256, source id, FIT file_id). ``Activity`` is the canonical record; ``ActivitySource`` says
 which raw file gave which of its parts. The athlete's own values (``ActivityEdit``) are kept apart, so a
-recompute never overwrites them. Derived rows (``ActivityCurves``, ``ActivityLoad``, ``BestEffort``) hold the
-engine's results as jsonb and store the ``engine_version`` that made them.
+recompute never overwrites them. Derived rows (``ActivityCurves``, ``ActivityLoad``, ``BestEffort``,
+``ActivityRoute``) hold the engine's results as jsonb and store the ``engine_version`` that made them.
 
 A child row's athlete is always its parent's: besides Django's foreign key, the database has a second one on
 (parent id, athlete id) (migration 0002), so a row can never point at another athlete's row.
@@ -375,6 +375,72 @@ class BestEffort(models.Model):
 
     def __str__(self) -> str:
         return f"BestEffort {self.pk}"
+
+
+class ActivityRoute(models.Model):
+    """The route line of one activity: the engine's ``route_of(...).to_dict()`` (``trailden_engine.display``),
+    what its map and the heatmap draw. Named after the engine's result, as ``ActivityCurves`` and
+    ``ActivityLoad`` are (our choice; the plan names no table for it). Written with the best efforts
+    (``routes.store_route``); a threshold recompute leaves it.
+
+    **One row per activity, also when it has no route** (no position at all, or nothing that makes a line):
+    then ``detail``, ``overview`` and the box are all None. So "worked out, no route" (a row) differs from
+    "not worked out yet" (no row).
+
+    **The two lines are two columns** (each a ``RouteLine.to_dict()``: its tolerance and its segments), so
+    the heatmap reads ``overview`` and never loads ``detail`` (``display_read``). The rest of the result is
+    plain columns: the box (``south``, ``west``, ``north``, ``east``: a heatmap filters on it), ``indoor``
+    (the heatmap leaves indoor workouts out), ``family`` (the one used: edits count), the grid's length, the
+    counts, the versions. ``routes.route_dict`` puts ``to_dict()`` back together.
+
+    **It holds positions**: where the athlete trains. They never go into a log line, an error, a job's
+    arguments or a report; the row prints as its id. Longitudes are continuous along a workout: one that
+    crosses the date line has values past ±180, and so can its box (no range check on them)."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    activity = models.OneToOneField(Activity, on_delete=models.CASCADE, related_name="route")
+    family = models.CharField(max_length=16, choices=choices(SPORT_FAMILIES))  # the one used (edits count)
+    indoor = models.BooleanField()  # a virtual ride with positions: its own page only, never the heatmap
+    seconds = models.IntegerField()  # the length of the activity's 1 Hz grid
+    # The box of the training segments (of the cut ones when there is nothing else), in degrees. All None: no
+    # route.
+    south = models.FloatField(null=True, blank=True)
+    west = models.FloatField(null=True, blank=True)
+    north = models.FloatField(null=True, blank=True)
+    east = models.FloatField(null=True, blank=True)
+    detail = models.JSONField(null=True, blank=True)  # the line for the workout's map (3 m); None: no route
+    overview = models.JSONField(null=True, blank=True)  # the line for the heatmap (25 m); None: no route
+    counts = models.JSONField(default=dict)  # whole numbers by fixed name (the engine's ``COUNT_*``)
+    engine_version = models.CharField(max_length=32)
+    settings_version = models.CharField(max_length=32)  # ``RouteSettings.version()``
+    computed_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.CheckConstraint(condition=Q(family__in=list(SPORT_FAMILIES)),
+                                   name="training_route_family_known"),
+            models.CheckConstraint(condition=Q(seconds__gte=0), name="training_route_seconds"),
+            # The engine's rules for a box: four numbers or none; south not above north, both within ±90;
+            # west not above east; all finite (NaN fails every comparison but its own). No range on west and
+            # east (the date line). Each side is asked to be there: a comparison with NULL is NULL, which a
+            # check lets pass.
+            models.CheckConstraint(
+                condition=Q(south__isnull=True, west__isnull=True, north__isnull=True, east__isnull=True)
+                | (Q(south__isnull=False, west__isnull=False, north__isnull=False, east__isnull=False)
+                   & Q(south__gte=-90.0) & Q(south__lte=F("north")) & Q(north__lte=90.0)
+                   & Q(west__gt=-INFINITY) & Q(west__lte=F("east")) & Q(east__lt=INFINITY)),
+                name="training_route_box"),
+            # A route has both lines and a box; no route has none of them.
+            models.CheckConstraint(
+                condition=Q(detail__isnull=True, overview__isnull=True, south__isnull=True)
+                | Q(detail__isnull=False, overview__isnull=False, south__isnull=False),
+                name="training_route_lines"),
+        ]
+
+    def __str__(self) -> str:
+        return f"ActivityRoute {self.pk}"  # never a position: it would end up in logs
 
 
 class Achievement(models.Model):
