@@ -1504,8 +1504,10 @@ line, a report or a test failure message:
   message quotes it).
 - **In a test, put the check in a local and assert the local** (`same = a == b`, then `assert same`). pytest
   prints the value of everything named inside a failed `assert`: both sides of a comparison (a route field
-  by field), and the arguments of a call. An `Activity` and its streams print their arrays, positions
-  included, so no assert names one. The tests here assert on seconds, counts, metres and yes/no
+  by field), and the arguments of a call. An `Activity`, its raw track and its streams print as counts
+  (`model.py`), but their parts don't (an array prints its values; an identity and a summary print a time
+  and a device), and pytest explains a failed `==` of two dataclasses field by field, so no assert names
+  them. The tests here assert on seconds, counts, metres and yes/no
   (`tests/display_helpers.py`); breaking 25 of them on purpose showed no coordinate.
 
 ### For the storage part
@@ -1631,7 +1633,9 @@ stored dict inside an `assert` (`tests/display_helpers.py` says why).
 `trailden_engine.testing.synth` builds the made-up files
 (FIT through Garmin's encoder, GPX and TCX as text). It places points with the engine's own Earth
 radius, so `tests/test_reference_values.py` checks distance, time zones and positions against
-hand-written files and outside constants instead.
+hand-written files and outside constants instead. Its points run due north unless a scenario asks for a
+`course` (a loop or an out-and-back scaled to the workout's distance): only the web app's made-up athlete
+does, so every test here builds the same files as before.
 
 GPX is read with defusedxml directly (the plan named gpxpy): GPX is simple, and one hardened XML path
 for GPX and TCX is easier to keep safe than a second library.

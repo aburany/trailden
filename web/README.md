@@ -1055,13 +1055,21 @@ run. An easy block (30 to 45 % of the days) and a hard block (60 to 80 %); after
 typed in. Its home is Budapest (the default home zone): the watch's FIT files carry Budapest's offset, the
 indoor rides (an app) and GPX and TCX files none. **A trip** of nine days from 10 % of the span on is in New
 York: the watch's files there carry UTC-5, and its runs start at 23:15 local, so their day is the day before
-in UTC and in Budapest. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about 110 MB, about
-a minute on the dev box. It ends with its fitness rows, its best efforts, its records and its route lines in
-place: the worker runs the one fitness job and the one records job after the files. **Its routes are plain:**
-the files carry positions (`testing/synth.py`), but every line runs due north from the same made-up spot, so a
-line is two points a segment and the heatmap draws them on top of each other; the indoor rides and the pool
-swims have no route; there is no car drive and no virtual ride. A curvier made-up route needs `synth.py` (the
-engine) to take a shape; the route tests build the other cases themselves.
+in UTC and in Budapest. Two single workouts, placed by share of the span too (so the browser check's 84 days
+have them): the first long run from 20 % on ends with **a car drive** home (the run goes out, a car brings the
+athlete back the same way with the watch still running: the cleaning cuts it, the map draws it dimmed), and the
+first Wednesday from 50 % on is **a virtual ride** (an app's ride with positions in its own world: a route,
+indoors, never on the heatmap); `madeup.car_drive_day` and `virtual_ride_day` say which days, and
+`PlannedWorkout.variant` marks them. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about
+110 MB, about 70 s on the dev box (68 s before the routes had shapes). It ends with its fitness rows, its best
+efforts, its records and its route lines in place: the worker runs the one fitness job and the one records job
+after the files. **Its routes** are `synth.py`'s courses (step 7b), drawn from a random generator of their own
+for each day, so the lengths, paces and starts stay what they were: loops and out-and-backs from a made-up
+home, the hikes as loops from a made-up trailhead in the hills, the trip's workouts at a made-up park there
+(its loops as laps of the park), the virtual ride as laps in its world. A year has 209 lines (190 from home,
+13 from the trailhead, 5 at the park, the virtual ride); the indoor rides and the pool swims have no route.
+The places were picked to be nobody's address (home in open country, the trailhead in the high mountains,
+the park inside a large public park in New York, the virtual world in open sea), without a map at hand.
 
 It refuses: unless the settings allow made-up data (`TRAILDEN_MADE_UP_DATA_ALLOWED`, only in
 `settings_dev`), and always under the production settings or with the production data folder; an email outside

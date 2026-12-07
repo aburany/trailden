@@ -182,6 +182,57 @@ def test_an_activity_and_its_streams_print_as_counts() -> None:
     assert repr(broken) == "Activity(family='run', seconds=-1, samples=-1, channels=())"
 
 
+def test_a_raw_track_prints_as_counts() -> None:
+    """The track holds the samples as recorded (positions, times): it prints as counts too, like the activity
+    that carries it (step 7b)."""
+    import logging
+
+    from _pytest._io.saferepr import saferepr
+
+    from trailden_engine.model import PauseSource
+
+    activity = planted_activity()
+    track = activity.track
+    # Guards the test itself: the planted place and times really are in the track.
+    inside = " ".join([str(track.channels["lat"].tolist()), str(track.channels["lon"].tolist()),
+                       str(track.t.tolist()), str(track.active)])
+    holds_the_values = all(marker in inside for marker in ("47.1234", "19.6543"))
+    starts_then = str(int(START.timestamp())) in inside
+    assert holds_the_values
+    assert starts_then
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, "track %s, %r", (track, track), None)
+    shown = [repr(track), str(track), f"{track}", f"{track!r}", repr([track]), repr({"track": track}),
+             saferepr(track), record.getMessage(), repr(activity)]
+    for text in shown:
+        assert_clean(text)
+        assert str(int(START.timestamp())) not in text
+    # What a failed assert names: the counts.
+    with pytest.raises(AssertionError) as caught:
+        assert activity.track is None
+    message = str(caught.value)
+    names_it = "RawTrack(samples=" in message
+    assert names_it
+    assert_clean(message)
+    channels = ("altitude", "cadence", "distance", "heart_rate", "lat", "lon", "power", "speed")
+    expected = (f"RawTrack(samples={len(track.t)}, intervals={len(track.active)}, "
+                f"pause_source='timer_events', channels={channels!r}, derived=(), "
+                f"dropped={sum(track.dropped.values())})")
+    printed = repr(track)
+    assert printed == expected
+    # A name a broken caller made up is never printed, nor a reason a sample was dropped; a broken track still
+    # prints.
+    odd = replace(track, channels={"lat": track.channels["lat"], "47.1234": track.channels["lon"]},
+                  derived=("ZZMARKERZZ", 1999), dropped={"19.6543": 2, "x": 3})
+    odd_text = repr(odd)
+    assert_clean(odd_text)
+    assert odd_text.endswith("channels=('lat', 'other'), derived=('other',), dropped=5)")
+    broken = replace(track, t=None, channels=None, active=None, pause_source="2031",  # type: ignore[arg-type]
+                     dropped={"a": "1999"}, derived=None)  # type: ignore[arg-type]
+    assert repr(broken) == ("RawTrack(samples=-1, intervals=-1, pause_source='?', channels=(), derived=(), "
+                            "dropped=-1)")
+    assert repr(replace(track, pause_source=PauseSource.SEGMENTS)).count("'segments'") == 1
+
+
 def test_error_counts_refuse_anything_but_whole_numbers() -> None:
     from trailden_engine.errors import Stage
 

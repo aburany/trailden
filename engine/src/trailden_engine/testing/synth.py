@@ -4,17 +4,27 @@ A ``Scenario`` is a list of legs (steady movement) and pauses (timer stopped, no
 walks it second by second and writes the same workout as FIT, GPX or TCX, so tests can compare formats
 and check the engine against answers worked out by hand.
 
-The route runs due north from ``origin``: along a meridian the great-circle distance is exactly
+By default the route runs due north from ``origin``: along a meridian the great-circle distance is exactly
 radius x latitude change, so a leg of ``speed x duration`` metres moves the latitude by that much.
 Points are placed with the engine's own Earth radius; the expected distances in the tests are plain
 ``speed x duration`` sums.
+
+**A course, on request.** ``Scenario.course`` (None by default, and then nothing above changes) lays the
+same points out along a shape: a loop that comes back to the start (``loop``), or an out-and-back that turns
+at half the distance and comes back the same way (``out_and_back``). The shape is scaled to the workout's
+distance, and a point ``d`` metres into the workout is ``d`` metres along the scaled shape, so the distance
+the file records is still ``speed x duration``; the distance between the points is that within a fraction
+of a per cent (a curve's chords are a little shorter than its arc). The made-up athlete uses it.
 """
 
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from xml.sax.saxutils import escape
 
 from garmin_fit_sdk import Encoder, Profile
@@ -42,6 +52,62 @@ class Pause:
     duration_s: int
 
 
+LOOP = "loop"
+OUT_AND_BACK = "out_and_back"
+
+
+@dataclass(frozen=True)
+class Course:
+    """A shape for the route (the module's text). ``points`` are metres east and north of the origin, the
+    first one (0, 0); only the shape counts, the size is the workout's. A loop goes from the last point back
+    to the first and is walked ``laps`` times; an out-and-back goes to the last point and back."""
+
+    kind: str
+    points: tuple[tuple[float, float], ...]
+    laps: int = 1
+
+    def __post_init__(self) -> None:
+        if self.kind not in (LOOP, OUT_AND_BACK):
+            raise ValueError("a course is a loop or an out-and-back")
+        if len(self.points) < 2 or self.points[0] != (0.0, 0.0):
+            raise ValueError("a course has two points at least and starts at (0, 0)")
+        if not isinstance(self.laps, int) or self.laps < 1 or (self.kind == OUT_AND_BACK and self.laps != 1):
+            raise ValueError("a loop is walked once or more; an out-and-back once")
+
+
+def _turned(points: list[tuple[float, float]], heading_deg: float) -> tuple[tuple[float, float], ...]:
+    """The points turned so that their x axis points along the compass heading (0 north, 90 east), shifted to
+    start at (0, 0)."""
+    h = math.radians(heading_deg)
+    ahead, side = (math.sin(h), math.cos(h)), (math.cos(h), -math.sin(h))
+    x0, y0 = points[0]
+    turned = [((x - x0) * ahead[0] + (y - y0) * side[0], (x - x0) * ahead[1] + (y - y0) * side[1])
+              for x, y in points]
+    return ((0.0, 0.0), *turned[1:])
+
+
+def loop(*, lobes: int = 3, wobble: float = 0.12, width: float = 1.0, heading_deg: float = 0.0,
+         phase: float = 0.0, laps: int = 1, samples: int = 240) -> Course:
+    """A loop round a centre: a circle whose radius swells and shrinks ``lobes`` times by ``wobble`` (under 1,
+    so the line never crosses itself), squeezed across to ``width``, set off on ``heading_deg``."""
+    points = []
+    for i in range(samples):
+        a = 2 * math.pi * i / samples
+        r = 1.0 + wobble * math.sin(lobes * a + phase)
+        # Starts on the circle behind its centre: once turned, the loop lies ahead, along the heading.
+        points.append((r * math.cos(a + math.pi) + 1.0, width * r * math.sin(a + math.pi)))
+    return Course(LOOP, _turned(points, heading_deg), laps)
+
+
+def out_and_back(*, bends: float = 2.0, sway: float = 0.08, heading_deg: float = 0.0, phase: float = 0.0,
+                 samples: int = 120) -> Course:
+    """A line out along ``heading_deg`` that bends ``bends`` times by ``sway`` of its length to each side, and
+    back the same way."""
+    points = [(t, sway * (math.sin(math.pi * bends * t + phase) - math.sin(phase)))
+              for t in (i / (samples - 1) for i in range(samples))]
+    return Course(OUT_AND_BACK, _turned(points, heading_deg))
+
+
 @dataclass(frozen=True)
 class Scenario:
     parts: tuple[Leg | Pause, ...]
@@ -61,6 +127,8 @@ class Scenario:
     # FIT only: the offset from UTC the watch recorded, in seconds (east is positive), written as the activity
     # message's local_timestamp. None: no local_timestamp, as before. Any number: tests write broken ones too.
     utc_offset_s: int | None = None
+    # The shape of the route (the module's text). None: due north from the origin, as before.
+    course: Course | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +162,7 @@ def build(scenario: Scenario) -> Built:
     out.timer.append((0, "start"))
     segment_start: int | None = None
     parts = scenario.parts
+    walk = _walk(scenario)
     for i, part in enumerate(parts):
         if isinstance(part, Pause):
             out.timer.append((t, "stop"))
@@ -112,7 +181,7 @@ def build(scenario: Scenario) -> Built:
         for offset in offsets:
             fraction = offset / part.duration_s if part.duration_s else 0.0
             d = distance + part.speed_mps * offset
-            lat, lon = _position(scenario, d)
+            lat, lon = _position(scenario, d) if walk is None else walk(d)
             out.points.append(Point(
                 t=t + offset,
                 lat=lat,
@@ -143,6 +212,44 @@ def _position(scenario: Scenario, distance: float) -> tuple[float | None, float 
         return None, None
     lat0, lon0 = scenario.origin
     return lat0 + math.degrees(distance / EARTH_RADIUS_M), lon0
+
+
+def _walk(scenario: Scenario) -> Callable[[float], tuple[float, float]] | None:
+    """Where the point ``d`` metres into the workout is, along the scenario's course (the module's text).
+    None: no course, or no positions at all."""
+    course, origin = scenario.course, scenario.origin
+    if course is None or origin is None:
+        return None
+    total = 0.0
+    for part in scenario.parts:  # the same sum ``build`` makes
+        if isinstance(part, Leg):
+            total += part.speed_mps * part.duration_s
+    loop_back = course.kind == LOOP
+    path = list(course.points) + ([course.points[0]] if loop_back else [])
+    along = [0.0]
+    for (x0, y0), (x1, y1) in pairwise(path):
+        along.append(along[-1] + math.hypot(x1 - x0, y1 - y0))
+    length = along[-1]
+    rounds = course.laps if loop_back else 2
+    scale = total / (rounds * length) if total > 0 and length > 0 else 0.0
+    lat0, lon0 = origin
+    last = len(path) - 2
+
+    def place(d: float) -> tuple[float, float]:
+        u = min(max(d / total, 0.0), 1.0) if total > 0 else 0.0
+        # The share of the path: round and round for a loop; out to its end and back for an out-and-back.
+        share = (u * rounds) % 1.0 if loop_back else 1.0 - abs(1.0 - 2 * u)
+        target = share * length
+        i = min(max(bisect_right(along, target) - 1, 0), last)
+        step = along[i + 1] - along[i]
+        f = (target - along[i]) / step if step > 0 else 0.0
+        (x0, y0), (x1, y1) = path[i], path[i + 1]
+        east, north = (x0 + f * (x1 - x0)) * scale, (y0 + f * (y1 - y0)) * scale
+        lat = lat0 + math.degrees(north / EARTH_RADIUS_M)
+        lon = lon0 + math.degrees(east / (EARTH_RADIUS_M * max(math.cos(math.radians(lat)), 1e-9)))
+        return lat, lon
+
+    return place
 
 
 def _when(scenario: Scenario, t: int) -> datetime:

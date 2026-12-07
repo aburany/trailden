@@ -16,6 +16,16 @@ watts, start times), so the same seed always gives the same files:
 
 Two blocks, placed as a share of the span so that a short span has them too: an **easy block** (30 % to 45 %
 of the days: everything short and easy) and a **hard block** (60 % to 80 %: harder intervals, longer climbs).
+Two single workouts, placed the same way: the first long run from 20 % on ends with **a car drive** home (the
+run goes out, the car comes back the same way with the watch still running), and the first Wednesday from 50 %
+on is **a virtual ride**: an indoor ride whose app writes positions in its own made-up world.
+
+Where the routes go (``testing.synth``'s courses, drawn from a random generator of their own for each day, so
+that the lengths, paces and starts above are what they were before the routes had shapes): loops and
+out-and-backs from a made-up **home**, the hikes as loops from a made-up **trailhead** in the hills (a day
+trip), the trip's workouts at a made-up **park** there (its loops as laps of the park), and the virtual ride
+as laps in its world. The places were picked to be nobody's address (open country, high mountains, inside a
+large public park, open sea). The indoor rides and the pool swims have no positions.
 
 Where the athlete was (``days.day_of`` decides the day from it). At home, in Budapest (the default home
 zone), the start times are as planned, and a file from the watch (FIT, but not the indoor rides: they come
@@ -28,12 +38,24 @@ indoor rides record no offset anywhere, as in real life: their day comes from th
 from __future__ import annotations
 
 import gzip
+import math
 import random
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
+from trailden_engine.testing.synth import (
+    LOOP,
+    Course,
+    Leg,
+    Pause,
+    Scenario,
+    loop,
+    out_and_back,
+    to_fit,
+    to_gpx,
+    to_tcx,
+)
 
 EASY_BLOCK = (0.30, 0.45)
 HARD_BLOCK = (0.60, 0.80)
@@ -48,8 +70,20 @@ FTP_AFTER_HARD_BLOCK = 262.0
 DEFAULT_START = date(2025, 12, 1)  # a Monday
 DEFAULT_DAYS = 365
 DEFAULT_SEED = 1
-# Somewhere made up, far from anyone (a GPX file needs positions).
+# Somewhere made up, far from anyone (a GPX file needs positions): home, where the routes start.
 ORIGIN = (46.2, 14.1)
+HOME = ORIGIN
+# Made up too: where the hikes start (a day trip into the hills), a park on the trip, and the virtual ride's
+# world (in open sea, as the apps' own worlds are).
+TRAILHEAD = (46.35, 13.85)
+TRIP_PARK = (40.78, -73.967)
+VIRTUAL_WORLD = (-12.0, 167.0)
+PARK_LAP_M = 6000.0  # about one lap of the park: the trip's loops are whole laps of it
+CAR_DRIVE_SHARE = 0.20  # the first long run at or after this share of the span ends with a car drive home
+VIRTUAL_RIDE_SHARE = 0.50  # the first Wednesday at or after this share is a virtual ride
+CAR_SPEED_MPS = 15.0
+CAR_DRIVE = "car_drive"
+VIRTUAL_RIDE = "virtual_ride"
 # Where the athlete is: at home (the default home zone), or on the trip.
 HOME_ZONE = "Europe/Budapest"
 TRIP_ZONE = "America/New_York"
@@ -65,6 +99,7 @@ class PlannedWorkout:
     fmt: str  # "fit", "gpx" or "tcx"
     gzipped: bool
     scenario: Scenario
+    variant: str = ""  # CAR_DRIVE or VIRTUAL_RIDE for the two single workouts, else empty
 
     def file_bytes(self) -> bytes:
         maker = {"fit": to_fit, "gpx": to_gpx, "tcx": to_tcx}[self.fmt]
@@ -93,11 +128,25 @@ def trip_days(days: int) -> range:
     return range(first, min(first + TRIP_DAYS, days))
 
 
+def car_drive_day(start: date, days: int) -> int | None:
+    """The long run that ends with a car drive: the first Sunday at or after 20 % of the span that is not a
+    hike's (None: the span has none)."""
+    return next((day for day in range(days) if day / days >= CAR_DRIVE_SHARE
+                 and (start + timedelta(days=day)).weekday() == 6 and (day // 7) % 4 != 0), None)
+
+
+def virtual_ride_day(start: date, days: int) -> int | None:
+    """The virtual ride: the first Wednesday at or after 50 % of the span (None: the span has none)."""
+    return next((day for day in range(days) if day / days >= VIRTUAL_RIDE_SHARE
+                 and (start + timedelta(days=day)).weekday() == 2), None)
+
+
 def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
          days: int = DEFAULT_DAYS) -> list[PlannedWorkout]:
     """The workouts of ``days`` days from ``start``, in order. Pure: the same arguments, the same plan."""
     rng = random.Random(seed)  # noqa: S311 (made-up workouts, not a secret)
     away = trip_days(days)
+    single = {car_drive_day(start, days): CAR_DRIVE, virtual_ride_day(start, days): VIRTUAL_RIDE}
     out: list[PlannedWorkout] = []
     for day in range(days):
         when = start + timedelta(days=day)
@@ -105,12 +154,54 @@ def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
         block = block_of(day, days)
         # Draw the same number of values every day, so a change to one day's rule leaves the others alone.
         jitter = [rng.uniform(-1.0, 1.0) for _ in range(6)]
-        workout = _day(when, week, weekday, block, jitter, seed)
+        variant = single.get(day, "")
+        workout = _day(when, week, weekday, block, jitter, seed, variant)
         if workout is not None:
             family, fmt, gzipped, scenario = workout
+            # The route's shape comes from a generator of its own: the values above stay what they were.
+            shapes = random.Random(f"made-up course {seed} {day}")  # noqa: S311 (made-up routes)
+            scenario = _routed(scenario, family, variant, shapes)
             scenario = _recorded(scenario, family, fmt, abroad=day in away)
-            out.append(PlannedWorkout(day, family, fmt, gzipped, scenario))
+            out.append(PlannedWorkout(day, family, fmt, gzipped, scenario, variant))
     return out
+
+
+def _distance(scenario: Scenario) -> float:
+    return sum(part.speed_mps * part.duration_s for part in scenario.parts if isinstance(part, Leg))
+
+
+def _home_loop(shapes: random.Random, laps: int = 1) -> Course:
+    return loop(lobes=shapes.randint(2, 5), wobble=shapes.uniform(0.04, 0.2), width=shapes.uniform(0.5, 1.0),
+                heading_deg=shapes.uniform(0.0, 360.0), phase=shapes.uniform(0.0, 2 * math.pi), laps=laps)
+
+
+def _home_out_and_back(shapes: random.Random) -> Course:
+    return out_and_back(bends=shapes.uniform(1.0, 3.5), sway=shapes.uniform(0.02, 0.1),
+                        heading_deg=shapes.uniform(0.0, 360.0), phase=shapes.uniform(0.0, 2 * math.pi))
+
+
+def _park_laps(scenario: Scenario) -> Course:
+    """Laps of the park on the trip: one fixed, long and narrow loop, as many times as the distance holds."""
+    laps = max(1, round(_distance(scenario) / PARK_LAP_M))
+    return loop(lobes=2, wobble=0.05, width=0.3, heading_deg=29.0, laps=laps)
+
+
+def _routed(scenario: Scenario, family: str, variant: str, shapes: random.Random) -> Scenario:
+    """Where the workout's route goes (the module's text). A workout without positions keeps none."""
+    if scenario.origin is None:
+        return scenario
+    if variant == VIRTUAL_RIDE:
+        return replace(scenario, origin=VIRTUAL_WORLD, course=_home_loop(shapes, laps=shapes.randint(2, 3)))
+    if family == "walk_hike":
+        return replace(scenario, origin=TRAILHEAD, course=_home_loop(shapes))
+    if variant == CAR_DRIVE:
+        course = _home_out_and_back(shapes)  # out running, back by car the same way
+    elif shapes.random() < 0.6:
+        course = _home_loop(shapes, laps=shapes.choice((1, 1, 1, 2)))
+    else:
+        course = _home_out_and_back(shapes)
+    return replace(scenario, origin=HOME, course=course)
+
 
 
 def _offset_s(moment: datetime) -> int:
@@ -121,9 +212,10 @@ def _offset_s(moment: datetime) -> int:
 
 
 def _recorded(scenario: Scenario, family: str, fmt: str, *, abroad: bool) -> Scenario:
-    """Where and when the workout was recorded (see the module's text): its start, and the offset its file
-    carries (only a file from the watch carries one)."""
-    from_watch = fmt == "fit" and scenario.sub_sport != "indoor_cycling"
+    """Where and when the workout was recorded (see the module's text): its start, the offset its file
+    carries (only a file from the watch carries one), and on the trip its place."""
+    from_app = scenario.sub_sport in ("indoor_cycling", "virtual_activity")  # an app's file, not the watch's
+    from_watch = fmt == "fit" and not from_app
     if not abroad:
         if not from_watch:
             return scenario
@@ -133,7 +225,11 @@ def _recorded(scenario: Scenario, family: str, fmt: str, *, abroad: bool) -> Sce
         clock = datetime.combine(clock.date(), TRIP_RUN_CLOCK)
     local = clock.replace(tzinfo=ZoneInfo(TRIP_ZONE))
     offset = _offset_s(local) if from_watch else None
-    return replace(scenario, start=local.astimezone(UTC), utc_offset_s=offset)
+    moved = replace(scenario, start=local.astimezone(UTC), utc_offset_s=offset)
+    if scenario.course is None or scenario.sub_sport == "virtual_activity":
+        return moved
+    course = _park_laps(scenario) if scenario.course.kind == LOOP else scenario.course
+    return replace(moved, origin=TRIP_PARK, course=course)
 
 
 def _start(when: date, hour: int, jitter: float) -> datetime:
@@ -145,8 +241,21 @@ def _seconds(minutes: float, jitter: float) -> int:
     return max(60, round(minutes * 60 * (1 + 0.1 * jitter)))
 
 
+def _virtual(parts: tuple[Leg | Pause, ...]) -> tuple[Leg | Pause, ...]:
+    """An indoor ride's legs as a virtual ride: the app turns the watts into a speed in its world."""
+    return tuple(replace(part, speed_mps=round(4.0 + (part.power or 150) / 40, 2)) if isinstance(part, Leg)
+                 else part for part in parts)
+
+
+def _car_drive(run: Leg) -> tuple[Leg, Leg]:
+    """The run out, and a car back the same distance with the watch still running."""
+    out = run.speed_mps * run.duration_s
+    car_s = max(60, round(out / CAR_SPEED_MPS))
+    return run, Leg(car_s, out / car_s, 95, climb_m=-run.climb_m)
+
+
 def _day(when: date, week: int, weekday: int, block: str, j: list[float],
-         seed: int) -> tuple[str, str, bool, Scenario] | None:
+         seed: int, variant: str = "") -> tuple[str, str, bool, Scenario] | None:
     serial = 3_100_000_000 + seed
     if weekday == 0:
         return None
@@ -172,6 +281,10 @@ def _day(when: date, week: int, weekday: int, block: str, j: list[float],
         else:
             parts = (Leg(_seconds(30, j[0]), 0.0, 128, power=round(185 + 8 * j[1]), cadence=88),
                      *((Leg(480, 0.0, 158, power=255), Leg(240, 0.0, 132, power=170)) * 3))
+        if variant == VIRTUAL_RIDE:  # the same ride in an app's world: a speed and positions (laps in it)
+            return "ride", "fit", False, Scenario(_virtual(parts), "cycling", "virtual_activity",
+                                                 start=_start(when, 18, j[2]), origin=VIRTUAL_WORLD,
+                                                 start_altitude_m=10.0, serial_number=serial)
         return "ride", "fit", False, Scenario(parts, "cycling", "indoor_cycling",
                                              start=_start(when, 18, j[2]), origin=None,
                                              start_altitude_m=None, serial_number=serial)
@@ -214,7 +327,7 @@ def _day(when: date, week: int, weekday: int, block: str, j: list[float],
                  Leg(half, 1.3, 108, cadence=58, climb_m=-450.0))
         return "walk_hike", "gpx", True, Scenario(parts, "hiking", start=_start(when, 9, j[2]), origin=ORIGIN)
     minutes = 50 if block == "easy" else 85
-    parts = (Leg(_seconds(minutes, j[0]), 3.05 + 0.05 * j[1], 146, cadence=83, climb_m=80.0),
-             Leg(600, 3.1, 144, cadence=83, climb_m=-80.0))
+    run = Leg(_seconds(minutes, j[0]), 3.05 + 0.05 * j[1], 146, cadence=83, climb_m=80.0)
+    parts = _car_drive(run) if variant == CAR_DRIVE else (run, Leg(600, 3.1, 144, cadence=83, climb_m=-80.0))
     return "run", "fit", False, Scenario(parts, "running", start=_start(when, 9, j[2]), origin=ORIGIN,
                                         serial_number=serial)

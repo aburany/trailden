@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 import subprocess
 import sys
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -18,6 +21,11 @@ from django.db import connection
 from pytest_django.fixtures import Settings
 from training_helpers import fresh_records, scratch, stored_records
 
+from trailden_engine.display import route_of
+from trailden_engine.geo import EARTH_RADIUS_M, haversine_steps
+from trailden_engine.load import prepare_activity
+from trailden_engine.pipeline import read_activity
+from trailden_engine.testing.synth import LOOP, OUT_AND_BACK, Course, Leg, Pause, Scenario, build, loop
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, display_read, fitness, fitness_read, madeup, recompute, records_read
 from trailden_web.training.models import (
@@ -73,11 +81,144 @@ def test_the_plan_of_three_weeks_counted_by_hand() -> None:
     assert [madeup.block_of(day, DAYS) for day in (5, 7, 9, 12, 13, 16, 17)] == [
         "normal", "easy", "easy", "normal", "hard", "hard", "normal"]
     assert madeup.ftp_change_day(DAYS) == 17
-    assert madeup.plan(days=DAYS) == plan  # the same seed: the same plan
-    assert [w.file_bytes() for w in plan[:3]] == [w.file_bytes() for w in madeup.plan(days=DAYS)[:3]]
-    assert madeup.plan(seed=2, days=DAYS) != plan
+    # Compared in locals: a failed assert that named a plan, a scenario or a file would print the places.
+    same_seed_same_plan = madeup.plan(days=DAYS) == plan
+    assert same_seed_same_plan
+    same_files = [w.file_bytes() for w in plan[:3]] == [w.file_bytes() for w in madeup.plan(days=DAYS)[:3]]
+    assert same_files
+    other_seed_other_plan = madeup.plan(seed=2, days=DAYS) != plan
+    assert other_seed_other_plan
     assert madeup.DEFAULT_START.weekday() == 0
     assert madeup.DEFAULT_DAYS == 365
+    # The two single workouts, placed like the blocks: the long run of day 13 (the first Sunday from 20 % on
+    # that is not a hike's) ends with a car drive; the Wednesday of day 16 (the first from 50 %) is a virtual
+    # ride. A year has them on days 76 and 184.
+    variants = {w.day: w.variant for w in plan if w.variant}
+    assert variants == {13: madeup.CAR_DRIVE, 16: madeup.VIRTUAL_RIDE}
+    car, virtual = (next(w.scenario for w in plan if w.variant == kind)
+                    for kind in (madeup.CAR_DRIVE, madeup.VIRTUAL_RIDE))
+    speeds = [round(leg.speed_mps) for leg in car.parts if isinstance(leg, Leg)]
+    assert speeds == [3, 15]
+    virtual_with_positions = (virtual.sub_sport, virtual.origin is not None)
+    assert virtual_with_positions == ("virtual_activity", True)
+    start = madeup.DEFAULT_START
+    assert (madeup.car_drive_day(start, 365), madeup.virtual_ride_day(start, 365)) == (76, 184)
+    assert madeup.car_drive_day(start, 5) is None  # a span too short for one: none
+    # Where the routes go, by name (never a position in a test's words): the trip's five outdoor workouts at
+    # the park there, the virtual ride in its world, the rest from home; a year adds the hikes' trailhead.
+    three_weeks, year = places(plan), places(madeup.plan())
+    assert three_weeks == {"home": 7, "park": 5, "virtual": 1, "indoors": 4}
+    assert year == {"home": 190, "trailhead": 13, "park": 5, "virtual": 1, "indoors": 77}
+    shapes = Counter(w.scenario.course.kind for w in plan if w.scenario.course)
+    assert shapes == {"out_and_back": 8, "loop": 5}
+
+
+def test_the_browser_checks_span_has_both_single_workouts_from_any_weekday() -> None:
+    """The browser check makes 84 days up to today, so its span can start on any weekday: both single
+    workouts are in it every time, and the car drive is cut out of its run (also when it falls on the
+    trip)."""
+    found = []
+    for weekday in range(7):
+        start = madeup.DEFAULT_START + timedelta(days=weekday)
+        plan = madeup.plan(start=start, days=84)
+        by_variant = {w.variant: w for w in plan if w.variant}
+        car = by_variant[madeup.CAR_DRIVE]
+        cut_s = prepare_activity(read_activity(car.file_bytes())).seconds_cut
+        cut_out = cut_s == car.scenario.parts[1].duration_s
+        found.append((sorted(by_variant), cut_out))
+    assert found == [([madeup.CAR_DRIVE, madeup.VIRTUAL_RIDE], True)] * 7
+
+
+def places(plan: list[madeup.PlannedWorkout]) -> Counter[str]:
+    names = {madeup.HOME: "home", madeup.TRAILHEAD: "trailhead", madeup.TRIP_PARK: "park",
+             madeup.VIRTUAL_WORLD: "virtual", None: "indoors"}
+    return Counter(names.get(w.scenario.origin, "elsewhere") for w in plan)
+
+
+def box_around(place: tuple[float, float]) -> tuple[float, float, float, float]:
+    """About 30 km each way of a made-up place: (south, west, north, east)."""
+    lat, lon = place
+    return (lat - 0.3, lon - 0.4, lat + 0.3, lon + 0.4)
+
+
+def metres_from_first(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
+    """How far each point is from the first one (great circle, the engine's Earth radius)."""
+    phi, lam = np.radians(lat), np.radians(lon)
+    a = (np.sin((phi - phi[0]) / 2) ** 2
+         + np.cos(phi[0]) * np.cos(phi) * np.sin((lam - lam[0]) / 2) ** 2)
+    metres: np.ndarray = 2 * EARTH_RADIUS_M * np.arcsin(np.sqrt(np.minimum(a, 1.0)))
+    return metres
+
+
+def test_the_courses_through_the_engine() -> None:
+    """The three weeks' files read back: every outdoor route a line of many points with no point thrown out,
+    loops back where they began, out-and-backs farthest half way along, the distance between the points
+    what the file recorded (within 0.5 %); the car drive cut out of the run and its own segment; the virtual
+    ride a line, indoors. Asserts on metres, seconds and counts only."""
+    loops = backs = 0
+    for workout in madeup.plan(days=DAYS):
+        activity = read_activity(workout.file_bytes())
+        route = route_of(activity)
+        if workout.scenario.origin is None:
+            assert not route.has_route
+            continue
+        lat, lon, along = (activity.streams.channels[name] for name in ("lat", "lon", "distance"))
+        has = ~np.isnan(lat)
+        lat, lon, along = lat[has], lon[has], along[has]
+        recorded = sum(p.speed_mps * p.duration_s for p in workout.scenario.parts if isinstance(p, Leg))
+        between = float(np.sum(haversine_steps(lat, lon)))
+        close_to_recorded = abs(between - recorded) < 0.005 * recorded
+        assert close_to_recorded
+        from_start = metres_from_first(lat, lon)
+        course = workout.scenario.course
+        assert course is not None
+        if course.kind == LOOP:
+            loops += 1
+            comes_back = float(from_start[-1]) < 20.0
+            assert comes_back
+        else:
+            backs += 1
+            farthest = float(along[int(np.argmax(from_start))] / along[-1])  # the share of the distance
+            turns_half_way = abs(farthest - 0.5) < 0.01
+            assert turns_half_way
+        assert route.detail is not None
+        kinds = [segment.kind for segment in route.detail.segments]
+        points = min(len(segment.lat) for segment in route.detail.segments)
+        assert points > 5
+        thrown_out = route.counts.get("jumped", 0) + route.counts.get("impossible", 0)
+        assert thrown_out == 0
+        # Locals again: a failed assert that named the workout or the prepared form would print the places.
+        cut_s = prepare_activity(activity).seconds_cut
+        variant, indoor = workout.variant, route.indoor
+        if variant == madeup.CAR_DRIVE:
+            car_s = workout.scenario.parts[1].duration_s
+            assert kinds == ["route", "cut"]
+            assert cut_s == car_s
+        else:
+            assert "cut" not in kinds
+            assert cut_s == 0
+        assert indoor is (variant == madeup.VIRTUAL_RIDE)
+    assert (loops, backs) == (5, 8)
+
+
+def test_without_a_course_the_points_still_run_due_north() -> None:
+    """The opt-in leaves the default alone: every other test's file is what it was."""
+    scenario = Scenario((Leg(300, 3.0), Pause(30), Leg(300, 4.0)), origin=madeup.HOME)
+    points = build(scenario).points
+    first = points[0]
+    north = all(p.lon == first.lon and p.lat == first.lat + math.degrees(p.distance / EARTH_RADIUS_M)
+                for p in points)
+    assert north
+    shaped = build(replace(scenario, course=loop())).points
+    moved = [(p.lat, p.lon) for p in shaped] != [(p.lat, p.lon) for p in points]
+    assert moved
+    same_otherwise = [(p.t, p.distance, p.speed) for p in shaped] == [
+        (p.t, p.distance, p.speed) for p in points]
+    assert same_otherwise
+    with pytest.raises(ValueError, match="once"):
+        Course(OUT_AND_BACK, ((0.0, 0.0), (1.0, 0.0)), laps=2)
+    with pytest.raises(ValueError, match="starts at"):
+        Course(LOOP, ((5.0, 0.0), (1.0, 0.0)))
 
 
 def test_the_trip_of_three_weeks_counted_by_hand() -> None:
@@ -151,23 +292,39 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     assert records_read.streaks(athlete).streaks.days_longest.length >= 2
     months = records_read.totals(athlete, "month", madeup.DEFAULT_START, max(found.values())).totals
     assert sum(t.count for t in months) == 17
-    # The route lines (step 7): one row per workout, a line for each outdoor one (the runs, the outdoor rides,
-    # the hike), none for the indoor rides and the pool swims (no positions); the heatmap draws the lines.
-    # The made-up files' positions run due north from one made-up spot: two points a segment.
+    # The route lines (step 7): one row per workout, a line for each one with positions (the runs, the outdoor
+    # rides, the hike, the virtual ride), none for the indoor rides and the pool swims; the heatmap draws the
+    # outdoor lines, the virtual ride's not (indoors). The made-up routes are loops and out-and-backs (step
+    # 7b): many points a segment, seven lines around home, five at the trip's park.
     lines = ActivityRoute.objects.of(athlete)
     assert lines.count() == 17
-    assert lines.filter(detail__isnull=False).count() == 12
+    assert lines.filter(detail__isnull=False).count() == 13
     assert sorted(lines.filter(detail__isnull=True).values_list("family", "indoor")) == [
-        ("ride", True)] * 3 + [("swim", True)] * 2  # a pool is indoors
+        ("ride", True)] * 2 + [("swim", True)] * 2  # a pool is indoors
     assert recompute.stale_raw_files(athlete.pk, everything=False) == []
     heatmap = display_read.heatmap(athlete, (-90.0, -180.0, 90.0, 180.0))
     assert (len(heatmap.lines), heatmap.pending, heatmap.outdated) == (12, False, False)
-    assert {len(segment) for line in heatmap.lines for segment in line.segments} == {2}
+    fewest = min(len(segment) for line in heatmap.lines for segment in line.segments)
+    assert fewest > 5
+    around = {name: len(display_read.heatmap(athlete, box_around(place)).lines)
+              for name, place in (("home", madeup.HOME), ("park", madeup.TRIP_PARK))}
+    assert around == {"home": 7, "park": 5}
     first_run = lines.filter(family="run").order_by("activity__start_time").first()
     assert first_run is not None
     page = display_read.route(athlete, first_run.activity_id)
     assert page is not None
     assert page.state == display_read.ROUTE
+    # The car drive is a segment of its own (the map draws it dimmed); the virtual ride a line, indoors.
+    single = {w.variant: w.scenario.start for w in madeup.plan(days=DAYS) if w.variant}
+    shown = {}
+    for variant, start in single.items():
+        found = display_read.route(athlete, Activity.objects.of(athlete).get(start_time=start).pk)
+        assert found is not None
+        assert found.route is not None
+        assert found.route.detail is not None
+        shown[variant] = (found.state, found.route.indoor, [s.kind for s in found.route.detail.segments])
+    assert shown == {madeup.CAR_DRIVE: (display_read.ROUTE, False, ["route", "cut"]),
+                     madeup.VIRTUAL_RIDE: (display_read.ROUTE, True, ["route"])}
 
     before = everything(data_dir)
     with pytest.raises(CommandError, match="exists already"):

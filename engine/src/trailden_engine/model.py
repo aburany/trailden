@@ -3,10 +3,10 @@
 Times are UTC seconds since the Unix epoch, as floats in ``RawTrack`` and whole seconds on the 1 Hz grid.
 Missing values are NaN. Positions are in degrees, distances in metres, speeds in m/s.
 
-``Activity`` and ``Streams1Hz`` print as counts (``repr``): their arrays hold positions, and a log line, an
-f-string or a failed test that names one must not show a place. What they print: the family, the length of
-the grid, the number of samples and the names of the channels, never a value, a time, an offset or anything
-that identifies the device.
+``Activity``, ``RawTrack`` and ``Streams1Hz`` print as counts (``repr``): their arrays hold positions, and a
+log line, an f-string or a failed test that names one must not show a place. What they print: the family,
+the length of the grid, the number of samples and timer intervals, the names of the channels and how many
+samples were dropped, never a value, a time, an offset or anything that identifies the device.
 """
 
 from __future__ import annotations
@@ -55,6 +55,23 @@ def _channel_names(channels: object) -> tuple[str, ...]:
     known = sorted(name for name in channels if isinstance(name, str) and name in CHANNELS)
     other = len(channels) - len(known)
     return (*known, *(("other",) if other else ()))
+
+
+def _names(values: object) -> tuple[str, ...]:
+    """``_channel_names`` for a sequence of names (a track's derived channels)."""
+    if not isinstance(values, (tuple, list)):
+        return ()
+    return _channel_names(dict.fromkeys(name if isinstance(name, str) else "?" for name in values))
+
+
+def _total(counts: object) -> int:
+    """The sum of a dict of whole numbers (a track's dropped samples); -1 when it is not one. Never raises."""
+    if not isinstance(counts, dict):
+        return -1
+    values = list(counts.values())
+    if not all(isinstance(value, int) and not isinstance(value, bool) for value in values):
+        return -1
+    return int(sum(values))
 
 
 def _family(value: object) -> str:
@@ -106,9 +123,10 @@ class DeviceTotals:
     calories: float | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class RawTrack:
-    """The samples as recorded: irregular in time, sorted, one per timestamp."""
+    """The samples as recorded: irregular in time, sorted, one per timestamp. Prints as counts (the module's
+    text)."""
 
     t: FloatArray
     channels: dict[str, FloatArray]
@@ -116,6 +134,13 @@ class RawTrack:
     pause_source: PauseSource
     dropped: dict[str, int] = field(default_factory=dict)  # samples left out, by reason
     derived: tuple[str, ...] = ()  # channels the engine computed because the file had none
+
+    def __repr__(self) -> str:  # never a value or a time: the positions are among them
+        source = self.pause_source.value if isinstance(self.pause_source, PauseSource) else "?"
+        return (f"RawTrack(samples={_count(self.t)}, intervals={_count(self.active)}, "
+                f"pause_source={source!r}, "
+                f"channels={_channel_names(self.channels)!r}, derived={_names(self.derived)!r}, "
+                f"dropped={_total(self.dropped)})")
 
 
 @dataclass(frozen=True, repr=False)
