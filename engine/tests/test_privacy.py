@@ -4,6 +4,10 @@ contain values from the file.
 Marker values (a serial number, a device name, a place, a date, power and altitude figures, the watch's
 offset from UTC) are planted in made-up files. The files are then broken in many ways. Every error text, error
 report and structure report must be free of all markers.
+
+The route line (``trailden_engine.display``) is the one result that holds the place: the last tests here check
+that it leaves through ``to_dict()`` alone. What a route prints, and every error of the route and chart code,
+is free of it.
 """
 
 from __future__ import annotations
@@ -13,15 +17,28 @@ import gzip
 import io
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from trailden_engine import cli
+from trailden_engine.display import (
+    ActivityChart,
+    ActivityRoute,
+    RouteSegment,
+    RouteSettings,
+    chart_of,
+    route_of,
+)
+from trailden_engine.display.simplify import simplify
 from trailden_engine.errors import EngineError, ErrorCode
+from trailden_engine.load import prepare_activity
 from trailden_engine.loading import load_bytes
+from trailden_engine.model import Activity
 from trailden_engine.pipeline import read_activity
 from trailden_engine.structure import describe
 from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
@@ -126,3 +143,95 @@ def test_error_counts_refuse_anything_but_whole_numbers() -> None:
         EngineError(ErrorCode.INTERNAL, Stage.LOAD, {"name": "a value"})  # type: ignore[dict-item]
     with pytest.raises(TypeError):
         EngineError(ErrorCode.INTERNAL, Stage.LOAD, {"has space": 1})
+
+
+# ---------------------------------------------------------------- the route line: where the positions live
+
+
+def planted_activity() -> Activity:
+    return read_activity(FILES["fit"])
+
+
+def with_channel(activity: Activity, name: str, values: object) -> Activity:
+    """The activity with one stream swapped for something else (a broken caller)."""
+    channels = {**activity.streams.channels, name: values}
+    return replace(activity, streams=replace(activity.streams, channels=channels))  # type: ignore[dict-item]
+
+
+def test_the_route_holds_the_place_and_prints_none_of_it() -> None:
+    activity = planted_activity()
+    route = route_of(activity)
+    assert route.detail is not None
+    assert route.overview is not None
+    assert route.bbox is not None
+    # Guards the test itself: the planted place really is in what goes to the database...
+    stored = json.dumps(route.to_dict())
+    holds_the_place = "47.1234" in stored and "19.6543" in stored
+    assert holds_the_place
+    # ... and in nothing a log line or a failed test would show.
+    for shown in (repr(route), str(route), f"{route}", repr(route.detail), repr(route.overview),
+                  repr(route.detail.segments), repr(list(route.overview.segments)), repr(RouteSettings()),
+                  repr(route.counts)):
+        assert_clean(shown)
+    # A chart holds no place at all, not even in what it sends (its numbers have three decimals at most).
+    sent = json.dumps(chart_of(activity).to_dict())
+    holds_no_place = "47.1234" not in sent and "19.6543" not in sent
+    assert holds_no_place
+
+
+def test_route_and_chart_errors_never_carry_a_position(monkeypatch: pytest.MonkeyPatch) -> None:
+    activity = planted_activity()
+    place = np.array([47.123456, 19.654321])
+    good = route_of(activity).to_dict()
+    segment = good["detail"]["segments"][0]
+    other = prepare_activity(read_activity(to_fit(replace(SCENARIO, parts=SCENARIO.parts[:1]))))
+    calls: list[Callable[[], object]] = [
+        lambda: route_of(with_channel(activity, "lat", place)),  # a stream of the wrong length
+        lambda: route_of(with_channel(activity, "lon", [19.654321] * len(activity.streams))),  # not an array
+        lambda: route_of(with_channel(activity, "lat", "47.123456")),
+        lambda: route_of(activity, prepared=other),
+        lambda: route_of(activity, {"detail_m": 47.123456}),  # type: ignore[arg-type]
+        lambda: chart_of(with_channel(activity, "altitude", place)),
+        lambda: chart_of(activity, prepared=other),
+        lambda: chart_of(activity, first_s=0, last_s=19_654_321),
+        lambda: simplify(place, np.array([19.654321, np.nan]), 3.0),
+        lambda: simplify(place, place, 47.123456, limit=-19),
+        lambda: RouteSegment("route", (47.123456, 147.123456), (19.654321, 19.654321)),  # no such latitude
+        lambda: RouteSegment("route", (47.123456,), (19.654321,)),
+        lambda: RouteSegment("route", (47.123456, 47.123457), (19.654321, 19.654322), (4321, 1999)),
+        lambda: ActivityRoute.from_dict({**good, "bbox": [47.123456, 19.654321]}),
+        lambda: ActivityRoute.from_dict({**good, "bbox": ["47.123456", "19.654321", "47.2", "19.7"]}),
+        lambda: ActivityRoute.from_dict({**good, "detail": {**good["detail"], "segments": [
+            {**segment, "lat": [str(value) for value in segment["lat"]]}]}}),
+        lambda: ActivityRoute.from_dict({**good, "detail": {**good["detail"], "segments": [
+            {**segment, "lon": segment["lon"][:1]}]}}),
+        lambda: ActivityRoute.from_dict({"lat": 47.123456, "lon": 19.654321}),
+        lambda: ActivityChart.from_dict({**chart_of(activity).to_dict(), "elapsed_s": [47.123456, "19.65"]}),
+    ]
+
+    def failing(*args: object, **kwargs: object) -> None:
+        raise ValueError("no line through 47.123456, 19.654321")  # what a library's message could say
+
+    failures = 0
+    for call in calls:
+        with pytest.raises(EngineError) as caught:
+            call()
+        failures += 1
+        error = caught.value
+        assert error.code is ErrorCode.INVALID_INPUT
+        for text in (str(error), repr(error), json.dumps(error.report())):
+            assert_clean(text)
+    for target, call in (("trailden_engine.display.route.simplify", lambda: route_of(activity)),
+                         ("trailden_engine.display.route.haversine_steps", lambda: route_of(activity)),
+                         ("trailden_engine.display.chart.cleaned_distance", lambda: chart_of(activity))):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, failing)
+            with pytest.raises(EngineError) as caught:
+                call()
+        failures += 1
+        error = caught.value
+        assert error.code is ErrorCode.INTERNAL
+        assert error.cause_type == "ValueError"  # the class name, never the message
+        for text in (str(error), repr(error), json.dumps(error.report())):
+            assert_clean(text)
+    assert failures == len(calls) + 3

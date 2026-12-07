@@ -58,13 +58,16 @@ def make_activity(
     cadence: FloatArray | None = None,
     altitude: FloatArray | None = None,
     distance: FloatArray | None = None,
+    lat: FloatArray | None = None,
+    lon: FloatArray | None = None,
     has_gps: bool = True,
     fmt: SourceFormat = SourceFormat.FIT,
     sha: str = "0" * 64,
 ) -> Activity:
     """An Activity from arrays. All arrays are as long as the grid; give ``seconds``, ``active`` or an array.
-    A distance is made from the speed when not given. Values on paused seconds are blanked."""
-    given = (active, power, heart_rate, speed, cadence, altitude, distance)
+    A distance is made from the speed when not given. Values on paused seconds are blanked. ``lat`` and
+    ``lon`` are positions in degrees (made-up ones), for the route line."""
+    given = (active, power, heart_rate, speed, cadence, altitude, distance, lat, lon)
     first = next((a for a in given if a is not None), None)
     n = seconds if seconds is not None else (int(first.shape[0]) if first is not None else 0)
     mask: BoolArray = np.ones(n, dtype=bool) if active is None else active.astype(bool)
@@ -73,7 +76,7 @@ def make_activity(
         distance = np.concatenate(([0.0], np.cumsum(moved)[:-1]))
     channels: dict[str, FloatArray] = {}
     for name, values in (("power", power), ("heart_rate", heart_rate), ("speed", speed), ("cadence", cadence),
-                         ("altitude", altitude)):
+                         ("altitude", altitude), ("lat", lat), ("lon", lon)):
         if values is not None:
             channels[name] = np.where(mask, values, np.nan)
     if distance is not None:

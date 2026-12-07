@@ -11,10 +11,22 @@ import json
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from trailden_engine.days import plausible_offset_min
+from trailden_engine.display import chart_of, route_of
+from trailden_engine.display.route import (
+    COUNT_JUMPED,
+    COUNT_POSITIONS,
+    COUNT_SINGLE,
+    CUT_TOP_SPEED_MPS,
+    KIND_CUT,
+)
 from trailden_engine.errors import EngineError, ErrorCode
+from trailden_engine.geo import haversine_steps
+from trailden_engine.load import prepare_activity
+from trailden_engine.load.grade import top_speed_for
 from trailden_engine.loading import load_bytes
 from trailden_engine.pipeline import read_activity
 from trailden_engine.readers.fit import decode_fit, utc_offset_min
@@ -56,6 +68,53 @@ def test_real_activity_reads(name: str) -> None:
         assert s.timer_s == pytest.approx(device_timer, rel=0.05, abs=30)
     # The offset the watch recorded: none, or one a real zone could have (never its value here).
     assert activity.utc_offset_min is None or plausible_offset_min(activity.utc_offset_min)
+
+
+@pytest.mark.parametrize("name", _cases("activity"))
+def test_real_activity_gives_a_route_and_a_chart(name: str) -> None:
+    """Behaviour only: counts, seconds and yes/no. These are other people's recordings, so no assert names a
+    position, the activity or a stored dict: a failed one would print it. Each check is a local first."""
+    activity = read_activity(_load(name))
+    prepared = prepare_activity(activity)
+    n = len(activity.streams)
+    has_gps = bool(activity.summary.has_gps)
+
+    chart = chart_of(activity, prepared=prepared)
+    json.dumps(chart.to_dict(), allow_nan=False)
+    buckets, chart_seconds = len(chart), chart.seconds
+    clock_runs_on = bool(np.all(np.diff(chart.elapsed_s) > 0))
+    never_backwards = chart.distance_m is None or bool(np.all(np.diff(chart.distance_m) >= 0))
+    assert 1 <= buckets <= 1000
+    assert chart_seconds == n
+    assert clock_runs_on
+    assert never_backwards  # the cleaned distance
+
+    route = route_of(activity, prepared=prepared)
+    json.dumps(route.to_dict(), allow_nan=False)
+    has_route = route.has_route
+    assert has_route == has_gps
+    if route.detail is None or route.overview is None:
+        return
+    positions = route.counts[COUNT_POSITIONS]
+    assert 2 <= route.overview.points <= route.detail.points <= positions + len(route.detail.segments)
+    # The jump rule is a second cleaning rule: on a real file it may drop a handful of fixes, not more.
+    left_out = route.counts.get(COUNT_JUMPED, 0) + route.counts.get(COUNT_SINGLE, 0)
+    assert left_out <= 5 + positions // 500
+    assert len(route.overview.segments) == len(route.detail.segments)
+    last = -1
+    top = top_speed_for(prepared.family)
+    for segment in route.detail.segments:
+        seconds = segment.seconds
+        assert seconds is not None
+        assert last <= seconds[0] < seconds[-1] < n  # in the order of time
+        last = seconds[-1]
+        # No piece of the line is longer than the sport could have covered in its seconds: no straight line
+        # across a jump. (That a pause or a wide gap in the recording is never drawn across is proved on the
+        # made-up activities, where the recording is known.)
+        metres = haversine_steps(np.asarray(segment.lat), np.asarray(segment.lon))
+        limit = CUT_TOP_SPEED_MPS if segment.kind == KIND_CUT else top
+        plausible = bool(np.all(metres <= limit * np.diff(np.asarray(seconds)) + 1.0))
+        assert plausible
 
 
 def test_real_watches_record_their_offset() -> None:

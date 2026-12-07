@@ -411,6 +411,33 @@ def _climb(altitude: FloatArray | None, training: BoolArray, timer: BoolArray) -
     return up
 
 
+def _moved(activity: Activity, ready: PreparedActivity) -> FloatArray | None:
+    """The metres moved in each second of the grid, as the efforts count them: step 5a's cleaned steps, and
+    for a pool swim the file's own distance with its jumps spread (the module text). None: no distance."""
+    timer = activity.streams.active
+    if ready.family == "swim" and ready.indoor:
+        raw_distance = activity.streams.channels.get("distance")
+        if raw_distance is not None and bool(np.isfinite(raw_distance[timer]).any()):
+            return _pool_moved(raw_distance, timer)
+        return None
+    if ready.steps is not None and bool(np.isfinite(ready.steps).any()):
+        return ready.steps
+    return None
+
+
+@guard(Stage.RECORDS)
+def cleaned_distance(activity: Activity, prepared: PreparedActivity) -> FloatArray | None:
+    """The cleaned distance covered by each whole second: n + 1 values for the n seconds of the grid, from 0
+    to the activity's cleaned distance (``ActivityEfforts.distance_m``). A paused, cut, dropped or unknown
+    second adds nothing. None: the activity has no distance. The one rule the efforts, the totals and a
+    chart's distance axis share."""
+    expect(isinstance(activity, Activity) and isinstance(prepared, PreparedActivity)
+           and is_bool_array(prepared.active, int(activity.streams.active.shape[0]))
+           and prepared.family == activity.sport_family, Stage.RECORDS)
+    moved = _moved(activity, prepared)
+    return None if moved is None else _cumulative(moved)
+
+
 @guard(Stage.RECORDS)
 def efforts_of(
     activity: Activity,
@@ -436,13 +463,7 @@ def efforts_of(
            and found.start_epoch == ready.start_epoch == activity.streams.start_epoch, Stage.RECORDS)
 
     channels = activity.streams.channels
-    raw_distance = channels.get("distance")
-    moved: FloatArray | None = None
-    if family == "swim" and ready.indoor:
-        if raw_distance is not None and bool(np.isfinite(raw_distance[timer]).any()):
-            moved = _pool_moved(raw_distance, timer)
-    elif ready.steps is not None and bool(np.isfinite(ready.steps).any()):
-        moved = ready.steps
+    moved = _moved(activity, ready)
 
     efforts: list[Effort] = []
     distance: float | None = None
@@ -485,6 +506,7 @@ def efforts_of(
 
 __all__ = [
     "DEFAULT_DISTANCES", "DEFAULT_DURATION_CHANNELS", "DISTANCE_TOLERANCE_M", "DURATION_CHANNELS",
-    "KIND_DISTANCE", "KIND_DURATION", "ActivityEfforts", "Effort", "EffortSettings", "distance_code",
-    "duration_channel", "duration_code", "effort_kind", "efforts_of", "fastest_stretch", "versioned",
+    "KIND_DISTANCE", "KIND_DURATION", "ActivityEfforts", "Effort", "EffortSettings", "cleaned_distance",
+    "distance_code", "duration_channel", "duration_code", "effort_kind", "efforts_of", "fastest_stretch",
+    "versioned",
 ]

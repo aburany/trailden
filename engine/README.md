@@ -30,8 +30,12 @@ out by the engine and the file's own totals kept next to them. Plain Python: no 
   gives `file_unreadable` without its path, as export file names can hold the account name.
   `tests/test_privacy.py` plants marker values (also in file names) and checks that none of them leaks,
   also from `structure` and the command line.
+- **Positions live in one result.** The route line (`trailden_engine.display`) is the only result that
+  holds positions. It prints as counts, its errors carry none, and `to_dict()` is the one door they leave
+  through: to the database and the page, never to a log.
 - **Files are untrusted.** Size limits before and during gzip unpacking; XML through defusedxml (no DTDs,
-  entities or external references); nothing is ever run from a file.
+  entities or external references); nothing is ever run from a file. Work that grows with a file's length
+  is bounded (the route simplifier has a budget).
 - **Same file, same result.** Every derived number will store `ENGINE_VERSION`; bump it when a result
   changes.
 
@@ -1330,6 +1334,268 @@ Whether whole seconds are the right step for 400 m and 100 m swims. Whether 10 m
 day. Whether elapsed time reads right for runs with long stops (a best 10 km with a café in it). How many
 entries a real history makes, and how many of them an older import moves.
 
+## The route line and the chart streams
+
+Before step 7's pages (`trailden_engine.display`): what a workout page and a heatmap draw. Plain Python and
+numpy; nothing is stored here and no page is made.
+
+```python
+from trailden_engine.display import chart_of, route_of
+
+route = route_of(activity, prepared=prepared)    # once per activity, then stored: the line for a map
+route.detail, route.overview, route.bbox         # two lines of segments, and the box; None: no route
+
+chart = chart_of(activity, prepared=prepared)    # at most 1000 points per channel, for a browser
+chart = chart_of(activity, prepared=prepared, first_s=1200, last_s=1800)   # a window: finer buckets
+```
+
+Both read the activity's 1 Hz streams and its prepared (cleaned) form and nothing else, so an activity
+rebuilt from its stored streams gives the same result as one read from the file. Every rule below says
+where it comes from: **named in the brief**, or **our choice** (a number with no source is called a guess).
+
+### The route line
+
+`route_of` gives an `ActivityRoute`: the line as **segments**, simplified twice, with the bounding box. It is
+the one result of the engine that holds positions (see "Results and errors").
+
+**Segments, not one line** (**named in the brief**; how each break is told is **our choice**). The line is
+made of links between seconds that have a position. Two such seconds are linked unless something says the
+line was broken between them:
+
+- **A pause:** the timer was stopped at any second between them. No link, also when nothing moved: where I
+  went with the watch stopped is not known. (In GPX and TCX a gap of more than 30 s is already a pause.)
+- **A gap in the positions:** no usable position for more than 30 s (`max_gap_s`, the 1 Hz grid's own limit
+  for filling in) **and** the two ends more than 100 m apart (`max_gap_m`, **a guess**: what a run covers in
+  those 30 s). A hole of up to 30 s is missing data and is bridged, as the grid itself bridges it. A longer
+  one is bridged only when it is narrow: a watch that writes nothing while I stand still, and an open-water
+  swim with one fix a minute (one public sample starts with 33 minutes of a fix a minute at a swimmer's
+  speed), would otherwise fall into pieces, and a straight line that short hides little.
+- **A jump:** a point is kept only when it can be reached from the last kept point at the sport's top speed
+  (step 5a's table) in the seconds between them. One that cannot is left out, like a missing one, and the
+  line goes on to the next point that can. When nothing can be reached for 30 s, the line ends there and a
+  new one starts at the first point that was left out (the GPS had moved for good). Step 5a's cleaning
+  checks the *distance* channel, which with a foot pod or a wheel sensor never sees a GPS jump; so its limit
+  is applied to the positions here. On the public samples it leaves out 7 of 73 000 fixes (`counts`).
+- **A cut stretch** (a car, a lift: timer running, not training time). Its links make segments of their own,
+  `kind == "cut"`, which share their end points with the training segments around them. **Kept, and marked**
+  (**our choice**): the map in 7b can draw them dimmed, so a hike with a gondola in it does not look torn
+  apart; a heatmap must leave them out (it reads `kind`). `keep_cut=False` makes none. Inside a cut the jump
+  limit is the table's highest (70 m/s): a car is not a jump.
+- **An impossible point:** a latitude or longitude outside the Earth's, or exactly (0, 0), is no position
+  (the readers drop these too; an activity built from arrays has no reader).
+
+A segment is at least two seconds with a position; a single fix between two breaks is dropped.
+
+**Simplified with Douglas-Peucker** (**named in the brief**; `display/simplify.py`). Each segment is put on
+its own flat sheet in metres (east and north of its middle latitude) and simplified there: every point left
+out is within the tolerance of the piece of line that replaced it, measured to that piece and not to the
+endless line through it (so a turning point on an out-and-back stays). The first and the last point of a
+segment are always kept, and every kept point is a recorded one. No recursion: the ranges still to look at
+wait on a list. A line made to be slow (a zigzag whose farthest point is always the next one) would cost the
+square of its length, an hour for a 14-day file; past 200 looks per point a range is cut in its middle
+instead, which keeps more points and never one outside the tolerance (real lines need 15 looks per point).
+
+**Two lines, 3 m and 25 m** (**our choice**, from the measurements below): `detail` for a map at street
+level, `overview` for a heatmap of every route. Of the 20 public samples the engine reads 14 as activities;
+12 of them have a route (73 064 recorded positions in all). Points kept on those, and the largest distance
+from any recorded point to the drawn line, worked out on a flat sheet of its own for every point:
+
+| tolerance | 0.5 m | 1 m | 2 m | **3 m** | 5 m | 10 m | 15 m | **25 m** | 50 m | 100 m |
+|---|---|---|---|---|---|---|---|---|---|---|
+| points kept | 15 383 | 9 372 | 5 718 | **4 307** | 3 031 | 1 948 | 1 521 | **1 120** | 734 | 533 |
+| share | 21.1 % | 12.8 % | 7.8 % | **5.9 %** | 4.1 % | 2.7 % | 2.1 % | **1.5 %** | 1.0 % | 0.7 % |
+| largest distance | 0.54 m | 1.03 m | 2.04 m | **3.02 m** | 5.02 m | 10.00 m | 15.02 m | **25.01 m** | 49.69 m | 99.95 m |
+
+- *3 m for the map.* A watch's own position wobbles by 3 to 5 m, so a line within 3 m of the recorded one
+  is inside what the recording knows. At the zoom where streets have names (MapLibre zoom 16 at 47° north:
+  0.8 m a pixel) 3 m is the width of the drawn line. 2 m costs a third more points, 5 m saves a third and
+  starts to cut corners one can see.
+- *25 m for the heatmap.* A heatmap shows years of routes at the zoom of a town or a region (zoom 12: 13 m a
+  pixel), where 25 m is two pixels. It is a quarter of the detail line, and it has no times. 50 m saves
+  only another third: by then a third of what is left is the ends of the segments, which always stay.
+- *Not one line for both.* One line at 3 m makes the heatmap load four times the points it can show; one at
+  25 m is visibly off the street on the workout's own map. Two lines are stored, and a page reads only the
+  one it needs. The overview's points are among the detail's (the same cuts, stopped earlier) as long as
+  neither line hit its cap or the simplifier's budget and `overview_m` is not under `detail_m`: true for
+  every real line so far, not a promise to build on.
+
+**At most 20 000 points in the detail line and 2 000 in the overview** (`detail_points`, `overview_points`;
+**our choice**, guesses): a line that would hold more is made again with twice the tolerance until it fits,
+and says so (`RouteLine.tolerance_m`). A made-up 30-hour hike on a gentle trail has 9 400 points; the same
+hike with a GPS made to wobble 2 m every second hits the cap and is made at 6 m; a 14-day recording at 24 m.
+
+**The detail line says when** (**our choice**): each of its points carries the second it was recorded at
+(`seconds`, from the grid's first second), so a chart can show where I was at a moment, and a line can be
+coloured by pace later. It makes the detail line a third bigger. The overview carries none.
+
+**Rounded to 6 decimals of a degree** (**our choice**): 0.11 m of latitude. That is an order under the
+tolerance and under any GPS, so rounding never shows (the table's distances include it: at most 0.04 m
+over), and an order above a FIT file's own step (0.01 m), so nothing is pretended. Five decimals (1.1 m)
+could move a point by 0.8 m: a quarter of the 3 m.
+
+**The bounding box** is (south, west, north, east) of the training segments (of the cut ones only when
+there is nothing else), measured on every point before simplifying. A dimmed car drive can run out of it:
+a 60 km drive would shrink a 5 km run to a dot.
+
+**±180°** (**named in the brief**). Longitudes are continuous along the workout: each kept point is within
+180° of the one before it, so a line that crosses the date line carries on past 180° (or below -180°)
+instead of jumping across the map, and the box does the same: **a longitude and the box's east or west side
+can be outside ±180**. A file with a fix every few seconds gets, between the fix before the line and the
+one after it, seconds the 1 Hz grid fills in the long way round, through the middle of the world; the jump
+rule leaves them out (tested with the engine's own resampler).
+
+**No route** (**named in the brief**): no position at all (indoors, a pool, a file without GPS), or nothing
+that makes a line, gives `detail is None` and `overview is None`. A result, not an error. An **indoor
+activity that has positions** (a virtual ride, a treadmill with the GPS on) gets its route, marked
+`indoor`: its own page can show it, a heatmap leaves it out (**our choice**).
+
+### Thinning for charts
+
+`chart_of` gives an `ActivityChart`: **equal buckets of whole seconds** (**named in the brief**), at most
+`max_points` of them (1000, about one per pixel of a wide chart: a guess).
+
+- **The width** is `ceil(seconds / max_points)`, never under 1. Bucket k holds seconds `k * width` up to,
+  not including, `(k + 1) * width`; the last one is shorter when the length is not a multiple. With more
+  room than seconds the chart is the stream itself.
+- **The values are the cleaned ones, on training seconds only** (Ákos, 7 Dec: the cleaned numbers
+  everywhere). A paused second, a second cut out as a car or a lift, and a value the cleaning dropped are
+  missing. A mean skips what is missing; a bucket with nothing in it is NaN (`None` in `to_dict()`). Nothing
+  is filled in.
+- **The channels** (**our choice**): `speed`, `heart_rate`, `power`, `altitude`, `cadence`, and on runs
+  `grade_adjusted_speed`. Speed, heart rate, power and grade-adjusted speed are the prepared activity's own
+  arrays; altitude and cadence are the file's. A channel the activity has no value of is left out.
+  Temperature is not sent (nothing shows it yet; it is one line). **Speed, not pace:** a page shows pace as
+  1 / the mean speed; a mean of paces is a different, wrong number.
+- **Both x axes** (**named in the brief**): `elapsed_s` is the middle of each bucket on the wall clock, in
+  seconds after the grid's first second (the mean of the bucket's seconds: with a width of 1, the second
+  itself). `distance_m` is the **cleaned** distance covered by then, the efforts' and the totals' distance
+  (`records.cleaned_distance`, one rule for all three), as the mean over the same seconds. It stands still
+  through a pause or a cut, so on a distance axis those buckets sit on one spot with no value.
+  `distance_total_m` is where the axis ends.
+- **The lowest and the highest of every bucket are kept** (**our choice**). On a 10-hour ride a bucket is
+  36 s: a 5-second sprint at 900 W is a blip of 300 W in the mean. 7b can draw them as a band for power
+  and heart rate, or drop them: they triple the numbers sent.
+- **A window** (**our choice**): `first_s` and `last_s` thin a part of the activity with the same number of
+  points, so a page that zooms in can ask again, down to the seconds themselves. Both axes stay counted
+  from the activity's start.
+- Values are rounded to what a chart shows: speeds to 0.001 m/s (under a tenth of a second per km of pace),
+  the others and the distance to one decimal.
+
+### Results and errors
+
+Plain frozen dataclasses with strict `to_dict()` / `from_dict()` (tested with
+`json.dumps(..., allow_nan=False)`): `RouteSettings`, `ActivityRoute` (with `RouteLine` and `RouteSegment`),
+`ChartSettings`, `ActivityChart`. Each result carries `ENGINE_VERSION` and a `settings_version`
+(`RouteSettings.version()`, `ChartSettings.version()`: the engine version and 16 hex digits of a hash of
+the settings, as the efforts have). The route also carries `family`, `indoor`, the grid's length and
+`counts` (whole numbers: positions, impossible, jumped, single, over_limit).
+
+**Positions are private, and they live in the route alone.** A position never goes into an error, a log
+line, a report or a test failure message:
+
+- a route, a line and a segment **print as counts** (`RouteSegment(kind='route', points=12)`), so a log
+  line or an f-string cannot show a place (a chart prints as counts too: it holds values, no positions);
+- **`to_dict()` is the one door** they leave through, to the database and the page
+  (`RouteSegment.coordinates()` hands a page the same points in GeoJSON's order, longitude first);
+- only `EngineError` leaves, with the stage `route` or `chart`: a wrong type, another activity's prepared
+  form or a bad dict is `invalid_input`, anything else `internal_error`; no message holds a value;
+- `tests/test_privacy.py` plants a place in a file and checks all of it: the place is in `to_dict()`, and in
+  nothing a route prints and in no error of the route, simplifier and chart code (also when a library's
+  message quotes it).
+- **In a test, put the check in a local and assert the local** (`same = a == b`, then `assert same`). pytest
+  prints the value of everything named inside a failed `assert`: both sides of a comparison (a route field
+  by field), and the arguments of a call. An `Activity` and its streams print their arrays, positions
+  included, so no assert names one. The tests here assert on seconds, counts, metres and yes/no
+  (`tests/display_helpers.py`); breaking 25 of them on purpose showed no coordinate.
+
+### For the storage part
+
+- **What to store per workout:** `route_of(...).to_dict()`, with `engine_version` and `settings_version`
+  next to it as for the best efforts. A route without a line is stored too (`detail` null), so "worked out,
+  no route" and "not worked out yet" differ. The **overview and the detail should be read apart** (two
+  columns, or a query that picks one key): the heatmap reads every workout's overview and must never load
+  the details. The box (four numbers) and `indoor` are worth plain columns: the heatmap filters on both,
+  and a box lets a zoomed-in heatmap ask for the detail lines of the workouts on screen.
+- **No range check on longitudes or the box:** they can be outside ±180 (see above). Latitudes are within
+  ±90, south is never above north, west never above east.
+- **Bytes** (JSON text, made-up rides with GPS wobble; a point is two numbers of up to 10 characters, and
+  in the detail line its second):
+
+  | | detail | overview | both, gzipped |
+  |---|---|---|---|
+  | 1-hour run, 10.8 km | 171 points, 4.1 kB | 26 points, 0.5 kB | 1.9 kB |
+  | 6-hour ride, 173 km | 1 565 points, 38 kB | 280 points, 5.3 kB | 17 kB |
+  | 10-hour ride, 288 km | 2 658 points, 65 kB | 456 points, 8.6 kB | 29 kB |
+
+  The public samples agree: a 79 km ride with 53 segments is 46 kB for both lines. As jsonb a number takes
+  more room than as text before PostgreSQL compresses it; that was not measured here.
+- **What makes a stored line stale:** another `settings_version` (it holds the engine version, the
+  tolerances, the gap rule, `keep_cut`, the caps and the precision); a new sport for the activity (an
+  override: the top speed and what is cut depend on the family, and the result stores `family`); new
+  streams (the file read again). Nothing else: no threshold, no home zone and no other activity changes a
+  line. So it belongs where the best efforts are written (after the sport override, on the same prepared
+  activity) and is stale when they are.
+- **The chart needs no table.** It is worked out when a page asks: 2 ms for a 10-hour ride once the streams
+  are read and prepared (which the stored streams file allows), and a window asks again. If it is cached,
+  `settings_version` and the window say what it was made with.
+- `ENGINE_VERSION` was not bumped: no number that is stored today changes (the best efforts' distance rule
+  moved into `cleaned_distance` unchanged). The version is decided at release.
+
+### Speed
+
+Measured on the dev box (Python 3.12, numpy), best of 5, given the prepared activity:
+
+| | route | chart |
+|---|---|---|
+| 1-hour run | 2.8 ms | 0.7 ms |
+| 6-hour ride | 23 ms | 1.3 ms |
+| 10-hour ride (36 000 positions) | 41 ms | 1.6 ms |
+| 14 days of 1 Hz positions (1.2 million, a made-up line) | 2.9 s | 48 ms |
+| 14 days of a zigzag made to be slow | 23 s | |
+
+The public samples: 0.2 ms to 20 ms a file (the longest has 24 590 positions). About half the route's time is
+the simplifier (16 ms and 5 ms for the two lines of the 10-hour ride), the rest is building the result.
+Without its budget the simplifier needs 0.34 s for a 12 000-point zigzag and four times that for twice the
+length: about 3 s for 36 000 points, and an hour for a 14-day line.
+`tests/test_display_simplify.py` and `test_display_route.py` assert generous bounds.
+
+### Guesses
+
+Every number with no source: the 100 m that make a hole narrow; 3 m and 25 m (chosen from the table above,
+on 12 public files that are not mine); the caps of 20 000 and 2 000 points; 1000 chart points; 200 looks
+per point. The 30 s are the grid's own limit, the top speeds and the 70 m/s are step 5a's guesses.
+
+### Known limits
+
+- **A pause always breaks the line**, also a 5-second one at a crossing. With auto-pause a ride in town is
+  dozens of segments (53 and 47 in two public samples); drawn, the ends are a few metres apart.
+- **A wrong position that lasts is kept.** The jump rule drops fixes that cannot be reached; a GPS that sits
+  in a wrong place for a while (several fixes that agree with each other) makes a small segment of its own
+  there, and the box includes it.
+- **A watch that holds its position and then hops** further than the sport can move in 30 s gives a line in
+  pieces of one spot each.
+- **A stretch over the sport's top speed for under 30 s is not drawn** (the cleaning drops its speed as a
+  glitch too): the line bridges it when it can be reached again within 30 s, else it breaks there.
+- **The slow parts of a car drive are drawn as training**, as they count as training in the load (step 5a:
+  a drive in town under the sport's top speed is not caught).
+- **The flat sheet is exact to a few parts in a thousand** for a segment that spans a degree of latitude:
+  the tolerance is that much off at its far ends, not the line. Near a pole it is not to be trusted.
+- **The 1 Hz grid fills a sparse recording's seconds across the date line the wrong way round**
+  (`resample.py` interpolates longitudes as plain numbers). The route leaves those seconds out; nothing
+  else reads positions today. Left as it is here: a fix there changes the stored streams.
+- **The chart's means are over time**, also on the distance axis: a bucket is a stretch of seconds.
+- **Capped lines are coarser, silently for the page** unless it reads `tolerance_m`.
+- A missing or NaN altitude in a bucket is skipped like any other value: the altitude line has holes where
+  the file has them.
+
+### What only real data will show
+
+How my watch records open-water swims and walks in the woods: whether 30 s and 100 m bridge what they
+should. How many fixes the jump rule drops on my files, and whether a wrong first fix ever lasts long
+enough to make a stray segment. Whether 3 m looks right on the map I use, and whether the heatmap wants the
+overview coarser. How many segments auto-pause makes on a ride through town, and whether joining them would
+be worth a rule. How big ten years of lines are in the database.
+
 ## Tests
 
 ```
@@ -1353,6 +1619,15 @@ inside a stretch, a GPS jump, a car, a lift, pool lengths in jumps), `tests/test
 ranks, the years and the keys, and `tests/test_records_streaks_totals.py` the streaks, the totals and ten
 years of daily workouts made one at a time. Stage B's histories are stage-A results written by hand
 (`records_helpers.made`), because stage B reads nothing else.
+`tests/test_display_simplify.py` is the simplifier on flat lines in metres (a straight line, an L, a square,
+a circle, an out-and-back; 400 random lines at three tolerances each against a plain recursive
+Douglas-Peucker and against the distance of every left-out point; a 10-hour line and a line made to be
+slow). `tests/test_display_route.py`
+is the route line: the same shapes as activities, everything that breaks a line (a pause, a gap, a jump, a
+car, a lift), the date line through the engine's own resampler, the three file formats, and the walk
+against a plain one on 600 random recordings. `tests/test_display_chart.py` is the thinning: exact means on
+made-up arrays, the bucket edges, pauses, a car, a window. None of them names a position, an activity or a
+stored dict inside an `assert` (`tests/display_helpers.py` says why).
 `trailden_engine.testing.synth` builds the made-up files
 (FIT through Garmin's encoder, GPX and TCX as text). It places points with the engine's own Earth
 radius, so `tests/test_reference_values.py` checks distance, time zones and positions against

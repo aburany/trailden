@@ -52,6 +52,8 @@ class Stage(StrEnum):
     POINTS = "points"  # load code: points per activity
     FITNESS = "fitness"  # fitness, fatigue and form from the daily load
     RECORDS = "records"  # best efforts, records, streaks and totals
+    ROUTE = "route"  # the route line of a workout, for a map
+    CHART = "chart"  # the streams of a workout thinned for a chart
 
 
 class EngineError(Exception):
