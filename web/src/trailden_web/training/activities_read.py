@@ -2,7 +2,10 @@
 
 - ``overview(athlete)``: how many workouts, the first and the last workout's day, files waiting or refused.
 - ``page(athlete, offset=0, limit=50)``: one page of the list, newest first.
-- ``month(athlete, year, month)``: the workouts whose local day is in one calendar month (the calendar).
+- ``between(athlete, first, last)``: the workouts whose local day is from ``first`` to ``last`` (the
+  calendar's six weeks: ``calendar_read``), at most ``RANGE_MAX_DAYS`` days.
+- ``month(athlete, year, month)``: the workouts whose local day is in one calendar month (``between`` of its
+  days).
 - ``detail(athlete, activity_id)``: one workout, with what its file said as an extra.
 
 Three things are decided here once, so no page decides them again (design review, M5a):
@@ -12,12 +15,14 @@ Three things are decided here once, so no page decides them again (design review
   (the override, else the file's family).
 - **Which day and which local time**: only ``days.py`` says (``local_start_of``; its date is the day).
 - **Which numbers** (Ákos, 7 Dec): **the cleaned ones everywhere**: the best-efforts row's distance, moving
-  time and climbing, the numbers the totals add up. A workout whose best efforts (or load) are not there yet
-  is ``pending``, with no numbers: it never falls back to the file's summary. The summary is only on the
-  detail, as ``as_recorded``.
+  time and climbing, the numbers the totals add up, and the average speed worked out from those two. A
+  workout whose best efforts or load are not there yet is ``pending``, with **no numbers at all** (step 7a:
+  also when one of the two rows is there; a page shows a workout whole or not at all): it never falls back to
+  the file's summary. The summary is only on the detail, as ``as_recorded``.
 
 A list is read in one query (the activity with its edit, load and best efforts, joined), plus the home zone:
-two queries for any size of page or month. Nothing here writes, and nothing is logged.
+two queries for any size of page, month or range (one when the caller has the home zone already). Nothing here
+writes, and nothing is logged.
 """
 
 from __future__ import annotations
@@ -39,6 +44,11 @@ PAGE_MAX = 200
 # read with two days to spare at each end, then kept by their local day.
 MARGIN = timedelta(days=2)
 YEARS = (1900, 9998)  # the years a month may be asked for (the margin must not leave the calendar)
+# The longest range ``between`` reads: a quarter (the calendar asks for six weeks, 42 days). A list of any
+# length is paged (``page``); a range is not, so it has a cap.
+RANGE_MAX_DAYS = 92
+# The days a range may start and end on: a month of ``YEARS`` and the weeks around it.
+RANGE_BOUNDS = (date(YEARS[0] - 1, 12, 1), date(YEARS[1] + 1, 1, 31))
 
 def _athlete_id(athlete: Athlete | int) -> int:
     athlete_id = athlete.pk if isinstance(athlete, Athlete) else athlete
@@ -62,8 +72,9 @@ class Workout:
     distance_m: float | None  # cleaned; None: no distance (indoors, a pool without one) or pending
     moving_s: int | None  # moving time, cleaned; None: pending
     climb_m: float | None  # cleaned; None: no altitude, or pending
-    load_points: float | None  # the stored load's points; None: no load row (pending)
-    pending: bool  # its best efforts or its load wait for the worker: the numbers come then
+    avg_speed_mps: float | None  # cleaned distance over moving time; None: no distance (or 0), or pending
+    load_points: float | None  # the stored load's points; None: pending
+    pending: bool  # its best efforts or its load wait for the worker: no numbers until both are there
 
 
 @dataclass(frozen=True)
@@ -72,6 +83,13 @@ class WorkoutPage:
     offset: int
     limit: int
     next_offset: int | None  # the offset of the next page; None: this is the last one
+
+
+@dataclass(frozen=True)
+class WorkoutRange:
+    first: date
+    last: date
+    items: tuple[Workout, ...]  # by local day, then start
 
 
 @dataclass(frozen=True)
@@ -150,14 +168,22 @@ def _workout(activity: Activity, home: tzinfo) -> Workout:
     else:
         sport = edit.sport_override if edit is not None and edit.sport_override else activity.family
     local = days.local_start_of(activity, home)
+    name = edit.name if edit is not None else ""
+    if efforts is None or load is None:
+        # Pending: no numbers at all, also when one of the two rows is there (a half-made workout would show a
+        # distance with no load, or points with no distance, and a week would add up what it can't show).
+        return Workout(
+            id=activity.pk, start=activity.start_time, utc_offset_min=activity.utc_offset_min,
+            day=local.date(), local_start=local, sport=sport, indoor=activity.indoor, name=name,
+            distance_m=None, moving_s=None, climb_m=None, avg_speed_mps=None, load_points=None, pending=True)
+    # No distance (indoors, the cleaned distance is 0 or none): no speed either, never a speed of 0.
+    speed = (efforts.distance_m / efforts.moving_s
+             if efforts.distance_m is not None and efforts.distance_m > 0 and efforts.moving_s > 0 else None)
     return Workout(
         id=activity.pk, start=activity.start_time, utc_offset_min=activity.utc_offset_min, day=local.date(),
-        local_start=local, sport=sport, indoor=activity.indoor, name=edit.name if edit is not None else "",
-        distance_m=efforts.distance_m if efforts is not None else None,
-        moving_s=efforts.moving_s if efforts is not None else None,
-        climb_m=efforts.climb_m if efforts is not None else None,
-        load_points=load.picked_points if load is not None else None,
-        pending=efforts is None or load is None)
+        local_start=local, sport=sport, indoor=activity.indoor, name=name, distance_m=efforts.distance_m,
+        moving_s=efforts.moving_s, climb_m=efforts.climb_m, avg_speed_mps=speed,
+        load_points=load.picked_points, pending=False)
 
 
 def page(athlete: Athlete | int, offset: int = 0, limit: int = PAGE_DEFAULT) -> WorkoutPage:
@@ -175,20 +201,34 @@ def page(athlete: Athlete | int, offset: int = 0, limit: int = PAGE_DEFAULT) -> 
     return WorkoutPage(items, offset, limit, offset + limit if len(found) > limit else None)
 
 
-def month(athlete: Athlete | int, year: int, month: int) -> WorkoutMonth:
-    """The workouts whose local day is in ``year``-``month``, by day and start."""
+def between(athlete: Athlete | int, first: date, last: date, *, home: tzinfo | None = None) -> WorkoutRange:
+    """The workouts whose local day is from ``first`` to ``last`` (both included), by day and start. The range
+    is at most ``RANGE_MAX_DAYS`` days, within ``RANGE_BOUNDS``. ``home``: the athlete's home zone
+    (``days.home_zone_of``), when the caller has it already (one query less); else it is looked up."""
     athlete_id = _athlete_id(athlete)
+    if type(first) is not date or type(last) is not date:
+        raise TypeError("a range is two dates")
+    if not RANGE_BOUNDS[0] <= first <= last <= RANGE_BOUNDS[1] or (last - first).days >= RANGE_MAX_DAYS:
+        raise ValueError(f"a range is a first day on or before the last, at most {RANGE_MAX_DAYS} days, from "
+                         f"{RANGE_BOUNDS[0]} to {RANGE_BOUNDS[1]}")
+    if home is None:
+        home = days.home_zone_of(athlete_id)
+    after = first + timedelta(days=(last - first).days + 1)
+    rows = _rows(athlete_id).filter(start_time__gte=datetime.combine(first, time.min, tzinfo=UTC) - MARGIN,
+                                    start_time__lt=datetime.combine(after, time.min, tzinfo=UTC) + MARGIN)
+    found = [_workout(activity, home) for activity in rows.order_by("start_time", "id")]
+    items = sorted((w for w in found if first <= w.day <= last), key=lambda w: (w.day, w.start, w.id))
+    return WorkoutRange(first, last, tuple(items))
+
+
+def month(athlete: Athlete | int, year: int, month: int) -> WorkoutMonth:
+    """The workouts whose local day is in ``year``-``month``, by day and start (``between`` of its days)."""
     if (type(year) is not int or not YEARS[0] <= year <= YEARS[1] or type(month) is not int
             or not 1 <= month <= 12):
         raise ValueError(f"a month is a year from {YEARS[0]} to {YEARS[1]} and a month from 1 to 12")
     first = date(year, month, 1)
     after = (first + timedelta(days=32)).replace(day=1)
-    home = days.home_zone_of(athlete_id)
-    rows = _rows(athlete_id).filter(start_time__gte=datetime.combine(first, time.min, tzinfo=UTC) - MARGIN,
-                                    start_time__lt=datetime.combine(after, time.min, tzinfo=UTC) + MARGIN)
-    found = [_workout(activity, home) for activity in rows.order_by("start_time", "id")]
-    items = sorted((w for w in found if first <= w.day < after), key=lambda w: (w.day, w.start, w.id))
-    return WorkoutMonth(year, month, tuple(items))
+    return WorkoutMonth(year, month, between(athlete, first, after - timedelta(days=1)).items)
 
 
 def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:

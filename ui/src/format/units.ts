@@ -39,15 +39,24 @@ export function duration(seconds: number | null | undefined): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
 }
 
-/** A speed in metres per second as a pace: "4:35 /km". */
-export function pace(metresPerSecond: number | null | undefined): string {
+/** The distances a pace is given per: a kilometre (running, walking), 100 m (swimming), 500 m (rowing). */
+export type PacePer = 1000 | 500 | 100
+const PACE_UNIT: Record<PacePer, string> = { 1000: '/km', 500: '/500 m', 100: '/100 m' }
+
+/** A speed in metres per second as a pace: "4:35 /km", "1:52 /100 m". */
+export function pace(metresPerSecond: number | null | undefined, per: PacePer = 1000): string {
   if (!usable(metresPerSecond) || metresPerSecond <= 0) return NONE
-  return `${duration(1000 / metresPerSecond)} /km`
+  return `${duration(per / metresPerSecond)} ${PACE_UNIT[per]}`
 }
 
 /** A speed in metres per second as km/h: "28.4 km/h". */
 export function speed(metresPerSecond: number | null | undefined, digits = 1): string {
   return usable(metresPerSecond) && metresPerSecond >= 0 ? `${fixed(metresPerSecond * 3.6, digits)} km/h` : NONE
+}
+
+/** Load points, whole: "64". */
+export function points(value: number | null | undefined): string {
+  return usable(value) && value >= 0 ? fixed(Math.round(value), 0) : NONE
 }
 
 /** The parts of a day; throws on anything that isn't "YYYY-MM-DD" of a real date. */
@@ -90,4 +99,26 @@ export function wallClock(localStart: string): string {
   const found = /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})/.exec(localStart)
   if (found === null) throw new Error('not a local start')
   return `${found[1]}:${found[2]}`
+}
+
+/** The day of the month of a server day, for a calendar's cell: "2026-03-05" -> "5". */
+export function dayOfMonth(day: Day): string {
+  return String(parseDay(day).day)
+}
+
+const MONTH_SHAPE = /^(\d{4})-(0[1-9]|1[0-2])$/
+
+/** Whether a text is a month as the server takes and gives it: "2026-11". */
+export function isMonth(text: string | null | undefined): text is string {
+  return typeof text === 'string' && MONTH_SHAPE.test(text)
+}
+
+/** A month as the server gives it ("2026-11") for reading: "November 2026". */
+export function formatMonth(month: string): string {
+  const found = MONTH_SHAPE.exec(month)
+  if (found === null) throw new Error('not a month (YYYY-MM)')
+  const parts = new Intl.DateTimeFormat(LOCALE, { timeZone: 'UTC', month: 'long', year: 'numeric' })
+    .formatToParts(Date.UTC(Number(found[1]), Number(found[2]) - 1, 1))
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? ''
+  return `${part('month')} ${part('year')}`
 }

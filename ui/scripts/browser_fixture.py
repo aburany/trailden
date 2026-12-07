@@ -1,0 +1,136 @@
+"""The browser check's extras for the made-up athlete (step 7a), on the check's own throwaway database.
+
+Run by ``browser-check.mjs`` through Django with the real systemctl out of reach (its ``djangoScript()`` sets
+up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on its own:
+
+- ``setup EMAIL``: five more workouts two days before today (six on one day: the calendar's cell must hold
+  them), stored and processed through the real store path and jobs; one named with markup in it and one with a
+  very long name (the first strings a user typed that reach a page), through the real edit path; the newest
+  workout's best efforts taken away (a pending row, with no numbers). Prints what it made, as JSON.
+- ``pending EMAIL``: a records mark with its job waiting, and a worker that answers: the pages say "updating".
+- ``stalled EMAIL``: a records mark and no job: the pages say "stuck".
+- ``clear EMAIL``: no mark, no waiting job of the athlete, a worker that answers: nothing to say.
+
+Every value is made up.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import sys
+from datetime import UTC, date, datetime, time, timedelta
+
+from django.core.management import call_command
+from django.db import connection, transaction
+from django.utils import timezone
+
+from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
+from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
+from trailden_web.training import activities_read, batches, days, processing, records, store
+from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.madeup import ORIGIN
+from trailden_web.training.models import (
+    Activity,
+    BestEffort,
+    FitnessRecomputeMark,
+    LoadRecomputeMark,
+    RecordsRecomputeMark,
+)
+
+# The first strings a user typed that reach a page: markup must show as text, a long name must not break a row
+# or a grid cell. The handler would set a flag the check looks for.
+MARKUP_NAME = '<img src=x onerror="document.body.dataset.xss=1"><b>bold</b> & "quoted" hill repeats'
+MARK_SECOND = 37
+LONG_NAME = ("A very long name for an easy swim in the pool to see that a row and a cell hold it: "
+             + "Supercalifragilisticexpialidocious" * 6)
+
+
+def _athlete(email: str) -> Athlete:
+    return Athlete.objects.get(email=email)
+
+
+def _heartbeat() -> None:
+    WorkerHeartbeat.objects.update_or_create(name=WORKER_HEARTBEAT, defaults={"seen_at": timezone.now()})
+
+
+def _drop_waiting_jobs(athlete: Athlete) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("DELETE FROM procrastinate_jobs WHERE status = 'todo' AND args->>'athlete_id' = %s",
+                       [str(athlete.pk)])
+
+
+def clear(athlete: Athlete) -> None:
+    for mark in (RecordsRecomputeMark, FitnessRecomputeMark, LoadRecomputeMark):
+        mark.objects.of(athlete).delete()
+    _drop_waiting_jobs(athlete)
+    _heartbeat()
+
+
+def pending(athlete: Athlete) -> None:
+    clear(athlete)
+    with transaction.atomic():
+        records.mark_stale(athlete.pk)  # the mark, and its job waiting
+
+
+def stalled(athlete: Athlete) -> None:
+    clear(athlete)
+    RecordsRecomputeMark.objects.create(athlete=athlete)  # a mark no job will clear
+
+
+def _files(day: date) -> list[bytes]:
+    def at(hour: int) -> datetime:
+        # 37 seconds past the hour: the made-up plan's starts are whole minutes, so these are found by it.
+        return datetime.combine(day, time(hour, 0, MARK_SECOND), tzinfo=UTC)
+
+    run = Scenario((Leg(1500, 3.2, 150, cadence=84),), "running", start=at(9), origin=ORIGIN,
+                   serial_number=3_100_007_001)
+    ride = Scenario((Leg(1800, 0.0, 135, power=205, cadence=88),), "cycling", "indoor_cycling", start=at(11),
+                    origin=None, start_altitude_m=None, serial_number=3_100_007_002)
+    swim = Scenario((Leg(240, 1.0), Leg(600, 1.2), Leg(240, 1.0)), "swimming", "lap_swimming", start=at(7),
+                    origin=None, start_altitude_m=None, serial_number=3_100_007_003)
+    hike = Scenario((Leg(1800, 1.2, 112, cadence=55, climb_m=150.0),), "hiking", start=at(13), origin=ORIGIN)
+    road = Scenario((Leg(2400, 8.0, 130, cadence=85, climb_m=100.0),), "cycling", start=at(15), origin=ORIGIN)
+    return [to_fit(run), to_fit(ride), to_fit(swim), gzip.compress(to_gpx(hike), mtime=0), to_tcx(road)]
+
+
+def setup(athlete: Athlete) -> dict[str, object]:
+    home = days.home_zone_of(athlete)
+    crowded = timezone.now().astimezone(home).date() - timedelta(days=2)
+    batch = batches.open_batch(athlete, ConnectionKind.MADE_UP)
+    for number, data in enumerate(_files(crowded), start=1):
+        store.store_file(athlete, data, batch, source_id=f"browser-check-{number}")
+    batches.close_batch(athlete, batch)
+    call_command("procrastinate", "worker", "--one-shot")
+    on_day = activities_read.between(athlete, crowded, crowded).items
+    by_sport = {w.sport: w for w in on_day if w.start.second == MARK_SECOND}
+    named = {}
+    for sport, name in (("run", MARKUP_NAME), ("swim", LONG_NAME)):
+        activity = Activity.objects.of(athlete).get(pk=by_sport[sport].id)
+        processing.save_edit(activity, name=name, sport_override="", rpe=None)
+        named[sport] = activity.pk
+    newest = activities_read.page(athlete, 0, 1).items[0]
+    BestEffort.objects.of(athlete).filter(activity_id=newest.id).delete()  # marks the records: a job waits
+    call_command("procrastinate", "worker", "--one-shot")  # the jobs the edits and the deletion left
+    clear(athlete)
+    return {"crowded": crowded.isoformat(), "crowded_count": len(on_day), "markup": named["run"],
+            "long": named["swim"], "pending": newest.id, "pending_day": newest.day.isoformat(),
+            "markup_name": MARKUP_NAME, "long_name": LONG_NAME}
+
+
+def main(mode: str, email: str) -> None:
+    athlete = _athlete(email)
+    if mode == "setup":
+        print(json.dumps(setup(athlete)))
+    elif mode == "pending":
+        pending(athlete)
+    elif mode == "stalled":
+        stalled(athlete)
+    elif mode == "clear":
+        clear(athlete)
+    else:
+        raise SystemExit(f"unknown mode {mode}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])

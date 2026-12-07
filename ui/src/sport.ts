@@ -1,0 +1,73 @@
+// The one sport module (step 7a): how each of the engine's sport families is named, coloured and measured on
+// the pages. Keyed by the API's `Sport` enum (web/openapi.json, the engine's families), so a family the module
+// doesn't name is a type error here, and one it names that the API doesn't have is one too.
+import type { ComponentProps } from 'react'
+import type { components } from './api/openapi'
+import type { Badge } from './catalyst/badge'
+import { NONE, pace, speed, type PacePer } from './format/units'
+
+export type Sport = components['schemas']['Sport']
+type BadgeColor = NonNullable<ComponentProps<typeof Badge>['color']>
+
+/** How a workout's pace or speed is shown: a pace per a distance, a speed, or neither (strength). */
+export type Rate = { kind: 'pace'; per: PacePer } | { kind: 'speed' } | { kind: 'none' }
+
+export type SportInfo = {
+  label: string // the sport's name, on its badge
+  name: string // a workout's default name, when the athlete gave it none
+  indoorName: string // the same, indoors
+  badge: BadgeColor // Catalyst's badge colour
+  dot: string // the calendar's dot on a phone (a Tailwind class, written out so the build keeps it)
+  rate: Rate
+}
+
+const PACE_KM: Rate = { kind: 'pace', per: 1000 }
+const SPEED: Rate = { kind: 'speed' }
+
+export const SPORTS: Record<Sport, SportInfo> = {
+  ride: { label: 'Ride', name: 'Ride', indoorName: 'Indoor ride', badge: 'blue', dot: 'bg-blue-500', rate: SPEED },
+  run: { label: 'Run', name: 'Run', indoorName: 'Treadmill run', badge: 'orange', dot: 'bg-orange-500', rate: PACE_KM },
+  swim: {
+    label: 'Swim', name: 'Swim', indoorName: 'Pool swim', badge: 'cyan', dot: 'bg-cyan-500',
+    rate: { kind: 'pace', per: 100 },
+  },
+  walk_hike: {
+    label: 'Walk or hike', name: 'Walk or hike', indoorName: 'Indoor walk', badge: 'green', dot: 'bg-green-600',
+    rate: PACE_KM,
+  },
+  ski: { label: 'Ski', name: 'Ski', indoorName: 'Indoor ski', badge: 'sky', dot: 'bg-sky-400', rate: SPEED },
+  row: {
+    label: 'Row', name: 'Row', indoorName: 'Indoor row', badge: 'teal', dot: 'bg-teal-500',
+    rate: { kind: 'pace', per: 500 },
+  },
+  other: { label: 'Other', name: 'Workout', indoorName: 'Indoor workout', badge: 'zinc', dot: 'bg-zinc-400', rate: SPEED },
+  multisport: {
+    label: 'Multisport', name: 'Multisport', indoorName: 'Indoor multisport', badge: 'fuchsia', dot: 'bg-fuchsia-500',
+    rate: SPEED,
+  },
+  strength: {
+    label: 'Strength', name: 'Strength', indoorName: 'Strength', badge: 'violet', dot: 'bg-violet-500',
+    rate: { kind: 'none' },
+  },
+}
+
+/** A workout's name: the athlete's own, else the sport's default (indoors or not). */
+export function workoutName(workout: { name: string; sport: Sport; indoor: boolean }): string {
+  if (workout.name.trim() !== '') return workout.name
+  const info = SPORTS[workout.sport]
+  return workout.indoor ? info.indoorName : info.name
+}
+
+/** The label of a workout's pace or speed column for its sport. */
+export function rateLabel(sport: Sport): string {
+  const { rate } = SPORTS[sport]
+  return rate.kind === 'pace' ? 'Pace' : rate.kind === 'speed' ? 'Speed' : ''
+}
+
+/** A workout's pace or speed, as its sport shows it, from the server's cleaned average speed. */
+export function rateText(sport: Sport, avgSpeedMps: number | null | undefined): string {
+  const { rate } = SPORTS[sport]
+  if (rate.kind === 'pace') return pace(avgSpeedMps, rate.per)
+  if (rate.kind === 'speed') return speed(avgSpeedMps)
+  return NONE
+}

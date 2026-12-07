@@ -109,6 +109,196 @@
           "required": true
         }
       }
+    },
+    "/api/v1/workouts": {
+      "get": {
+        "operationId": "workouts",
+        "summary": "Workouts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkoutPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "workouts"
+        ]
+      }
+    },
+    "/api/v1/calendar": {
+      "get": {
+        "operationId": "calendar",
+        "summary": "Calendar",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "month",
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Month"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Calendar"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "``month``: \"YYYY-MM\"; none: the month of the athlete's today. A month outside the years the calendar\nreads is ``422 month_refused``.",
+        "tags": [
+          "workouts"
+        ]
+      }
+    },
+    "/api/v1/freshness": {
+      "get": {
+        "operationId": "freshness",
+        "summary": "Freshness",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Freshness"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "freshness"
+        ]
+      }
     }
   },
   "components": {
@@ -296,6 +486,363 @@
         ],
         "title": "HomeZoneIn",
         "type": "object"
+      },
+      "Sport": {
+        "description": "The engine's sport families (``trailden_engine.load.codes.FAMILIES``, in its order; a test holds the\ntwo equal). An enum in the contract, so the front end's sport module must name every one (a type error\notherwise).",
+        "enum": [
+          "ride",
+          "run",
+          "swim",
+          "walk_hike",
+          "ski",
+          "row",
+          "other",
+          "multisport",
+          "strength"
+        ],
+        "title": "Sport",
+        "type": "string"
+      },
+      "Workout": {
+        "description": "One workout as a list or a calendar shows it. The numbers are the cleaned ones (the best-efforts row),\nnever the file's own summary; a pending workout has none (``activities_read``).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "utc_offset_min": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Utc Offset Min"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "local_start": {
+            "format": "date-time",
+            "title": "Local Start",
+            "type": "string"
+          },
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "indoor": {
+            "title": "Indoor",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance M"
+          },
+          "moving_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Moving S"
+          },
+          "climb_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Climb M"
+          },
+          "avg_speed_mps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Speed Mps"
+          },
+          "load_points": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Points"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "start",
+          "utc_offset_min",
+          "day",
+          "local_start",
+          "sport",
+          "indoor",
+          "name",
+          "distance_m",
+          "moving_s",
+          "climb_m",
+          "avg_speed_mps",
+          "load_points",
+          "pending"
+        ],
+        "title": "Workout",
+        "type": "object"
+      },
+      "WorkoutPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Workout"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "items",
+          "offset",
+          "limit",
+          "next_offset"
+        ],
+        "title": "WorkoutPage",
+        "type": "object"
+      },
+      "Calendar": {
+        "description": "A month as six weeks, Monday first, built by the server: the browser does no day arithmetic.",
+        "properties": {
+          "month": {
+            "title": "Month",
+            "type": "string"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "prev": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prev"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          },
+          "weeks": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarWeek"
+            },
+            "title": "Weeks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "month",
+          "today",
+          "prev",
+          "next",
+          "weeks"
+        ],
+        "title": "Calendar",
+        "type": "object"
+      },
+      "CalendarDay": {
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "in_month": {
+            "title": "In Month",
+            "type": "boolean"
+          },
+          "workouts": {
+            "items": {
+              "$ref": "#/components/schemas/Workout"
+            },
+            "title": "Workouts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day",
+          "in_month",
+          "workouts"
+        ],
+        "title": "CalendarDay",
+        "type": "object"
+      },
+      "CalendarWeek": {
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/WeekTotals"
+          }
+        },
+        "required": [
+          "start",
+          "days",
+          "totals"
+        ],
+        "title": "CalendarWeek",
+        "type": "object"
+      },
+      "WeekTotals": {
+        "description": "The sums of the workouts the week lists (``calendar_read``): a week adds up to what it shows.",
+        "properties": {
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "distance_m": {
+            "title": "Distance M",
+            "type": "number"
+          },
+          "moving_s": {
+            "title": "Moving S",
+            "type": "integer"
+          },
+          "load_points": {
+            "title": "Load Points",
+            "type": "number"
+          }
+        },
+        "required": [
+          "workouts",
+          "pending",
+          "distance_m",
+          "moving_s",
+          "load_points"
+        ],
+        "title": "WeekTotals",
+        "type": "object"
+      },
+      "Freshness": {
+        "description": "Whether what the pages show is up to date (``training/freshness_read.py``). Not settled is per number,\nin the rows; the other three states are here.",
+        "properties": {
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "stalled": {
+            "title": "Stalled",
+            "type": "boolean"
+          },
+          "why": {
+            "items": {
+              "$ref": "#/components/schemas/StalledReason"
+            },
+            "title": "Why",
+            "type": "array"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pending",
+          "stalled",
+          "why",
+          "outdated"
+        ],
+        "title": "Freshness",
+        "type": "object"
+      },
+      "StalledReason": {
+        "enum": [
+          "worker_silent",
+          "no_job",
+          "job_failed"
+        ],
+        "title": "StalledReason",
+        "type": "string"
       }
     }
   },

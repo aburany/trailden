@@ -10,8 +10,10 @@ import {
   ServerStackIcon,
   TrophyIcon,
 } from '@heroicons/react/20/solid'
-import { Suspense } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { Suspense, useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router'
+import { FRESHNESS } from '../api/freshness'
 import { Navbar, NavbarSection, NavbarSpacer } from '../catalyst/navbar'
 import {
   Sidebar,
@@ -24,6 +26,7 @@ import {
   SidebarSpacer,
 } from '../catalyst/sidebar'
 import { SidebarLayout } from '../catalyst/sidebar-layout'
+import { FreshnessNotice } from './FreshnessNotice'
 import { PAGES } from './nav'
 
 const ICONS: Record<string, typeof HomeIcon> = {
@@ -42,6 +45,13 @@ function isCurrent(path: string, current: string): boolean {
 
 export function Frame() {
   const { pathname } = useLocation()
+  const client = useQueryClient()
+  // A page change asks for the freshness again when its answer is older than its staleTime (api/freshness.ts):
+  // a state that started while the pages were open shows, without a poll while nothing is pending.
+  useEffect(() => {
+    // cancelRefetch false: a call already under way (the first one, as the page starts) is the answer.
+    void client.refetchQueries({ queryKey: FRESHNESS, stale: true }, { cancelRefetch: false })
+  }, [client, pathname])
   const sidebar = (
     <Sidebar>
       <SidebarHeader>
@@ -81,6 +91,7 @@ export function Frame() {
   )
   return (
     <SidebarLayout navbar={navbar} sidebar={sidebar}>
+      <FreshnessNotice />
       <Suspense fallback={<p className="text-sm text-zinc-500">Loading…</p>}>
         <Outlet />
       </Suspense>

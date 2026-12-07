@@ -2,8 +2,10 @@
 // server couldn't be reached (offline, or the reload guard held back a second reload), a "Try again" asks
 // again, if the page gave one (`retry`): an answer of the API (ApiError) is the answer, asking again changes
 // nothing, so it gets no button.
+//
+// The text is a plain <p>, not Catalyst's Text: Text sets its own grey, and between two colour classes the
+// stylesheet's order decides, not the order in the attribute (it showed grey, 7.0 fix round).
 import { Button } from '../catalyst/button'
-import { Text } from '../catalyst/text'
 import { ApiError, ServerUnreachable } from '../api/client'
 
 export function Problem({ error, retry }: { error: unknown; retry?: () => void }) {
@@ -17,7 +19,7 @@ export function Problem({ error, retry }: { error: unknown; retry?: () => void }
   }
   return (
     <div role="alert" data-problem={error instanceof ServerUnreachable && error.offline ? 'offline' : 'error'}>
-      <Text className="text-red-700 dark:text-red-400">{what}</Text>
+      <p data-slot="text" className="text-base/6 text-red-700 sm:text-sm/6 dark:text-red-400">{what}</p>
       {retry && error instanceof ServerUnreachable && (
         <Button outline className="mt-3" onClick={retry}>
           Try again

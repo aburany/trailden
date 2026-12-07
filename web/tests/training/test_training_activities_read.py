@@ -194,3 +194,92 @@ def test_a_real_file_reads_as_its_stored_best_efforts(athlete: Athlete) -> None:
     detail = activities_read.detail(athlete, activity.pk)
     assert detail is not None
     assert detail.as_recorded.distance_m == activity.distance_m
+
+
+# --- step 7a: half-made workouts, the average speed, a range of days ----------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("missing", ["load", "best_efforts"])
+def test_a_half_made_workout_is_pending_with_no_numbers_at_all(owner: Athlete, missing: str) -> None:
+    """Ákos (7 Dec): a workout still being worked out shows as pending, with no numbers. Also when one of its
+    two rows is there: a distance without points (or points without a distance) is never shown, so a week
+    never adds up a number its own list doesn't show."""
+    from trailden_web.training.models import ActivityLoad
+
+    plan = tuple(w for w in history_plan() if w.key == "run")
+    history = load_history(owner, plan)
+    (ActivityLoad if missing == "load" else BestEffort).objects.of(owner).delete()
+    workout = activities_read.page(owner).items[0]
+    assert workout.id == history.ids["run"]
+    assert workout.pending
+    assert (workout.distance_m, workout.moving_s, workout.climb_m, workout.avg_speed_mps,
+            workout.load_points) == (None, None, None, None, None)
+    assert workout.sport == "run"
+
+
+@pytest.mark.django_db
+def test_the_average_speed_is_the_cleaned_distance_over_the_moving_time(history: History) -> None:
+    by_key = {w.key: w for w in history.workouts}
+    for workout in activities_read.page(history.athlete).items:
+        planned = next(p for p in history.workouts if history.ids[p.key] == workout.id)
+        if planned.pending or planned.distance_m is None:
+            assert workout.avg_speed_mps is None, planned.key
+        else:
+            assert workout.avg_speed_mps == planned.distance_m / planned.moving_s, planned.key
+    assert by_key["indoor"].distance_m is None  # the indoor ride has no distance: no speed either
+
+
+@pytest.mark.django_db
+def test_a_distance_of_zero_has_no_speed(owner: Athlete) -> None:
+    """Indoors the cleaned distance can be 0 (the made-up indoor rides'): no speed of 0 km/h."""
+    from dataclasses import replace
+
+    plan = tuple(replace(w, distance_m=0.0) for w in history_plan() if w.key == "indoor")
+    load_history(owner, plan)
+    workout = activities_read.page(owner).items[0]
+    assert (workout.distance_m, workout.avg_speed_mps) == (0.0, None)
+
+
+@pytest.mark.django_db
+def test_a_range_holds_the_workouts_of_its_local_days(
+        history: History, django_assert_num_queries: DjangoAssertNumQueries) -> None:
+    every = activities_read.page(history.athlete).items
+    for first, last in ((date(2026, 2, 23), date(2026, 4, 5)), (date(2026, 4, 1), date(2026, 4, 1)),
+                        (date(2026, 3, 1), date(2026, 3, 31)), (date(2026, 3, 6), date(2026, 3, 7))):
+        with django_assert_num_queries(2):  # the home zone and one read
+            found = activities_read.between(history.athlete, first, last)
+        expected = sorted((w for w in every if first <= w.day <= last), key=lambda w: (w.day, w.start, w.id))
+        assert found.items == tuple(expected), (first, last)
+        assert (found.first, found.last) == (first, last)
+    # 31 March in UTC, 1 April at home: only in a range that holds 1 April.
+    first_of_april = activities_read.between(history.athlete, date(2026, 4, 1), date(2026, 4, 1))
+    assert [w.id for w in first_of_april.items] == [history.ids["boundary"]]
+    assert history.ids["boundary"] not in {
+        w.id for w in activities_read.between(history.athlete, date(2026, 3, 1), date(2026, 3, 31)).items}
+    # On the trip: 04:15 UTC on 7 March is 6 March in New York.
+    sixth = activities_read.between(history.athlete, date(2026, 3, 6), date(2026, 3, 6))
+    assert [w.id for w in sixth.items] == [history.ids["trip"]]
+    home = days.home_zone_of(history.athlete)
+    with django_assert_num_queries(1):  # the caller has the home zone: one read
+        activities_read.between(history.athlete, date(2026, 3, 1), date(2026, 3, 31), home=home)
+
+
+@pytest.mark.django_db
+def test_a_range_has_a_cap_and_bounds(history: History) -> None:
+    first = date(2026, 1, 1)
+    longest = activities_read.between(history.athlete, first,
+                                      first + timedelta(days=activities_read.RANGE_MAX_DAYS - 1))
+    assert len(longest.items) == len(history.workouts)
+    low, high = activities_read.RANGE_BOUNDS
+    for bad in ((first, first + timedelta(days=activities_read.RANGE_MAX_DAYS)),  # one day too many
+                (date(2026, 3, 2), date(2026, 3, 1)),  # the first after the last
+                (low - timedelta(days=1), low + timedelta(days=5)),
+                (high - timedelta(days=5), high + timedelta(days=1))):
+        with pytest.raises(ValueError, match="a range is"):
+            activities_read.between(history.athlete, *bad)
+    with pytest.raises(TypeError):
+        activities_read.between(history.athlete, datetime(2026, 3, 1, tzinfo=UTC), date(2026, 3, 2))  # type: ignore[arg-type]
+    # The month of every year a month may be asked for fits the bounds with its six weeks around it.
+    assert activities_read.between(history.athlete, low, low).items == ()
+    assert activities_read.between(history.athlete, high, high).items == ()

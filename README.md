@@ -54,6 +54,11 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   home and settings, placeholders for the pages of 7a and 7c), its build committed in
   `web/src/trailden_web/frontend/`, and a browser check that runs the built pages under the real content policy
   (`ui/README.md`).
+- Step 7a is built: the first two real pages, **Workouts** (the list, newest first, paged) and **Calendar** (a
+  month as six weeks with week totals, built by the server), with their endpoints (`workouts`, `calendar`) and
+  one freshness answer per athlete (`freshness`: updating, stuck, outdated), shown as a notice on every page.
+  The cleaned numbers everywhere; a workout still being worked out is pending, with no numbers. The look waits
+  for Ákos' first visual round (`web/README.md`, "The API"; `ui/README.md`).
 
 ## Working on it
 

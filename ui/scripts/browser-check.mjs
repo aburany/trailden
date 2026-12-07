@@ -5,6 +5,14 @@
 // takes a page file away: gone once, the page reloads exactly once and shows the page (S7); gone for good, the
 // page reloads once and then shows our own error screen, never React Router's (S3).
 //
+// Step 7a's pages: the workout list (paging with absolute links, a pending row with no numbers, a row's link to
+// the workout's placeholder), the calendar (today, month navigation in the address, a day with six workouts
+// whose cell must hold, the phone's small form), the freshness notice ("updating" that clears and refreshes
+// the page, "stuck" with the status link), and the first strings a user typed that reach a page: a name with
+// markup must show as text (no element, no request, no handler run), a very long name must break no row or
+// cell. The extras come from scripts/browser_fixture.py; a second server signs in an athlete without workouts
+// for the empty states.
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
@@ -30,6 +38,9 @@ const PG_BIN = '/usr/lib/postgresql/16/bin'
 const BROWSER = join(homedir(), '.cache/ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell')
 const TILE_HOST = 'tiles.openfreemap.org'
 const ATHLETE = 'made-up-athlete@example.invalid'
+const EMPTY_ATHLETE = 'no-workouts@example.invalid' // signed in by a second server: the empty states
+const FIXTURE = join(REPO, 'ui/scripts/browser_fixture.py')
+const PAGE_SIZE = 25 // src/pages/Workouts.tsx
 const SIZES = {
   desktop: { viewport: { width: 1280, height: 800 } },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
@@ -64,6 +75,8 @@ let appPolicy = null // headers.APP_POLICY, read once from the Python code (S6)
 const policyChecks = [] // header checks under way (the response handlers are not async)
 const policySeen = new Map() // "<where>: <what>" -> how many answers' policy was checked
 const expectedErrors = new Set() // console errors a step caused on purpose (expectedConsole)
+let fixtureEnv = null // the environment of the Python processes (the fixture's)
+let extras = null // what scripts/browser_fixture.py made (setup)
 
 function fail(where, what) {
   failures.push(`${where}: ${what}`)
@@ -88,6 +101,22 @@ function django(args) {
       + 'from django.core.management import execute_from_command_line; '
       + `execute_from_command_line(['trailden-web', *${JSON.stringify(args)}])`,
   ]
+}
+
+/** A Python script with the web app loaded, the real systemctl out of reach (the same as django()). */
+function djangoScript(path, args) {
+  return [
+    '-c',
+    'import django; django.setup(); import trailden_web.status as status; '
+      + "status.SYSTEMCTL = '/nonexistent/systemctl'; "
+      + 'import runpy, sys; '
+      + `sys.argv = ${JSON.stringify([path, ...args])}; runpy.run_path(sys.argv[0], run_name='__main__')`,
+  ]
+}
+
+/** The made-up athlete's extras and states (scripts/browser_fixture.py): setup, pending, stalled, clear. */
+function fixture(mode) {
+  return run(PYTHON, djangoScript(FIXTURE, [mode, ATHLETE]), { env: fixtureEnv, cwd: REPO })
 }
 
 /** The app policy, as the server sends it: read from headers.py by Python itself (it is an f-string there). */
@@ -236,6 +265,10 @@ async function watch(context, base, where) {
     if (url.origin !== origin) return
     // A module script answered with the 404 a step asks for is also reported as aborted by Chromium.
     if (expected.some((e) => e.status === 404 && e.path === url.pathname)) return
+    if (cancelledByCheck.has(request) && request.failure()?.errorText === 'net::ERR_ABORTED') {
+      notes.push(`${where}: a call cancelled by the check's own page load: ${url.pathname}`)
+      return
+    }
     fail(where, `a request to the app failed: ${url.pathname} (${request.failure()?.errorText})`)
   })
   context.on('console', (message) => {
@@ -276,7 +309,45 @@ async function workersListen(page) {
 }
 
 async function shot(page, screens, size, name) {
-  if (screens) await page.screenshot({ path: join(screens, `${size}-${name}.png`), fullPage: true })
+  if (!screens) return
+  // From the top: a page scrolled down draws the fixed sidebar in the middle of a full-page screenshot.
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.screenshot({ path: join(screens, `${size}-${name}.png`), fullPage: true })
+}
+
+// The calls (fetch) of each page under way, from its first request on (tracked() right after newPage). Playwright's
+// "networkidle" can't say this: it is reached once per document, and the pages poll (the freshness notice).
+const underWay = new WeakMap()
+// Calls cancelled by a page load the check itself started (go): not failures of the app.
+const cancelledByCheck = new WeakSet()
+
+function tracked(page) {
+  let calls = underWay.get(page)
+  if (calls === undefined) {
+    calls = new Set()
+    underWay.set(page, calls)
+    page.on('request', (request) => {
+      if (['fetch', 'xhr'].includes(request.resourceType())) calls.add(request)
+    })
+    page.on('requestfinished', (request) => calls.delete(request))
+    page.on('requestfailed', (request) => calls.delete(request))
+  }
+  return calls
+}
+
+/** A page load once the current page's calls are done (300 ms without one, at most 10 s): a load cancels the
+ * calls still under way, and the check counts a cancelled call to the app as a failed one. One that starts in
+ * the moment before the load (a poll) is let through as cancelled by the check. */
+async function go(page, path) {
+  const calls = tracked(page)
+  const end = Date.now() + 10_000
+  let calm = 0
+  while (Date.now() < end && calm < 300) {
+    calm = calls.size === 0 ? calm + 50 : 0
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  for (const call of calls) cancelledByCheck.add(call)
+  await page.goto(path)
 }
 
 async function settle(page) {
@@ -302,12 +373,63 @@ async function navigateInApp(page, path) {
 
 // --- the walk -------------------------------------------------------------------------------------------------
 
-const PLACEHOLDERS = ['workouts', 'calendar', 'fitness', 'records', 'heatmap']
+const PLACEHOLDERS = ['fitness', 'records', 'heatmap']
+
+/** Waits (in Node) until `test()` holds, at most `ms`. */
+async function until(test, ms, what) {
+  const end = Date.now() + ms
+  while (!test()) {
+    if (Date.now() > end) throw new Error(`waited ${ms} ms for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+}
+
+/** The name with markup shows as text in `where` (a locator): no element was made from it, its handler never
+ * ran, and no request went to its image (`<img src=x>` would ask for ".../x"). */
+async function markupIsText(page, where, what) {
+  const text = await where.innerText()
+  if (!text.includes('<img src=x') || !text.includes('<b>bold</b>')) throw new Error(`${what}: the name with markup isn't shown as text`)
+  const found = await page.evaluate(() => ({
+    images: document.querySelectorAll('main img').length,
+    bold: document.querySelectorAll('main b').length,
+    flag: document.body.dataset.xss ?? null,
+  }))
+  if (found.images !== 0 || found.bold !== 0 || found.flag !== null) {
+    throw new Error(`${what}: the name with markup made elements or ran: ${JSON.stringify(found)}`)
+  }
+  const asked = [...appRequests.keys()].filter((key) => /\/x$/.test(key))
+  if (asked.length > 0) throw new Error(`${what}: the markup's image was asked for: ${asked.join(', ')}`)
+}
+
+/** Nothing is wider than the window: a long name broke no row (no sideways scroll). */
+async function noSidewaysScroll(page, what) {
+  const width = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, window: window.innerWidth }))
+  if (width.page > width.window) throw new Error(`${what}: the page is ${width.page}px wide in a ${width.window}px window`)
+}
+
+/** Every cell of the visible calendar grid has the same height, and nothing spills out of one: a day with six
+ * workouts (and a long name in it) holds. */
+async function gridHolds(page, size) {
+  const cells = await page.evaluate((large) => {
+    const selector = large ? '[data-month-view] div[data-day], [data-month-view] div[data-week]' : '[data-month-view] button[data-day]'
+    return [...document.querySelectorAll(selector)].map((cell) => ({
+      key: cell.getAttribute('data-day') ?? `week ${cell.getAttribute('data-week')}`,
+      height: Math.round(cell.getBoundingClientRect().height),
+      spills: cell.scrollWidth > cell.clientWidth + 1 || cell.scrollHeight > cell.clientHeight + 1,
+    }))
+  }, size === 'desktop')
+  if (cells.length !== (size === 'desktop' ? 48 : 42)) throw new Error(`the grid has ${cells.length} cells`)
+  const heights = new Set(cells.map((cell) => cell.height))
+  if (heights.size !== 1) throw new Error(`the grid's cells have different heights: ${[...heights].join(', ')}`)
+  const spilled = cells.filter((cell) => cell.spills).map((cell) => cell.key)
+  if (spilled.length > 0) throw new Error(`these cells spill: ${spilled.join(', ')}`)
+}
 
 async function walk(browser, base, size, screens) {
   const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
   await watch(context, base, size)
   const page = await context.newPage()
+  tracked(page)
   await workersListen(page)
   const step = async (name, action) => {
     try {
@@ -320,14 +442,105 @@ async function walk(browser, base, size, screens) {
   }
 
   await step('home', async () => {
-    await page.goto('/')
+    await go(page, '/')
     await page.getByText('Signed in as').waitFor()
     await page.locator('main').getByText('First workout', { exact: true }).waitFor()
     await settle(page)
     await shot(page, screens, size, 'home')
   })
+  await step('workouts', async () => {
+    fixture('clear')
+    await go(page, '/workouts')
+    await page.locator('[data-workouts-page="1"]').waitFor()
+    const rows = await page.locator('[data-workout]').count()
+    if (rows !== PAGE_SIZE) throw new Error(`the first page has ${rows} rows, not ${PAGE_SIZE}`)
+    const pending = page.locator(`[data-workout="${extras.pending}"]`)
+    if ((await pending.getAttribute('data-pending')) === null) throw new Error('the pending workout is not marked pending')
+    if ((await pending.locator('dl').count()) !== 0) throw new Error('the pending workout shows numbers')
+    await markupIsText(page, page.locator(`[data-workout="${extras.markup}"]`), 'the list')
+    const long = await page.locator(`[data-workout="${extras.long}"]`).boundingBox()
+    if (!long || long.height > (size === 'desktop' ? 120 : 200)) throw new Error(`the long name's row is ${long?.height}px high`)
+    await noSidewaysScroll(page, 'the list')
+    await shot(page, screens, size, 'workouts')
+    // Paging: absolute links, the page in the address.
+    const next = page.getByRole('link', { name: 'Next page' })
+    if ((await next.getAttribute('href')) !== '/workouts?page=2') throw new Error(`"next" links to ${await next.getAttribute('href')}`)
+    await next.click()
+    await page.locator('[data-workouts-page="2"]').waitFor()
+    if (new URL(page.url()).search !== '?page=2') throw new Error(`paging went to ${page.url()}`)
+    const previous = await page.getByRole('link', { name: 'Previous page' }).getAttribute('href')
+    if (previous !== '/workouts') throw new Error(`"previous" links to ${previous}`)
+    await shot(page, screens, size, 'workouts-page-2')
+    await go(page, '/workouts?page=99')
+    await page.locator('[data-empty="page"]').waitFor()
+    await go(page, '/workouts?page=abc')
+    await page.locator('[data-workouts-page="1"]').waitFor()
+    // A row is a link to the workout's page (a placeholder until 7b).
+    await page.locator(`[data-workout="${extras.markup}"] a`).click()
+    await page.locator('[data-placeholder="7b"]').waitFor()
+    if (new URL(page.url()).pathname !== `/workouts/${extras.markup}`) throw new Error(`the row led to ${page.url()}`)
+    await shot(page, screens, size, 'workout-placeholder')
+  })
+  await step('calendar', async () => {
+    const today = todayInBudapest()
+    await go(page, '/calendar')
+    await page.locator(`[data-calendar="${today.slice(0, 7)}"]`).waitFor()
+    await page.locator(`[data-day="${today}"][data-today]:visible`).waitFor() // the server's today, from me
+    await gridHolds(page, size)
+    await noSidewaysScroll(page, 'the calendar')
+    await shot(page, screens, size, 'calendar')
+    // The month is in the address: the previous one, then back.
+    await page.locator('[data-month-nav="prev"]').click()
+    await page.waitForURL(/\/calendar\?month=\d{4}-\d{2}$/)
+    const asked = new URL(page.url()).searchParams.get('month')
+    await page.locator(`[data-calendar="${asked}"]`).waitFor()
+    if (!(asked < today.slice(0, 7))) throw new Error(`"previous" went to ${asked}`)
+    await shot(page, screens, size, 'calendar-previous-month')
+    await page.locator('[data-month-nav="current"]').click()
+    await page.locator(`[data-calendar="${today.slice(0, 7)}"]`).waitFor()
+    if (new URL(page.url()).search !== '') throw new Error(`"this month" went to ${page.url()}`)
+    // The day with six workouts: its cell holds, its list shows them all, the markup as text.
+    const month = extras.crowded.slice(0, 7)
+    await go(page, `/calendar?month=${month}`)
+    await page.locator(`[data-calendar="${month}"]`).waitFor()
+    await gridHolds(page, size)
+    if (size === 'desktop') await page.locator(`[data-more="${extras.crowded}"]`).click()
+    else await page.locator(`button[data-day="${extras.crowded}"]`).click()
+    const panel = page.locator(`[data-day-panel="${extras.crowded}"]`)
+    await panel.waitFor()
+    const listed = await panel.locator('[data-panel-workout]').count()
+    if (listed !== extras.crowded_count) throw new Error(`the day lists ${listed} workouts, not ${extras.crowded_count}`)
+    await markupIsText(page, panel, 'the calendar')
+    await noSidewaysScroll(page, 'the calendar')
+    await shot(page, screens, size, 'calendar-crowded-day')
+    await go(page, '/calendar?month=2026-13')
+    await page.locator('[data-problem="month"]').waitFor()
+  })
+  await step('freshness', async () => {
+    // Pending, with a job of this athlete and a worker that answers: "updating".
+    fixture('pending')
+    await go(page, '/workouts')
+    await page.locator('[data-freshness="pending"]').waitFor()
+    await page.locator('[data-workouts-page="1"]').waitFor()
+    await shot(page, screens, size, 'freshness-updating')
+    // It clears: the notice goes, and the page asks for its data again by itself.
+    const asked = () => appRequests.get('GET /api/v1/workouts') ?? 0
+    const before = asked()
+    fixture('clear')
+    await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 })
+    await until(() => asked() > before, 5_000, 'the list to be asked for again')
+    // Stalled: a mark that no job will clear.
+    fixture('stalled')
+    await go(page, '/workouts')
+    await page.locator('[data-freshness="stalled"]').waitFor()
+    await page.locator('[data-workouts-page="1"]').waitFor()
+    const status = await page.locator('[data-freshness="stalled"] a').getAttribute('href')
+    if (status !== '/status') throw new Error(`the "stuck" notice links to ${status}`)
+    await shot(page, screens, size, 'freshness-stuck')
+    fixture('clear')
+  })
   await step('settings', async () => {
-    await page.goto('/settings')
+    await go(page, '/settings')
     const input = page.locator('input[name="home_zone"]')
     await input.waitFor()
     await page.waitForFunction(() => document.querySelector('input[name="home_zone"]')?.value !== '')
@@ -347,17 +560,18 @@ async function walk(browser, base, size, screens) {
     await page.getByRole('button', { name: 'Save' }).click()
     await page.locator('[data-saved="Europe/Budapest"]').waitFor()
     await shot(page, screens, size, 'settings')
+    fixture('clear') // a zone change marks the fitness rows: the later pages' notice stays out of the way
   })
   for (const name of PLACEHOLDERS) {
     await step(name, async () => {
-      await page.goto(`/${name}`)
+      await go(page, `/${name}`)
       await page.locator('[data-placeholder]').waitFor()
       await shot(page, screens, size, name)
     })
   }
   await step('navigate', async () => {
     // A click through the app's own navigation (motion's indicator; on the phone, the menu's dialog).
-    await page.goto('/')
+    await go(page, '/')
     await page.getByText('Signed in as').waitFor()
     if (size === 'phone') {
       await page.getByRole('button', { name: 'Open navigation' }).click()
@@ -370,11 +584,11 @@ async function walk(browser, base, size, screens) {
     await page.waitForTimeout(500) // the indicator's animation
   })
   await step('not found', async () => {
-    await page.goto('/no/such/page')
+    await go(page, '/no/such/page')
     await page.getByText('There is no such page.').waitFor()
   })
   await step('probe', async () => {
-    await page.goto('/probe')
+    await go(page, '/probe')
     await page.locator('[data-probe-map="ready"]').waitFor({ timeout: 60_000 })
     await page.locator('[data-probe-chart="ready"]').waitFor({ timeout: 60_000 })
     const chart = await page.locator('[data-probe-chart]').boundingBox()
@@ -435,6 +649,18 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
       const reload = await page.locator('[data-reload-link]').getAttribute('href')
       const status = await page.getByRole('link', { name: 'Status' }).getAttribute('href')
       if (reload !== '/probe' || status !== '/status') fail(where, `the error screen's links are ${reload} and ${status}`)
+      // The problem's text is red, as its class asks (7.0 fix round: Catalyst's Text made it grey).
+      const colour = await page.evaluate(() => {
+        const text = document.querySelector('[data-route-error="shown"] [role="alert"] p')
+        const red = document.createElement('p')
+        red.className = 'text-red-700'
+        document.body.append(red)
+        const want = getComputedStyle(red).color
+        red.remove()
+        return { got: text === null ? null : getComputedStyle(text).color, want }
+      })
+      if (colour.got !== colour.want) fail(where, `the problem's text is ${colour.got}, not red (${colour.want})`)
+      notes.push(`${where}: the problem's text colour is ${colour.got} (text-red-700: ${colour.want})`)
       await shot(page, screens, 'desktop', 'page-file-gone')
     } else {
       await page.locator('[data-probe-map="ready"]').waitFor({ timeout: 60_000 })
@@ -463,6 +689,32 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
   await context.close()
 }
 
+/** An athlete without workouts (a second server, signed in as another made-up email): the list's and the
+ * calendar's empty states, at both sizes. */
+async function noWorkouts(browser, base, screens) {
+  for (const size of Object.keys(SIZES)) {
+    const where = `${size}, no workouts`
+    const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
+    await watch(context, base, where)
+    const page = await context.newPage()
+    tracked(page)
+    try {
+      await go(page, '/workouts')
+      await page.locator('[data-empty="workouts"]').waitFor()
+      await shot(page, screens, size, 'workouts-empty')
+      await go(page, '/calendar')
+      await page.locator('[data-empty="calendar"]').waitFor()
+      await page.locator('[data-month-view]').waitFor()
+      await shot(page, screens, size, 'calendar-empty')
+    } catch (error) {
+      fail(where, error.message.split('\n')[0])
+    }
+    for (const v of await violations(page).catch(() => [])) fail(where, `policy violation: ${v}`)
+    await Promise.all(policyChecks.splice(0))
+    await context.close()
+  }
+}
+
 /** The chart's HTML tooltip, for comparison only: what the policy says to it (not a failure of the check). */
 async function htmlTooltip(browser, base) {
   const context = await browser.newContext({ ...SIZES.desktop, baseURL: base, serviceWorkers: 'block' })
@@ -487,14 +739,15 @@ async function htmlTooltip(browser, base) {
 // --- main -----------------------------------------------------------------------------------------------------
 
 // What has been started, for the cleanup (also on Ctrl-C or a kill).
-const started = { work: null, db: null, server: null, browser: null, postgres: false }
+const started = { work: null, db: null, servers: [], browser: null, postgres: false }
 
 async function cleanup() {
-  const { browser, server, db, work } = started
+  const { browser, servers, db, work } = started
   started.browser = null
-  started.server = null
+  started.servers = []
   if (browser) await browser.close().catch(() => undefined)
-  if (server && server.exitCode === null) {
+  for (const server of servers) {
+    if (server.exitCode !== null) continue
     server.kill('SIGTERM')
     await new Promise((resolve) => {
       const late = setTimeout(resolve, 5000)
@@ -516,6 +769,20 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     console.log(`\nstopped (${signal}): cleaning up`)
     cleanup().finally(() => process.exit(130))
   })
+}
+
+/** Django's development server on a free port, signed in as `email` (the dev login); its log's end is kept. */
+async function startServer(env, email) {
+  const port = await freePort()
+  const base = `http://127.0.0.1:${port}`
+  const server = spawn(PYTHON, django(['runserver', '--noreload', `127.0.0.1:${port}`]), {
+    env: { ...env, TRAILDEN_DEV_LOGIN_EMAIL: email, TRAILDEN_DEV_ORIGINS: base }, cwd: REPO, stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  started.servers.push(server)
+  const log = { text: '' }
+  server.stderr.on('data', (chunk) => { log.text = (log.text + chunk).slice(-20_000) })
+  await waitForServer(base, server)
+  return { base, log }
 }
 
 async function main() {
@@ -540,26 +807,24 @@ async function main() {
       '-l', join(work, 'pg.log'), '-w', '-t', '60', 'start'])
     started.postgres = true
 
-    const port = await freePort()
-    const base = `http://127.0.0.1:${port}`
     const env = {
       PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'C.UTF-8',
       DJANGO_SETTINGS_MODULE: 'trailden_web.settings_dev',
       TRAILDEN_DB_HOST: socket, TRAILDEN_DB_NAME: 'postgres', TRAILDEN_DB_USER: 'trailden',
       TRAILDEN_DATA_DIR: join(work, 'data'), TRAILDEN_RESULT_DIR: join(work, 'results'),
-      TRAILDEN_STATE_DIR: join(work, 'state'), TRAILDEN_DEV_LOGIN_EMAIL: ATHLETE, TRAILDEN_DEV_ORIGINS: base,
+      TRAILDEN_STATE_DIR: join(work, 'state'),
     }
+    fixtureEnv = env
     appPolicy = readAppPolicy(env)
     run(PYTHON, django(['migrate', '--noinput', '-v', '0']), { env, cwd: REPO })
     const today = todayInBudapest()
     const made = run(PYTHON, django(['made_up_athlete', '--start', daysBefore(today, DAYS - 1), '--days', String(DAYS)]), { env, cwd: REPO })
     notes.push(`made-up athlete: ${DAYS} days up to ${today} (${made.trim().split('\n').at(-1)})`)
+    extras = JSON.parse(fixture('setup').trim().split('\n').at(-1))
+    notes.push(`step 7a extras: ${extras.crowded_count} workouts on ${extras.crowded}, a pending workout on `
+      + `${extras.pending_day}, names with markup (${extras.markup}) and very long (${extras.long})`)
 
-    const server = spawn(PYTHON, django(['runserver', '--noreload', `127.0.0.1:${port}`]), { env, cwd: REPO, stdio: ['ignore', 'ignore', 'pipe'] })
-    started.server = server
-    let serverLog = ''
-    server.stderr.on('data', (chunk) => { serverLog = (serverLog + chunk).slice(-20_000) })
-    await waitForServer(base, server)
+    const { base, log } = await startServer(env, ATHLETE)
 
     const browser = await chromium.launch({
       executablePath: BROWSER, headless: true,
@@ -570,12 +835,17 @@ async function main() {
     for (const size of Object.keys(SIZES)) await walk(browser, base, size, screens)
     await pageFileGone(browser, base, chunk, { forGood: false }, screens)
     await pageFileGone(browser, base, chunk, { forGood: true }, screens)
+    const empty = await startServer(env, EMPTY_ATHLETE)
+    await noWorkouts(browser, empty.base, screens)
     notes.push(`the app policy (headers.py) checked on ${[...policySeen].map(([key, n]) => `${key} x${n}`).join(', ')}`)
     const html = await htmlTooltip(browser, base)
     notes.push(html.length === 0
       ? 'the HTML tooltip (renderMode "html") caused no policy violation'
       : `the HTML tooltip (renderMode "html") was refused by the policy: ${[...new Set(html)].join('; ')}`)
-    if (failures.length > 0 && serverLog) notes.push(`server log (end):\n${serverLog.slice(-3000)}`)
+    const asked = [...appRequests.keys()].filter((key) => /\/x$/.test(key))
+    if (asked.length > 0) fail('the whole run', `the markup's image was asked for: ${asked.join(', ')}`)
+    if (failures.length > 0 && log.text) notes.push(`server log (end):\n${log.text.slice(-3000)}`)
+    if (failures.length > 0 && empty.log.text) notes.push(`second server's log (end):\n${empty.log.text.slice(-3000)}`)
   } finally {
     await cleanup()
   }
@@ -604,5 +874,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken')
 }

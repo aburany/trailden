@@ -1,6 +1,7 @@
 // `GET /api/v1/me` and `PUT /api/v1/me/home-zone`, typed from the contract (openapi.ts).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { rememberCsrfToken, request } from './client'
+import { FRESHNESS } from './freshness'
 import type { components } from './openapi'
 
 export type Me = components['schemas']['Me']
@@ -30,6 +31,8 @@ export function useSetHomeZone() {
   return useMutation({
     mutationFn: (zone: string) =>
       request<HomeZone>('PUT', '/api/v1/me/home-zone', { home_zone: zone } satisfies components['schemas']['HomeZoneIn']),
-    onSuccess: () => client.invalidateQueries({ queryKey: ME }),
+    // A new zone can move days: `me`'s today, and the rows the server marks for the worker (freshness).
+    onSuccess: () => Promise.all([client.invalidateQueries({ queryKey: ME }),
+      client.invalidateQueries({ queryKey: FRESHNESS })]),
   })
 }

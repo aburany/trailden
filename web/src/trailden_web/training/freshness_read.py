@@ -1,0 +1,127 @@
+"""Whether what the pages show of an athlete is up to date: one answer per athlete (design review, S3;
+step 7a). A page polls it while something is pending and asks for its data again when it clears.
+
+The four states a page needs:
+
+- **not settled**: a number whose history is too short to trust. Per number, in the rows themselves
+  (``fitness_read``'s ``settled``): not here.
+- **pending**: something waits for the worker that will change what is shown: files not processed yet, or a
+  mark that a recompute is due (the records, the fitness rows, the load after a threshold change). The same
+  parts as ``records_read.freshness`` and the fitness readers' ``pending`` together (a test holds them equal).
+- **outdated**: stored rows of another engine version or other settings (best efforts, records, fitness rows),
+  or a workout without its best efforts: the next update's version recompute works them out again. The same
+  parts as the records' and the fitness readers' ``outdated`` together. (So a workout without best efforts
+  is ``pending`` in a list, with no numbers, while this says ``outdated``, not pending: nothing the worker
+  will do now fills it in.)
+- **stalled**: pending, but nothing is working on it. Either **no job of this athlete** waits or runs (a job
+  that failed leaves its mark and no waiting job; ``job_failed`` says when one of theirs failed), or **the
+  worker is silent**: its heartbeat is older than the status page's limit (``report.WORKER_STALE_MINUTES``) or
+  was never seen. A job is this athlete's when its arguments name them (``athlete_id``: every training job
+  takes it): another athlete's job, or the worker's own heartbeat, never makes this one look alive.
+
+The status page reads the same two things for everyone (the heartbeat, the failed jobs); this reads them for
+one athlete, in one query, with ``now`` from the caller (``trailden_web.clock``). Nothing here writes, and
+nothing is logged.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from django.db.models import Exists, Subquery
+from procrastinate.contrib.django.models import ProcrastinateJob
+
+from trailden_engine.version import ENGINE_VERSION
+from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
+from trailden_web.report import WORKER_STALE_MINUTES
+from trailden_web.training import fitness, records
+from trailden_web.training.codes import RawFileStatus
+from trailden_web.training.models import (
+    Achievement,
+    Activity,
+    BestEffort,
+    FitnessRecomputeMark,
+    LoadRecomputeMark,
+    MetricSnapshot,
+    RawFile,
+    RecordsRecomputeMark,
+)
+
+# Why a pending state is stalled (``AthleteFreshness.why``), in this order.
+WORKER_SILENT = "worker_silent"  # the worker's heartbeat is older than WORKER_STALE_MINUTES, or never seen
+NO_JOB = "no_job"  # no job of this athlete waits or runs
+JOB_FAILED = "job_failed"  # with no_job: a job of this athlete failed (the status page lists failed jobs)
+REASONS = (WORKER_SILENT, NO_JOB, JOB_FAILED)
+
+ALIVE = ("todo", "doing")  # Procrastinate's states of a job that waits or runs
+FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class AthleteFreshness:
+    pending: bool  # something waits for the worker (also when it is stalled)
+    outdated: bool  # rows of another engine version or other settings: the next update works them out
+    stalled: bool  # pending, and nothing is working on it (``why``)
+    why: tuple[str, ...]  # empty unless stalled: codes of ``REASONS``
+
+    @property
+    def up_to_date(self) -> bool:
+        return not self.pending and not self.outdated
+
+
+def _athlete_id(athlete: Athlete | int) -> int:
+    athlete_id = athlete.pk if isinstance(athlete, Athlete) else athlete
+    if type(athlete_id) is not int:
+        raise TypeError("an athlete, or the id of one")
+    return athlete_id
+
+
+def worker_silent(seen_at: datetime | None, now: datetime) -> bool:
+    """The status page's rule (``status._worker_minutes_ago`` and ``report``): whole minutes since the
+    heartbeat, more than ``WORKER_STALE_MINUTES`` is silent; never seen is silent."""
+    if seen_at is None:
+        return True
+    return max(0, int((now - seen_at).total_seconds() // 60)) > WORKER_STALE_MINUTES
+
+
+def freshness(athlete: Athlete | int, *, now: datetime) -> AthleteFreshness:
+    """The athlete's state, for the moment ``now`` (aware). One query, each part an ``EXISTS``."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must carry a time zone")
+    athlete_id = _athlete_id(athlete)
+    jobs = ProcrastinateJob.objects.filter(args__athlete_id=athlete_id)
+    current = Achievement.objects.of(athlete_id).filter(retired_at__isnull=True)
+    found = Athlete.objects.filter(pk=athlete_id).values_list(
+        # pending: the parts of records_read.freshness and of the fitness readers
+        Exists(RecordsRecomputeMark.objects.of(athlete_id)),
+        Exists(FitnessRecomputeMark.objects.of(athlete_id)),
+        Exists(LoadRecomputeMark.objects.of(athlete_id)),
+        Exists(RawFile.objects.of(athlete_id).filter(status=RawFileStatus.WAITING.value)),
+        # outdated: the same
+        Exists(BestEffort.objects.of(athlete_id).exclude(
+            engine_version=ENGINE_VERSION, settings_version=records.EFFORT_SETTINGS.version())),
+        Exists(Activity.objects.of(athlete_id).filter(best_efforts__isnull=True)),
+        Exists(current.exclude(engine_version=ENGINE_VERSION,
+                               settings_version=records.RECORD_SETTINGS.version())),
+        Exists(MetricSnapshot.objects.of(athlete_id).exclude(
+            model_version=fitness.FITNESS_SETTINGS.model_version())),
+        # stalled: this athlete's jobs, and the worker's heartbeat
+        Exists(jobs.filter(status__in=ALIVE)),
+        Exists(jobs.filter(status=FAILED)),
+        Subquery(WorkerHeartbeat.objects.filter(name=WORKER_HEARTBEAT).values("seen_at")[:1])).first()
+    if found is None:
+        return AthleteFreshness(pending=False, outdated=False, stalled=False, why=())  # no such athlete
+    *flags, seen_at = found
+    marks, outdated_parts, (alive, failed) = flags[:4], flags[4:8], flags[8:10]
+    pending = any(bool(flag) for flag in marks)
+    silent = worker_silent(seen_at, now)
+    why: list[str] = []
+    if pending and silent:
+        why.append(WORKER_SILENT)
+    if pending and not alive:
+        why.append(NO_JOB)
+        if failed:
+            why.append(JOB_FAILED)
+    return AthleteFreshness(pending=pending, outdated=any(bool(flag) for flag in outdated_parts),
+                            stalled=bool(why), why=tuple(why))

@@ -2,7 +2,7 @@
 
 The Trailden web app: Django, PostgreSQL, run by gunicorn on the NAS container, with a background worker
 (Procrastinate). So far it has the login check, a health check, a status page with a report to paste, the
-worker with its jobs, the JSON API (Django Ninja; two endpoints so far, see "The API"), and the serving of the
+worker with its jobs, the JSON API (Django Ninja; five endpoints so far, see "The API"), and the serving of the
 pages that step 7 builds in `ui/` (see "The built pages"; until they are built, `/` is a plain page that says
 so). The systemd units are in `ops/systemd/`; the Cloudflare tunnel
 that makes the app reachable is `trailden-tunnel.service` there (see `ops/README.md`, "Web address").
@@ -344,8 +344,45 @@ argument. A test sets it with the `clock_at` fixture.
 |---|---|
 | `GET /api/v1/me` (`me`) | `email`, `home_zone`, `today` (in the home zone), `first_workout_day` and `last_workout_day` (local days; null without workouts), `counts` (`workouts`, `files_waiting`, `files_failed`), `release` (`vN.N.N`, null when unknown), `csrf_token` |
 | `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused` |
+| `GET /api/v1/workouts?offset=&limit=` (`workouts`) | one page of the list, newest first: `items` (each a `Workout`, below), `offset`, `limit`, `next_offset` (null on the last page). `activities_read.page` as it is. `offset` 0 to 1,000,000, `limit` 1 to 200 (default 50); anything else is a 422 on that query field |
+| `GET /api/v1/calendar?month=YYYY-MM` (`calendar`) | a month as six weeks, built by the server: `month` (the month answered), `today` (the athlete's), `prev` and `next` (`"2026-10"`; null past 1900 and 9998), `weeks` (six: `start`, its Monday; `days`, Monday to Sunday, each `day`, `in_month` and its `workouts`; `totals`). Without `month`: the month of the athlete's today. A month that isn't one: 422 `string_pattern_mismatch`; a year outside 1900 to 9998: 422 `month_refused` |
+| `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` (below) |
 
-Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`).
+Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
+calendar's month too, `test_api_workouts.py`).
+
+**A workout** (`Workout`, in the list and the calendar; `training/activities_read.py` decides it): `id`, `start`
+(UTC), `utc_offset_min`, `day` and `local_start` (the server's, `days.py`), `sport` (an enum of the engine's sport
+families, `Sport`: the front end's sport module must name every one), `indoor`, `name` (the athlete's, `""` none),
+and the **cleaned numbers** of its best-efforts row: `distance_m`, `moving_s`, `climb_m`, `avg_speed_mps` (that
+distance over that moving time; null without a distance or with a distance of 0) and the load's `load_points`.
+Never the file's own summary. A workout whose best efforts **or** load are not there yet is `pending`, with **no
+numbers at all** (step 7a: also when one of the two rows is there, so a page never shows a half).
+
+**The calendar's weeks** (`training/calendar_read.py`): six weeks from the Monday on or before the month's first
+day (`trailden_engine.days.week_start`, in the home zone's calendar), read with one `activities_read.between` of
+the 42 days (a range is capped at 92 days). **A week's totals are the sums of the workouts the same answer lists
+for it**: `workouts` (all), `pending` (those without numbers), `distance_m`, `moving_s`, `load_points` over the
+others (`math.fsum`). A test holds each week's totals to what the answer lists, on the history fixture. The
+records' totals (`records_read.totals`, the engine's `totals_of`) read the best-efforts rows instead: the two
+agree when no workout of the week is pending, and differ when one has its best efforts but not yet its load
+(theirs count its distance and time; the calendar shows it as pending and adds nothing). Two queries (the home
+zone, the workouts), three with the login's.
+
+**Freshness** (`training/freshness_read.py`, design review S3), one answer for the athlete, in one query:
+
+| State | Means |
+|---|---|
+| not settled | a number whose history is too short: per number, in the rows (not here) |
+| `pending` | something waits for the worker: files not processed yet, or a mark that the records, the fitness rows or the load must be worked out again. The records' and the fitness readers' `pending` together (a test holds them equal) |
+| `outdated` | rows of another engine version or other settings, or a workout without best efforts: the next update's recompute works them out. The records' and the fitness readers' `outdated` together. So a workout without best efforts is pending in a list (no numbers) while this says outdated |
+| `stalled` | pending, and nothing is working on it. `why`: `worker_silent` (the worker's heartbeat is older than the status page's 5 minutes, or never seen), `no_job` (no job of **this athlete** waits or runs: `todo` or `doing`, its arguments' `athlete_id`), with `job_failed` when one of theirs failed |
+
+The job table and the heartbeat belong to no athlete (the scope scan exempts them by name): a job counts only when
+its arguments name this athlete, so another athlete's job, or the heartbeat's own, never makes this one look alive
+(`test_training_freshness_read.py`). The pages ask it from the frame: every 5 seconds while something is pending,
+else at a page change or a window focus when the last answer is older than 30 seconds; when a pending state clears,
+they ask for their data again.
 
 ## The built pages
 
@@ -884,18 +921,24 @@ weekly totals often enough to store them.
   refused (what `GET /api/v1/me` shows).
 - `page(athlete, offset=0, limit=50)`: newest first, at most 200 a page; `next_offset` is None on the last page
   (one more row is read instead of counting them all).
-- `month(athlete, year, month)`: the workouts whose **local day** is in the month (read with two days to spare
-  at each end, then kept by their day), by day and start.
+- `between(athlete, first, last, home=None)` (step 7a): the workouts whose **local day** is from `first` to
+  `last` (read with two days to spare at each end, then kept by their day), by day and start; at most 92 days,
+  from December 1899 to January 9999. `home`: the home zone when the caller has it (one query less). The
+  calendar reads its six weeks with it (`calendar_read.month_grid`).
+- `month(athlete, year, month)`: `between` of the month's days.
 - `detail(athlete, activity_id)`: one workout; None for no such workout, another athlete's too.
 
 Each `Workout` has its start (UTC), the watch's offset, its `day` and `local_start` (from `days.py` only), its
-sport, indoor, the athlete's name for it, `distance_m`, `moving_s`, `climb_m`, `load_points` and `pending`.
+sport, indoor, the athlete's name for it, `distance_m`, `moving_s`, `climb_m`, `avg_speed_mps` (step 7a: the
+cleaned distance over the moving time, None without a distance or with one of 0), `load_points` and `pending`.
 Three rules, decided here once:
 
 - **The numbers are the cleaned ones everywhere** (Ákos, 7 Dec): the best-efforts row's distance, moving time and
   climbing, which the totals add up. A workout without its best efforts or its load (the worker hasn't run yet)
-  is `pending`, with no numbers: it never falls back to the file's summary. The summary is only on the detail,
-  as `as_recorded` (elapsed and timer seconds, distance, ascent, speed, heart rate, power, cadence).
+  is `pending`, with **no numbers at all** (step 7a: also when one of the two rows is there; before, a workout
+  with best efforts and no load showed its distance): it never falls back to the file's summary. The summary is
+  only on the detail, as `as_recorded` (elapsed and timer seconds, distance, ascent, speed, heart rate, power,
+  cadence).
 - **The sport** is the one the derived rows were worked out for (an edit's override counts): the best efforts'
   family, else the load's; a pending workout takes the override, else the file's family.
 - **A list is one query** for the workouts (edit, load and best efforts joined; their jsonb not read), plus the
@@ -1022,6 +1065,11 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   when `ui/node_modules` is missing.
 - `training/test_training_activities_read.py` and `training/test_training_fitness_chart.py`: the readers of
   step 7.0, with their query counts.
+- Step 7a: `test_api_workouts.py` (the three endpoints: what they hold, the bounds of what they take, each week's
+  totals equal to the sum of the workouts the same answer lists, query counts), `training/test_training_calendar_read.py`
+  (the grid, the week totals and how they compare with the records' totals), `training/test_training_freshness_read.py`
+  (the four states, the athlete scoping of "stalled", agreement with the records' and the fitness readers'
+  freshness, one query), and `between` and the half-made pending workout in `test_training_activities_read.py`.
 
 **Fixtures for the API** (`conftest.py`, `api_helpers.py`): `owner` (the athlete of the signed-in address:
 store an API test's rows for this one, or the test passes on no data), `api` (a client that sends the signed

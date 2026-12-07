@@ -1,6 +1,9 @@
 // The tests run with TZ=Pacific/Kiritimati (UTC+14, package.json): a day read through a local Date would move.
 import { describe, expect, it } from 'vitest'
-import { NONE, addDays, dayToUtcMs, duration, formatDay, km, metres, pace, parseDay, speed, wallClock } from './units'
+import {
+  NONE, addDays, dayOfMonth, dayToUtcMs, duration, formatDay, formatMonth, isMonth, km, metres, pace, parseDay, points,
+  speed, wallClock,
+} from './units'
 
 describe('distances', () => {
   it('formats kilometres and metres', () => {
@@ -34,6 +37,9 @@ describe('times', () => {
     expect(pace(1000 / 299.6)).toBe('5:00 /km') // rounded once, as a whole number of seconds
     expect(pace(0)).toBe(NONE)
     expect(pace(null)).toBe(NONE)
+    expect(pace(1.25, 100)).toBe('1:20 /100 m')
+    expect(pace(500 / 115, 500)).toBe('1:55 /500 m')
+    expect(pace(0, 100)).toBe(NONE)
     expect(speed(7.9)).toBe('28.4 km/h')
     expect(speed(Number.NaN)).toBe(NONE)
   })
@@ -65,5 +71,26 @@ describe('days', () => {
     expect(wallClock('2026-03-06T23:15:00-05:00')).toBe('23:15')
     expect(wallClock('2026-03-31T00:30:00+02:00')).toBe('00:30')
     expect(() => wallClock('23:15')).toThrow()
+  })
+})
+
+describe('step 7a', () => {
+  it('formats load points whole', () => {
+    expect(points(63.6)).toBe('64')
+    expect(points(1234.4)).toBe('1,234')
+    expect(points(0)).toBe('0')
+    for (const bad of [null, undefined, -1, Number.NaN]) expect(points(bad)).toBe(NONE)
+  })
+  it('reads a month and the day of the month from the server\'s text, never through a local Date', () => {
+    expect(formatMonth('2026-11')).toBe('November 2026')
+    expect(formatMonth('2026-01')).toBe('January 2026') // read in UTC: a local Date west of UTC would say
+    expect(formatMonth('2025-12')).toBe('December 2025') // the month before for midnight of the 1st
+    expect(dayOfMonth('2026-03-05')).toBe('5')
+    expect(dayOfMonth('2026-03-31')).toBe('31')
+    for (const good of ['2026-11', '1900-01', '9998-12']) expect(isMonth(good)).toBe(true)
+    for (const bad of ['2026-13', '2026-1', '26-11', '2026-11-01', 'next', '', null, undefined]) {
+      expect(isMonth(bad)).toBe(false)
+    }
+    expect(() => formatMonth('2026-13')).toThrow()
   })
 })
