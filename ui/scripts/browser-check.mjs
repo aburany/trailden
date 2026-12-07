@@ -1,0 +1,431 @@
+// The browser check (step 7.0, review S10): the built bundle, served by Django with its real headers, in the
+// box's headless Chromium, at a desktop and a phone size. It fails on any content-policy violation, any console
+// error, any failed request to the app, and any request to a host other than the app and the tile host.
+//
+//   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
+//
+// --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
+// run that confirms which hosts and paths the map really asks for.
+//
+// It starts everything itself and stops it again, also on failure: a throwaway PostgreSQL (as the web tests
+// do), the development settings with the dev login, the made-up athlete (its last day is today in Budapest,
+// review S8), Django's development server on a free port. The tile host is never reached: its requests are
+// answered here (empty tiles, a 1x1 image, a TileJSON) and listed at the end. Nothing goes to the network.
+// Never the real systemctl: every Python process it starts points trailden_web.status.SYSTEMCTL nowhere.
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright-core'
+
+const REPO = fileURLToPath(new URL('../../', import.meta.url))
+const PYTHON = join(REPO, '.venv/bin/python')
+const PG_BIN = '/usr/lib/postgresql/16/bin'
+const BROWSER = join(homedir(), '.cache/ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell')
+const TILE_HOST = 'tiles.openfreemap.org'
+const ATHLETE = 'made-up-athlete@example.invalid'
+const SIZES = {
+  desktop: { viewport: { width: 1280, height: 800 } },
+  phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+}
+// A 1x1 transparent PNG (the stand-in for raster tiles and the sprite sheet).
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+
+function option(name, fallback) {
+  const at = process.argv.indexOf(`--${name}`)
+  return at > 0 ? process.argv[at + 1] : fallback
+}
+
+const KEEP = process.argv.includes('--keep')
+const REAL_TILES = process.argv.includes('--real-tiles')
+const DAYS = Number(option('days', '84'))
+
+// --- what the check found -------------------------------------------------------------------------------------
+
+const failures = []
+const notes = []
+const warnings = new Set() // console warnings: listed, not failures
+const tileRequests = new Map() // path -> count
+const appRequests = new Map() // "METHOD path" -> count
+let expected = [] // [{ status, path }]: answers the current step asks for on purpose (the 422 of a wrong zone)
+
+function fail(where, what) {
+  failures.push(`${where}: ${what}`)
+}
+
+// --- processes ----------------------------------------------------------------------------------------------
+
+function run(command, args, options = {}) {
+  const reply = spawnSync(command, args, { encoding: 'utf8', ...options })
+  if (reply.status !== 0) {
+    throw new Error(`${command} ${args.join(' ')} failed:\n${(reply.stdout ?? '').slice(-1500)}\n${(reply.stderr ?? '').slice(-1500)}`)
+  }
+  return reply.stdout
+}
+
+/** Python with the web app loaded, the real systemctl out of reach, then Django's command line. */
+function django(args) {
+  return [
+    '-c',
+    'import django; django.setup(); import trailden_web.status as status; '
+      + "status.SYSTEMCTL = '/nonexistent/systemctl'; "
+      + 'from django.core.management import execute_from_command_line; '
+      + `execute_from_command_line(['trailden-web', *${JSON.stringify(args)}])`,
+  ]
+}
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
+    })
+  })
+}
+
+function todayInBudapest() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Budapest' }).format(new Date())
+}
+
+function daysBefore(day, n) {
+  return new Date(Date.parse(`${day}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10)
+}
+
+async function waitForServer(base, server) {
+  for (let i = 0; i < 300; i += 1) {
+    if (server.exitCode !== null) throw new Error('the Django server stopped')
+    try {
+      const answer = await fetch(`${base}/healthz`)
+      if (answer.status === 200) return
+    } catch {
+      // not listening yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  throw new Error('the Django server did not answer /healthz')
+}
+
+// --- the tile host, answered here -----------------------------------------------------------------------------
+
+function tileAnswer(url) {
+  const path = url.pathname
+  const kind = path.replace(/\/\d+\/\d+\/\d+\.(pbf|png)$/, '/{z}/{x}/{y}.$1')
+    .replace(/^\/fonts\/[^/]+\/[^/]+\.pbf$/, '/fonts/{fontstack}/{range}.pbf')
+  tileRequests.set(kind, (tileRequests.get(kind) ?? 0) + 1)
+  const cors = { 'Access-Control-Allow-Origin': '*' }
+  if (path === '/planet') {
+    return {
+      status: 200, headers: cors, contentType: 'application/json',
+      body: JSON.stringify({ tilejson: '3.0.0', tiles: [`https://${TILE_HOST}/planet/stub/{z}/{x}/{y}.pbf`], minzoom: 0, maxzoom: 14 }),
+    }
+  }
+  if (path.endsWith('.pbf')) return { status: 200, headers: cors, contentType: 'application/x-protobuf', body: Buffer.alloc(0) }
+  if (path.endsWith('.png')) return { status: 200, headers: cors, contentType: 'image/png', body: PNG }
+  if (path.endsWith('.json')) return { status: 200, headers: cors, contentType: 'application/json', body: '{}' }
+  return { status: 404, headers: cors, contentType: 'text/plain', body: 'not stubbed' }
+}
+
+/** The stub, or with --real-tiles the real host (the request is listed either way). */
+function tileRoute(route, url) {
+  const answer = tileAnswer(url)
+  return REAL_TILES ? route.continue() : route.fulfill(answer)
+}
+
+// --- one page -------------------------------------------------------------------------------------------------
+
+const CSP_LISTENER = () => {
+  const store = (globalThis.__cspViolations = globalThis.__cspViolations ?? [])
+  globalThis.addEventListener('securitypolicyviolation', (event) => {
+    store.push(`${event.effectiveDirective} blocked ${event.blockedURI || '(inline)'} in ${event.sourceFile || '?'}:${event.lineNumber}`)
+  })
+}
+
+async function watch(context, base, size) {
+  const origin = new URL(base).origin
+  await context.addInitScript(CSP_LISTENER)
+  await context.route('**/*', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin === origin) return route.continue()
+    if (url.hostname === TILE_HOST && url.protocol === 'https:') return tileRoute(route, url)
+    fail(size, `a request to another host: ${url.origin}`)
+    return route.abort('blockedbyclient')
+  })
+  context.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.origin === origin) {
+      const key = `${request.method()} ${url.pathname}`
+      appRequests.set(key, (appRequests.get(key) ?? 0) + 1)
+    }
+  })
+  context.on('response', (response) => {
+    const url = new URL(response.url())
+    if (url.origin !== origin || response.status() < 400) return
+    const ok = expected.some((e) => e.status === response.status() && e.path === url.pathname)
+    if (!ok) fail(size, `${response.status()} from the app: ${response.request().method()} ${url.pathname}`)
+  })
+  context.on('requestfailed', (request) => {
+    const url = new URL(request.url())
+    if (url.origin === origin) fail(size, `a request to the app failed: ${url.pathname} (${request.failure()?.errorText})`)
+  })
+  context.on('console', (message) => {
+    if (message.type() === 'warning') {
+      warnings.add(`${size}: ${message.text().slice(0, 300)}`)
+      return
+    }
+    if (message.type() !== 'error') return
+    const at = message.location()?.url ?? ''
+    const text = `${message.text()}${at ? ` (${at})` : ''}`
+    // Chromium logs every 4xx answer of a fetch as a console error: the 422 a step asks for is not a failure.
+    if (expected.some((e) => text.includes(`status of ${e.status}`))) return
+    fail(size, `console error: ${text.slice(0, 300)}`)
+  })
+  context.on('weberror', (error) => fail(size, `uncaught: ${error.error().message.slice(0, 300)}`))
+}
+
+async function violations(page) {
+  const found = [...(await page.evaluate(() => globalThis.__cspViolations ?? []))]
+  for (const worker of page.workers()) {
+    try {
+      found.push(...(await worker.evaluate(() => globalThis.__cspViolations ?? [])).map((v) => `worker: ${v}`))
+    } catch {
+      // a worker that has gone
+    }
+  }
+  return found
+}
+
+async function workersListen(page) {
+  page.on('worker', (worker) => {
+    worker.evaluate(CSP_LISTENER).catch(() => undefined)
+  })
+}
+
+async function shot(page, screens, size, name) {
+  if (screens) await page.screenshot({ path: join(screens, `${size}-${name}.png`), fullPage: true })
+}
+
+async function settle(page) {
+  await page.waitForLoadState('networkidle')
+}
+
+// --- the walk -------------------------------------------------------------------------------------------------
+
+const PLACEHOLDERS = ['workouts', 'calendar', 'fitness', 'records', 'heatmap']
+
+async function walk(browser, base, size, screens) {
+  const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
+  await watch(context, base, size)
+  const page = await context.newPage()
+  await workersListen(page)
+  const step = async (name, action) => {
+    try {
+      await action()
+    } catch (error) {
+      fail(size, `${name}: ${error.message.split('\n')[0]}`)
+    }
+    for (const v of await violations(page)) fail(size, `${name}: policy violation: ${v}`)
+    await page.evaluate(() => { globalThis.__cspViolations = [] }).catch(() => undefined)
+  }
+
+  await step('home', async () => {
+    await page.goto('/')
+    await page.getByText('Signed in as').waitFor()
+    await page.locator('main').getByText('First workout', { exact: true }).waitFor()
+    await settle(page)
+    await shot(page, screens, size, 'home')
+  })
+  await step('settings', async () => {
+    await page.goto('/settings')
+    const input = page.locator('input[name="home_zone"]')
+    await input.waitFor()
+    await page.waitForFunction(() => document.querySelector('input[name="home_zone"]')?.value !== '')
+    await input.fill('America/New_York')
+    await page.getByRole('button', { name: 'Save' }).click()
+    await page.locator('[data-saved="America/New_York"]').waitFor()
+    expected = [{ status: 422, path: '/api/v1/me/home-zone' }]
+    await input.fill('Mars/Olympus_Mons')
+    await page.getByRole('button', { name: 'Save' }).click()
+    await page.locator('[data-error-code="zone_refused"]').waitFor()
+    await shot(page, screens, size, 'settings-refused')
+    expected = []
+    await input.fill('Europe/Budapest')
+    await page.getByRole('button', { name: 'Save' }).click()
+    await page.locator('[data-saved="Europe/Budapest"]').waitFor()
+    await shot(page, screens, size, 'settings')
+  })
+  for (const name of PLACEHOLDERS) {
+    await step(name, async () => {
+      await page.goto(`/${name}`)
+      await page.locator('[data-placeholder]').waitFor()
+      await shot(page, screens, size, name)
+    })
+  }
+  await step('navigate', async () => {
+    // A click through the app's own navigation (motion's indicator; on the phone, the menu's dialog).
+    await page.goto('/')
+    await page.getByText('Signed in as').waitFor()
+    if (size === 'phone') {
+      await page.getByRole('button', { name: 'Open navigation' }).click()
+      await page.getByRole('dialog').getByRole('link', { name: 'Fitness' }).click()
+    } else {
+      await page.getByRole('link', { name: 'Fitness' }).click()
+    }
+    await page.locator('[data-placeholder="7c"]').waitFor()
+    if (new URL(page.url()).pathname !== '/fitness') throw new Error('the link did not lead to /fitness')
+    await page.waitForTimeout(500) // the indicator's animation
+  })
+  await step('not found', async () => {
+    await page.goto('/no/such/page')
+    await page.getByText('There is no such page.').waitFor()
+  })
+  await step('probe', async () => {
+    await page.goto('/probe')
+    await page.locator('[data-probe-map="ready"]').waitFor({ timeout: 60_000 })
+    await page.locator('[data-probe-chart="ready"]').waitFor({ timeout: 60_000 })
+    const chart = await page.locator('[data-probe-chart]').boundingBox()
+    if (chart) await page.mouse.move(chart.x + chart.width / 2, chart.y + chart.height / 2)
+    await page.waitForTimeout(500) // the tooltip
+    await shot(page, screens, size, 'probe')
+  })
+  await context.close()
+}
+
+/** The chart's HTML tooltip, for comparison only: what the policy says to it (not a failure of the check). */
+async function htmlTooltip(browser, base) {
+  const context = await browser.newContext({ ...SIZES.desktop, baseURL: base, serviceWorkers: 'block' })
+  await context.addInitScript(CSP_LISTENER)
+  await context.route('**/*', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin === new URL(base).origin) return route.continue()
+    if (url.hostname === TILE_HOST && url.protocol === 'https:') return tileRoute(route, url)
+    return route.abort('blockedbyclient')
+  })
+  const page = await context.newPage()
+  await page.goto('/probe?tooltip=html')
+  await page.locator('[data-probe-chart="ready"]').waitFor({ timeout: 60_000 })
+  const chart = await page.locator('[data-probe-chart]').boundingBox()
+  if (chart) await page.mouse.move(chart.x + chart.width / 2, chart.y + chart.height / 2)
+  await page.waitForTimeout(800)
+  const found = await page.evaluate(() => globalThis.__cspViolations ?? [])
+  await context.close()
+  return found
+}
+
+// --- main -----------------------------------------------------------------------------------------------------
+
+// What has been started, for the cleanup (also on Ctrl-C or a kill).
+const started = { work: null, db: null, server: null, browser: null, postgres: false }
+
+async function cleanup() {
+  const { browser, server, db, work } = started
+  started.browser = null
+  started.server = null
+  if (browser) await browser.close().catch(() => undefined)
+  if (server && server.exitCode === null) {
+    server.kill('SIGTERM')
+    await new Promise((resolve) => {
+      const late = setTimeout(resolve, 5000)
+      server.once('exit', () => { clearTimeout(late); resolve(undefined) })
+    })
+  }
+  if (started.postgres) {
+    started.postgres = false
+    spawnSync(join(PG_BIN, 'pg_ctl'), ['-D', db, '-m', 'immediate', '-w', 'stop'], { stdio: 'ignore' })
+  }
+  if (work && !KEEP) {
+    started.work = null
+    await rm(work, { recursive: true, force: true })
+  }
+}
+
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.once(signal, () => {
+    console.log(`\nstopped (${signal}): cleaning up`)
+    cleanup().finally(() => process.exit(130))
+  })
+}
+
+async function main() {
+  const screens = option('screens', null)
+  if (screens) await mkdir(screens, { recursive: true })
+  // A short folder: a unix socket's path may be 107 bytes at most.
+  const work = await mkdtemp(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'tdcheck'))
+  started.work = work
+  const db = join(work, 'db')
+  started.db = db
+  const socket = join(work, 's')
+  try {
+    await mkdir(socket)
+    await mkdir(join(work, 'data'), { mode: 0o700 })
+    await mkdir(join(work, 'results'))
+    await writeFile(join(work, 'results', 'release'), 'v0.0.0\n')
+    run(join(PG_BIN, 'initdb'), ['-D', db, '-U', 'trailden', '--auth=trust', '-E', 'UTF8', '--locale=C.UTF-8'])
+    run(join(PG_BIN, 'pg_ctl'), ['-D', db, '-o', `-k ${socket} -c listen_addresses='' -c fsync=off -c synchronous_commit=off`,
+      '-l', join(work, 'pg.log'), '-w', '-t', '60', 'start'])
+    started.postgres = true
+
+    const port = await freePort()
+    const base = `http://127.0.0.1:${port}`
+    const env = {
+      PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'C.UTF-8',
+      DJANGO_SETTINGS_MODULE: 'trailden_web.settings_dev',
+      TRAILDEN_DB_HOST: socket, TRAILDEN_DB_NAME: 'postgres', TRAILDEN_DB_USER: 'trailden',
+      TRAILDEN_DATA_DIR: join(work, 'data'), TRAILDEN_RESULT_DIR: join(work, 'results'),
+      TRAILDEN_STATE_DIR: join(work, 'state'), TRAILDEN_DEV_LOGIN_EMAIL: ATHLETE, TRAILDEN_DEV_ORIGINS: base,
+    }
+    run(PYTHON, django(['migrate', '--noinput', '-v', '0']), { env, cwd: REPO })
+    const today = todayInBudapest()
+    const made = run(PYTHON, django(['made_up_athlete', '--start', daysBefore(today, DAYS - 1), '--days', String(DAYS)]), { env, cwd: REPO })
+    notes.push(`made-up athlete: ${DAYS} days up to ${today} (${made.trim().split('\n').at(-1)})`)
+
+    const server = spawn(PYTHON, django(['runserver', '--noreload', `127.0.0.1:${port}`]), { env, cwd: REPO, stdio: ['ignore', 'ignore', 'pipe'] })
+    started.server = server
+    let serverLog = ''
+    server.stderr.on('data', (chunk) => { serverLog = (serverLog + chunk).slice(-20_000) })
+    await waitForServer(base, server)
+
+    const browser = await chromium.launch({
+      executablePath: BROWSER, headless: true,
+      // WebGL in software (the map); no other change to the browser.
+      args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    })
+    started.browser = browser
+    for (const size of Object.keys(SIZES)) await walk(browser, base, size, screens)
+    const html = await htmlTooltip(browser, base)
+    notes.push(html.length === 0
+      ? 'the HTML tooltip (renderMode "html") caused no policy violation'
+      : `the HTML tooltip (renderMode "html") was refused by the policy: ${[...new Set(html)].join('; ')}`)
+    if (failures.length > 0 && serverLog) notes.push(`server log (end):\n${serverLog.slice(-3000)}`)
+  } finally {
+    await cleanup()
+  }
+}
+
+let crashed = null
+try {
+  await main()
+} catch (error) {
+  crashed = error
+}
+console.log('\n== requests to the app ==')
+for (const [key, count] of [...appRequests].sort()) console.log(`${String(count).padStart(4)}  ${key}`)
+console.log(`\n== requests to ${TILE_HOST} (${REAL_TILES ? 'sent to the real host' : 'answered here, never sent'}) ==`)
+for (const [key, count] of [...tileRequests].sort()) console.log(`${String(count).padStart(4)}  ${key}`)
+for (const note of notes) console.log(`\nnote: ${note}`)
+console.log(`\n== console warnings (not failures) ==${warnings.size === 0 ? '\n  none' : ''}`)
+for (const warning of [...warnings].sort()) console.log(`  ${warning}`)
+if (crashed) {
+  console.log(`\nTHE CHECK COULD NOT RUN: ${crashed.stack ?? crashed}`)
+  process.exitCode = 2
+} else if (failures.length > 0) {
+  console.log(`\nFAILED (${failures.length}):`)
+  for (const failure of failures) console.log(`  - ${failure}`)
+  process.exitCode = 1
+} else {
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host')
+}

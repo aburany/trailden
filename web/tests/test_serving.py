@@ -205,9 +205,11 @@ def test_a_whole_build_has_no_problem(tmp_path: Path) -> None:
     assert serving.frontend_problems(plant_build(tmp_path / "f")) == []
 
 
-def test_no_build_at_all_is_not_a_problem_yet(tmp_path: Path) -> None:
-    """Before phase B there is no build: no folder is no error (the gap is said in web/README.md)."""
-    assert serving.frontend_problems(tmp_path / "none") == []
+def test_no_build_at_all_is_a_problem(tmp_path: Path) -> None:
+    """A release without its build must not install (a build is committed from step 7.0 phase B on)."""
+    assert serving.frontend_problems(tmp_path / "frontend") == ["there is no build (frontend/ is missing)"]
+    (tmp_path / "file").write_text("not a folder")
+    assert serving.frontend_problems(tmp_path / "file") == ["there is no build (file/ is missing)"]
 
 
 @pytest.mark.parametrize(("case", "expected"), [
@@ -281,7 +283,7 @@ def test_migrate_refuses_a_broken_build_before_it_touches_the_database(tmp_path:
     (ops/update.sh). The database here doesn't exist: the check stops migrate before it would connect."""
     broken_builds = (plant_build(tmp_path / "a", files=(SCRIPT, STYLE)),
                      plant_build(tmp_path / "b", shell=None))
-    for broken in broken_builds:
+    for broken in (*broken_builds, tmp_path / "none"):
         reply = _migrate(broken, {"TRAILDEN_DB_HOST": str(tmp_path / "no-database-here")})
         assert reply.returncode != 0
         assert "trailden_web.E001" in reply.stderr

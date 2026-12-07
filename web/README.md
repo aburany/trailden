@@ -287,7 +287,9 @@ list of `{"loc": [...], "type": "<code>"}`: where (`"body"` or `"query"`, then t
 sentence, never the value sent. The codes so far: `not_found` (404, also any unknown path under `/api/`),
 `method_not_allowed` (405, with `Allow`), `csrf_failed` and `forbidden` (403), `bad_request` (400),
 `invalid_request` (422, pydantic's), `zone_refused` (422) and `internal_error` (500). An unexpected exception is
-logged as `api: <operation id> failed (<class name>)`, never its text. Django also logs the path of every 4xx and
+logged as `api: <operation id> (<method> <route pattern>) failed (<class name>)`, for example
+`api: probe_item_patch (PATCH api/probe/items/<int:item_id>) failed (LookupError)`: the route's placeholders,
+never the values of the real path, and never the exception's text. Django also logs the path of every 4xx and
 5xx (`Not Found: /api/v1/...`): that is one reason for the rule on paths below.
 
 **The contract is a file.** `web/openapi.json` is the API's OpenAPI schema; the front end's TypeScript types
@@ -303,8 +305,8 @@ It lives in `web/`, outside the package: the server never needs it, and the NAS'
 **The API's rules** (design review, S2), for every endpoint that comes later:
 
 - Every operation has an explicit `operation_id` (it becomes the front end's name for it; the default would
-  change when a function moves), and a path of its own (one operation per path: a log line names the
-  operation by the path's URL name). A test checks both.
+  change when a function moves); the API refuses to start without one. Several operations may share a path
+  (`GET` and `PATCH /workouts/{id}`).
 - Units are in the names, in SI: `distance_m`, `moving_s`, `avg_speed_mps`. The front end formats (km, min/km)
   in one place.
 - Times: an instant is UTC (`start`), with the offset the watch recorded (`utc_offset_min`, can be null) and,
@@ -336,7 +338,8 @@ Privacy: a zone, a date or a name sent to the API comes back in no error and rea
 The pages are a React app (`ui/`, step 7 phase B), built by Vite into `src/trailden_web/frontend/` (the setting
 `TRAILDEN_FRONTEND_ROOT`) and **committed to git**: the NAS installs a wheel, has no Node and builds nothing.
 No `collectstatic` either, and nothing in `ops/`. The folder name is neither `dist` nor `build`, which
-`.gitignore` ignores.
+`.gitignore` ignores. How the pages are made, and what the browser check found about the content policy:
+`ui/README.md`. After any change in `ui/`: `npm run build` there, and commit the whole folder.
 
 | File | How it is served |
 |---|---|
@@ -360,21 +363,22 @@ No `collectstatic` either, and nothing in `ops/`. The folder name is neither `di
 - **Vite's names.** The cache header trusts Vite's default `[name]-[hash]` (8 letters, digits, `_` or `-`).
   Don't change Vite's file names, and don't use Vite's `public/` folder (its files land outside `assets/` and
   are not served).
-- **No build yet.** Until a build is committed (and in development before the first build), `/` and every
-  client route are a plain server page that says the pages aren't built, with the status link.
+- **No build.** In development before the first build (and in the tests, which plant their own), `/` and every
+  client route are a plain server page that says the pages aren't built, with the status link. A release
+  without its build doesn't install (the check below).
 
 **The check.** A Django system check (`serving.check_frontend`, id `trailden_web.E001`) says when a build is
-incomplete: no shell, no manifest, a manifest that isn't Vite's, or a file the manifest or the shell's `<script>`
+missing or incomplete: no `frontend/` folder, no shell, no manifest, a manifest that isn't Vite's, or a file the manifest or the shell's `<script>`
 and `<link>` tags name that is missing or outside `assets/`. Under the production settings it is an Error, and
 `trailden-web migrate` runs every system check first (a test runs the real command against a planted broken
 build): the setup of a release with a broken build stops there, and `ops/update.sh` rolls it back. In
 development it is a Warning (`trailden_web.W001`).
 
-**Known gap: no folder at all passes the check.** Until phase B commits the first build there is no folder, and
-the check would otherwise stop every setup, the tests' own included. So a release whose `frontend/` folder is
-missing entirely still installs (and shows "the pages aren't built"). When phase B commits the first build,
-that case should become an Error too (or a test should hold that the committed build is complete and tracked by
-git, as the review's M2 proposes).
+**The build is in git** (`test_frontend_build.py`, fast, no Node): `index.html`, the manifest and every file
+they name are tracked by git, and the folder holds nothing else (no stale hashed file from an earlier build).
+The exact headers are pinned on a real built file read from the committed manifest. Whether the committed build
+is what the source builds needs Node, so it is a release gate, not a test: `npm run check:build` in `ui/`
+(`ui/README.md`).
 
 **Security headers** (`headers.py`, one middleware):
 
@@ -982,6 +986,10 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   a hashed file, the shell and a JSON answer, the middleware order, and the system check: a planted build with a
   missing file or without `index.html` is an Error, and `trailden-web migrate` stops on it (a real run in a
   fresh process) and runs with a whole one.
+- `test_frontend_build.py`: the committed build of the pages is whole, every file of it is tracked by git and
+  nothing else is in the folder (no stale file of an earlier build), the entry chunk holds neither MapLibre nor
+  ECharts, and a real built file (from the committed manifest) and the shell are served with the exact headers.
+  It reads git's index: it fails until a new build is added (`git add web/src/trailden_web/frontend`).
 - `training/test_training_activities_read.py` and `training/test_training_fitness_chart.py`: the readers of
   step 7.0, with their query counts.
 

@@ -15,11 +15,11 @@ The assets' answers: ``Cache-Control: private, max-age=31536000, immutable`` (a 
 sends ``*`` unless told not to), and the app policy (``headers.py``, by path). ETag, Last-Modified, 304s and
 ranges are WhiteNoise's.
 
-``check_frontend`` (a Django system check) says when a build is incomplete: no shell, no manifest, or a file
-the manifest or the shell names that is missing. Under the production settings (DEBUG off) that is an Error,
-and ``trailden-web migrate`` runs every system check first, so the setup of a release with a broken build
-stops there and ``ops/update.sh`` rolls it back. **No folder at all is not an error yet**: there is no build
-before phase B of step 7 (see ``web/README.md``, "The built pages").
+``check_frontend`` (a Django system check) says when a build is missing or incomplete: no folder, no shell,
+no manifest, or a file the manifest or the shell names that is missing. Under the production settings (DEBUG
+off) that is an Error, and ``trailden-web migrate`` runs every system check first, so the setup of a release
+with a broken or missing build stops there and ``ops/update.sh`` rolls it back (``web/README.md``, "The built
+pages").
 """
 
 from __future__ import annotations
@@ -152,10 +152,20 @@ def _manifest_files(manifest: object) -> Iterator[str]:
                     raise ValueError("a chunk imports one the manifest doesn't have")
 
 
+def built_files(root: Path) -> list[str]:
+    """The build's own files, relative to ``root``: the shell, the manifest, and every file the manifest or
+    the shell's ``<script>`` and ``<link>`` tags name. Raises ``OSError`` or ``ValueError`` when it can't be
+    read."""
+    named = sorted(set(_manifest_files(json.loads((root / MANIFEST).read_bytes()[:MANIFEST_MAX_BYTES]))))
+    named += sorted({ref[1:].split("?")[0].split("#")[0]
+                     for ref in _SHELL_REFERENCE.findall((root / SHELL).read_text("utf-8", "replace"))})
+    return list(dict.fromkeys([SHELL, MANIFEST, *named]))
+
+
 def frontend_problems(root: Path) -> list[str]:
-    """What is wrong with the build in ``root``: nothing when it is whole, or when there is none at all."""
-    if not root.exists():
-        return []
+    """What is wrong with the build in ``root``: nothing when it is whole."""
+    if not root.is_dir():
+        return [f"there is no build ({root.name}/ is missing)"]
     problems = []
     shell = root / SHELL
     manifest_path = root / MANIFEST

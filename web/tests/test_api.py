@@ -45,13 +45,12 @@ def test_the_walk_finds_the_operations_of_this_step() -> None:
     assert {(p, m) for p, m, _ in operations()} == {(API + "me", "get"), (API + "me/home-zone", "put")}
 
 
-def test_every_operation_has_an_explicit_id_and_a_path_of_its_own() -> None:
+def test_every_operation_has_an_explicit_id() -> None:
     """The ids are the front end's method names (the default would be <module>_<function>, renamed by moving a
-    function). One operation per path: a log line names the operation by the URL's name."""
+    function)."""
     found = operations()
     assert all(op_id and "trailden" not in op_id for _, _, op_id in found)
     assert len({op_id for _, _, op_id in found}) == len(found)
-    assert len({path for path, _, _ in found}) == len(found)
 
 
 # --- the door: sign-in, the origin and the CSRF token -------------------------------------------------------
@@ -171,7 +170,8 @@ def test_nan_or_infinity_in_a_result_is_a_500_not_a_body_the_browser_cant_read(
     response = api.client.get(PROBE + route, headers=api.headers)
     assert response.status_code == 500
     assert is_json(response) == {"code": "internal_error"}  # it parses: the browser sees an error, not junk
-    assert f"api: probe_{route} failed (ValueError)" in [r.getMessage() for r in caplog.records]
+    assert f"api: probe_{route} (GET api/probe/{route}) failed (ValueError)" in [
+        r.getMessage() for r in caplog.records]
 
 
 @pytest.mark.django_db
@@ -182,10 +182,28 @@ def test_an_exception_is_logged_by_its_class_and_operation_only(
     response = api.client.get(PROBE + "boom", headers=api.headers)
     assert (response.status_code, is_json(response)) == (500, {"code": "internal_error"})
     logged = [r.getMessage() for r in caplog.records]
-    assert "api: probe_boom failed (RuntimeError)" in logged
+    assert "api: probe_boom (GET api/probe/boom) failed (RuntimeError)" in logged
     everything = "\n".join(logged) + "".join(str(r.exc_info) + str(r.args) for r in caplog.records)
     assert "MARKER" not in everything
     assert "MARKER" not in response.content.decode()
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("api_probe_urls")
+def test_two_operations_on_one_path_each_log_their_own_name_and_the_route_pattern(
+        api: ApiClient, caplog: pytest.LogCaptureFixture) -> None:
+    """GET and PATCH on one path: the log names the operation that ran, its method and the route with its
+    placeholder, never the id in the real path."""
+    caplog.set_level(logging.DEBUG)
+    for method, op_id, kind in (("get", "probe_item_get", "RuntimeError"),
+                                ("patch", "probe_item_patch", "LookupError")):
+        response = api.call(method, PROBE + "items/4242", {})
+        assert (response.status_code, is_json(response)) == (500, {"code": "internal_error"})
+        line = f"api: {op_id} ({method.upper()} api/probe/items/<int:item_id>) failed ({kind})"
+        assert line in [r.getMessage() for r in caplog.records]
+    ours = "\n".join(r.getMessage() for r in caplog.records if r.name == "trailden_web.api")
+    assert "4242" not in ours
+    assert "MARKER" not in ours
 
 
 @pytest.mark.django_db

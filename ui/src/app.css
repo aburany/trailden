@@ -1,0 +1,4 @@
+/* Classes are looked for in src/ only (the components and pages), not in scripts/ or the style JSON. */
+@import 'tailwindcss' source('.');
+
+/* The system's own fonts (Tailwind's default sans stack): no font host and no font files (review, S9). */

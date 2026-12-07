@@ -37,11 +37,13 @@ APP_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 
               f"font-src 'self'; connect-src 'self' {TILE_HOST}; worker-src 'self'; manifest-src 'self'; "
               "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 
-# Every feature off. Only names browsers know: an unknown one is a console warning in Chrome.
+# Every feature off. Only names browsers know: an unknown one is a console warning in Chrome. The browser
+# check (ui/scripts/browser-check.mjs, 7 Dec) found "bluetooth" and "web-share" unknown to Chromium on Linux:
+# left out (nothing here asks for either, and no other site is embedded).
 PERMISSIONS_POLICY = ", ".join(f"{feature}=()" for feature in (
-    "accelerometer", "autoplay", "bluetooth", "camera", "display-capture", "encrypted-media", "fullscreen",
-    "geolocation", "gyroscope", "hid", "idle-detection", "magnetometer", "microphone", "midi", "payment",
-    "picture-in-picture", "publickey-credentials-get", "screen-wake-lock", "serial", "usb", "web-share",
+    "accelerometer", "autoplay", "camera", "display-capture", "encrypted-media", "fullscreen", "geolocation",
+    "gyroscope", "hid", "idle-detection", "magnetometer", "microphone", "midi", "payment",
+    "picture-in-picture", "publickey-credentials-get", "screen-wake-lock", "serial", "usb",
     "xr-spatial-tracking"))
 
 _APP_POLICY_MARK = "trailden_app_policy"

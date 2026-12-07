@@ -50,7 +50,10 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   the contract in `web/openapi.json`; two endpoints so far: `me` and the home zone), the serving of the built
   pages behind the login (WhiteNoise, a check that stops a release with a broken build), the security headers
   (two content policies), the readers of workouts and of fitness charts, and the test fixtures (`web/README.md`,
-  "The API" and "The built pages"). The pages themselves come in phase B (`ui/`).
+  "The API" and "The built pages"). Phase B is built too: the page shell in `ui/` (Catalyst's sidebar layout,
+  home and settings, placeholders for the pages of 7a and 7c), its build committed in
+  `web/src/trailden_web/frontend/`, and a browser check that runs the built pages under the real content policy
+  (`ui/README.md`).
 
 ## Working on it
 

@@ -1,0 +1,91 @@
+// Settings: the home time zone. Saving it is the first unsafe call (`PUT /api/v1/me/home-zone`, with the CSRF
+// token from `GET me`). A refusal shows the API's code.
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Button } from '../catalyst/button'
+import { Description, ErrorMessage, Field, Label } from '../catalyst/fieldset'
+import { Heading } from '../catalyst/heading'
+import { Input } from '../catalyst/input'
+import { Text } from '../catalyst/text'
+import { ApiError } from '../api/client'
+import { useMe, useSetHomeZone } from '../api/me'
+import { formatDay } from '../format/units'
+import { Problem } from './Problem'
+
+const MESSAGES: Record<string, string> = {
+  zone_refused: 'That is not a time zone name, such as Europe/Budapest.',
+  invalid_request: 'That is not a time zone name, such as Europe/Budapest.',
+}
+
+function zones(): string[] {
+  try {
+    return Intl.supportedValuesOf('timeZone')
+  } catch {
+    return []
+  }
+}
+
+export default function Settings() {
+  const me = useMe()
+  const save = useSetHomeZone()
+  const [zone, setZone] = useState('')
+  const suggestions = useMemo(zones, [])
+  // Only when the stored zone changes: every answer of `me` is a new object (its CSRF token is masked anew),
+  // and a refetch must not overwrite what is being typed.
+  const stored = me.data?.home_zone
+  useEffect(() => {
+    if (stored !== undefined) setZone(stored)
+  }, [stored])
+
+  if (me.isPending) return <Text>Loading…</Text>
+  if (me.isError) return <Problem error={me.error} />
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    save.mutate(zone.trim())
+  }
+  const error = save.error instanceof ApiError ? save.error : null
+  return (
+    <>
+      <Heading>Settings</Heading>
+      <form onSubmit={submit} className="mt-8 max-w-md space-y-6" data-form="home-zone">
+        <Field>
+          <Label>Home time zone</Label>
+          <Description>
+            The day of a workout whose file recorded no time zone. Changing it moves the days of those workouts, and
+            the numbers of the days that move are worked out again.
+          </Description>
+          <Input
+            name="home_zone"
+            value={zone}
+            list="time-zones"
+            autoComplete="off"
+            spellCheck={false}
+            invalid={error !== null}
+            onChange={(event) => setZone(event.target.value)}
+          />
+          {error && (
+            <ErrorMessage data-error-code={error.code}>
+              {MESSAGES[error.code] ?? 'The server refused it.'} ({error.code})
+            </ErrorMessage>
+          )}
+        </Field>
+        <datalist id="time-zones">
+          {suggestions.map((name) => (
+            <option key={name} value={name} />
+          ))}
+        </datalist>
+        <div className="flex items-center gap-4">
+          <Button type="submit" disabled={save.isPending}>
+            Save
+          </Button>
+          {save.isSuccess && (
+            <Text data-saved={save.data.home_zone}>
+              Saved: {save.data.home_zone}, where today is {formatDay(save.data.today)}.
+            </Text>
+          )}
+          {save.isError && !(save.error instanceof ApiError) && <Problem error={save.error} />}
+        </div>
+      </form>
+    </>
+  )
+}

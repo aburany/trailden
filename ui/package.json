@@ -3,6 +3,15 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "test": "TZ=Pacific/Kiritimati vitest run",
+    "gen:types": "node scripts/gen-types.mjs",
+    "check:build": "node scripts/check-build.mjs",
+    "check:browser": "node scripts/browser-check.mjs"
+  },
   "dependencies": {
     "@headlessui/react": "2.2.10",
     "@heroicons/react": "2.2.0",

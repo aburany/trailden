@@ -16,7 +16,8 @@ nothing here is left to them:
 - **Every error is JSON of one shape**: ``{"code": "<fixed code>"}``, plus ``"detail"`` for a 422 (a list of
   ``{"loc": [...], "type": "<pydantic's code>"}``, never a sentence and never the value sent). Codes, not
   sentences: nothing typed by the client and no exception text ever comes back.
-- **Logs**: an unexpected exception is logged as its class name and the operation's id only, never its text.
+- **Logs**: an unexpected exception is logged as its class name, the operation's id and its method and route
+  pattern (placeholders, never the values in the path), never its text.
 - An unknown path under ``api/`` answers a JSON 404 (``views.app_shell`` for paths no route matches,
   ``json_errors`` for ``api/v1/`` itself), and a wrong method a JSON 405.
 """
@@ -128,11 +129,30 @@ class StrictJSONParser(Parser):
 # --- errors ----------------------------------------------------------------------------------------------
 
 
+_OPERATION = "trailden_operation_id"
+
+
+def _names_the_operation(run: Callable[..., Any]) -> Callable[..., Any]:
+    """Ninja's "view" decorator (``api.add_decorator``): it wraps each operation's ``run``, a method of the
+    operation, so it can put the operation's id on the request before anything else runs. Several operations
+    can share a path (``GET`` and ``PATCH /workouts/{id}``), so the URL's name can't say which one ran."""
+    operation_id = getattr(getattr(run, "__self__", None), "operation_id", None)
+
+    @functools.wraps(run)
+    def named(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
+        setattr(request, _OPERATION, operation_id)
+        return run(request, *args, **kwargs)
+
+    return named
+
+
 def _operation_of(request: HttpRequest) -> str:
-    """The operation's id (the URL name is set to it, ``TraildenAPI``), for a log line."""
-    match = getattr(request, "resolver_match", None)
-    name = getattr(match, "url_name", None)
-    return name if isinstance(name, str) and name else "unknown"
+    """For a log line: the operation's id, its method and its route pattern (``api/v1/workouts/<int:id>``:
+    placeholders, never the values of a real path)."""
+    operation_id = getattr(request, _OPERATION, None)
+    route = getattr(getattr(request, "resolver_match", None), "route", None)
+    return (f"{operation_id if isinstance(operation_id, str) else 'unknown'} "
+            f"({request.method} {route if isinstance(route, str) else 'unknown'})")
 
 
 def _detail(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -180,7 +200,8 @@ def _install_handlers(api: NinjaAPI) -> None:
 
 
 class TraildenAPI(NinjaAPI):
-    """A ``NinjaAPI`` whose URL names are the operations' ids, so a log line can name the operation."""
+    """A ``NinjaAPI`` that refuses an endpoint without an explicit ``operation_id`` (the front end's name for
+    it; Ninja's default, ``<module>_<function>``, would change when a function moves)."""
 
     def get_operation_url_name(self, operation: Any, router: Router) -> str:
         operation_id = getattr(operation, "operation_id", None)
@@ -195,6 +216,7 @@ def make_api(namespace: str, routers: Iterable[tuple[str, Router]], *, title: st
                       openapi_url=None, auth=SignedIn(), renderer=StrictJSONRenderer(),
                       parser=StrictJSONParser(), description=DESCRIPTION)
     _install_handlers(api)
+    api.add_decorator(_names_the_operation, mode="view")
     for prefix, router in routers:
         api.add_router(prefix, router)
     return api

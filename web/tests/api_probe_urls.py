@@ -49,6 +49,16 @@ def echo(request: HttpRequest, body: Body) -> dict[str, int]:
     return {"count": body.count}
 
 
+@router.get("/items/{int:item_id}", operation_id="probe_item_get")
+def item_get(request: HttpRequest, item_id: int) -> dict[str, int]:
+    raise RuntimeError(MARKER)
+
+
+@router.patch("/items/{int:item_id}", operation_id="probe_item_patch")
+def item_patch(request: HttpRequest, item_id: int) -> dict[str, int]:
+    raise LookupError(MARKER)
+
+
 probe = make_api("api-probe", [("", router)], title="probe")
 
 urlpatterns = [path("api/probe/", url_patterns(probe)), *urls.urlpatterns]
