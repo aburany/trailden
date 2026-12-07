@@ -258,6 +258,271 @@
         ]
       }
     },
+    "/api/v1/workouts/{workout_id}": {
+      "get": {
+        "operationId": "workout",
+        "summary": "Workout",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workout_id",
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Workout Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkoutDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "workout"
+        ]
+      }
+    },
+    "/api/v1/workouts/{workout_id}/route": {
+      "get": {
+        "operationId": "workout_route",
+        "summary": "Workout Route",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workout_id",
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Workout Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkoutRoute"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "workout"
+        ]
+      }
+    },
+    "/api/v1/workouts/{workout_id}/chart": {
+      "get": {
+        "operationId": "workout_chart",
+        "summary": "Workout Chart",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workout_id",
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Workout Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "max_points",
+            "schema": {
+              "default": 1000,
+              "maximum": 2000,
+              "minimum": 1,
+              "title": "Max Points",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "first_s",
+            "schema": {
+              "default": 0,
+              "maximum": 1209600,
+              "minimum": 0,
+              "title": "First S",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "last_s",
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 1209601,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last S"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkoutChart"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The workout's streams thinned to at most ``max_points`` buckets (up to 2000) of the window from\n``first_s`` up to, not including, ``last_s`` (the end when left out; a window must hold a second and end\nwithin the workout, else ``422 window_refused``).",
+        "tags": [
+          "workout"
+        ]
+      }
+    },
     "/api/v1/freshness": {
       "get": {
         "operationId": "freshness",
@@ -803,8 +1068,706 @@
         "title": "WeekTotals",
         "type": "object"
       },
+      "AsRecorded": {
+        "description": "What the workout's file said about itself: not cleaned (a car drive is in it), never a page's main\nnumber. A page shows it apart, named as such.",
+        "properties": {
+          "sport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sport"
+          },
+          "sub_sport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sub Sport"
+          },
+          "has_gps": {
+            "title": "Has Gps",
+            "type": "boolean"
+          },
+          "elapsed_s": {
+            "title": "Elapsed S",
+            "type": "number"
+          },
+          "timer_s": {
+            "title": "Timer S",
+            "type": "number"
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance M"
+          },
+          "distance_source": {
+            "title": "Distance Source",
+            "type": "string"
+          },
+          "ascent_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ascent M"
+          },
+          "descent_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descent M"
+          },
+          "avg_speed_mps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Speed Mps"
+          },
+          "avg_heart_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Heart Rate"
+          },
+          "max_heart_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Heart Rate"
+          },
+          "avg_power": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Power"
+          },
+          "max_power": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Power"
+          },
+          "avg_cadence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Cadence"
+          }
+        },
+        "required": [
+          "sport",
+          "sub_sport",
+          "has_gps",
+          "elapsed_s",
+          "timer_s",
+          "distance_m",
+          "distance_source",
+          "ascent_m",
+          "descent_m",
+          "avg_speed_mps",
+          "avg_heart_rate",
+          "max_heart_rate",
+          "avg_power",
+          "max_power",
+          "avg_cadence"
+        ],
+        "title": "AsRecorded",
+        "type": "object"
+      },
+      "RecordBadge": {
+        "description": "One of the workout's entries in a list of records, as it stood when the workout was done (step 5c).",
+        "properties": {
+          "effort": {
+            "title": "Effort",
+            "type": "string"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "rank_at_time": {
+            "title": "Rank At Time",
+            "type": "integer"
+          },
+          "rank_now": {
+            "title": "Rank Now",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/RecordUnit"
+          }
+        },
+        "required": [
+          "effort",
+          "year",
+          "rank_at_time",
+          "rank_now",
+          "value",
+          "unit"
+        ],
+        "title": "RecordBadge",
+        "type": "object"
+      },
+      "RecordUnit": {
+        "enum": [
+          "s",
+          "W",
+          "m/s",
+          "m"
+        ],
+        "title": "RecordUnit",
+        "type": "string"
+      },
+      "WorkoutDetail": {
+        "description": "One workout's page. The numbers are the cleaned ones (``workout``); a pending workout has none. The\naverages of heart rate and power are the chart reader's whole-workout mean of the cleaned streams, on the\ntraining seconds (no other formula); None without the stream, or while pending.",
+        "properties": {
+          "workout": {
+            "$ref": "#/components/schemas/Workout"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/WorkoutEdit"
+          },
+          "as_recorded": {
+            "$ref": "#/components/schemas/AsRecorded"
+          },
+          "avg_heart_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Heart Rate"
+          },
+          "avg_power": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Power"
+          },
+          "load_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Method"
+          },
+          "load_confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Confidence"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/RecordBadge"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "records_pending": {
+            "title": "Records Pending",
+            "type": "boolean"
+          },
+          "records_outdated": {
+            "title": "Records Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "workout",
+          "edit",
+          "as_recorded",
+          "avg_heart_rate",
+          "avg_power",
+          "load_method",
+          "load_confidence",
+          "outdated",
+          "records",
+          "records_pending",
+          "records_outdated"
+        ],
+        "title": "WorkoutDetail",
+        "type": "object"
+      },
+      "WorkoutEdit": {
+        "description": "What the athlete typed in for the workout (``processing.save_edit``).",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "sport_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rpe": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rpe"
+          }
+        },
+        "required": [
+          "name",
+          "sport_override",
+          "rpe"
+        ],
+        "title": "WorkoutEdit",
+        "type": "object"
+      },
+      "RouteBox": {
+        "description": "Degrees. East can be past 180 (or west below -180) when the route crosses the date line.",
+        "properties": {
+          "south": {
+            "title": "South",
+            "type": "number"
+          },
+          "west": {
+            "title": "West",
+            "type": "number"
+          },
+          "north": {
+            "title": "North",
+            "type": "number"
+          },
+          "east": {
+            "title": "East",
+            "type": "number"
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east"
+        ],
+        "title": "RouteBox",
+        "type": "object"
+      },
+      "RouteSegment": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SegmentKind"
+          },
+          "coordinates": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "title": "Coordinates",
+            "type": "array"
+          },
+          "seconds": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Seconds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "coordinates",
+          "seconds"
+        ],
+        "title": "RouteSegment",
+        "type": "object"
+      },
+      "RouteState": {
+        "enum": [
+          "route",
+          "none",
+          "pending"
+        ],
+        "title": "RouteState",
+        "type": "string"
+      },
+      "SegmentKind": {
+        "enum": [
+          "route",
+          "cut"
+        ],
+        "title": "SegmentKind",
+        "type": "string"
+      },
+      "WorkoutRoute": {
+        "description": "The workout's line for its map (the 3 m detail line): its segments in the order of time. Positions:\nwhere the athlete trains, so this answer is the one place they leave the server for a page.",
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/RouteState"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          },
+          "indoor": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Indoor"
+          },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RouteBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/RouteSegment"
+            },
+            "title": "Segments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "outdated",
+          "indoor",
+          "box",
+          "segments"
+        ],
+        "title": "WorkoutRoute",
+        "type": "object"
+      },
+      "ChartChannels": {
+        "description": "The channels a chart can show; one the workout has no value of is None.",
+        "properties": {
+          "speed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSeries"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grade_adjusted_speed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSeries"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "heart_rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSeries"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "power": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSeries"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "altitude": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSeries"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cadence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSeries"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ChartChannels",
+        "type": "object"
+      },
+      "ChartData": {
+        "description": "The engine's thinned streams (``chart_of``): equal buckets of whole seconds over the window.",
+        "properties": {
+          "seconds": {
+            "title": "Seconds",
+            "type": "integer"
+          },
+          "first_s": {
+            "title": "First S",
+            "type": "integer"
+          },
+          "last_s": {
+            "title": "Last S",
+            "type": "integer"
+          },
+          "bucket_s": {
+            "title": "Bucket S",
+            "type": "integer"
+          },
+          "elapsed_s": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Elapsed S",
+            "type": "array"
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance M"
+          },
+          "distance_total_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance Total M"
+          },
+          "channels": {
+            "$ref": "#/components/schemas/ChartChannels"
+          }
+        },
+        "required": [
+          "seconds",
+          "first_s",
+          "last_s",
+          "bucket_s",
+          "elapsed_s",
+          "distance_m",
+          "distance_total_m",
+          "channels"
+        ],
+        "title": "ChartData",
+        "type": "object"
+      },
+      "ChartSeries": {
+        "description": "One channel: the mean, the lowest and the highest value of each bucket; None: no value in it.",
+        "properties": {
+          "mean": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Mean",
+            "type": "array"
+          },
+          "low": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Low",
+            "type": "array"
+          },
+          "high": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "High",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mean",
+          "low",
+          "high"
+        ],
+        "title": "ChartSeries",
+        "type": "object"
+      },
+      "WorkoutChart": {
+        "properties": {
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "required": [
+          "chart",
+          "problem"
+        ],
+        "title": "WorkoutChart",
+        "type": "object"
+      },
       "Freshness": {
-        "description": "Whether what the pages show is up to date (``training/freshness_read.py``). Not settled is per number,\nin the rows; the other three states are here.",
+        "description": "Whether what the pages show is up to date (``training/freshness_read.py``). Not settled is per number,\nin the rows; the other three states are here. The route lines count too (step 7b): a missing or stale one\nis pending while a recompute waits or runs, outdated otherwise.",
         "properties": {
           "pending": {
             "title": "Pending",

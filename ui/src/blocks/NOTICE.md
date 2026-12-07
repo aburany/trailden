@@ -12,13 +12,14 @@ stay under the [Tailwind Plus licence](https://tailwindcss.com/plus/license), bo
   under the AGPL.
 - Only the blocks the pages use belong in the repo: never the ZIP or the other blocks.
 
-Which block each file comes from (step 7a):
+Which block each file comes from (steps 7a and 7b):
 
 | File | Block |
 |---|---|
 | `month-view.tsx` | Data display, Calendars, "Month view": the large grid and its small-screen form (a grid of days with dots, the chosen day's list below). Adapted: the data comes in as props (the server's six weeks), an eighth column for the week's totals, links instead of the block's menus and buttons |
 | `stacked-list.tsx` | Lists, Stacked lists, "With links": a list of rows, each a link over its whole width |
 | `empty-state.tsx` | Feedback, Empty states, "With dashed border" (a box, not a button), with a Heroicon |
+| `stats.tsx` | Data display, Stats, "Simple" (step 7b): a grid of numbers with their names, in a ringed box; two a row on a phone, four on a large screen |
 
 Where Catalyst has the piece (headings, badges, buttons, pagination, text), the pages use Catalyst's, so the app
 has one look.

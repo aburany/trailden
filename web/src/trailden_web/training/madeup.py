@@ -16,8 +16,9 @@ watts, start times), so the same seed always gives the same files:
 
 Two blocks, placed as a share of the span so that a short span has them too: an **easy block** (30 % to 45 %
 of the days: everything short and easy) and a **hard block** (60 % to 80 %: harder intervals, longer climbs).
-Two single workouts, placed the same way: the first long run from 20 % on ends with **a car drive** home (the
-run goes out, the car comes back the same way with the watch still running), and the first Wednesday from 50 %
+Two single workouts, placed the same way: the first long run from 20 % on ends with **a car drive** home
+(the run is the first half of a loop, a car brings the athlete round the other half with the watch still
+running: on the map it is a stretch of its own, not hidden under the run), and the first Wednesday from 50 %
 on is **a virtual ride**: an indoor ride whose app writes positions in its own made-up world.
 
 Where the routes go (``testing.synth``'s courses, drawn from a random generator of their own for each day, so
@@ -195,7 +196,7 @@ def _routed(scenario: Scenario, family: str, variant: str, shapes: random.Random
     if family == "walk_hike":
         return replace(scenario, origin=TRAILHEAD, course=_home_loop(shapes))
     if variant == CAR_DRIVE:
-        course = _home_out_and_back(shapes)  # out running, back by car the same way
+        course = _home_loop(shapes)  # the run the first half, the car the rest (step 7b: seen on its map)
     elif shapes.random() < 0.6:
         course = _home_loop(shapes, laps=shapes.choice((1, 1, 1, 2)))
     else:
@@ -248,7 +249,7 @@ def _virtual(parts: tuple[Leg | Pause, ...]) -> tuple[Leg | Pause, ...]:
 
 
 def _car_drive(run: Leg) -> tuple[Leg, Leg]:
-    """The run out, and a car back the same distance with the watch still running."""
+    """The run, and a car home over the same distance with the watch still running."""
     out = run.speed_mps * run.duration_s
     car_s = max(60, round(out / CAR_SPEED_MPS))
     return run, Leg(car_s, out / car_s, 95, climb_m=-run.climb_m)

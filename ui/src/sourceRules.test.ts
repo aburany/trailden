@@ -40,6 +40,7 @@ describe('the pages\' code', () => {
   it('loads a page file only through lazyPage.ts', async () => {
     const files = await sources()
     expect(using(files, /\blazy\s*\(/)).toEqual(['lazyPage.ts'])
-    expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/).length).toBeGreaterThanOrEqual(2) // the app and the probe
+    // The app's pages, and the workout page's map (MapLibre in a chunk of its own).
+    expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/)).toEqual(['App.tsx', 'pages/Workout.tsx'])
   })
 })

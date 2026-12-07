@@ -3,9 +3,10 @@
 never the ORM: a test reads this package's code to check.
 """
 
-from trailden_web.api import freshness, me, workouts
+from trailden_web.api import freshness, me, workout, workouts
 from trailden_web.api.core import make_api
 
 PREFIX = "/api/v1/"
 
-api = make_api("api-1", [("", me.router), ("", workouts.router), ("", freshness.router)])
+api = make_api("api-1", [("", me.router), ("", workouts.router), ("", workout.router),
+                          ("", freshness.router)])

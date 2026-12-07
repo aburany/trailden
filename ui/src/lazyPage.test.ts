@@ -7,7 +7,7 @@ let reloads: number
 beforeEach(() => {
   reloads = 0
   vi.stubGlobal('window', {
-    location: { href: 'https://trailden.example.invalid/probe', reload: () => { reloads += 1 }, replace: () => undefined },
+    location: { href: 'https://trailden.example.invalid/workouts/42', reload: () => { reloads += 1 }, replace: () => undefined },
     sessionStorage: { getItem: () => null, setItem: () => undefined },
     addEventListener: () => undefined,
   })

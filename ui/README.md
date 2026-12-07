@@ -25,8 +25,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
 ## How it is put together
 
 - `src/App.tsx`: the routes. `src/layout/Frame.tsx`: Catalyst's sidebar layout; `src/layout/nav.ts`: the pages
-  and the step that brings each one not built yet (7c: fitness, records, heatmap; a workout's own page,
-  `/workouts/<id>`, is a placeholder until 7b).
+  and the step that brings each one not built yet (7c: fitness, records, heatmap).
 - **The pages of step 7a** (each a lazy route: its own chunk, so the entry chunk stays small):
   - `src/pages/Workouts.tsx` (`/workouts`): the list, newest first, 25 a page; the page is in the address with
     absolute links (`/workouts?page=2`; anything that isn't a page number is page 1). Each row: the athlete's name
@@ -53,6 +52,27 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   test). `src/catalyst/link.tsx` is the kit's one file adapted: React Router's link for the app's paths (and for
   an href that starts with `?` or `#`: another query or place of the same page, a list's paging), a plain link
   for server pages and other sites.
+- **A workout's page** (step 7b, phase A; a lazy route), `src/pages/Workout.tsx` (`/workouts/<id>`): a back link to
+  the list; the name (or the sport's default), the sport, indoors, the server's day and local time; the cleaned
+  numbers as stats (`src/blocks/stats.tsx`: distance, moving time, pace or speed by sport, climb, load points,
+  average heart rate and power where there are; which method gave the load points); a notice when the numbers
+  are missing (pending) or out of date (another version of the maths, or worked out for the sport it had before:
+  "being worked out again" while the worker runs, from `freshness`); the records badges ("2nd best 5 km at the
+  time", `src/records.ts`: the words for the engine's effort codes, ranks and years, and each value in its unit);
+  the map; and, apart and named as such, **as recorded**: what the file itself said (a car drive is in it). An
+  address that isn't a workout's id asks nothing (`api/workout.ts`, `workoutId`); a 404 says "No such workout".
+- **The map: one shared module, `src/map/`** (7c's heatmap uses it too). `setup.ts` sets MapLibre's worker URL
+  once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
+  `newMap` (cooperative gestures: a page scrolls past the map; no full-screen button). `RouteMap.tsx` draws a
+  workout's line: the training segments solid (rose), the stretches cut out of the training time (a car drive, a
+  lift) dimmed (grey, dashed, 60 % opacity), the start (green) and the finish (dark) as circles, fitted to the
+  route's box (`route.ts`, pure, tested). Loaded only through `lazyPage`, only for a workout with a line: MapLibre
+  is in its own chunk (`RouteMap-*.js`, about 1.1 MB, 300 kB gzipped). No map at all without a line (an indoor
+  ride without positions, a pool swim, strength); a virtual ride with positions shows its route, said to be
+  indoors. While the line is pending (after an update every workout waits for minutes) the page asks for it
+  every 5 s, so the map appears by itself. When the map has drawn it marks its container from what MapLibre
+  rendered (`data-map="ready"`, `data-route-drawn`, `data-cut-drawn`, `data-cut-opacity`): the browser check
+  reads them.
 - `src/api/client.ts`: **the one fetch wrapper**. `credentials: "same-origin"`, `X-Requested-With:
   XMLHttpRequest` (Cloudflare Access then answers an expired login with 401, not a redirect), the CSRF token from
   `GET /api/v1/me` in `X-CSRFToken` on every unsafe call; a `csrf_failed` forgets the token, asks `me` again and
@@ -82,7 +102,8 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   aside).
 - Fonts: the system's (no font host, no font files). Nothing in `localStorage`; no service worker.
 - MapLibre and ECharts are loaded only by a page that draws (their own chunks; a Python test checks the entry
-  chunk holds neither). ECharts is imported piece by piece (`echarts/core`, the chart and components used).
+  chunk holds neither). ECharts is imported piece by piece (`echarts/core`, the chart and components used); it
+  left the build with the probe and comes back with phase B's charts.
 
 ## The content policy, as the browser check found it (7 Dec)
 
@@ -90,17 +111,18 @@ The built pages run under the app policy of `web/src/trailden_web/headers.py` (`
 `style-src 'self'`, `worker-src 'self'`, `connect-src 'self' https://tiles.openfreemap.org` ...). What they need:
 
 - **MapLibre's worker** is our own file: `setWorkerUrl` with Vite's `?url` import of
-  `maplibre-gl/dist/maplibre-gl-worker.mjs` (`src/probe/MapProbe.tsx`). MapLibre starts it as a module worker
+  `maplibre-gl/dist/maplibre-gl-worker.mjs` (`src/map/setup.ts`, once for every map). MapLibre starts it as a module worker
   from this site, so `worker-src 'self'` is enough (no `blob:`). The worker runs under **its own file's** policy:
   served with the strict default instead, every tile request of the worker was refused (`connect-src`), so the
   built files must keep the app policy (they do: by path, `/assets/`).
 - **ECharts' tooltip**: `renderMode: 'richText'` (drawn in the canvas). The default HTML tooltip is refused by
-  the policy (`style-src-attr`, it writes style attributes).
+  the policy (`style-src-attr`, it writes style attributes). Found by 7.0's probe; the check of it returns with
+  phase B's charts.
 - Catalyst, Headless UI and motion (the sidebar's current-page indicator, the phone menu's dialog) needed
   nothing: their styles are set through the DOM, which the policy allows.
 - `Permissions-Policy`: Chromium (Linux) warned about two feature names it doesn't know, `bluetooth` and
   `web-share`; they were left out of the header.
-- OpenFreeMap's Liberty style is copied here (`src/probe/liberty.json`), so the repo fixes the hosts the map
+- OpenFreeMap's Liberty style is copied here (`src/map/liberty.json`), so the repo fixes the hosts the map
   asks (tiles.openfreemap.org only); its sources stay remote (the tile version changes weekly).
 
 ## The browser check
@@ -108,16 +130,17 @@ The built pages run under the app policy of `web/src/trailden_web/headers.py` (`
 `scripts/browser-check.mjs` (Node, `playwright-core`, the box's headless Chromium; it never downloads a browser)
 runs the **built bundle served by Django with its real headers**: a throwaway PostgreSQL, the development
 settings with the dev login, the made-up athlete up to today, Django's development server on a free port.
-Every route at 1280×800 and 390×844: home, the workouts and the calendar (below), settings (saves a zone, tries a
-wrong one, puts it back), each placeholder, a click through the navigation, a page that doesn't exist, the probe (`/probe`: a map and a chart,
-linked from nowhere). It **fails** on any content-policy violation (the page's and the map worker's), any
+Every route at 1280×800 and 390×844: home, the workouts and the calendar (below), a workout's page (below),
+settings (saves a zone, tries a wrong one, puts it back), each placeholder, a click through the navigation, a
+page that doesn't exist. (7.0's probe, `/probe`, is gone: the workout page carries the map, and the checks it
+held moved there.) It **fails** on any content-policy violation (the page's and the map worker's), any
 console error, any failed request to the app or any 4xx/5xx it didn't ask for, and any request to a host other
 than the app and `tiles.openfreemap.org`. The tile host is answered by the check itself (empty tiles, a 1×1
 image) and every request to it is listed; `--real-tiles` lets those requests out, once, to confirm the host
 list. Screenshots with `--screens DIR`. Everything it starts is stopped again, also on failure; a run killed
 with SIGKILL can't, and the next run names the `tdcheck*` folder it left (it never deletes it).
 
-Step 7a's pages, at both sizes (screenshots `workouts`, `workouts-page-2`, `workout-placeholder`, `calendar`,
+Step 7a's pages, at both sizes (screenshots `workouts`, `workouts-page-2`, `calendar`,
 `calendar-previous-month`, `calendar-crowded-day`, `freshness-updating`, `freshness-stuck`, `workouts-empty`,
 `calendar-empty`). `scripts/browser_fixture.py` (run through the same Django wrapper, `status.SYSTEMCTL` pointed
 nowhere) adds to the made-up athlete five workouts two days before today (six on one day), names one with markup
@@ -135,6 +158,24 @@ its job and a worker that answers: "updating"; a mark and no job: "stuck"; and c
   again by itself; or the "stuck" notice doesn't link to `/status`;
 - the problem's text on our error screen isn't red (7.0 fix round: Catalyst's `Text` made it grey).
 
+Step 7b's workout page, at both sizes (screenshots `workout-run`, `workout-car`, `workout-virtual`,
+`workout-swim`, `workout-strength`, `workout-pending`, `workout-markup`, `workout-missing`,
+`workout-route-pending`). The car drive and the virtual ride are the made-up plan's own (`madeup.car_drive_day`
+and `virtual_ride_day`, with the start and the days the check made the athlete with: the fixture's `setup` takes
+them); the fixture adds a strength session. It fails when:
+
+- a run with a route has no map, or its map drew no line or a cut one; the car drive's map drew no cut stretch,
+  or drew it at full opacity (read from what MapLibre rendered, not from what the page gave it); the virtual ride
+  has no map or isn't said to be indoors;
+- a pool swim or a strength session shows a map (or a "map comes soon"), or has no numbers;
+- the pending workout shows numbers; the name with markup shows as anything but text; the long name makes the page
+  scroll sideways;
+- an id with no workout (the API's 404) or an address that isn't an id doesn't say "No such workout";
+- a route not worked out yet (`unroute`: its row taken away, a recompute of the athlete waiting) doesn't show
+  "updating" and the "map comes soon" box, or the map doesn't appear by itself, with no page load, once the
+  recompute's work is done for it (`reroute`: the file read again through `processing.process_raw_file`, the call
+  the recompute makes; only that workout, so the pending one stays pending).
+
 A second Django server on the same database signs in an athlete without workouts (another made-up email) for the
 two empty states. A page is loaded only once the current page's calls are done (`go`): a load cancels the calls
 under way, which the check would count as failed requests (Playwright's `networkidle` is reached once per
@@ -145,8 +186,8 @@ of 174 and 112 px).
 It also checks (review of 7.0):
 
 - **the exact app policy** on the shell's answer and on the map worker's (`.mjs`) answer, read once from
-  `headers.py` by Python itself; it fails when it saw neither;
-- **a page file an update removed**: on the home page, the probe's chunk answers 404 and the app's own
-  navigation goes to `/probe`. Gone once: the page must reload exactly once and then show the probe, with no
-  error screen in between. Gone for good: one reload, then the reload guard holds back a second one and our
-  error screen shows (both links checked), never React Router's.
+  `headers.py` by Python itself; it fails when it saw neither (the worker starts on the workout pages' maps);
+- **a page file an update removed**: on the home page, the workout page's chunk answers 404 and the app's own
+  navigation goes to a run with a route. Gone once: the page must reload exactly once and then show the workout
+  with its map drawn, with no error screen in between. Gone for good: one reload, then the reload guard holds
+  back a second one and our error screen shows (both links checked), never React Router's.

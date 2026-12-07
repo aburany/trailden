@@ -13,6 +13,13 @@
 // cell. The extras come from scripts/browser_fixture.py; a second server signs in an athlete without workouts
 // for the empty states.
 //
+// Step 7b's workout page: a run with its route, the run with a car drive (its dimmed stretch drawn, read from
+// what the map rendered), the virtual ride (indoors, with a route), a pool swim and a strength session (no
+// map at all), a pending workout (no numbers), a name with markup, an address with no workout, and a route that
+// is pending (a recompute waiting) and appears by itself when the worker has made it. The map's worker runs
+// under the exact app policy there, and the page file taken away is the workout page's (the probe of 7.0 is
+// gone: the real page carries the map now).
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
@@ -48,9 +55,9 @@ const SIZES = {
 // A 1x1 transparent PNG (the stand-in for raster tiles and the sprite sheet).
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
-// The committed build's manifest: which file the probe page is (the lazy page file the check takes away).
+// The committed build's manifest: which file the workout page is (the lazy page file the check takes away).
 const MANIFEST = join(REPO, 'web/src/trailden_web/frontend/.vite/manifest.json')
-const LAZY_SOURCE = 'src/probe/ProbePage.tsx'
+const LAZY_SOURCE = 'src/pages/Workout.tsx'
 const WORK_PREFIX = 'tdcheck'
 
 function option(name, fallback) {
@@ -71,6 +78,7 @@ const tileRequests = new Map() // path -> count
 const appRequests = new Map() // "METHOD path" -> count
 let expected = [] // [{ status, path }]: answers the current step asks for on purpose (the 422 of a wrong zone)
 let expectedConsole = [] // [RegExp]: console errors the current step causes on purpose (a page file kept away)
+let expectedAborts = new Set() // paths whose request a reload the step causes may cancel (a missing page's imports)
 let appPolicy = null // headers.APP_POLICY, read once from the Python code (S6)
 const policyChecks = [] // header checks under way (the response handlers are not async)
 const policySeen = new Map() // "<where>: <what>" -> how many answers' policy was checked
@@ -114,9 +122,10 @@ function djangoScript(path, args) {
   ]
 }
 
-/** The made-up athlete's extras and states (scripts/browser_fixture.py): setup, pending, stalled, clear. */
-function fixture(mode) {
-  return run(PYTHON, djangoScript(FIXTURE, [mode, ATHLETE]), { env: fixtureEnv, cwd: REPO })
+/** The made-up athlete's extras and states (scripts/browser_fixture.py): setup, pending, stalled, clear,
+ * unroute, reroute. */
+function fixture(mode, ...args) {
+  return run(PYTHON, djangoScript(FIXTURE, [mode, ATHLETE, ...args.map(String)]), { env: fixtureEnv, cwd: REPO })
 }
 
 /** The app policy, as the server sends it: read from headers.py by Python itself (it is an f-string there). */
@@ -128,12 +137,14 @@ function readAppPolicy(env) {
   return policy
 }
 
-/** The probe page's file in the committed build (the manifest names it). */
+/** The workout page's file in the committed build (the manifest names it), and the files it imports: Vite
+ * fetches those beside it, so the reload that a missing page file starts cancels them (not a failure). */
 async function lazyChunk() {
   const manifest = JSON.parse(await readFile(MANIFEST, 'utf8'))
   const entry = Object.values(manifest).find((chunk) => chunk.src === LAZY_SOURCE && chunk.isDynamicEntry)
   if (!entry) throw new Error(`the build's manifest has no lazy chunk for ${LAZY_SOURCE}`)
-  return `/${entry.file}`
+  const imports = (entry.imports ?? []).map((key) => `/${manifest[key].file}`)
+  return { file: `/${entry.file}`, imports }
 }
 
 /** A run killed with SIGKILL leaves its folder (and its PostgreSQL may still run): say so, never touch it. */
@@ -265,6 +276,10 @@ async function watch(context, base, where) {
     if (url.origin !== origin) return
     // A module script answered with the 404 a step asks for is also reported as aborted by Chromium.
     if (expected.some((e) => e.status === 404 && e.path === url.pathname)) return
+    if (expectedAborts.has(url.pathname) && request.failure()?.errorText === 'net::ERR_ABORTED') {
+      notes.push(`${where}: a page file's import cancelled by the reload it caused: ${url.pathname}`)
+      return
+    }
     if (cancelledByCheck.has(request) && request.failure()?.errorText === 'net::ERR_ABORTED') {
       notes.push(`${where}: a call cancelled by the check's own page load: ${url.pathname}`)
       return
@@ -425,6 +440,108 @@ async function gridHolds(page, size) {
   if (spilled.length > 0) throw new Error(`these cells spill: ${spilled.join(', ')}`)
 }
 
+/** What a workout page's map says it drew (RouteMap.tsx reads it from the map itself, after it went idle: the
+ * features MapLibre rendered in each layer, and the cut layer's opacity). */
+async function mapDrawn(page) {
+  const map = page.locator('[data-map="ready"]')
+  await map.waitFor({ timeout: 60_000 })
+  return {
+    route: Number(await map.getAttribute('data-route-drawn')),
+    cut: Number(await map.getAttribute('data-cut-drawn')),
+    cutOpacity: Number(await map.getAttribute('data-cut-opacity')),
+  }
+}
+
+/** Opens a workout's page and waits until its route has answered: the route's state ("route", "none",
+ * "pending"). */
+async function openWorkout(page, id) {
+  await go(page, `/workouts/${id}`)
+  const article = page.locator(`[data-workout-page="${id}"]`)
+  await page.locator(`[data-workout-page="${id}"]:not([data-route-state="loading"])`).waitFor({ timeout: 20_000 })
+  return article.getAttribute('data-route-state')
+}
+
+/** Step 7b: the workout page of each kind of workout, and a route that appears by itself. */
+async function workoutPages(page, size, screens) {
+  // A run with its line: the map drawn, nothing cut; its cleaned numbers.
+  if ((await openWorkout(page, extras.run)) !== 'route') throw new Error('the run has no route')
+  let drawn = await mapDrawn(page)
+  if (!(drawn.route > 0) || drawn.cut !== 0) throw new Error(`the run's map drew ${JSON.stringify(drawn)}`)
+  await page.locator('[data-workout-numbers] [data-stat="distance"]').waitFor()
+  await noSidewaysScroll(page, 'a workout')
+  await shot(page, screens, size, 'workout-run')
+  // The run with a car drive: the drive is drawn, in its own layer, dimmed.
+  if ((await openWorkout(page, extras.car)) !== 'route') throw new Error('the car drive has no route')
+  drawn = await mapDrawn(page)
+  if (!(drawn.route > 0) || !(drawn.cut > 0) || !(drawn.cutOpacity < 1)) {
+    throw new Error(`the car drive's map drew ${JSON.stringify(drawn)}: no dimmed stretch`)
+  }
+  await shot(page, screens, size, 'workout-car')
+  // The virtual ride: indoors, and its route on the map.
+  if ((await openWorkout(page, extras.virtual)) !== 'route') throw new Error('the virtual ride has no route')
+  drawn = await mapDrawn(page)
+  if (!(drawn.route > 0)) throw new Error(`the virtual ride's map drew ${JSON.stringify(drawn)}`)
+  await page.locator(`[data-workout-page="${extras.virtual}"]`).getByText('Indoors', { exact: true }).waitFor()
+  await shot(page, screens, size, 'workout-virtual')
+  // The workout with the most records: its badges, as they stood when it was done.
+  await openWorkout(page, extras.records)
+  const badges = await page.locator('[data-records] [data-record]').count()
+  if (badges === 0) throw new Error('the workout with records shows no badge')
+  const first = await page.locator('[data-records] [data-record]').first().innerText()
+  if (!/at the time/.test(first)) throw new Error(`a record badge reads ${JSON.stringify(first)}`)
+  await shot(page, screens, size, 'workout-records')
+  // A pool swim and a strength session: no route, so no map at all.
+  for (const [id, name] of [[extras.swim, 'workout-swim'], [extras.strength, 'workout-strength']]) {
+    if ((await openWorkout(page, id)) !== 'none') throw new Error(`${name}: the route isn't "none"`)
+    if ((await page.locator('[data-map], [data-route]').count()) !== 0) throw new Error(`${name}: a map is shown`)
+    await page.locator('[data-workout-numbers]').waitFor()
+    await noSidewaysScroll(page, name) // the swim has the very long name
+    await shot(page, screens, size, name)
+  }
+  // A pending workout: no numbers, and says why.
+  await openWorkout(page, extras.pending)
+  await page.locator('[data-workout-state="pending"]').waitFor()
+  if ((await page.locator('[data-workout-numbers]').count()) !== 0) throw new Error('the pending workout shows numbers')
+  await shot(page, screens, size, 'workout-pending')
+  // The name with markup, as text.
+  await openWorkout(page, extras.markup)
+  await markupIsText(page, page.locator('main'), 'the workout page')
+  await noSidewaysScroll(page, 'the workout page')
+  await shot(page, screens, size, 'workout-markup')
+  // An address with no workout (the API's 404), and one that is no workout's at all (nothing asked).
+  try {
+    expected = [{ status: 404, path: '/api/v1/workouts/987654321' }]
+    await go(page, '/workouts/987654321')
+    await page.locator('[data-workout-missing]').waitFor()
+  } finally {
+    expected = []
+  }
+  await go(page, '/workouts/abc')
+  await page.locator('[data-workout-missing]').waitFor()
+  await shot(page, screens, size, 'workout-missing')
+  // A route not worked out yet, with a recompute waiting: the page says "updating" and the map comes soon; when
+  // the worker has made the line, the map appears by itself (no page load).
+  fixture('unroute', extras.run)
+  let loads = 0
+  const counted = (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1
+  }
+  page.on('request', counted)
+  try {
+    if ((await openWorkout(page, extras.run)) !== 'pending') throw new Error('the route is not pending')
+    await page.locator('[data-route="pending"]').waitFor()
+    await page.locator('[data-freshness="pending"]').waitFor({ timeout: 20_000 })
+    await shot(page, screens, size, 'workout-route-pending')
+    const before = loads
+    fixture('reroute', extras.run)
+    await page.locator('[data-map="ready"]').waitFor({ timeout: 60_000 })
+    await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 })
+    if (loads !== before) throw new Error('the page was loaded again for the map to appear')
+  } finally {
+    page.off('request', counted)
+  }
+}
+
 async function walk(browser, base, size, screens) {
   const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
   await watch(context, base, size)
@@ -475,12 +592,12 @@ async function walk(browser, base, size, screens) {
     await page.locator('[data-empty="page"]').waitFor()
     await go(page, '/workouts?page=abc')
     await page.locator('[data-workouts-page="1"]').waitFor()
-    // A row is a link to the workout's page (a placeholder until 7b).
+    // A row is a link to the workout's page.
     await page.locator(`[data-workout="${extras.markup}"] a`).click()
-    await page.locator('[data-placeholder="7b"]').waitFor()
+    await page.locator(`[data-workout-page="${extras.markup}"]`).waitFor()
     if (new URL(page.url()).pathname !== `/workouts/${extras.markup}`) throw new Error(`the row led to ${page.url()}`)
-    await shot(page, screens, size, 'workout-placeholder')
   })
+  await step('workout pages', () => workoutPages(page, size, screens))
   await step('calendar', async () => {
     const today = todayInBudapest()
     await go(page, '/calendar')
@@ -587,15 +704,6 @@ async function walk(browser, base, size, screens) {
     await go(page, '/no/such/page')
     await page.getByText('There is no such page.').waitFor()
   })
-  await step('probe', async () => {
-    await go(page, '/probe')
-    await page.locator('[data-probe-map="ready"]').waitFor({ timeout: 60_000 })
-    await page.locator('[data-probe-chart="ready"]').waitFor({ timeout: 60_000 })
-    const chart = await page.locator('[data-probe-chart]').boundingBox()
-    if (chart) await page.mouse.move(chart.x + chart.width / 2, chart.y + chart.height / 2)
-    await page.waitForTimeout(500) // the tooltip
-    await shot(page, screens, size, 'probe')
-  })
   await Promise.all(policyChecks.splice(0)) // before the close: the headers are read from the browser
   await context.close()
   for (const what of ['the shell', 'the map worker']) {
@@ -603,18 +711,19 @@ async function walk(browser, base, size, screens) {
   }
 }
 
-/** S7 and S3: the probe's page file is taken away (a 404, as the server answers for a file an update removed),
- * once or for good, while the app is open on the home page; then the app's own navigation goes to the probe.
- * Gone once: the page reloads exactly once (vite:preloadError, the reload guard of api/client.ts) and shows
- * the probe, with no error screen in between. Gone for good: one reload, then the reload guard holds back a
- * second one and our error screen shows, with its two plain links (never React Router's screen). */
+/** S7 and S3: the workout page's file is taken away (a 404, as the server answers for a file an update
+ * removed), once or for good, while the app is open on the home page; then the app's own navigation goes to a
+ * workout with a route. Gone once: the page reloads exactly once (vite:preloadError, the reload guard of
+ * api/client.ts) and shows the workout with its map drawn, with no error screen in between. Gone for good: one
+ * reload, then the reload guard holds back a second one and our error screen shows, with its two plain links
+ * (never React Router's screen). */
 async function pageFileGone(browser, base, chunk, { forGood }, screens) {
   const where = forGood ? 'a page file gone for good' : 'a page file gone once'
   const context = await browser.newContext({ ...SIZES.desktop, baseURL: base, serviceWorkers: 'block' })
   await watch(context, base, where)
   let refused = 0
   // Registered after watch()'s "**/*": Playwright asks the routes added last first.
-  await context.route(`**${chunk}`, (route) => {
+  await context.route(`**${chunk.file}`, (route) => {
     if (forGood || refused === 0) {
       refused += 1
       return route.fulfill({ status: 404, contentType: 'text/plain; charset=utf-8', body: 'Not found.' })
@@ -637,18 +746,20 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
   const page = await context.newPage()
   await workersListen(page)
   const loads = documents(page)
+  const target = `/workouts/${extras.run}`
   try {
-    expected = [{ status: 404, path: chunk }]
+    expected = [{ status: 404, path: chunk.file }]
+    expectedAborts = new Set(chunk.imports)
     // Gone for good, the error screen shows the error: the browser and React Router log it.
     expectedConsole = forGood ? [/dynamically imported module/i, /React Router caught the following error/i] : []
     await page.goto('/')
     await page.getByText('Signed in as').waitFor()
-    await navigateInApp(page, '/probe')
+    await navigateInApp(page, target)
     if (forGood) {
       await page.locator('[data-route-error="shown"]').waitFor({ timeout: 30_000 })
       const reload = await page.locator('[data-reload-link]').getAttribute('href')
       const status = await page.getByRole('link', { name: 'Status' }).getAttribute('href')
-      if (reload !== '/probe' || status !== '/status') fail(where, `the error screen's links are ${reload} and ${status}`)
+      if (reload !== target || status !== '/status') fail(where, `the error screen's links are ${reload} and ${status}`)
       // The problem's text is red, as its class asks (7.0 fix round: Catalyst's Text made it grey).
       const colour = await page.evaluate(() => {
         const text = document.querySelector('[data-route-error="shown"] [role="alert"] p')
@@ -663,8 +774,8 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
       notes.push(`${where}: the problem's text colour is ${colour.got} (text-red-700: ${colour.want})`)
       await shot(page, screens, 'desktop', 'page-file-gone')
     } else {
-      await page.locator('[data-probe-map="ready"]').waitFor({ timeout: 60_000 })
-      await page.locator('[data-probe-chart="ready"]').waitFor({ timeout: 60_000 })
+      await page.locator(`[data-workout-page="${extras.run}"]`).waitFor({ timeout: 30_000 })
+      await page.locator('[data-map="ready"]').waitFor({ timeout: 60_000 })
     }
     await page.waitForTimeout(1500) // a second reload would have started by now
   } catch (error) {
@@ -672,11 +783,12 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
   } finally {
     expected = []
     expectedConsole = []
+    expectedAborts = new Set()
   }
   for (const v of await violations(page).catch(() => [])) fail(where, `policy violation: ${v}`)
   const reloads = loads.length - 1
-  if (reloads !== 1 || loads[0] !== '/' || loads[1] !== '/probe') {
-    fail(where, `the page loaded ${JSON.stringify(loads)}: expected "/" and then exactly one reload of "/probe"`)
+  if (reloads !== 1 || loads[0] !== '/' || loads[1] !== target) {
+    fail(where, `the page loaded ${JSON.stringify(loads)}: expected "/" and then exactly one reload of "${target}"`)
   }
   if (refused !== (forGood ? 2 : 1)) fail(where, `the page file was refused ${refused} times`)
   const expectedScreens = forGood ? ['ours'] : []
@@ -713,27 +825,6 @@ async function noWorkouts(browser, base, screens) {
     await Promise.all(policyChecks.splice(0))
     await context.close()
   }
-}
-
-/** The chart's HTML tooltip, for comparison only: what the policy says to it (not a failure of the check). */
-async function htmlTooltip(browser, base) {
-  const context = await browser.newContext({ ...SIZES.desktop, baseURL: base, serviceWorkers: 'block' })
-  await context.addInitScript(CSP_LISTENER)
-  await context.route('**/*', async (route) => {
-    const url = new URL(route.request().url())
-    if (url.origin === new URL(base).origin) return route.continue()
-    if (url.hostname === TILE_HOST && url.protocol === 'https:') return tileRoute(route, url)
-    return route.abort('blockedbyclient')
-  })
-  const page = await context.newPage()
-  await page.goto('/probe?tooltip=html')
-  await page.locator('[data-probe-chart="ready"]').waitFor({ timeout: 60_000 })
-  const chart = await page.locator('[data-probe-chart]').boundingBox()
-  if (chart) await page.mouse.move(chart.x + chart.width / 2, chart.y + chart.height / 2)
-  await page.waitForTimeout(800)
-  const found = await page.evaluate(() => globalThis.__cspViolations ?? [])
-  await context.close()
-  return found
 }
 
 // --- main -----------------------------------------------------------------------------------------------------
@@ -818,11 +909,15 @@ async function main() {
     appPolicy = readAppPolicy(env)
     run(PYTHON, django(['migrate', '--noinput', '-v', '0']), { env, cwd: REPO })
     const today = todayInBudapest()
-    const made = run(PYTHON, django(['made_up_athlete', '--start', daysBefore(today, DAYS - 1), '--days', String(DAYS)]), { env, cwd: REPO })
+    const start = daysBefore(today, DAYS - 1)
+    const made = run(PYTHON, django(['made_up_athlete', '--start', start, '--days', String(DAYS)]), { env, cwd: REPO })
     notes.push(`made-up athlete: ${DAYS} days up to ${today} (${made.trim().split('\n').at(-1)})`)
-    extras = JSON.parse(fixture('setup').trim().split('\n').at(-1))
+    extras = JSON.parse(fixture('setup', start, DAYS).trim().split('\n').at(-1))
     notes.push(`step 7a extras: ${extras.crowded_count} workouts on ${extras.crowded}, a pending workout on `
       + `${extras.pending_day}, names with markup (${extras.markup}) and very long (${extras.long})`)
+    notes.push(`step 7b workouts: a run with a route ${extras.run}, the car drive ${extras.car}, the virtual ride `
+      + `${extras.virtual}, a pool swim ${extras.swim}, a strength session ${extras.strength}, the most records `
+      + `${extras.records}`)
 
     const { base, log } = await startServer(env, ATHLETE)
 
@@ -838,10 +933,6 @@ async function main() {
     const empty = await startServer(env, EMPTY_ATHLETE)
     await noWorkouts(browser, empty.base, screens)
     notes.push(`the app policy (headers.py) checked on ${[...policySeen].map(([key, n]) => `${key} x${n}`).join(', ')}`)
-    const html = await htmlTooltip(browser, base)
-    notes.push(html.length === 0
-      ? 'the HTML tooltip (renderMode "html") caused no policy violation'
-      : `the HTML tooltip (renderMode "html") was refused by the policy: ${[...new Set(html)].join('; ')}`)
     const asked = [...appRequests.keys()].filter((key) => /\/x$/.test(key))
     if (asked.length > 0) fail('the whole run', `the markup's image was asked for: ${asked.join(', ')}`)
     if (failures.length > 0 && log.text) notes.push(`server log (end):\n${log.text.slice(-3000)}`)
@@ -874,5 +965,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a pending route that appeared by itself')
 }

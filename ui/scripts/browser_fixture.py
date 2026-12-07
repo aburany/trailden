@@ -1,15 +1,25 @@
-"""The browser check's extras for the made-up athlete (step 7a), on the check's own throwaway database.
+"""The browser check's extras for the made-up athlete (steps 7a and 7b), on the check's own throwaway
+database.
 
 Run by ``browser-check.mjs`` through Django with the real systemctl out of reach (its ``djangoScript()`` sets
 up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on its own:
 
-- ``setup EMAIL``: five more workouts two days before today (six on one day: the calendar's cell must hold
-  them), stored and processed through the real store path and jobs; one named with markup in it and one with a
-  very long name (the first strings a user typed that reach a page), through the real edit path; the newest
-  workout's best efforts taken away (a pending row, with no numbers). Prints what it made, as JSON.
+- ``setup EMAIL START DAYS``: six more workouts two days before today (seven on one day: the calendar's cell
+  must hold them; a strength session among them), stored and processed through the real store path and jobs;
+  one named with markup in it and one with a very long name (the first strings a user typed that reach a
+  page), through the real edit path; the newest workout's best efforts taken away (a pending row, with no
+  numbers).
+  ``START`` and ``DAYS`` are what the made-up athlete was made with: the made-up plan says which of its
+  workouts is the run with a car drive and which the virtual ride (``madeup.PlannedWorkout.variant``). Prints
+  what it made and found, as JSON (ids only).
 - ``pending EMAIL``: a records mark with its job waiting, and a worker that answers: the pages say "updating".
 - ``stalled EMAIL``: a records mark and no job: the pages say "stuck".
 - ``clear EMAIL``: no mark, no waiting job of the athlete, a worker that answers: nothing to say.
+- ``unroute EMAIL ID``: the workout's route row taken away, a recompute of the athlete waiting and a worker
+  that answers: the route is pending, the pages say "updating" (step 7b).
+- ``reroute EMAIL ID``: the waiting recompute's work for that workout: its file read again through the same
+  call the recompute makes (``processing.process_raw_file``, which makes the line), the jobs that left run by
+  a worker, then ``clear``. Only that workout: the recompute would also work out the pending workout again.
 
 Every value is made up.
 """
@@ -23,15 +33,19 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from django.core.management import call_command
 from django.db import connection, transaction
+from django.db.models import Count
 from django.utils import timezone
 
 from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
-from trailden_web.training import activities_read, batches, days, processing, records, store
+from trailden_web.training import activities_read, batches, days, jobs, madeup, processing, records, store
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.madeup import ORIGIN
 from trailden_web.training.models import (
+    Achievement,
     Activity,
+    ActivityRoute,
+    ActivitySource,
     BestEffort,
     FitnessRecomputeMark,
     LoadRecomputeMark,
@@ -91,10 +105,23 @@ def _files(day: date) -> list[bytes]:
                     origin=None, start_altitude_m=None, serial_number=3_100_007_003)
     hike = Scenario((Leg(1800, 1.2, 112, cadence=55, climb_m=150.0),), "hiking", start=at(13), origin=ORIGIN)
     road = Scenario((Leg(2400, 8.0, 130, cadence=85, climb_m=100.0),), "cycling", start=at(15), origin=ORIGIN)
-    return [to_fit(run), to_fit(ride), to_fit(swim), gzip.compress(to_gpx(hike), mtime=0), to_tcx(road)]
+    gym = Scenario((Leg(1800, 0.0, 112),), "training", "strength_training", start=at(17), origin=None,
+                   start_altitude_m=None, serial_number=3_100_007_004)
+    return [to_fit(run), to_fit(ride), to_fit(swim), gzip.compress(to_gpx(hike), mtime=0), to_tcx(road),
+            to_fit(gym)]
 
 
-def setup(athlete: Athlete) -> dict[str, object]:
+def _made_up(athlete: Athlete, start: date, span: int) -> dict[str, int]:
+    """The made-up plan's two single workouts (part 0 of step 7b) by their start: the run with a car drive and
+    the virtual ride."""
+    found = {}
+    for planned in madeup.plan(start=start, days=span):
+        if planned.variant:
+            found[planned.variant] = Activity.objects.of(athlete).get(start_time=planned.scenario.start).pk
+    return found
+
+
+def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
     home = days.home_zone_of(athlete)
     crowded = timezone.now().astimezone(home).date() - timedelta(days=2)
     batch = batches.open_batch(athlete, ConnectionKind.MADE_UP)
@@ -113,15 +140,55 @@ def setup(athlete: Athlete) -> dict[str, object]:
     BestEffort.objects.of(athlete).filter(activity_id=newest.id).delete()  # marks the records: a job waits
     call_command("procrastinate", "worker", "--one-shot")  # the jobs the edits and the deletion left
     clear(athlete)
+    single = _made_up(athlete, start, span)
+    # A made-up run with a line of its own (a loop or an out-and-back: no car), the newest one before the
+    # crowded day.
+    lined = ActivityRoute.objects.of(athlete).filter(family="run", detail__isnull=False, indoor=False)
+    plain = (lined.exclude(activity_id=single[madeup.CAR_DRIVE])
+             .filter(activity__start_time__lt=datetime.combine(crowded, time.min, tzinfo=UTC))
+             .order_by("-activity__start_time").values_list("activity_id", flat=True).first())
     return {"crowded": crowded.isoformat(), "crowded_count": len(on_day), "markup": named["run"],
             "long": named["swim"], "pending": newest.id, "pending_day": newest.day.isoformat(),
-            "markup_name": MARKUP_NAME, "long_name": LONG_NAME}
+            "markup_name": MARKUP_NAME, "long_name": LONG_NAME, "run": plain, "car": single[madeup.CAR_DRIVE],
+            "virtual": single[madeup.VIRTUAL_RIDE], "swim": by_sport["swim"].id,
+            "strength": by_sport["strength"].id, "records": _most_records(athlete)}
 
 
-def main(mode: str, email: str) -> None:
+def _most_records(athlete: Athlete) -> int:
+    """The workout with the most record entries (its badges at the time)."""
+    found = (Achievement.objects.of(athlete).filter(retired_at__isnull=True, activity__isnull=False)
+             .values("activity_id").annotate(entries=Count("id")).order_by("-entries", "activity_id").first())
+    if found is None:
+        raise SystemExit("the made-up athlete has no records")
+    return int(found["activity_id"])
+
+
+def unroute(athlete: Athlete, activity_id: int) -> None:
+    """The route not worked out yet, and the recompute that will make it waiting for a worker that answers."""
+    clear(athlete)
+    ActivityRoute.objects.of(athlete).filter(activity_id=activity_id).delete()
+    jobs.recompute_stale.defer(athlete_id=athlete.pk, everything=False)
+
+
+def reroute(athlete: Athlete, activity_id: int) -> None:
+    """The waiting recompute's work for one workout (its file read again: the line is made), then nothing
+    waits."""
+    _drop_waiting_jobs(athlete)
+    raw_file_id = (ActivitySource.objects.of(athlete).filter(activity_id=activity_id)
+                   .values_list("raw_file_id", flat=True).get())
+    processing.process_raw_file(athlete.pk, raw_file_id, force=True)
+    call_command("procrastinate", "worker", "--one-shot")  # the jobs the file left (records, fitness)
+    clear(athlete)
+
+
+def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
-        print(json.dumps(setup(athlete)))
+        print(json.dumps(setup(athlete, date.fromisoformat(rest[0]), int(rest[1]))))
+    elif mode == "unroute":
+        unroute(athlete, int(rest[0]))
+    elif mode == "reroute":
+        reroute(athlete, int(rest[0]))
     elif mode == "pending":
         pending(athlete)
     elif mode == "stalled":
@@ -133,4 +200,4 @@ def main(mode: str, email: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], *sys.argv[3:])

@@ -1,0 +1,233 @@
+// One workout's page, `/workouts/<id>` (step 7b): its name, sport, day and local time; its cleaned numbers; its
+// records as they stood when it was done; its route on a map; and, apart and named as such, what its file said.
+// A workout still being worked out has no numbers (pending); one whose rows are out of date says so. The map
+// loads only for a workout with a line (MapLibre's own chunk); while the line is pending the page asks for it
+// again by itself (api/workout.ts), so the map appears when the worker has made it.
+import { ChevronLeftIcon, MapIcon } from '@heroicons/react/20/solid'
+import { useQuery } from '@tanstack/react-query'
+import { Suspense } from 'react'
+import { useParams } from 'react-router'
+import { ApiError } from '../api/client'
+import { freshnessQuery } from '../api/freshness'
+import { useWorkout, useWorkoutRoute, workoutId, type WorkoutDetail, type WorkoutRoute } from '../api/workout'
+import { EmptyState } from '../blocks/empty-state'
+import { Stats, type Stat } from '../blocks/stats'
+import { Badge } from '../catalyst/badge'
+import { Heading, Subheading } from '../catalyst/heading'
+import { Link } from '../catalyst/link'
+import { Text } from '../catalyst/text'
+import { NONE, duration, formatDay, km, metres, points, speed, wallClock } from '../format/units'
+import { lazyPage } from '../lazyPage'
+import { badgeText, badgeValue } from '../records'
+import { SPORTS, rateLabel, rateText, workoutName } from '../sport'
+import { Problem } from './Problem'
+
+const RouteMap = lazyPage(() => import('../map/RouteMap'))
+
+const METHODS: Record<string, string> = {
+  power: 'power',
+  grade_adjusted_pace: 'grade-adjusted pace',
+  swim_pace: 'swim pace',
+  heart_rate: 'heart rate',
+  rpe: 'your rating (RPE)',
+  fallback: 'time alone (no data to judge by)',
+}
+
+function BackLink() {
+  return (
+    <Link href="/workouts" className="inline-flex items-center gap-x-1 text-sm/6 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white" data-back-link>
+      <ChevronLeftIcon aria-hidden="true" className="size-4" />
+      Workouts
+    </Link>
+  )
+}
+
+function NoSuchWorkout() {
+  return (
+    <>
+      <BackLink />
+      <Heading className="mt-4">No such workout</Heading>
+      <Text className="mt-2" data-workout-missing>
+        There is no workout with this address. It may have been removed, or the link is wrong.
+      </Text>
+    </>
+  )
+}
+
+/** The cleaned numbers, as stats: the ones the workout has (an indoor ride has no distance, a strength session no
+ * pace), with the averages of heart rate and power where there are. */
+function numbers(found: WorkoutDetail): Stat[] {
+  const w = found.workout
+  const stats: Stat[] = []
+  if (w.distance_m !== null && w.distance_m > 0) stats.push({ key: 'distance', name: 'Distance', value: km(w.distance_m) })
+  stats.push({ key: 'moving', name: 'Moving time', value: duration(w.moving_s) })
+  const rate = rateLabel(w.sport)
+  if (rate && w.avg_speed_mps !== null) stats.push({ key: 'rate', name: rate, value: rateText(w.sport, w.avg_speed_mps) })
+  if (w.climb_m !== null) stats.push({ key: 'climb', name: 'Climb', value: metres(w.climb_m) })
+  stats.push({ key: 'load', name: 'Load', value: points(w.load_points) })
+  if (found.avg_heart_rate !== null) {
+    stats.push({ key: 'heart-rate', name: 'Average heart rate', value: `${Math.round(found.avg_heart_rate)} bpm` })
+  }
+  if (found.avg_power !== null) stats.push({ key: 'power', name: 'Average power', value: `${Math.round(found.avg_power)} W` })
+  return stats
+}
+
+/** Why the numbers are missing or may change: pending (a row isn't there yet), or out of date (another version
+ * of the maths, or worked out for the sport it had before: being worked out again while the worker runs). */
+function RowsNotice({ found, updating }: { found: WorkoutDetail; updating: boolean }) {
+  const { pending } = found.workout
+  let text: string | null = null
+  let state = ''
+  if (found.outdated) {
+    state = 'outdated'
+    text = pending
+      ? `This workout is ${updating ? 'being worked out again' : 'to be worked out again at the next update'}: its numbers come when that is done.`
+      : `These numbers come from an older version of the app's maths: ${updating ? 'they are being worked out again' : 'the next update works them out again'}.`
+  } else if (pending) {
+    state = 'pending'
+    text = 'The numbers come once the workout is worked out.'
+  }
+  if (text === null) return null
+  return (
+    <p data-workout-state={state} className="mt-6 rounded-lg bg-zinc-50 px-4 py-3 text-sm/6 text-zinc-700 ring-1 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10">
+      {text}
+    </p>
+  )
+}
+
+function Records({ found }: { found: WorkoutDetail }) {
+  if (found.records.length === 0 && !found.records_pending) return null
+  return (
+    <section className="mt-10" aria-labelledby="records-heading">
+      <Subheading id="records-heading">Records</Subheading>
+      {found.records_pending && <Text className="mt-1" data-records-pending>The records are being worked out: these may change.</Text>}
+      {found.records.length > 0 && (
+        <ul className="mt-3 flex flex-wrap gap-2" data-records>
+          {found.records.map((badge) => (
+            <li key={`${badge.effort} ${badge.year}`} data-record={badge.effort}>
+              <Badge color={badge.rank_at_time === 1 ? 'amber' : 'zinc'}>
+                {badgeText(badge)}
+                <span className="font-normal text-zinc-500 dark:text-zinc-400">{badgeValue(badge)}</span>
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function MapSection({ route }: { route: WorkoutRoute | undefined }) {
+  if (route === undefined || route.state === 'none') return null // no map at all without a line
+  if (route.state === 'pending') {
+    return (
+      <EmptyState icon={MapIcon} title="The map comes soon" className="mt-10" data-route="pending">
+        The route is worked out with the workout&apos;s other numbers; this page shows it when it is there.
+      </EmptyState>
+    )
+  }
+  return (
+    <section className="mt-10" aria-labelledby="map-heading" data-route="route">
+      <Subheading id="map-heading">Route</Subheading>
+      <Text className="mt-1">
+        {route.indoor ? 'Indoors: the route the app recorded in its own world. ' : ''}
+        {route.segments.some((segment) => segment.kind === 'cut')
+          ? 'The grey dashes are a stretch cut out of the training time (a car or a lift).'
+          : ''}
+        {route.outdated ? ' Made by an older version of the app: the next update makes it again.' : ''}
+      </Text>
+      <div className="mt-3">
+        <Suspense fallback={<div className="h-72 w-full rounded-lg bg-zinc-50 sm:h-96 dark:bg-white/5" data-map="loading" />}>
+          <RouteMap route={route} />
+        </Suspense>
+      </div>
+    </section>
+  )
+}
+
+function AsRecorded({ found }: { found: WorkoutDetail }) {
+  const r = found.as_recorded
+  const sport = [r.sport, r.sub_sport].filter((part) => part !== null && part !== 'generic').join(', ')
+  const rows: [string, string][] = [
+    ['Sport in the file', sport || NONE],
+    ['Elapsed time', duration(r.elapsed_s)],
+    ['Timer time', duration(r.timer_s)],
+    ['Distance', r.distance_m === null ? NONE : `${km(r.distance_m)}${r.distance_source === 'device' ? ', the device\'s' : r.distance_source === 'gps' ? ', from GPS' : ''}`],
+    ['Ascent', metres(r.ascent_m)],
+    ['Descent', metres(r.descent_m)],
+    ['Average speed', speed(r.avg_speed_mps)],
+    ['Average heart rate', r.avg_heart_rate === null ? NONE : `${Math.round(r.avg_heart_rate)} bpm`],
+    ['Highest heart rate', r.max_heart_rate === null ? NONE : `${Math.round(r.max_heart_rate)} bpm`],
+    ['Average power', r.avg_power === null ? NONE : `${Math.round(r.avg_power)} W`],
+    ['Highest power', r.max_power === null ? NONE : `${Math.round(r.max_power)} W`],
+    ['Average cadence', r.avg_cadence === null ? NONE : `${Math.round(r.avg_cadence)} /min`],
+  ]
+  // Small, and named as what it is: the file's own summary is never one of the page's numbers.
+  return (
+    <section className="mt-12 rounded-lg bg-zinc-50 px-4 py-4 sm:px-6 dark:bg-white/5" aria-labelledby="recorded-heading" data-as-recorded>
+      <h2 id="recorded-heading" className="text-sm/6 font-semibold text-zinc-950 dark:text-white">As recorded</h2>
+      <p className="text-xs/5 text-zinc-500 dark:text-zinc-400">
+        What the file itself said, before cleaning (a car drive or a pause the watch missed is in it): not the
+        numbers above.
+      </p>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
+        {rows.filter(([, value]) => value !== NONE).map(([name, value]) => (
+          <div key={name} className="min-w-0">
+            <dt className="truncate text-xs/5 text-zinc-500 dark:text-zinc-400">{name}</dt>
+            <dd className="truncate text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  )
+}
+
+export default function Workout() {
+  const params = useParams()
+  const id = workoutId(params.id)
+  const detail = useWorkout(id)
+  const route = useWorkoutRoute(detail.data === undefined ? null : id)
+  // The frame's freshness answer, read here (not useFreshness: the frame's own notice asks the pages for
+  // their data again when it clears, once).
+  const freshness = useQuery(freshnessQuery)
+  if (id === null) return <NoSuchWorkout />
+  if (detail.isPending) return <><BackLink /><Text className="mt-8">Loading…</Text></>
+  if (detail.isError) {
+    if (detail.error instanceof ApiError && detail.error.status === 404) return <NoSuchWorkout />
+    return <><BackLink /><div className="mt-8"><Problem error={detail.error} retry={() => void detail.refetch()} /></div></>
+  }
+  const found = detail.data
+  const w = found.workout
+  const sport = SPORTS[w.sport]
+  const name = workoutName(w)
+  return (
+    <article data-workout-page={w.id} data-route-state={route.data?.state ?? (route.isError ? 'error' : 'loading')}>
+      <BackLink />
+      <Heading className="mt-4 break-words" data-workout-name>{name}</Heading>
+      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm/6 text-zinc-500 dark:text-zinc-400">
+        <Badge color={sport.badge}>{sport.label}</Badge>
+        {w.indoor && <Badge color="zinc">Indoors</Badge>}
+        <time dateTime={w.local_start}>
+          {formatDay(w.day)}, {wallClock(w.local_start)}
+        </time>
+        {w.pending && <Badge color="amber">Pending</Badge>}
+      </div>
+      <RowsNotice found={found} updating={freshness.data?.pending === true} />
+      {!w.pending && (
+        <>
+          <Stats className="mt-8" stats={numbers(found)} data-workout-numbers="" />
+          {found.load_method !== null && (
+            <Text className="mt-2" data-load-method>
+              Load points from {METHODS[found.load_method] ?? found.load_method}
+              {found.load_confidence !== null ? ` (${found.load_confidence} confidence)` : ''}.
+            </Text>
+          )}
+        </>
+      )}
+      <Records found={found} />
+      <MapSection route={route.data} />
+      {route.isError && <div className="mt-10"><Problem error={route.error} retry={() => void route.refetch()} /></div>}
+      <AsRecorded found={found} />
+    </article>
+  )
+}

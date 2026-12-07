@@ -347,9 +347,43 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/workouts?offset=&limit=` (`workouts`) | one page of the list, newest first: `items` (each a `Workout`, below), `offset`, `limit`, `next_offset` (null on the last page). `activities_read.page` as it is. `offset` 0 to 1,000,000, `limit` 1 to 200 (default 50); anything else is a 422 on that query field |
 | `GET /api/v1/calendar?month=YYYY-MM` (`calendar`) | a month as six weeks, built by the server: `month` (the month answered), `today` (the athlete's), `prev` and `next` (`"2026-10"`; null past 1900 and 9998), `weeks` (six: `start`, its Monday; `days`, Monday to Sunday, each `day`, `in_month` and its `workouts`; `totals`). Without `month`: the month of the athlete's today. A month that isn't one: 422 `string_pattern_mismatch`; a year outside 1900 to 9998: 422 `month_refused` |
 | `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` (below) |
+| `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `as_recorded` (the file's own summary), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
+| `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`), `outdated`, `indoor` (null while pending), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
+| `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second or ends after the workout: 422 `window_refused` |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
-calendar's month too, `test_api_workouts.py`).
+calendar's month too, `test_api_workouts.py`). The route answer is the one that holds positions: the one door
+they leave the server through, to the page (`test_api_workout_page.py` plants a place and finds it in no log).
+
+**A workout's page** (step 7b, `api/workout.py`; tests in `tests/training/test_api_workout_page.py`, through the
+real store path and jobs). The id is the path's one value (`{int:workout_id}`, 1 to the largest bigint: past it,
+or 0, a 422 on the path before any query; not a number, no route: the JSON 404). Another athlete's workout, or
+none, is `404 not_found` on all three. Through the readers only:
+
+- **The numbers** are the list's (`activities_read.detail`, the 7a `Workout`). **The averages of heart rate and
+  power** are the chart reader's: `display_read.chart(..., max_points=1)`, the whole workout as one bucket, its
+  mean of the cleaned streams on the training seconds (no other formula in the API; a test holds them to the
+  load's own averages, which exist only when a threshold makes that method possible). None while pending, without
+  the stream, or when the streams can't be read. The file's own summary is `as_recorded`, apart.
+- **`outdated`**: its rows are there but out of date, by the version recompute's own rule
+  (`recompute.outdated_rows`: read by another engine, a row of another version or settings, the route made for
+  another family; the recompute works out these and the missing ones, `recompute.stale_activity`). A missing row
+  is `pending` (the 7a meaning: no numbers), not outdated: the 7.0 review asked for the two apart. Rows worked out for
+  another sport than the workout's own now (an override they were never worked out for: no edit path leaves
+  that, `processing.save_edit` works the rows out in its own transaction) name the workout's own sport, with no
+  numbers: a page never shows the old sport as the workout's. The list keeps the rows' sport (step 7a) until then.
+- **`records`**: `records_read.activity_entries`, its entries as they stood when it was done: `effort` (the
+  engine's code), `year` (null: all-time), `rank_at_time`, `rank_now`, `value` with its `unit` (`s`, `W`, `m/s`,
+  `m`). The page says "2nd best 5 km at the time" (`ui/src/records.ts`). `records_pending`: the records job waits
+  (the badges may change, e.g. right after an edit).
+- **The route** (`display_read.route`): the 3 m detail line, each point with its second (phase B's hover);
+  `pending` while there is no row (the page asks again every 5 s, so the map appears by itself).
+- **The chart** (`display_read.chart`): every parameter bounded in the schema (without a cap one call would send
+  the whole 1 Hz stream: a 10-hour ride is 36,000 seconds a channel); the cap is 2000 buckets, about two per
+  pixel of a wide chart.
+
+Queries: the page 6 with the login's (the workout and the home zone, its records and their freshness, the chart
+reader's activity, plus the streams file), the route 2, the chart 2 (and the file).
 
 **A workout** (`Workout`, in the list and the calendar; `training/activities_read.py` decides it): `id`, `start`
 (UTC), `utc_offset_min`, `day` and `local_start` (the server's, `days.py`), `sport` (an enum of the engine's sport
@@ -374,8 +408,8 @@ zone, the workouts), three with the login's.
 | State | Means |
 |---|---|
 | not settled | a number whose history is too short: per number, in the rows (not here) |
-| `pending` | something waits for the worker: files not processed yet, or a mark that the records, the fitness rows or the load must be worked out again. The records' and the fitness readers' `pending` together (a test holds them equal) |
-| `outdated` | rows of another engine version or other settings, or a workout without best efforts: the next update's recompute works them out. The records' and the fitness readers' `outdated` together. So a workout without best efforts is pending in a list (no numbers) while this says outdated |
+| `pending` | something waits for the worker: files not processed yet, or a mark that the records, the fitness rows or the load must be worked out again. The records' and the fitness readers' `pending` together (a test holds them equal); and a missing or stale route line while a recompute of the athlete waits or runs (step 7b, below) |
+| `outdated` | rows of another engine version or other settings, or a workout without best efforts: the next update's recompute works them out. The records' and the fitness readers' `outdated` together. So a workout without best efforts is pending in a list (no numbers) while this says outdated. A missing or stale route line when no recompute waits or runs (step 7b) |
 | `stalled` | pending, and nothing is working on it. `why`: `worker_silent` (the worker's heartbeat is older than the status page's 5 minutes, or never seen), `no_job` (no job of **this athlete** waits or runs: `todo` or `doing`, its arguments' `athlete_id`), with `job_failed` when one of theirs failed |
 
 The job table and the heartbeat belong to no athlete (the scope scan exempts them by name): a job counts only when
@@ -383,6 +417,16 @@ its arguments name this athlete, so another athlete's job, or the heartbeat's ow
 (`test_training_freshness_read.py`). The pages ask it from the frame: every 5 seconds while something is pending,
 else at a page change or a window focus when the last answer is older than 30 seconds; when a pending state clears,
 they ask for their data again.
+
+**The route lines in it** (step 7b). After the first update with route lines, every workout lacks its line for
+minutes (the recompute reads every file again), and the pages must say so. A workout whose route row is missing or
+stale (`routes.stale_route`: another engine version or settings, or made for another family than its rows; the
+version recompute reads the same function) makes the answer **pending while a recompute of this athlete waits or
+runs** (a `trailden.recompute` job, `todo` or `doing`, its `athlete_id`), and **outdated** otherwise (the next
+update makes it). Still one query (two more `EXISTS`). The test that held freshness equal to the records' and the
+fitness readers' now holds it to them **plus** that rule: pending = theirs or (a stale route and a recompute
+alive), outdated = theirs or (a stale route and none); the history fixture writes a current route row (no line)
+for each workout it has rows for, so the tests on it read as before.
 
 ## The built pages
 
@@ -933,7 +977,8 @@ weekly totals often enough to store them.
   from December 1899 to January 9999. `home`: the home zone when the caller has it (one query less). The
   calendar reads its six weeks with it (`calendar_read.month_grid`).
 - `month(athlete, year, month)`: `between` of the month's days.
-- `detail(athlete, activity_id)`: one workout; None for no such workout, another athlete's too.
+- `detail(athlete, activity_id)`: one workout; None for no such workout, another athlete's too. With `outdated`
+  (step 7b: its rows out of date by the version recompute's rule; see "A workout's page" above).
 
 Each `Workout` has its start (UTC), the watch's offset, its `day` and `local_start` (from `days.py` only), its
 sport, indoor, the athlete's name for it, `distance_m`, `moving_s`, `climb_m`, `avg_speed_mps` (step 7a: the
@@ -1011,8 +1056,9 @@ and records jobs run once after.
 reaches beyond ±180, and so may the box a map asks for. Two boxes meet when their latitudes overlap and their
 longitudes overlap on the circle (one's west side lies within the other's span, modulo 360), worked out in SQL.
 
-**Up to date?** The readers say it themselves (`outdated`, the heatmap's `pending`). The athlete's one
-freshness answer (`freshness_read`, step 7a) does not look at routes yet (our choice: left to Ákos).
+**Up to date?** The readers say it themselves (`outdated`, the heatmap's `pending`), and since step 7b the
+athlete's one freshness answer counts them too (above, "Freshness": pending while a recompute works, outdated
+otherwise).
 
 **Privacy: positions are in the database now** (Ákos, 7 Dec), so the nightly dumps hold where Ákos trains,
 like the raw files on the same dataset. A position never goes into a log line, a job's arguments (there is
@@ -1056,8 +1102,9 @@ typed in. Its home is Budapest (the default home zone): the watch's FIT files ca
 indoor rides (an app) and GPX and TCX files none. **A trip** of nine days from 10 % of the span on is in New
 York: the watch's files there carry UTC-5, and its runs start at 23:15 local, so their day is the day before
 in UTC and in Budapest. Two single workouts, placed by share of the span too (so the browser check's 84 days
-have them): the first long run from 20 % on ends with **a car drive** home (the run goes out, a car brings the
-athlete back the same way with the watch still running: the cleaning cuts it, the map draws it dimmed), and the
+have them): the first long run from 20 % on ends with **a car drive** home (the run is the first half of a loop,
+a car brings the athlete round the other half with the watch still running: the cleaning cuts it, the map draws
+it dimmed, beside the run, not under it), and the
 first Wednesday from 50 % on is **a virtual ride** (an app's ride with positions in its own world: a route,
 indoors, never on the heatmap); `madeup.car_drive_day` and `virtual_ride_day` say which days, and
 `PlannedWorkout.variant` marks them. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about
@@ -1199,12 +1246,20 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   (the grid, the week totals and how they compare with the records' totals), `training/test_training_freshness_read.py`
   (the four states, the athlete scoping of "stalled", agreement with the records' and the fitness readers'
   freshness, one query), and `between` and the half-made pending workout in `test_training_activities_read.py`.
+- Step 7b: `training/test_api_workout_page.py` (the workout page's three endpoints through the real store path and
+  jobs: the numbers, the averages held to the load's own, the records at the time and their units, a pending
+  workout, a sport override shown at once, rows of another version or another sport, another athlete's id and ids
+  out of range, the route of each kind of workout with each point's second, a pending and an outdated route, a
+  route that reaches no log, the chart held to the reader's, every chart parameter bounded, a chart without its
+  streams; query counts), the route lines in `training/test_training_freshness_read.py`, and the made-up routes in
+  `training/test_training_madeup.py` (part 0).
 
 **Fixtures for the API** (`conftest.py`, `api_helpers.py`): `owner` (the athlete of the signed-in address:
 store an API test's rows for this one, or the test passes on no data), `api` (a client that sends the signed
 headers, and on an unsafe call the site's Origin and the CSRF token from `GET me`), `history` (a small made-up
 history: a trip west, a file without an offset, a sport override, a pending workout, a workout whose UTC date and
-local day are in different months, a file waiting and one refused; made once per test session and written into
+local day are in different months, a file waiting and one refused; each workout with rows has a current route row
+without a line, step 7b; made once per test session and written into
 each test's own transaction: committed rows would be wiped by the tests that flush the database), and `clock_at`
 (sets the app's clock). `test_training_scope.py` reads the code of the whole `trailden_web` package (it read only
 `training/` before), so a query of the API or anywhere else must name its athlete too.

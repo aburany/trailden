@@ -6,7 +6,8 @@
   calendar's six weeks: ``calendar_read``), at most ``RANGE_MAX_DAYS`` days.
 - ``month(athlete, year, month)``: the workouts whose local day is in one calendar month (``between`` of its
   days).
-- ``detail(athlete, activity_id)``: one workout, with what its file said as an extra.
+- ``detail(athlete, activity_id)``: one workout, with what its file said as an extra, and whether its rows are
+  out of date (step 7b: the version recompute's own rule).
 
 Three things are decided here once, so no page decides them again (design review, M5a):
 
@@ -27,14 +28,14 @@ writes, and nothing is logged.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from django.core.exceptions import ObjectDoesNotExist
-from django.db.models import Count, Max, Min, Q, QuerySet
+from django.db.models import Count, Exists, Max, Min, OuterRef, Q, QuerySet
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import days
+from trailden_web.training import days, recompute
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.models import Activity, ActivityEdit, ActivityLoad, BestEffort, RawFile
 
@@ -129,6 +130,11 @@ class WorkoutDetail:
     load_method: str | None  # which method gave the points; None: no load row
     load_confidence: str | None
     as_recorded: AsRecorded
+    # Its rows are there but out of date (step 7b): read by another engine, a row of another engine version or
+    # settings, or worked out for another sport than its own now (``recompute.outdated_rows``, the version
+    # recompute's rule): the next recompute works them out again. A missing row is ``workout.pending`` (the 7a
+    # meaning), not this. Worked out for another sport: ``workout`` names its own sport now, with no numbers.
+    outdated: bool = False
 
 
 @dataclass(frozen=True)
@@ -236,12 +242,22 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
     athlete_id = _athlete_id(athlete)
     if type(activity_id) is not int:
         raise TypeError("the id of an activity")
-    activity = _rows(athlete_id).filter(pk=activity_id).first()
+    # The version recompute's rule, as one more column of the same query (``recompute.outdated_rows``).
+    stale = Exists(Activity.objects.of(athlete_id).filter(recompute.outdated_rows(), pk=OuterRef("pk")))
+    activity = _rows(athlete_id).filter(pk=activity_id).annotate(stale=stale).first()
     if activity is None:
         return None
     workout = _workout(activity, days.home_zone_of(athlete_id))
     edit = _related(activity, "edit", ActivityEdit)
     load = _related(activity, "load", ActivityLoad)
+    efforts = _related(activity, "best_efforts", BestEffort)
+    own = edit.sport_override if edit is not None and edit.sport_override else activity.family
+    worked_out_for = efforts.family if efforts is not None else load.family if load is not None else own
+    if worked_out_for != own:
+        # Its rows were worked out for the sport it had before (an override changed since): its own sport now,
+        # and no numbers until they are worked out again (step 7b; a list shows the rows' sport until then).
+        workout = replace(workout, sport=own, distance_m=None, moving_s=None, climb_m=None,
+                          avg_speed_mps=None, load_points=None, pending=True)
     recorded = AsRecorded(
         elapsed_s=activity.elapsed_s, timer_s=activity.timer_s, distance_m=activity.distance_m,
         distance_source=activity.distance_source, ascent_m=activity.ascent_m, descent_m=activity.descent_m,
@@ -254,7 +270,8 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
         sport_override=edit.sport_override if edit is not None else "",
         rpe=edit.rpe if edit is not None else None,
         load_method=load.picked_method if load is not None else None,
-        load_confidence=load.picked_confidence if load is not None else None, as_recorded=recorded)
+        load_confidence=load.picked_confidence if load is not None else None, as_recorded=recorded,
+        outdated=bool(getattr(activity, "stale", False)) or worked_out_for != own)
 
 
 def overview(athlete: Athlete | int) -> Overview:

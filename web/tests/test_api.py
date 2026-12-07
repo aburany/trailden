@@ -37,6 +37,7 @@ FOREIGN = "https://evil.example"
 # the walk.
 SAMPLE_PATH_VALUES = {
     "item_id": "4242",  # the probe API's items/{int:item_id} (api_probe_urls.py)
+    "workout_id": "4242",  # workouts/{int:workout_id} (step 7b): no such workout, so a 404 from the operation
 }
 _PARAMETER = re.compile(r"\{([^{}]+)\}")
 
@@ -105,7 +106,9 @@ def is_json(response: HttpResponse) -> Any:
 def test_the_walk_finds_the_operations_of_the_api() -> None:
     found = {(op.path, op.method) for op in operations()}
     assert found == {(API + "me", "get"), (API + "me/home-zone", "put"), (API + "workouts", "get"),
-                     (API + "calendar", "get"), (API + "freshness", "get")}
+                     (API + "calendar", "get"), (API + "freshness", "get"),
+                     (API + "workouts/{workout_id}", "get"), (API + "workouts/{workout_id}/route", "get"),
+                     (API + "workouts/{workout_id}/chart", "get")}
 
 
 def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> None:

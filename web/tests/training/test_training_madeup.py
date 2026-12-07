@@ -110,7 +110,7 @@ def test_the_plan_of_three_weeks_counted_by_hand() -> None:
     assert three_weeks == {"home": 7, "park": 5, "virtual": 1, "indoors": 4}
     assert year == {"home": 190, "trailhead": 13, "park": 5, "virtual": 1, "indoors": 77}
     shapes = Counter(w.scenario.course.kind for w in plan if w.scenario.course)
-    assert shapes == {"out_and_back": 8, "loop": 5}
+    assert shapes == {"out_and_back": 7, "loop": 6}  # the car drive is a loop (step 7b)
 
 
 def test_the_browser_checks_span_has_both_single_workouts_from_any_weekday() -> None:
@@ -198,7 +198,7 @@ def test_the_courses_through_the_engine() -> None:
             assert "cut" not in kinds
             assert cut_s == 0
         assert indoor is (variant == madeup.VIRTUAL_RIDE)
-    assert (loops, backs) == (5, 8)
+    assert (loops, backs) == (6, 7)
 
 
 def test_without_a_course_the_points_still_run_due_north() -> None:

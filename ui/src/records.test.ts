@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest'
+import { badgeText, badgeValue, distanceName, durationName, effortWords } from './records'
+
+describe('a record entry in words', () => {
+  it('names the engine\'s distances', () => {
+    expect(['400m', '1k', '1mile', '5k', '10k', 'half_marathon', 'marathon', '100k', '1500m'].map(distanceName)).toEqual(
+      ['400 m', '1 km', '1 mile', '5 km', '10 km', 'half marathon', 'marathon', '100 km', '1500 m'])
+  })
+
+  it('names durations and efforts', () => {
+    expect([5, 60, 300, 1200, 3600, 5400].map(durationName)).toEqual(['5 s', '1 min', '5 min', '20 min', '1 h', '1.5 h'])
+    expect(effortWords('duration:power:1200')).toEqual(['best', '20 min power'])
+    expect(effortWords('duration:grade_adjusted_speed:300')).toEqual(['best', '5 min grade-adjusted pace'])
+    expect(effortWords('longest:moving_time')).toEqual(['longest', 'time'])
+    expect(effortWords('something:new')).toEqual(['best', 'something:new']) // never empty
+  })
+
+  it('says the rank at the time, all-time or in its year', () => {
+    expect(badgeText({ effort: 'distance:5k', year: null, rank_at_time: 2 })).toBe('2nd best 5 km at the time')
+    expect(badgeText({ effort: 'duration:power:1200', year: 2026, rank_at_time: 1 })).toBe('Best 20 min power of 2026 at the time')
+    expect(badgeText({ effort: 'longest:distance', year: null, rank_at_time: 1 })).toBe('Longest distance at the time')
+    expect(badgeText({ effort: 'most:climb', year: 2025, rank_at_time: 3 })).toBe('3rd most climbing of 2025 at the time')
+    expect(badgeText({ effort: 'distance:1k', year: null, rank_at_time: 11 })).toBe('11th best 1 km at the time')
+  })
+
+  it('shows the value in its unit', () => {
+    expect(badgeValue({ effort: 'distance:5k', value: 1351, unit: 's' })).toBe('22:31')
+    expect(badgeValue({ effort: 'duration:power:1200', value: 230.4, unit: 'W' })).toBe('230 W')
+    expect(badgeValue({ effort: 'duration:grade_adjusted_speed:300', value: 4, unit: 'm/s' })).toBe('4:10 /km')
+    expect(badgeValue({ effort: 'duration:swim_speed:60', value: 1, unit: 'm/s' })).toBe('1:40 /100 m')
+    expect(badgeValue({ effort: 'longest:distance', value: 42195, unit: 'm' })).toBe('42.20 km')
+    expect(badgeValue({ effort: 'most:climb', value: 1234.4, unit: 'm' })).toBe('1,234 m')
+  })
+})

@@ -17,9 +17,17 @@ from pytest_django import DjangoAssertNumQueries
 
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
 from trailden_web.report import WORKER_STALE_MINUTES
-from trailden_web.training import fitness_read, freshness_read, records_read
-from trailden_web.training.freshness_read import JOB_FAILED, NO_JOB, WORKER_SILENT, AthleteFreshness
+from trailden_web.training import fitness_read, freshness_read, records_read, routes
+from trailden_web.training.freshness_read import (
+    JOB_FAILED,
+    NO_JOB,
+    RECOMPUTE_TASK,
+    WORKER_SILENT,
+    AthleteFreshness,
+)
 from trailden_web.training.models import (
+    Activity,
+    ActivityRoute,
     FitnessRecomputeMark,
     LoadRecomputeMark,
     MetricSnapshot,
@@ -137,16 +145,33 @@ def test_every_part_of_pending(athlete: Athlete, plant: str) -> None:
                              or fitness_read.series(athlete, date(2026, 4, 1), date(2026, 4, 1)).pending)
 
 
+def routes_stale(athlete: Athlete) -> bool:
+    """A workout of the athlete whose route row is missing or stale: the version recompute's own rule
+    (``recompute.stale_raw_files`` reads ``routes.stale_route`` too)."""
+    return Activity.objects.of(athlete).filter(routes.stale_route()).exists()
+
+
+def recomputing(athlete: Athlete) -> bool:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM procrastinate_jobs WHERE task_name = %s "
+                       "AND status IN ('todo', 'doing') AND args->>'athlete_id' = %s",
+                       [RECOMPUTE_TASK, str(athlete.pk)])
+        return bool(cursor.fetchone()[0])
+
+
 @pytest.mark.django_db
 def test_it_agrees_with_the_records_and_the_fitness_readers(history: History, other_athlete: Athlete) -> None:
-    """Not a third definition: pending and outdated are the records' and the fitness readers' together."""
+    """Not a third definition: pending and outdated are the records' and the fitness readers' together, and
+    the route lines (step 7b): a missing or stale route row is pending while a recompute of the athlete waits
+    or runs, outdated otherwise (the version recompute's own rule, ``routes.stale_route``)."""
 
     def agrees(athlete: Athlete) -> AthleteFreshness:
         found = state(athlete)
         theirs = records_read.freshness(athlete)
         series = fitness_read.series(athlete, date(2026, 3, 1), date(2026, 3, 2), today=date(2026, 3, 2))
-        assert found.pending == (theirs.pending or series.pending)
-        assert found.outdated == (theirs.outdated or series.outdated)
+        stale, alive = routes_stale(athlete), recomputing(athlete)
+        assert found.pending == (theirs.pending or series.pending or (stale and alive))
+        assert found.outdated == (theirs.outdated or series.outdated or (stale and not alive))
         return found
 
     # The history: a file waits (pending), a workout without best efforts (outdated).
@@ -160,6 +185,55 @@ def test_it_agrees_with_the_records_and_the_fitness_readers(history: History, ot
     MetricSnapshot.objects.create(athlete=other_athlete, date=date(2026, 3, 2), scope="all", key="load",
                                   value=1.0, model_version="an older model")
     assert agrees(other_athlete).outdated is True
+    MetricSnapshot.objects.of(other_athlete).delete()
+    # A route row of other settings: outdated; with a recompute of this athlete waiting, pending instead.
+    ActivityRoute.objects.of(other_athlete).update(settings_version="other settings")
+    assert (agrees(other_athlete).pending, agrees(other_athlete).outdated) == (False, True)
+    heartbeat(0)
+    job(other_athlete, "todo", task=RECOMPUTE_TASK)
+    assert agrees(other_athlete) == AthleteFreshness(pending=True, outdated=False, stalled=False, why=())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stale", ["missing", "engine", "settings", "family"])
+def test_a_stale_route_is_pending_while_a_recompute_waits_or_runs(owner: Athlete, stale: str) -> None:
+    """After the first update with routes every workout lacks its line for minutes: the pages say "updating"
+    while the recompute works, and "outdated" (no notice) when nothing will make it."""
+    load_history(owner, tuple(w for w in history_plan() if w.key in ("run", "override")))
+    RawFile.objects.of(owner).delete()
+    heartbeat(0)
+    assert state(owner) == UP_TO_DATE
+    rows = ActivityRoute.objects.of(owner).filter(activity__start_time=datetime(2026, 3, 8, 9, 0, tzinfo=UTC))
+    if stale == "missing":
+        rows.delete()
+    elif stale == "engine":
+        rows.update(engine_version="0.0.1")
+    elif stale == "settings":
+        rows.update(settings_version="other settings")
+    else:
+        rows.update(family="ride")  # made for the file's sport, not for the athlete's override ("other")
+    assert state(owner) == AthleteFreshness(pending=False, outdated=True, stalled=False, why=())
+    # Another kind of job, or another athlete's recompute, is not a recompute of this athlete's.
+    job(owner, "todo", task="trailden.process_raw_file")
+    job(None, "todo", task=RECOMPUTE_TASK)
+    assert state(owner).pending is False
+    for status in ("todo", "doing"):
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM procrastinate_jobs WHERE task_name = %s", [RECOMPUTE_TASK])
+        job(owner, status, task=RECOMPUTE_TASK)
+        assert state(owner) == AthleteFreshness(pending=True, outdated=False, stalled=False, why=())
+    heartbeat(WORKER_STALE_MINUTES + 1)  # the recompute waits, but the worker is silent
+    assert state(owner) == AthleteFreshness(pending=True, outdated=False, stalled=True, why=(WORKER_SILENT,))
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE procrastinate_jobs SET status = 'succeeded' WHERE task_name = %s",
+                       [RECOMPUTE_TASK])
+    assert state(owner) == AthleteFreshness(pending=False, outdated=True, stalled=False, why=())
+
+
+def test_the_recompute_task_is_the_jobs() -> None:
+    from trailden_web.training.jobs import RECOMPUTE_TASK as THE_JOBS
+
+    assert RECOMPUTE_TASK == THE_JOBS
 
 
 @pytest.mark.django_db

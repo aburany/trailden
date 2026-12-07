@@ -6,16 +6,16 @@ import { Frame } from './layout/Frame'
 import { PAGES } from './layout/nav'
 import { lazyPage } from './lazyPage'
 import Home from './pages/Home'
-import { NotFound, Placeholder, WorkoutPlaceholder } from './pages/Placeholder'
+import { NotFound, Placeholder } from './pages/Placeholder'
 import { RouteError } from './pages/RouteError'
 import Settings from './pages/Settings'
 
 // The pages of step 7 come from chunks of their own, so the entry chunk (every page loads it) stays small; the
-// list, the calendar and the blocks they use load with them. MapLibre and ECharts load only with the page that
-// draws them: the list doesn't load them.
+// list, the calendar, a workout's page and the blocks they use load with them. MapLibre loads only with a map
+// (the workout page loads it for a workout with a line), ECharts only with a chart: the list loads neither.
 const Workouts = lazyPage(() => import('./pages/Workouts'))
 const Calendar = lazyPage(() => import('./pages/Calendar'))
-const Probe = lazyPage(() => import('./probe/ProbePage'))
+const Workout = lazyPage(() => import('./pages/Workout'))
 
 const queries = new QueryClient({
   defaultOptions: {
@@ -40,11 +40,9 @@ const children: RouteObject[] = [
   { index: true, element: <Home /> },
   { path: 'settings', element: <Settings /> },
   { path: 'workouts', element: <Workouts /> },
-  { path: 'workouts/:id', element: <WorkoutPlaceholder /> },
+  { path: 'workouts/:id', element: <Workout /> },
   { path: 'calendar', element: <Calendar /> },
   ...PAGES.filter((page) => page.step).map((page) => ({ path: page.path.slice(1), element: <Placeholder page={page} /> })),
-  // The check of the content policy draws a map and a chart here (step 7.0); linked from nowhere.
-  { path: 'probe', element: <Probe /> },
   { path: '*', element: <NotFound /> },
 ]
 

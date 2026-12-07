@@ -73,6 +73,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workouts/{workout_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workout */
+        get: operations["workout"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workouts/{workout_id}/route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workout Route */
+        get: operations["workout_route"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workouts/{workout_id}/chart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Workout Chart
+         * @description The workout's streams thinned to at most ``max_points`` buckets (up to 2000) of the window from
+         *     ``first_s`` up to, not including, ``last_s`` (the end when left out; a window must hold a second and end
+         *     within the workout, else ``422 window_refused``).
+         */
+        get: operations["workout_chart"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/freshness": {
         parameters: {
             query?: never;
@@ -280,9 +336,205 @@ export interface components {
             load_points: number;
         };
         /**
+         * AsRecorded
+         * @description What the workout's file said about itself: not cleaned (a car drive is in it), never a page's main
+         *     number. A page shows it apart, named as such.
+         */
+        AsRecorded: {
+            /** Sport */
+            sport: string | null;
+            /** Sub Sport */
+            sub_sport: string | null;
+            /** Has Gps */
+            has_gps: boolean;
+            /** Elapsed S */
+            elapsed_s: number;
+            /** Timer S */
+            timer_s: number;
+            /** Distance M */
+            distance_m: number | null;
+            /** Distance Source */
+            distance_source: string;
+            /** Ascent M */
+            ascent_m: number | null;
+            /** Descent M */
+            descent_m: number | null;
+            /** Avg Speed Mps */
+            avg_speed_mps: number | null;
+            /** Avg Heart Rate */
+            avg_heart_rate: number | null;
+            /** Max Heart Rate */
+            max_heart_rate: number | null;
+            /** Avg Power */
+            avg_power: number | null;
+            /** Max Power */
+            max_power: number | null;
+            /** Avg Cadence */
+            avg_cadence: number | null;
+        };
+        /**
+         * RecordBadge
+         * @description One of the workout's entries in a list of records, as it stood when the workout was done (step 5c).
+         */
+        RecordBadge: {
+            /** Effort */
+            effort: string;
+            /** Year */
+            year: number | null;
+            /** Rank At Time */
+            rank_at_time: number;
+            /** Rank Now */
+            rank_now: number;
+            /** Value */
+            value: number;
+            unit: components["schemas"]["RecordUnit"];
+        };
+        /**
+         * RecordUnit
+         * @enum {string}
+         */
+        RecordUnit: "s" | "W" | "m/s" | "m";
+        /**
+         * WorkoutDetail
+         * @description One workout's page. The numbers are the cleaned ones (``workout``); a pending workout has none. The
+         *     averages of heart rate and power are the chart reader's whole-workout mean of the cleaned streams, on the
+         *     training seconds (no other formula); None without the stream, or while pending.
+         */
+        WorkoutDetail: {
+            workout: components["schemas"]["Workout"];
+            edit: components["schemas"]["WorkoutEdit"];
+            as_recorded: components["schemas"]["AsRecorded"];
+            /** Avg Heart Rate */
+            avg_heart_rate: number | null;
+            /** Avg Power */
+            avg_power: number | null;
+            /** Load Method */
+            load_method: string | null;
+            /** Load Confidence */
+            load_confidence: string | null;
+            /** Outdated */
+            outdated: boolean;
+            /** Records */
+            records: components["schemas"]["RecordBadge"][];
+            /** Records Pending */
+            records_pending: boolean;
+            /** Records Outdated */
+            records_outdated: boolean;
+        };
+        /**
+         * WorkoutEdit
+         * @description What the athlete typed in for the workout (``processing.save_edit``).
+         */
+        WorkoutEdit: {
+            /** Name */
+            name: string;
+            sport_override: components["schemas"]["Sport"] | null;
+            /** Rpe */
+            rpe: number | null;
+        };
+        /**
+         * RouteBox
+         * @description Degrees. East can be past 180 (or west below -180) when the route crosses the date line.
+         */
+        RouteBox: {
+            /** South */
+            south: number;
+            /** West */
+            west: number;
+            /** North */
+            north: number;
+            /** East */
+            east: number;
+        };
+        /** RouteSegment */
+        RouteSegment: {
+            kind: components["schemas"]["SegmentKind"];
+            /** Coordinates */
+            coordinates: number[][];
+            /** Seconds */
+            seconds: number[];
+        };
+        /**
+         * RouteState
+         * @enum {string}
+         */
+        RouteState: "route" | "none" | "pending";
+        /**
+         * SegmentKind
+         * @enum {string}
+         */
+        SegmentKind: "route" | "cut";
+        /**
+         * WorkoutRoute
+         * @description The workout's line for its map (the 3 m detail line): its segments in the order of time. Positions:
+         *     where the athlete trains, so this answer is the one place they leave the server for a page.
+         */
+        WorkoutRoute: {
+            state: components["schemas"]["RouteState"];
+            /** Outdated */
+            outdated: boolean;
+            /** Indoor */
+            indoor: boolean | null;
+            box: components["schemas"]["RouteBox"] | null;
+            /** Segments */
+            segments: components["schemas"]["RouteSegment"][];
+        };
+        /**
+         * ChartChannels
+         * @description The channels a chart can show; one the workout has no value of is None.
+         */
+        ChartChannels: {
+            speed?: components["schemas"]["ChartSeries"] | null;
+            grade_adjusted_speed?: components["schemas"]["ChartSeries"] | null;
+            heart_rate?: components["schemas"]["ChartSeries"] | null;
+            power?: components["schemas"]["ChartSeries"] | null;
+            altitude?: components["schemas"]["ChartSeries"] | null;
+            cadence?: components["schemas"]["ChartSeries"] | null;
+        };
+        /**
+         * ChartData
+         * @description The engine's thinned streams (``chart_of``): equal buckets of whole seconds over the window.
+         */
+        ChartData: {
+            /** Seconds */
+            seconds: number;
+            /** First S */
+            first_s: number;
+            /** Last S */
+            last_s: number;
+            /** Bucket S */
+            bucket_s: number;
+            /** Elapsed S */
+            elapsed_s: number[];
+            /** Distance M */
+            distance_m: (number | null)[] | null;
+            /** Distance Total M */
+            distance_total_m: number | null;
+            channels: components["schemas"]["ChartChannels"];
+        };
+        /**
+         * ChartSeries
+         * @description One channel: the mean, the lowest and the highest value of each bucket; None: no value in it.
+         */
+        ChartSeries: {
+            /** Mean */
+            mean: (number | null)[];
+            /** Low */
+            low: (number | null)[];
+            /** High */
+            high: (number | null)[];
+        };
+        /** WorkoutChart */
+        WorkoutChart: {
+            chart: components["schemas"]["ChartData"] | null;
+            /** Problem */
+            problem: string | null;
+        };
+        /**
          * Freshness
          * @description Whether what the pages show is up to date (``training/freshness_read.py``). Not settled is per number,
-         *     in the rows; the other three states are here.
+         *     in the rows; the other three states are here. The route lines count too (step 7b): a missing or stale one
+         *     is pending while a recompute waits or runs, outdated otherwise.
          */
         Freshness: {
             /** Pending */
@@ -469,6 +721,184 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    workout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workout_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkoutDetail"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    workout_route: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workout_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkoutRoute"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    workout_chart: {
+        parameters: {
+            query?: {
+                max_points?: number;
+                first_s?: number;
+                last_s?: number | null;
+            };
+            header?: never;
+            path: {
+                workout_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkoutChart"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

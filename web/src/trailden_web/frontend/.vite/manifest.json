@@ -1,84 +1,102 @@
 {
-  "_sport-CF8PWIjq.js": {
-    "file": "assets/sport-CF8PWIjq.js",
+  "_ChevronLeftIcon-CuWL7TVm.js": {
+    "file": "assets/ChevronLeftIcon-CuWL7TVm.js",
+    "name": "ChevronLeftIcon",
+    "imports": [
+      "index.html"
+    ]
+  },
+  "_empty-state-EoLs6WyV.js": {
+    "file": "assets/empty-state-EoLs6WyV.js",
+    "name": "empty-state",
+    "imports": [
+      "index.html"
+    ]
+  },
+  "_sport-D2AH4R3g.js": {
+    "file": "assets/sport-D2AH4R3g.js",
     "name": "sport",
     "imports": [
       "index.html"
     ]
   },
+  "_workouts-DWs1MvcZ.js": {
+    "file": "assets/workouts-DWs1MvcZ.js",
+    "name": "workouts",
+    "imports": [
+      "index.html"
+    ]
+  },
   "index.html": {
-    "file": "assets/index-CyPJE_9y.js",
+    "file": "assets/index-DkAUA4EW.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
     "dynamicImports": [
       "src/pages/Workouts.tsx",
       "src/pages/Calendar.tsx",
-      "src/probe/ProbePage.tsx"
+      "src/pages/Workout.tsx"
     ],
     "css": [
-      "assets/index-Bp5sgKHj.css"
+      "assets/index-G9uNUTc6.css"
     ]
   },
   "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs": {
     "file": "assets/maplibre-gl-worker-BZdkatZW.mjs",
     "src": "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs"
   },
-  "src/pages/Calendar.tsx": {
-    "file": "assets/Calendar-uSKd9Upv.js",
-    "name": "Calendar",
-    "src": "src/pages/Calendar.tsx",
-    "isDynamicEntry": true,
-    "imports": [
-      "index.html",
-      "_sport-CF8PWIjq.js"
-    ]
-  },
-  "src/pages/Workouts.tsx": {
-    "file": "assets/Workouts-WiXV5EMx.js",
-    "name": "Workouts",
-    "src": "src/pages/Workouts.tsx",
-    "isDynamicEntry": true,
-    "imports": [
-      "_sport-CF8PWIjq.js",
-      "index.html"
-    ]
-  },
-  "src/probe/ChartProbe.tsx": {
-    "file": "assets/ChartProbe-6SZRlwxv.js",
-    "name": "ChartProbe",
-    "src": "src/probe/ChartProbe.tsx",
-    "isDynamicEntry": true,
-    "imports": [
-      "index.html"
-    ]
-  },
-  "src/probe/MapProbe.tsx": {
-    "file": "assets/MapProbe-JDlN7Jrb.js",
-    "name": "MapProbe",
-    "src": "src/probe/MapProbe.tsx",
+  "src/map/RouteMap.tsx": {
+    "file": "assets/RouteMap-DMTDPM7O.js",
+    "name": "RouteMap",
+    "src": "src/map/RouteMap.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html"
     ],
     "css": [
-      "assets/MapProbe-qvkd0SPb.css"
+      "assets/RouteMap-qvkd0SPb.css"
     ],
     "assets": [
       "assets/maplibre-gl-worker-BZdkatZW.mjs"
     ]
   },
-  "src/probe/ProbePage.tsx": {
-    "file": "assets/ProbePage-DHVizYMW.js",
-    "name": "ProbePage",
-    "src": "src/probe/ProbePage.tsx",
+  "src/pages/Calendar.tsx": {
+    "file": "assets/Calendar-ipYlslFN.js",
+    "name": "Calendar",
+    "src": "src/pages/Calendar.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "index.html"
+      "index.html",
+      "_workouts-DWs1MvcZ.js",
+      "_ChevronLeftIcon-CuWL7TVm.js",
+      "_sport-D2AH4R3g.js"
+    ]
+  },
+  "src/pages/Workout.tsx": {
+    "file": "assets/Workout-DUaLNeJU.js",
+    "name": "Workout",
+    "src": "src/pages/Workout.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_ChevronLeftIcon-CuWL7TVm.js",
+      "index.html",
+      "_empty-state-EoLs6WyV.js",
+      "_sport-D2AH4R3g.js"
     ],
     "dynamicImports": [
-      "src/probe/MapProbe.tsx",
-      "src/probe/ChartProbe.tsx"
+      "src/map/RouteMap.tsx"
+    ]
+  },
+  "src/pages/Workouts.tsx": {
+    "file": "assets/Workouts-B5Fc6S4N.js",
+    "name": "Workouts",
+    "src": "src/pages/Workouts.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_workouts-DWs1MvcZ.js",
+      "index.html",
+      "_empty-state-EoLs6WyV.js",
+      "_sport-D2AH4R3g.js"
     ]
   }
 }

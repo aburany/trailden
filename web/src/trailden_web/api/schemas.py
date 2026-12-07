@@ -159,9 +159,155 @@ class StalledReason(StrEnum):
 
 class Freshness(Schema):
     """Whether what the pages show is up to date (``training/freshness_read.py``). Not settled is per number,
-    in the rows; the other three states are here."""
+    in the rows; the other three states are here. The route lines count too (step 7b): a missing or stale one
+    is pending while a recompute waits or runs, outdated otherwise."""
 
     pending: bool  # files or a recompute wait for the worker (also when stalled)
     stalled: bool  # pending, and nothing is working on it: see why
     why: list[StalledReason]  # empty unless stalled
     outdated: bool  # rows of another engine version or other settings: the next update works them out
+
+
+# --- one workout's page (step 7b) --------------------------------------------------------------------------
+
+
+class WorkoutEdit(Schema):
+    """What the athlete typed in for the workout (``processing.save_edit``)."""
+
+    name: str  # "" none
+    sport_override: Sport | None  # None: the file's sport stands
+    rpe: float | None  # the session's rating, CR-10
+
+
+class AsRecorded(Schema):
+    """What the workout's file said about itself: not cleaned (a car drive is in it), never a page's main
+    number. A page shows it apart, named as such."""
+
+    sport: str | None  # the sport and sub sport as the file names them
+    sub_sport: str | None
+    has_gps: bool
+    elapsed_s: float
+    timer_s: float
+    distance_m: float | None
+    distance_source: str  # "device", "gps" or "none"
+    ascent_m: float | None
+    descent_m: float | None
+    avg_speed_mps: float | None
+    avg_heart_rate: float | None
+    max_heart_rate: float | None
+    avg_power: float | None
+    max_power: float | None
+    avg_cadence: float | None
+
+
+class RecordUnit(StrEnum):
+    SECONDS = "s"  # a distance's time, the longest moving time
+    WATTS = "W"  # a duration's power
+    METRES_PER_SECOND = "m/s"  # a duration's grade-adjusted or swim speed
+    METRES = "m"  # the longest distance, the most climbing
+
+
+class RecordBadge(Schema):
+    """One of the workout's entries in a list of records, as it stood when the workout was done (step 5c)."""
+
+    effort: str  # the engine's code: "distance:5k", "duration:power:1200", "longest:distance", "most:climb"
+    year: int | None  # None: all-time; a year: that year's list
+    rank_at_time: int  # 1: the best so far when it was done
+    rank_now: int  # among everything today
+    value: float  # as measured, in ``unit``
+    unit: RecordUnit
+
+
+class WorkoutDetail(Schema):
+    """One workout's page. The numbers are the cleaned ones (``workout``); a pending workout has none. The
+    averages of heart rate and power are the chart reader's whole-workout mean of the cleaned streams, on the
+    training seconds (no other formula); None without the stream, or while pending."""
+
+    workout: Workout
+    edit: WorkoutEdit
+    as_recorded: AsRecorded
+    avg_heart_rate: float | None
+    avg_power: float | None
+    load_method: str | None  # which method gave the load points; None: no load row yet
+    load_confidence: str | None
+    # Its rows are out of date: another engine version or settings, or worked out for another sport than its
+    # own now (then ``workout`` names its own sport, with no numbers). The next recompute works them out
+    # again.
+    outdated: bool
+    records: list[RecordBadge]  # all-time first, then its year; by effort
+    records_pending: bool  # the records job waits: the badges may change
+    records_outdated: bool  # entries of another version: the next update works them out again
+
+
+class RouteState(StrEnum):
+    ROUTE = "route"  # worked out: a line to draw
+    NONE = "none"  # worked out: nothing to draw (no positions)
+    PENDING = "pending"  # not worked out yet: ask again
+
+
+class SegmentKind(StrEnum):
+    ROUTE = "route"  # training
+    CUT = "cut"  # cut out of the training time (a car drive, a lift): drawn dimmed
+
+
+class RouteBox(Schema):
+    """Degrees. East can be past 180 (or west below -180) when the route crosses the date line."""
+
+    south: float
+    west: float
+    north: float
+    east: float
+
+
+class RouteSegment(Schema):
+    kind: SegmentKind
+    coordinates: list[list[float]]  # [longitude, latitude] pairs in degrees: GeoJSON's order
+    seconds: list[int]  # when each point was recorded: seconds after the workout's first second
+
+
+class WorkoutRoute(Schema):
+    """The workout's line for its map (the 3 m detail line): its segments in the order of time. Positions:
+    where the athlete trains, so this answer is the one place they leave the server for a page."""
+
+    state: RouteState
+    outdated: bool  # made by another engine version or other settings: drawn as it is, made again later
+    indoor: bool | None  # a virtual ride or a treadmill with positions; None while pending
+    box: RouteBox | None  # of the training segments; None without a line
+    segments: list[RouteSegment]  # empty without a line
+
+
+class ChartSeries(Schema):
+    """One channel: the mean, the lowest and the highest value of each bucket; None: no value in it."""
+
+    mean: list[float | None]
+    low: list[float | None]
+    high: list[float | None]
+
+
+class ChartChannels(Schema):
+    """The channels a chart can show; one the workout has no value of is None."""
+
+    speed: ChartSeries | None = None  # m/s (a page shows pace as 1 / the mean speed)
+    grade_adjusted_speed: ChartSeries | None = None  # m/s, runs only
+    heart_rate: ChartSeries | None = None  # bpm
+    power: ChartSeries | None = None  # W
+    altitude: ChartSeries | None = None  # m
+    cadence: ChartSeries | None = None  # per minute
+
+
+class ChartData(Schema):
+    """The engine's thinned streams (``chart_of``): equal buckets of whole seconds over the window."""
+
+    seconds: int  # the length of the workout's 1 Hz grid
+    first_s: int  # the window: the grid's seconds from first_s up to, not including, last_s
+    last_s: int
+    bucket_s: int  # the width of a bucket (the last can be shorter)
+    elapsed_s: list[float]  # the middle of each bucket, in seconds after the first second
+    distance_m: list[float | None] | None  # the cleaned distance by then; None: the workout has none
+    distance_total_m: float | None  # the cleaned distance of the whole workout: where a distance axis ends
+    channels: ChartChannels
+
+
+class WorkoutChart(Schema):
+    chart: ChartData | None  # None when the streams can't be read: see problem
+    problem: str | None  # a fixed code, such as "streams_missing"

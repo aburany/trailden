@@ -16,9 +16,16 @@ from django.test import Client
 from trailden_engine.records import ActivityEfforts
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, records
+from trailden_web.training import batches, records, routes
 from trailden_web.training.codes import ConnectionKind, RawFileStatus
-from trailden_web.training.models import Activity, ActivityEdit, ActivityLoad, BestEffort, RawFile
+from trailden_web.training.models import (
+    Activity,
+    ActivityEdit,
+    ActivityLoad,
+    ActivityRoute,
+    BestEffort,
+    RawFile,
+)
 
 API = "/api/v1/"
 UNSAFE = ("post", "put", "patch", "delete")
@@ -157,6 +164,11 @@ def load_history(owner: Athlete, plan: tuple[Workout, ...]) -> History:
         ActivityLoad.objects.create(
             athlete=owner, activity=activity, family=used, picked_method="heart_rate", picked_points=w.points,
             picked_confidence="medium", data={}, engine_version=ENGINE_VERSION)
+        # Its route row, current and with no line (no positions are planted here): a missing one would count
+        # as stale in the freshness answer (step 7b).
+        ActivityRoute.objects.create(
+            athlete=owner, activity=activity, family=used, indoor=w.indoor, seconds=w.moving_s + 600,
+            counts={}, engine_version=ENGINE_VERSION, settings_version=routes.ROUTE_SETTINGS.version())
     batch = batches.open_batch(owner, ConnectionKind.FILE_UPLOAD)
     for n, status in enumerate((RawFileStatus.WAITING, RawFileStatus.FAILED)):
         RawFile.objects.create(

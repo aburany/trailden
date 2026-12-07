@@ -65,6 +65,13 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   keeps the lines in the database, one row per workout, always up to date, with plain readers for step 7b and
   7c: one workout's route, the heatmap's lines and a workout's chart; no pages yet (`web/README.md`, "Route
   lines and charts"). The database, and so the nightly dumps, now hold where I train.
+- Step 7b, phase A is built: **a workout's own page** (`/workouts/<id>`): its name, sport, day and time, its
+  cleaned numbers (with average heart rate and power), its records as they stood when it was done, what its file
+  said (apart, "as recorded"), and **its route on a map** (MapLibre, one shared map module; a car drive cut out
+  of the training time drawn dimmed; no map for a workout without positions). Three endpoints (`workout`, its
+  `route`, its `chart`); the freshness answer now counts the route lines; the probe of 7.0 is gone (the real page
+  carries the map). The made-up athlete's routes have shapes now (loops, out-and-backs, a car drive, a virtual
+  ride). Phase B (the charts and the edit form) comes next (`web/README.md`, "The API"; `ui/README.md`).
 
 ## Working on it
 

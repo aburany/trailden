@@ -1,0 +1,80 @@
+// How a record entry reads on a page (step 7b): "2nd best 5 km at the time", "Best 20 min power of 2026 at the
+// time", "Longest distance at the time". The server sends codes and numbers (the engine's effort code, the year,
+// the ranks, the value with its unit); the words are made here, once.
+import type { RecordBadge } from './api/workout'
+import { duration, km, metres, pace } from './format/units'
+
+// The engine's standard distances (trailden_engine.records.efforts.DEFAULT_DISTANCES) as a page names them.
+const DISTANCE_NAMES: Record<string, string> = {
+  '1mile': '1 mile',
+  half_marathon: 'half marathon',
+  marathon: 'marathon',
+}
+
+// The whole-workout efforts: [the word for "best", what it is].
+const WHOLE: Record<string, [string, string]> = {
+  'longest:distance': ['longest', 'distance'],
+  'longest:moving_time': ['longest', 'time'],
+  'most:climb': ['most', 'climbing'],
+}
+
+const CHANNELS: Record<string, string> = {
+  power: 'power',
+  grade_adjusted_speed: 'grade-adjusted pace',
+  swim_speed: 'pace',
+}
+
+/** A distance's name: "5k" -> "5 km", "400m" -> "400 m", "1mile" -> "1 mile". */
+export function distanceName(name: string): string {
+  if (name in DISTANCE_NAMES) return DISTANCE_NAMES[name]
+  const found = /^(\d+)(k|m)$/.exec(name)
+  if (found !== null) return `${found[1]} ${found[2] === 'k' ? 'km' : 'm'}`
+  return name.replaceAll('_', ' ')
+}
+
+/** A duration in seconds as the name of an effort: "5 s", "20 min", "1 h". */
+export function durationName(seconds: number): string {
+  if (seconds < 60) return `${seconds} s`
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`
+  return `${+(seconds / 3600).toFixed(1)} h`
+}
+
+/** What an effort is, with the word for its best: ["best", "5 km"], ["longest", "distance"]. */
+export function effortWords(effort: string): [string, string] {
+  if (effort in WHOLE) return WHOLE[effort]
+  const parts = effort.split(':')
+  if (parts[0] === 'distance' && parts.length === 2) return ['best', distanceName(parts[1])]
+  if (parts[0] === 'duration' && parts.length === 3) {
+    return ['best', `${durationName(Number(parts[2]))} ${CHANNELS[parts[1]] ?? parts[1].replaceAll('_', ' ')}`]
+  }
+  return ['best', effort]
+}
+
+/** 1 -> "", 2 -> "2nd ", 3 -> "3rd ", 11 -> "11th ". */
+function ordinal(rank: number): string {
+  if (rank <= 1) return ''
+  const tens = rank % 100
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[rank % 10] ?? 'th'
+  return `${rank}${suffix} `
+}
+
+/** The badge's words: "2nd best 5 km at the time", "Best 20 min power of 2026 at the time". */
+export function badgeText(badge: Pick<RecordBadge, 'effort' | 'year' | 'rank_at_time'>): string {
+  const [best, what] = effortWords(badge.effort)
+  const words = `${ordinal(badge.rank_at_time)}${best} ${what}${badge.year === null ? '' : ` of ${badge.year}`} at the time`
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** The badge's value, in its unit: a time, watts, a pace, a distance or climbing. */
+export function badgeValue(badge: Pick<RecordBadge, 'effort' | 'value' | 'unit'>): string {
+  switch (badge.unit) {
+    case 's':
+      return duration(badge.value)
+    case 'W':
+      return `${Math.round(badge.value)} W`
+    case 'm/s':
+      return badge.effort.split(':')[1] === 'swim_speed' ? pace(badge.value, 100) : pace(badge.value, 1000)
+    case 'm':
+      return badge.effort === 'most:climb' ? metres(badge.value) : km(badge.value)
+  }
+}

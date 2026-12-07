@@ -30,6 +30,9 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from django.db.models import F, Q, Value
+from django.db.models.functions import Coalesce, NullIf
+
 from trailden_engine.display import ActivityRoute as EngineRoute
 from trailden_engine.display import RouteSettings, route_of
 from trailden_engine.errors import EngineError
@@ -74,6 +77,21 @@ def route_dict(row: ActivityRoute | Mapping[str, Any]) -> dict[str, Any]:
 def is_current(engine_version: str, settings_version: str) -> bool:
     """A stored line made by this engine with these settings (else the next update makes it again)."""
     return engine_version == ENGINE_VERSION and settings_version == ROUTE_SETTINGS.version()
+
+
+def outdated_route() -> Q:
+    """The activities (a filter on ``Activity``) whose route row is there but stale (the module's text): of
+    another engine version or settings, or made for another family than the one its rows are worked out for
+    (the override, else the file's: ``processing.worked_out_as``)."""
+    return Q(route__isnull=False) & (
+        ~Q(route__engine_version=ENGINE_VERSION) | ~Q(route__settings_version=ROUTE_SETTINGS.version())
+        | ~Q(route__family=Coalesce(NullIf(F("edit__sport_override"), Value("")), F("family"))))
+
+
+def stale_route() -> Q:
+    """The activities whose route row is missing or stale: the one definition the version recompute
+    (``recompute.stale_raw_files``) and the athlete's freshness answer (``freshness_read``) both read."""
+    return Q(route__isnull=True) | outdated_route()
 
 
 def store_route(activity: Activity, engine: EngineActivity, prepared: PreparedActivity,

@@ -25,8 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from django.db import transaction
-from django.db.models import F, Q, Value
-from django.db.models.functions import Coalesce, NullIf
+from django.db.models import Q
 
 from trailden_engine.errors import ErrorCode
 from trailden_engine.version import ENGINE_VERSION
@@ -115,19 +114,41 @@ def recompute_load_since(athlete_id: int, since: datetime) -> LoadRecompute:
     return result
 
 
+def _there_but_not(relation: str, field: str, value: str) -> Q:
+    """A row of ``relation`` that is there, with another ``field`` than ``value`` (a negated filter alone
+    would also match a missing row)."""
+    return Q(**{f"{relation}__isnull": False}) & ~Q(**{f"{relation}__{field}": value})
+
+
+def outdated_rows() -> Q:
+    """The activities (a filter on ``Activity``) whose rows are there but out of date: read by another
+    engine, or a row of another engine version or settings (curves, load, best efforts, route; the route also
+    when made for another family than the one its rows are worked out for: ``routes.outdated_route``). The
+    workout page says it (``activities_read.detail``); a missing row is ``missing_rows``."""
+    return (~Q(engine_version=ENGINE_VERSION)
+            | _there_but_not("curves", "engine_version", ENGINE_VERSION)
+            | _there_but_not("load", "engine_version", ENGINE_VERSION)
+            | _there_but_not("best_efforts", "engine_version", ENGINE_VERSION)
+            | _there_but_not("best_efforts", "settings_version", records.EFFORT_SETTINGS.version())
+            | routes.outdated_route())
+
+
+def missing_rows() -> Q:
+    """The activities whose curves, load, best efforts or route row is not there."""
+    return (Q(curves__isnull=True) | Q(load__isnull=True) | Q(best_efforts__isnull=True)
+            | Q(route__isnull=True))
+
+
+def stale_activity() -> Q:
+    """The activities whose rows the version recompute works out again: a row missing, or out of date."""
+    return missing_rows() | outdated_rows()
+
+
 def stale_raw_files(athlete_id: int, *, everything: bool) -> list[int]:
     """The raw files to read again, oldest first."""
     activities = Activity.objects.of(athlete_id)
     if not everything:
-        activities = activities.filter(
-            ~Q(engine_version=ENGINE_VERSION) | Q(curves__isnull=True) | Q(load__isnull=True)
-            | ~Q(curves__engine_version=ENGINE_VERSION) | ~Q(load__engine_version=ENGINE_VERSION)
-            | Q(best_efforts__isnull=True) | ~Q(best_efforts__engine_version=ENGINE_VERSION)
-            | ~Q(best_efforts__settings_version=records.EFFORT_SETTINGS.version())
-            | Q(route__isnull=True) | ~Q(route__engine_version=ENGINE_VERSION)
-            | ~Q(route__settings_version=routes.ROUTE_SETTINGS.version())
-            # The family its rows are worked out for: the override, else the file's (``processing``).
-            | ~Q(route__family=Coalesce(NullIf(F("edit__sport_override"), Value("")), F("family"))))
+        activities = activities.filter(stale_activity())
     from_activities = set(ActivitySource.objects.of(athlete_id).filter(activity__in=activities)
                           .values_list("raw_file_id", flat=True))
     failed = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.FAILED.value,

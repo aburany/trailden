@@ -7,12 +7,17 @@ The four states a page needs:
   (``fitness_read``'s ``settled``): not here.
 - **pending**: something waits for the worker that will change what is shown: files not processed yet, or a
   mark that a recompute is due (the records, the fitness rows, the load after a threshold change). The same
-  parts as ``records_read.freshness`` and the fitness readers' ``pending`` together (a test holds them equal).
+  parts as ``records_read.freshness`` and the fitness readers' ``pending`` together (a test holds them equal),
+  and the route lines (step 7b) below.
 - **outdated**: stored rows of another engine version or other settings (best efforts, records, fitness rows),
   or a workout without its best efforts: the next update's version recompute works them out again. The same
   parts as the records' and the fitness readers' ``outdated`` together. (So a workout without best efforts
   is ``pending`` in a list, with no numbers, while this says ``outdated``, not pending: nothing the worker
   will do now fills it in.)
+- **The route lines** (step 7b): a workout whose route row is missing or stale (``routes.stale_route``, the
+  version recompute's own rule) is **pending while a recompute of this athlete waits or runs** (a
+  ``trailden.recompute`` job, ``todo`` or ``doing``: after an update every workout lacks its line for minutes,
+  and the pages must say they are updating), and **outdated** otherwise (the next update makes it).
 - **stalled**: pending, but nothing is working on it. Either **no job of this athlete** waits or runs (a job
   that failed leaves its mark and no waiting job; ``job_failed`` says when one of theirs failed), or **the
   worker is silent**: its heartbeat is older than the status page's limit (``report.WORKER_STALE_MINUTES``) or
@@ -35,7 +40,7 @@ from procrastinate.contrib.django.models import ProcrastinateJob
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
 from trailden_web.report import WORKER_STALE_MINUTES
-from trailden_web.training import fitness, records
+from trailden_web.training import fitness, records, routes
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.models import (
     Achievement,
@@ -56,6 +61,8 @@ REASONS = (WORKER_SILENT, NO_JOB, JOB_FAILED)
 
 ALIVE = ("todo", "doing")  # Procrastinate's states of a job that waits or runs
 FAILED = "failed"
+# The version recompute's job: ``jobs.RECOMPUTE_TASK`` (a test holds them equal; ``jobs`` loads the worker).
+RECOMPUTE_TASK = "trailden.recompute"
 
 
 @dataclass(frozen=True)
@@ -109,12 +116,17 @@ def freshness(athlete: Athlete | int, *, now: datetime) -> AthleteFreshness:
         # stalled: this athlete's jobs, and the worker's heartbeat
         Exists(jobs.filter(status__in=ALIVE)),
         Exists(jobs.filter(status=FAILED)),
+        # the route lines: a missing or stale row, and whether a recompute of this athlete waits or runs
+        Exists(Activity.objects.of(athlete_id).filter(routes.stale_route())),
+        Exists(jobs.filter(task_name=RECOMPUTE_TASK, status__in=ALIVE)),
         Subquery(WorkerHeartbeat.objects.filter(name=WORKER_HEARTBEAT).values("seen_at")[:1])).first()
     if found is None:
         return AthleteFreshness(pending=False, outdated=False, stalled=False, why=())  # no such athlete
     *flags, seen_at = found
     marks, outdated_parts, (alive, failed) = flags[:4], flags[4:8], flags[8:10]
-    pending = any(bool(flag) for flag in marks)
+    stale_routes, recomputing = bool(flags[10]), bool(flags[11])
+    pending = any(bool(flag) for flag in marks) or (stale_routes and recomputing)
+    outdated = any(bool(flag) for flag in outdated_parts) or (stale_routes and not recomputing)
     silent = worker_silent(seen_at, now)
     why: list[str] = []
     if pending and silent:
@@ -123,5 +135,4 @@ def freshness(athlete: Athlete | int, *, now: datetime) -> AthleteFreshness:
         why.append(NO_JOB)
         if failed:
             why.append(JOB_FAILED)
-    return AthleteFreshness(pending=pending, outdated=any(bool(flag) for flag in outdated_parts),
-                            stalled=bool(why), why=tuple(why))
+    return AthleteFreshness(pending=pending, outdated=outdated, stalled=bool(why), why=tuple(why))

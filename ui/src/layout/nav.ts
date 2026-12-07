@@ -1,5 +1,6 @@
-// The pages of the app frame, and the step that brings each one not built yet (`step`: step 7 (b) a workout's
-// page, (c) the form chart, records, heatmap and a first dashboard). A page with a step is a placeholder.
+// The pages of the app frame, and the step that brings each one not built yet (`step`: step 7c, the form chart,
+// records, heatmap and a first dashboard). A page with a step is a placeholder. A workout's own page
+// (`/workouts/<id>`, step 7b) is reached from the list and the calendar, not from the frame.
 export type Page = { path: string; label: string; step?: string; what?: string }
 
 export const PAGES: Page[] = [

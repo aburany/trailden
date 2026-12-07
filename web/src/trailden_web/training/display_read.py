@@ -28,7 +28,8 @@ Rules decided here once:
 - **Up to date?** Each result says ``outdated`` (a line of another engine version or other settings: drawn as
   it is; the next update makes it again), and the heatmap says ``pending`` (some workout of the athlete has
   no route row yet: the next update's recompute fills it in). The athlete's freshness answer
-  (``freshness_read``) does not look at routes: left to Ákos (the report).
+  (``freshness_read``) counts the routes too since step 7b: a missing or stale one is pending while a
+  recompute waits or runs, outdated otherwise (``routes.stale_route``).
 
 **Positions.** Everything returned here holds where the athlete trains, so every result prints as counts
 (``repr``), never a position; nothing here logs, and an error names no value. A test that checks a result
