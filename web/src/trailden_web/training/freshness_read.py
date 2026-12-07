@@ -17,7 +17,8 @@ The four states a page needs:
 - **The route lines** (step 7b): a workout whose route row is missing or stale (``routes.stale_route``, the
   version recompute's own rule) is **pending while a recompute of this athlete waits or runs** (a
   ``trailden.recompute`` job, ``todo`` or ``doing``: after an update every workout lacks its line for minutes,
-  and the pages must say they are updating), and **outdated** otherwise (the next update makes it).
+  and the pages must say they are updating), and **outdated** otherwise (the next update makes it). The same
+  test (``recompute_alive``) tells a workout's own route apart: ``pending`` or ``missing`` (``display_read``).
 - **stalled**: pending, but nothing is working on it. Either **no job of this athlete** waits or runs (a job
   that failed leaves its mark and no waiting job; ``job_failed`` says when one of theirs failed), or **the
   worker is silent**: its heartbeat is older than the status page's limit (``report.WORKER_STALE_MINUTES``) or
@@ -34,7 +35,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from django.db.models import Exists, Subquery
+from django.db.models import Exists, QuerySet, Subquery
 from procrastinate.contrib.django.models import ProcrastinateJob
 
 from trailden_engine.version import ENGINE_VERSION
@@ -84,6 +85,15 @@ def _athlete_id(athlete: Athlete | int) -> int:
     return athlete_id
 
 
+def recompute_alive(athlete_id: int) -> QuerySet[ProcrastinateJob]:
+    """The recompute jobs of this athlete that wait or run (``trailden.recompute``, ``todo`` or ``doing``, its
+    ``athlete_id``): the one test of "a recompute is on its way", for this answer's route lines and for
+    ``display_read`` (a workout without its route row is ``pending`` only while one exists, else
+    ``missing``)."""
+    return ProcrastinateJob.objects.filter(args__athlete_id=athlete_id, task_name=RECOMPUTE_TASK,
+                                           status__in=ALIVE)
+
+
 def worker_silent(seen_at: datetime | None, now: datetime) -> bool:
     """The status page's rule (``status._worker_minutes_ago`` and ``report``): whole minutes since the
     heartbeat, more than ``WORKER_STALE_MINUTES`` is silent; never seen is silent."""
@@ -118,7 +128,7 @@ def freshness(athlete: Athlete | int, *, now: datetime) -> AthleteFreshness:
         Exists(jobs.filter(status=FAILED)),
         # the route lines: a missing or stale row, and whether a recompute of this athlete waits or runs
         Exists(Activity.objects.of(athlete_id).filter(routes.stale_route())),
-        Exists(jobs.filter(task_name=RECOMPUTE_TASK, status__in=ALIVE)),
+        Exists(recompute_alive(athlete_id)),
         Subquery(WorkerHeartbeat.objects.filter(name=WORKER_HEARTBEAT).values("seen_at")[:1])).first()
     if found is None:
         return AthleteFreshness(pending=False, outdated=False, stalled=False, why=())  # no such athlete

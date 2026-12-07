@@ -92,11 +92,14 @@ function optionOf(data: ChartData, channels: Channel[], axis: XAxisKind, zoom: Z
         return low === null || high === null ? null : high - low
       })
       const common = { xAxisIndex: i, yAxisIndex: i, showSymbol: false, connectNulls: false } as const
+      // Stacked whatever their signs (`all`): ECharts' default stacks a value only on one of the same sign, so a
+      // band below 0 (an altitude below sea level) would start at 0 instead of at its lowest value.
+      const stacked = { stack: `band-${channel.key}`, stackStrategy: 'all' } as const
       return [
         // The band from the lowest to the highest value of each bucket: the lowest, then the rest on top.
-        { ...common, id: `low-${channel.key}`, type: 'line', stack: `band-${channel.key}`, data: pairs(xs, channel.low),
+        { ...common, ...stacked, id: `low-${channel.key}`, type: 'line', data: pairs(xs, channel.low),
           lineStyle: { opacity: 0 }, silent: true, tooltip: { show: false } },
-        { ...common, id: `band-${channel.key}`, type: 'line', stack: `band-${channel.key}`, data: pairs(xs, band),
+        { ...common, ...stacked, id: `band-${channel.key}`, type: 'line', data: pairs(xs, band),
           lineStyle: { opacity: 0 }, areaStyle: { color: colour, opacity: 0.15 }, silent: true },
         { ...common, id: `mean-${channel.key}`, type: 'line', name: channel.name, data: pairs(xs, channel.mean),
           lineStyle: { color: colour, width: 1.5 }, itemStyle: { color: colour } },

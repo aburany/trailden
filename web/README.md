@@ -348,9 +348,9 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/calendar?month=YYYY-MM` (`calendar`) | a month as six weeks, built by the server: `month` (the month answered), `today` (the athlete's), `prev` and `next` (`"2026-10"`; null past 1900 and 9998), `weeks` (six: `start`, its Monday; `days`, Monday to Sunday, each `day`, `in_month` and its `workouts`; `totals`). Without `month`: the month of the athlete's today. A month that isn't one: 422 `string_pattern_mismatch`; a year outside 1900 to 9998: 422 `month_refused` |
 | `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` (below) |
 | `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `as_recorded` (the file's own summary), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
-| `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`), `outdated`, `indoor` (null while pending), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
-| `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does, worked out again. `name` at most 300 characters, one line (no control characters); `sport_override` from `Sport`; `rpe` above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; streams gone: 409 with the storage's code |
-| `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second or ends after the workout: 422 `window_refused` |
+| `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`, `missing`: below), `outdated`, `indoor` (null without a row), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
+| `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does (worked out again when the sport or the RPE changed). `name` at most 300 characters, one line: no control character (Cc), line or paragraph separator (Zl, Zp) or bidi control, anywhere (`string_pattern_mismatch`); stored without white space at its ends, `""` when nothing in it shows; `sport_override` from `Sport`; `rpe` a JSON number (strict: not `true`, not `"7"`, `float_type`) above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; the athlete's lock not free within a few seconds: 409 `busy`; streams gone or broken: 409 `streams_missing` or `streams_unreadable`; its file's row gone: 409 `no_source`; any other storage failure: 500 (logged with its code) |
+| `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second of the workout: 422 `window_refused` on the bound at fault (`last_s` not after `first_s` or after the workout's end; `first_s` at or after its end) |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
 calendar's month too, `test_api_workouts.py`). The route answer is the one that holds positions: the one door
@@ -365,7 +365,8 @@ none, is `404 not_found` on all three. Through the readers only:
   power** are the chart reader's: `display_read.chart(..., max_points=1)`, the whole workout as one bucket, its
   mean of the cleaned streams on the training seconds (no other formula in the API; a test holds them to the
   load's own averages, which exist only when a threshold makes that method possible). None while pending, without
-  the stream, or when the streams can't be read. The file's own summary is `as_recorded`, apart.
+  the stream, when the streams can't be read, or when the engine refuses the chart (an `EngineError`: logged as a
+  warning with its code; the page itself still answers). The file's own summary is `as_recorded`, apart.
 - **`outdated`**: its rows are there but out of date, by the version recompute's own rule
   (`recompute.outdated_rows`: read by another engine, a row of another version or settings, the route made for
   another family; the recompute works out these and the missing ones, `recompute.stale_activity`). A missing row
@@ -377,24 +378,39 @@ none, is `404 not_found` on all three. Through the readers only:
   engine's code), `year` (null: all-time), `rank_at_time`, `rank_now`, `value` with its `unit` (`s`, `W`, `m/s`,
   `m`). The page says "2nd best 5 km at the time" (`ui/src/records.ts`). `records_pending`: the records job waits
   (the badges may change, e.g. right after an edit).
-- **The route** (`display_read.route`): the 3 m detail line, each point with its second (phase B's hover);
-  `pending` while there is no row (the page asks again every 5 s, so the map appears by itself).
-- **The edit** (`PUT .../edit`, through `processing.edit_workout`, which finds the athlete's workout and calls
-  `processing.save_edit`): **a PUT of the whole edit, on a path of its own**, our choice over a `PATCH` of the
-  workout: `save_edit` stores all three values at once, as a form sends them, so the call replaces the edit
-  (asking twice changes nothing more), and the workout itself is not what changes. The CSRF token, as every
-  unsafe call. `save_edit` works the rows out again in the same transaction (the new sport's best efforts, load,
-  route), so the answer already has the new numbers; the records and the fitness rows wait for the worker
-  (`records_pending`, and the freshness answer says pending). The name is stored as typed (it is the first text
-  the athlete types that the app keeps; the pages show it as text); a value sent is never echoed in an error or
-  logged (a test plants one). A sport the engine refuses rolls the whole edit back (422 `edit_refused`).
+- **The route** (`display_read.route`): the 3 m detail line, each point with its second (phase B's hover). **A
+  route row that isn't there has one meaning everywhere** (review of 7b, M1): `pending` only while a recompute of
+  the athlete waits or runs (`freshness_read.recompute_alive`, the freshness answer's own test: the page asks
+  again every 5 s, every 30 s while the worker is stalled, so the map appears by itself), else `missing` (the
+  engine refused the line, or a recompute failed: the next update's recompute makes it; the page says so and
+  never asks again). The heatmap reader's `pending` and `missing` follow the same rule.
+- **The edit** (`PUT .../edit`, through `processing.edit_workout`): **a PUT of the whole edit, on a path of its
+  own**, our choice over a `PATCH` of the workout: `save_edit` stores all three values at once, as a form sends
+  them, so the call replaces the edit (asking twice writes and queues nothing), and the workout itself is not
+  what changes. The CSRF token, as every unsafe call. `edit_workout` takes the athlete's lock, **waiting a few
+  seconds at most** (`EDIT_LOCK_WAIT_S`, 3 s: a recompute holds the lock for its whole run, and the request
+  would hang behind it, past the app server's 60 s): not free by then, `409 busy`, nothing stored (review of 7b,
+  S3; `locks.lock_athlete(wait_s=...)`: PostgreSQL's `lock_timeout` for that one statement, in a savepoint of its
+  own). Then it **looks the workout up** (after the lock: what the holder changed counts, S4). **A new name
+  alone** (the sport and the RPE as stored) is written and nothing else: no rederive, no mark, no job, no read of
+  the streams, so a rename works without them (S1). A new sport or RPE: `save_edit` works the rows out again in
+  the same transaction (the new sport's best efforts, load, route), so the answer already has the new numbers;
+  the records and the fitness rows wait for the worker (`records_pending`, and the freshness answer says
+  pending). The name is the first text the athlete types that the app keeps: one line (refused: Cc, Zl, Zp, the
+  bidi controls; a joined emoji or a flag passes, so not all of Cf), stored without white space at its ends and
+  as `""` when nothing in it shows (a zero-width space alone, a variation selector; `schemas.name_as_stored`);
+  the pages show it as text; a value sent is never echoed in an error or logged (a test plants one). A sport the
+  engine refuses rolls the whole edit back (422 `edit_refused`).
 - **The chart** (`display_read.chart`): every parameter bounded in the schema (without a cap one call would send
   the whole 1 Hz stream: a 10-hour ride is 36,000 seconds a channel); the cap is 2000 buckets, about two per
-  pixel of a wide chart.
+  pixel of a wide chart. The window is checked against the workout's length by the reader (only it reads the
+  streams), which raises its own `WindowRefused` naming the bound; the endpoint catches that class only (any
+  other error of the reader is a 500).
 
 Queries: the page 6 with the login's (the workout and the home zone, its records and their freshness, the chart
-reader's activity, plus the streams file), the route 2, the chart 2 (and the file). The edit works the rows out
-again (as `save_edit` always has) and then answers the page.
+reader's activity, plus the streams file), the route 2, the chart 2 (and the file). The edit takes the lock,
+reads the workout and its edit, and works the rows out again only when the sport or the RPE changed; then it
+answers the page.
 
 **A workout** (`Workout`, in the list and the calendar; `training/activities_read.py` decides it): `id`, `start`
 (UTC), `utc_offset_min`, `day` and `local_start` (the server's, `days.py`), `sport` (an enum of the engine's sport
@@ -425,16 +441,18 @@ zone, the workouts), three with the login's.
 
 The job table and the heartbeat belong to no athlete (the scope scan exempts them by name): a job counts only when
 its arguments name this athlete, so another athlete's job, or the heartbeat's own, never makes this one look alive
-(`test_training_freshness_read.py`). The pages ask it from the frame: every 5 seconds while something is pending,
-else at a page change or a window focus when the last answer is older than 30 seconds; when a pending state clears,
-they ask for their data again.
+(`test_training_freshness_read.py`). The pages ask it from the frame: every 5 seconds while something is pending
+(every 30 seconds while it is stalled: nothing works on it, so it changes in minutes), else at a page change or a
+window focus when the last answer is older than 30 seconds; when a pending state clears, they ask for their data
+again. Those asks are polls: an unreachable server never reloads the page for one (`ui/README.md`).
 
 **The route lines in it** (step 7b). After the first update with route lines, every workout lacks its line for
 minutes (the recompute reads every file again), and the pages must say so. A workout whose route row is missing or
 stale (`routes.stale_route`: another engine version or settings, or made for another family than its rows; the
 version recompute reads the same function) makes the answer **pending while a recompute of this athlete waits or
 runs** (a `trailden.recompute` job, `todo` or `doing`, its `athlete_id`), and **outdated** otherwise (the next
-update makes it). Still one query (two more `EXISTS`). The test that held freshness equal to the records' and the
+update makes it). The same test of "a recompute waits or runs" (`recompute_alive`) tells a workout's own route
+apart, `pending` or `missing` (above). Still one query (two more `EXISTS`). The test that held freshness equal to the records' and the
 fitness readers' now holds it to them **plus** that rule: pending = theirs or (a stale route and a recompute
 alive), outdated = theirs or (a stale route and none); the history fixture writes a current route row (no line)
 for each workout it has rows for, so the tests on it read as before.

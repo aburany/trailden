@@ -9,8 +9,12 @@
 // or the server is being updated: the page reloads, once (a second time within a minute it shows the error
 // instead: no reload loop). Never while the browser says it is offline (the reload would show its "no
 // internet" page instead of the app: the page shows the problem with a "Try again"), and never once the page
-// is leaving (a browser may fail the calls still running then: a plain error). Never an empty list. Every
-// other error is an ApiError with the API's fixed `code`.
+// is leaving (a browser may fail the calls still running then: a plain error). **Never for a background call**
+// (`{ background: true }`: a poll asking again for an answer the page already shows, review of 7b, M2): an
+// unreachable server is then a plain ServerUnreachable, the page keeps the answer it has and the next tick
+// asks again; one tunnel error page during a poll must not reload the tab (and lose what is typed in a
+// dialog). The page's own calls (a page load, a save) still reload. Never an empty list. Every other error is
+// an ApiError with the API's fixed `code`.
 
 const JSON_TYPE = 'application/json'
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -128,10 +132,14 @@ export function installReloadGuards(): void {
   }
 }
 
-function unreachable(reason: string): never {
+/** How a call is made. `background`: a poll (an answer the page already shows asked again): an unreachable
+ * server never reloads the page for it. */
+export type RequestOptions = { background?: boolean }
+
+function unreachable(reason: string, options: RequestOptions): never {
   if (leaving) throw new ServerUnreachable(reason)
   if (isOffline()) throw new ServerUnreachable(reason, true)
-  reloadOnce(reason)
+  if (options.background !== true) reloadOnce(reason)
   throw new ServerUnreachable(reason)
 }
 
@@ -143,7 +151,7 @@ async function token(): Promise<string> {
   return csrfToken
 }
 
-async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function send<T>(method: string, path: string, body: unknown, options: RequestOptions): Promise<T> {
   const headers: Record<string, string> = { Accept: JSON_TYPE, 'X-Requested-With': 'XMLHttpRequest' }
   const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store' }
   if (!SAFE.has(method)) {
@@ -155,21 +163,21 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
   try {
     response = await fetch(path, init)
   } catch {
-    return unreachable('no answer from the server')
+    return unreachable('no answer from the server', options)
   }
-  if (response.status === 401) return unreachable('the login ran out')
+  if (response.status === 401) return unreachable('the login ran out', options)
   if (response.status === 204) {
     reloadedByGuard = false // a good answer: the guard in the address has done its work
     return undefined as T // success with no body (every answer of the API is JSON or a 204: a contract test)
   }
   if (!(response.headers.get('Content-Type') ?? '').startsWith(JSON_TYPE)) {
-    return unreachable(`an answer that isn't JSON (${response.status})`)
+    return unreachable(`an answer that isn't JSON (${response.status})`, options)
   }
   let data: unknown
   try {
     data = await response.json()
   } catch {
-    return unreachable('an answer that isn\'t JSON')
+    return unreachable('an answer that isn\'t JSON', options)
   }
   if (!response.ok) {
     const found = (data ?? {}) as { code?: unknown; detail?: unknown }
@@ -180,15 +188,16 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T
 }
 
-/** Call the API. `path` starts with `/api/`. A 204 resolves to `undefined`. */
-export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** Call the API. `path` starts with `/api/`. A 204 resolves to `undefined`. `options.background`: a poll, which
+ * never reloads the page (above). */
+export async function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
   try {
-    return await send<T>(method, path, body)
+    return await send<T>(method, path, body, options)
   } catch (error) {
     if (SAFE.has(method) || !(error instanceof ApiError && error.status === 403 && error.code === CSRF_FAILED)) {
       throw error
     }
     csrfToken = null // the token no longer matches the cookie: ask `me` for the current one, and try once more
-    return send<T>(method, path, body)
+    return send<T>(method, path, body, options)
   }
 }

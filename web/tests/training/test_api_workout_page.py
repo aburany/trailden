@@ -11,20 +11,27 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+import re
+import time
+import unicodedata
+from typing import Annotated, Any
 
+import psycopg
 import pytest
 from api_helpers import ApiClient
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
+from pydantic import Field, TypeAdapter, ValidationError
 from training_helpers import (
     T0,
     car_run,
     days,
     fresh_route,
     pool_swim,
+    queued,
     ride,
     run,
+    run_jobs,
     store_and_process,
     strength,
     trainer_ride,
@@ -33,17 +40,30 @@ from training_helpers import (
 
 from trailden_engine.display import KIND_CUT, KIND_ROUTE
 from trailden_engine.version import ENGINE_VERSION
-from trailden_web.api.schemas import RPE_MAX, WORKOUT_NAME_MAX
+from trailden_web.api.schemas import RPE_MAX, WORKOUT_NAME_MAX, WORKOUT_NAME_PATTERN, RouteState
 from trailden_web.api.workout import CHART_POINTS_MAX, GRID_MAX_S, ID_MAX, unit_of
 from trailden_web.core.models import Athlete
-from trailden_web.training import activities_read, display_read, files, processing, thresholds
+from trailden_web.training import (
+    activities_read,
+    display_read,
+    files,
+    jobs,
+    locks,
+    processing,
+    streams,
+    thresholds,
+)
 from trailden_web.training.madeup import FIRST_THRESHOLDS
 from trailden_web.training.models import (
     Activity,
+    ActivityCurves,
     ActivityEdit,
     ActivityLoad,
     ActivityRoute,
+    ActivitySource,
     BestEffort,
+    FitnessRecomputeMark,
+    LoadRecomputeMark,
     RecordsRecomputeMark,
 )
 
@@ -246,10 +266,14 @@ def test_the_route_of_each_kind_of_workout(api: ApiClient, owner: Athlete) -> No
     car, virtual, trainer, swim, gym = stored(
         owner, car_run(T0), virtual_ride(T0 + days(1)), trainer_ride(T0 + days(2)), pool_swim(T0 + days(3)),
         strength(T0 + days(4)))
-    found = body(api.get(f"workouts/{car.pk}/route"))
+    answer = api.get(f"workouts/{car.pk}/route")
+    found = body(answer)
+    cache = answer["Cache-Control"]
+    assert cache == "no-store"  # the answer that holds positions is kept by no cache on the way
     keys = set(found)  # a local: an assert that named the answer would print its points
     assert keys == ROUTE_KEYS
-    assert (found["state"], found["outdated"], found["indoor"]) == ("route", False, False)
+    flags = (found["state"], found["outdated"], found["indoor"])  # a local: never the answer in an assert
+    assert flags == ("route", False, False)
     kinds = [segment["kind"] for segment in found["segments"]]
     assert kinds == [KIND_ROUTE, KIND_CUT, KIND_ROUTE]  # the car drive: its own segment, to draw dimmed
     # Each point with its second, in the order of time; the segments meet where the car begins and ends.
@@ -278,21 +302,34 @@ def test_the_route_of_each_kind_of_workout(api: ApiClient, owner: Athlete) -> No
     assert drawn == ("route", True, True)
     for activity in (trainer, swim, gym):
         none = body(api.get(f"workouts/{activity.pk}/route"))
-        assert (none["state"], none["indoor"], none["box"], none["segments"]) == (
-            "none", activity.indoor, None, [])
+        shown = (none["state"], none["indoor"], none["box"], none["segments"])  # a local: never the answer
+        assert shown == ("none", activity.indoor, None, [])
+
+
+def test_the_contracts_route_states_are_the_readers() -> None:
+    assert [state.value for state in RouteState] == list(display_read.STATES)
 
 
 @pytest.mark.django_db
-def test_a_route_not_worked_out_yet_is_pending_and_an_old_one_outdated(api: ApiClient,
-                                                                       owner: Athlete) -> None:
+def test_a_route_not_there_is_pending_only_while_a_recompute_waits(api: ApiClient, owner: Athlete) -> None:
+    """Review of 7b, M1: a missing route row is ``pending`` (the page asks again) only while a recompute of
+    the athlete waits or runs, the freshness answer's own test; else ``missing`` (made at the next update:
+    the page stops asking). An old row is drawn as it is, ``outdated``."""
     (activity,) = stored(owner, run(T0))
     ActivityRoute.objects.of(owner).update(settings_version="old settings")
     old = body(api.get(f"workouts/{activity.pk}/route"))
     kept = (old["state"], old["outdated"], len(old["segments"]) > 0)
     assert kept == ("route", True, True)
-    ActivityRoute.objects.of(owner).delete()
+    ActivityRoute.objects.of(owner).delete()  # the engine refused the line, or a recompute failed
+    missing = body(api.get(f"workouts/{activity.pk}/route"))
+    shown = (missing["state"], missing["outdated"], missing["indoor"], missing["box"], missing["segments"])
+    assert shown == ("missing", False, None, None, [])
+    assert body(api.get("freshness"))["pending"] is False  # nothing works on it: no notice, no poll
+    jobs.recompute_stale.defer(athlete_id=owner.pk, everything=False)  # an update's recompute waits
     pending = body(api.get(f"workouts/{activity.pk}/route"))
-    assert pending == {"state": "pending", "outdated": False, "indoor": None, "box": None, "segments": []}
+    shown = (pending["state"], pending["outdated"], pending["indoor"], pending["box"], pending["segments"])
+    assert shown == ("pending", False, None, None, [])
+    assert body(api.get("freshness"))["pending"] is True  # the same test as the freshness answer's
 
 
 @pytest.mark.django_db
@@ -348,12 +385,53 @@ def test_every_chart_parameter_is_bounded(api: ApiClient, owner: Athlete) -> Non
                    {"last_s": 0}, {"last_s": GRID_MAX_S + 1}, {"last_s": "inf"}):
         detail = refused(api.get(path, **params), "invalid_request")
         assert [item["loc"] for item in detail] == [["query", next(iter(params))]], params
-    # A window that holds no second, or ends after the workout (601 seconds): refused by the endpoint.
-    for params in ({"first_s": 10, "last_s": 10}, {"first_s": 20, "last_s": 10}, {"last_s": 602},
-                   {"first_s": 700}):
+    # A window that holds no second of the workout (601 seconds), refused on the bound at fault: an end not
+    # after the start, or after the workout's end, is last_s's; a start at or after the workout's end is
+    # first_s's (with or without an end).
+    for params, where in (({"first_s": 10, "last_s": 10}, "last_s"),
+                          ({"first_s": 20, "last_s": 10}, "last_s"),
+                          ({"last_s": 602}, "last_s"), ({"first_s": 10, "last_s": 602}, "last_s"),
+                          ({"first_s": 601}, "first_s"), ({"first_s": 700}, "first_s"),
+                          ({"first_s": 700, "last_s": 800}, "first_s")):
         detail = refused(api.get(path, **params), "window_refused")
-        assert detail == [{"loc": ["query", "last_s"], "type": "window_refused"}], params
+        assert detail == [{"loc": ["query", where], "type": "window_refused"}], params
     assert body(api.get(path, last_s=601))["chart"]["last_s"] == 601  # to the end, exactly
+    last = body(api.get(path, first_s=600))["chart"]  # the last second alone
+    assert (last["first_s"], last["last_s"], len(last["elapsed_s"])) == (600, 601, 1)
+
+
+@pytest.mark.django_db
+def test_only_a_refused_window_is_a_422(api: ApiClient, owner: Athlete, monkeypatch: pytest.MonkeyPatch,
+                                        caplog: pytest.LogCaptureFixture) -> None:
+    """The endpoint catches the reader's ``WindowRefused`` only: any other ``ValueError`` of the reader is a
+    fault of the app (a 500, logged by its class), never ``window_refused``."""
+    (activity,) = stored(owner, ride(T0, minutes=10))
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise ValueError("a fault of the reader")
+
+    monkeypatch.setattr(display_read, "chart", broken)
+    assert body(api.get(f"workouts/{activity.pk}/chart"), 500) == {"code": "internal_error"}
+    assert "workout_chart" in caplog.text
+    assert "a fault of the reader" not in caplog.text
+
+
+@pytest.mark.django_db
+def test_the_page_survives_a_chart_the_engine_refuses(api: ApiClient, owner: Athlete,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """The averages come from the chart reader: an ``EngineError`` there costs the page its averages, never
+    the page (a 500 before)."""
+    from trailden_engine.errors import EngineError, ErrorCode, Stage
+
+    (activity,) = stored(owner, ride(T0))
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise EngineError(ErrorCode.INVALID_INPUT, Stage.CHART)
+
+    monkeypatch.setattr(display_read, "chart", refuse)
+    found = body(api.get(f"workouts/{activity.pk}"))
+    shown = (found["workout"]["pending"], found["avg_heart_rate"], found["avg_power"])
+    assert shown == (False, None, None)
 
 
 @pytest.mark.django_db
@@ -411,10 +489,26 @@ def test_the_edit_is_stored_and_the_page_comes_back(api: ApiClient, owner: Athle
 @pytest.mark.parametrize(("sent", "where", "rule"), [
     ({"rpe": 0}, "rpe", "greater_than"),
     ({"rpe": 10.5}, "rpe", "less_than_equal"),
-    ({"rpe": "seven"}, "rpe", "float_parsing"),
+    # A JSON number only (strict): never a text or a boolean read as a number.
+    ({"rpe": "seven"}, "rpe", "float_type"),
+    ({"rpe": "7"}, "rpe", "float_type"),
+    ({"rpe": True}, "rpe", "float_type"),
     ({"name": "n" * (WORKOUT_NAME_MAX + 1)}, "name", "string_too_long"),
+    # One line of text (review of 7b, S5): no control character (C0, DEL, C1), no line or paragraph
+    # separator, no bidi control (marks, embeddings, overrides, isolates), anywhere, ends included.
     ({"name": "two\nlines"}, "name", "string_pattern_mismatch"),
+    ({"name": "Hill repeats\n"}, "name", "string_pattern_mismatch"),
+    ({"name": "a\tb"}, "name", "string_pattern_mismatch"),
     ({"name": "a\x00b"}, "name", "string_pattern_mismatch"),
+    ({"name": "a\x7fb"}, "name", "string_pattern_mismatch"),
+    ({"name": "a\x85b"}, "name", "string_pattern_mismatch"),
+    ({"name": f"a{chr(0x2028)}b"}, "name", "string_pattern_mismatch"),
+    ({"name": f"a{chr(0x2029)}"}, "name", "string_pattern_mismatch"),
+    ({"name": f"{chr(0x202E)}stnemelpmi"}, "name", "string_pattern_mismatch"),
+    ({"name": f"a{chr(0x202A)}b"}, "name", "string_pattern_mismatch"),
+    ({"name": f"a{chr(0x2066)}b{chr(0x2069)}"}, "name", "string_pattern_mismatch"),
+    ({"name": f"a{chr(0x200F)}b"}, "name", "string_pattern_mismatch"),
+    ({"name": f"a{chr(0x061C)}b"}, "name", "string_pattern_mismatch"),
     ({"name": 42}, "name", "string_type"),
     ({"sport_override": "rowing"}, "sport_override", "enum"),
 ])
@@ -441,6 +535,10 @@ def test_an_edit_must_be_whole_finite_and_nothing_else(api: ApiClient, owner: At
     endless = refused(api.call("put", path, raw='{"name": "x", "sport_override": null, "rpe": 1e999}'),
                       "invalid_request")
     assert endless == [{"loc": ["body", "rpe"], "type": "finite_number"}]
+    # A lone surrogate (half of a character, as JSON can write it): refused, not stored.
+    lone = '{"name": "a' + "\\" + 'ud800b", "sport_override": null, "rpe": null}'
+    answer = api.call("put", path, raw=lone)
+    assert answer.status_code in (400, 422)
     marker = "MARKER-NAME-q9 " * 30  # too long: refused, and never echoed or logged
     answer = api.put(path, {"name": marker, "sport_override": None, "rpe": None})
     assert answer.status_code == 422
@@ -480,3 +578,252 @@ def test_an_edit_the_engine_refuses_or_without_streams_stores_nothing(
     files.absolute(activity.streams_path).unlink()
     assert body(api.put(path, sent), 409) == {"code": "streams_missing"}
     assert edit_of(owner, activity) is None
+
+
+@pytest.mark.django_db
+def test_the_other_refusals_of_an_edit(api: ApiClient, owner: Athlete, monkeypatch: pytest.MonkeyPatch,
+                                       caplog: pytest.LogCaptureFixture) -> None:
+    """A workout whose file's row is gone: ``409 no_source`` (was a 500). Streams that can't be read: 409
+    with that code. Any other storage failure is the server's: a 500, logged with its fixed code only.
+    Nothing is stored in any of them."""
+    (activity,) = stored(owner, ride(T0))
+    path = f"workouts/{activity.pk}/edit"
+    sent = {"name": "x", "sport_override": "other", "rpe": None}
+
+    def fails(code: str) -> Any:
+        def read(*args: object, **kwargs: object) -> None:
+            raise files.StorageError(code)
+        return read
+
+    for code, status, answered in (("streams_unreadable", 409, "streams_unreadable"),
+                                   ("storage_failed", 500, "internal_error"),
+                                   ("data_dir_missing", 500, "internal_error")):
+        caplog.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(streams, "read", fails(code))
+            assert body(api.put(path, sent), status) == {"code": answered}, code
+        assert edit_of(owner, activity) is None
+        if status == 500:
+            assert f"api: set_workout_edit failed (storage: {code})" in caplog.text
+    ActivitySource.objects.of(owner).filter(activity=activity).delete()
+    assert body(api.put(path, sent), 409) == {"code": "no_source"}
+    assert edit_of(owner, activity) is None
+
+
+def snapshot(owner: Athlete, activity: Activity) -> dict[str, Any]:
+    """When each derived row of the workout was last written, the marks, and the jobs that wait."""
+    def written(rows: Any) -> Any:
+        return rows.of(owner).filter(activity=activity).values_list("computed_at", flat=True).first()
+
+    return {
+        "curves": written(ActivityCurves.objects), "load": written(ActivityLoad.objects),
+        "efforts": written(BestEffort.objects), "route": written(ActivityRoute.objects),
+        "marks": (RecordsRecomputeMark.objects.of(owner).exists(),
+                  FitnessRecomputeMark.objects.of(owner).exists(),
+                  LoadRecomputeMark.objects.of(owner).exists()),
+        "jobs": queued(),
+    }
+
+
+@pytest.mark.django_db
+def test_a_new_name_alone_writes_the_name_only(api: ApiClient, owner: Athlete) -> None:
+    """Review of 7b, S1: with the sport and the RPE as stored, an edit writes the name and nothing else: no
+    rederive (no row written again), no mark, no job, so no "updating" either; and no read of the streams, so
+    it works without them. The same edit again writes nothing at all."""
+    (activity,) = stored(owner, ride(T0))
+    path = f"workouts/{activity.pk}/edit"
+    body(api.put(path, {"name": "", "sport_override": None, "rpe": 6.0}))  # an RPE: worked out again
+    run_jobs()  # the worker: nothing waits
+    before = snapshot(owner, activity)
+    assert (before["marks"], before["jobs"]) == ((False, False, False), [])
+    files.absolute(activity.streams_path).unlink()  # a rename never reads them
+    found = body(api.put(path, {"name": "Hill repeats", "sport_override": None, "rpe": 6.0}))
+    assert edit_of(owner, activity) == ("Hill repeats", "", 6.0)
+    assert (found["workout"]["name"], found["edit"]["name"], found["records_pending"]) == (
+        "Hill repeats", "Hill repeats", False)
+    assert snapshot(owner, activity) == before
+    assert body(api.get("freshness"))["pending"] is False
+    written = ActivityEdit.objects.of(owner).get(activity=activity).updated_at
+    body(api.put(path, {"name": "Hill repeats", "sport_override": None, "rpe": 6.0}))  # asked twice
+    assert snapshot(owner, activity) == before
+    assert ActivityEdit.objects.of(owner).get(activity=activity).updated_at == written
+    # A workout without an edit row: a name alone makes the row with that name, and nothing else.
+    store_and_process(owner, run(T0 + days(1)))
+    other = Activity.objects.of(owner).exclude(pk=activity.pk).get()
+    untouched = snapshot(owner, other)
+    body(api.put(f"workouts/{other.pk}/edit", {"name": "Easy", "sport_override": None, "rpe": None}))
+    assert edit_of(owner, other) == ("Easy", "", None)
+    assert snapshot(owner, other) == untouched
+    # The RPE changed without the streams: refused, and nothing stored (the name stays as it was).
+    assert body(api.put(path, {"name": "Tempo", "sport_override": None, "rpe": 7.0}), 409) == {
+        "code": "streams_missing"}
+    assert edit_of(owner, activity) == ("Hill repeats", "", 6.0)
+
+
+@pytest.mark.django_db
+def test_the_same_edit_twice_works_nothing_out_again(api: ApiClient, owner: Athlete) -> None:
+    """``PUT`` replaces the edit: the second of two equal edits writes nothing and queues nothing."""
+    (activity,) = stored(owner, ride(T0))
+    path = f"workouts/{activity.pk}/edit"
+    sent = {"name": "Not a ride", "sport_override": "other", "rpe": 6.0}
+    body(api.put(path, sent))
+    assert snapshot(owner, activity)["jobs"] != []  # the first: the records and fitness jobs
+    run_jobs()
+    before = snapshot(owner, activity)
+    again = body(api.put(path, sent))
+    assert snapshot(owner, activity) == before
+    assert (again["edit"]["sport_override"], again["records_pending"]) == ("other", False)
+
+
+def test_the_name_refuses_exactly_cc_zl_zp_and_the_bidi_controls() -> None:
+    """Review of 7b, S5: the characters the pattern refuses, derived from ``unicodedata``, and held to the
+    pattern as pydantic runs it (its own regex engine, as the schema's) over every code point (surrogates
+    aside: no text holds one). The bidi controls (Unicode's Bidi_Control, which ``unicodedata`` doesn't hold):
+    every character of an explicit bidi class (embeddings, overrides, isolates and their ends) and UAX #9's
+    three implicit marks, by name. The rest of Cf passes: a joined emoji's joiner, a flag's tags."""
+    explicit = {"LRE", "RLE", "PDF", "LRO", "RLO", "LRI", "RLI", "FSI", "PDI"}
+    implicit = {unicodedata.lookup(name) for name in ("LEFT-TO-RIGHT MARK", "RIGHT-TO-LEFT MARK",
+                                                       "ARABIC LETTER MARK")}
+
+    def derived(char: str) -> bool:
+        return (unicodedata.category(char) in ("Cc", "Zl", "Zp")
+                or unicodedata.bidirectional(char) in explicit or char in implicit)
+
+    line: TypeAdapter[str] = TypeAdapter(Annotated[str, Field(pattern=WORKOUT_NAME_PATTERN)])
+
+    def refused(char: str) -> bool:
+        try:
+            line.validate_python(char)
+        except ValidationError:
+            return True
+        return False
+
+    codes = [code for code in range(0x110000) if not 0xD800 <= code <= 0xDFFF]
+    differ = [hex(code) for code in codes if refused(chr(code)) != derived(chr(code))]
+    assert differ == []
+    explicit_codes = [hex(code) for code in codes if unicodedata.bidirectional(chr(code)) in explicit]
+    assert explicit_codes == ["0x202a", "0x202b", "0x202c", "0x202d", "0x202e", "0x2066", "0x2067", "0x2068",
+                              "0x2069"]
+    assert re.fullmatch(WORKOUT_NAME_PATTERN, "a\n") is None  # as pydantic: no line end before the end
+    assert WORKOUT_NAME_PATTERN.isascii()  # the contract's pattern holds no invisible character itself
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("typed", "kept"), [
+    ("  Hill repeats  ", "Hill repeats"),  # white space at the ends: gone
+    ("   ", ""),  # nothing shows: no name
+    (chr(0x200B), ""),  # a zero-width space alone
+    (f" {chr(0x200B)} {chr(0xFE0F)} {chr(0x3164)} ", ""),  # invisible things only
+    (f"Pair {chr(0x1F469)}{chr(0x200D)}{chr(0x1F4BB)} coding",  # a joined emoji: its joiner stays
+     f"Pair {chr(0x1F469)}{chr(0x200D)}{chr(0x1F4BB)} coding"),
+    (f"Climb {chr(0x1F3F4)}{''.join(chr(0xE0000 + ord(c)) for c in 'gbsct')}{chr(0xE007F)}",  # a flag
+     f"Climb {chr(0x1F3F4)}{''.join(chr(0xE0000 + ord(c)) for c in 'gbsct')}{chr(0xE007F)}"),
+    ("Très   facile", "Très   facile"),  # inside: as typed
+])
+def test_a_name_is_stored_without_its_invisible_ends(api: ApiClient, owner: Athlete, typed: str,
+                                                     kept: str) -> None:
+    (activity,) = stored(owner, ride(T0))
+    sent = {"name": typed, "sport_override": None, "rpe": None}
+    found = body(api.put(f"workouts/{activity.pk}/edit", sent))
+    stored_name = edit_of(owner, activity)
+    assert (stored_name[0] if stored_name else "", found["edit"]["name"], found["workout"]["name"]) == (
+        kept, kept, kept)
+
+
+def holding_the_lock(athlete: Athlete) -> psycopg.Connection[Any]:
+    """A second connection to the tests' database that holds the athlete's lock until it rolls back: a
+    recompute at work. Only in a test whose transactions commit (``transaction=True``): in a test's one
+    transaction, its own writes hold the lock to the end and the holder would wait for it forever."""
+    assert 0 < athlete.pk < 2**31  # the lock's second key is the id itself
+    database = connection.settings_dict
+    holder = psycopg.connect(dbname=database["NAME"], host=database["HOST"], user=database["USER"])
+    holder.execute("SELECT set_config('lock_timeout', '5s', false)")  # never a test that hangs
+    holder.execute("SELECT pg_advisory_xact_lock(%s::integer, %s::integer)", [locks.ATHLETE_LOCK, athlete.pk])
+    return holder
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_edit_waits_a_few_seconds_for_the_athletes_lock_then_says_busy(
+        api: ApiClient, owner: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of 7b, S3: a recompute holds the athlete's lock for its whole run. The edit waits at most
+    ``EDIT_LOCK_WAIT_S`` (shortened here), then answers ``409 busy`` with nothing stored. Once the lock is
+    free the same edit is stored."""
+    (activity,) = stored(owner, ride(T0))
+    path = f"workouts/{activity.pk}/edit"
+    sent = {"name": "x", "sport_override": "other", "rpe": None}
+    monkeypatch.setattr(processing, "EDIT_LOCK_WAIT_S", 0.3)
+    try:
+        holder = holding_the_lock(owner)
+        try:
+            started = time.monotonic()
+            answer = api.put(path, sent)
+            waited = time.monotonic() - started
+        finally:
+            holder.rollback()  # the "recompute" ends: its lock is free
+            holder.close()
+        assert body(answer, 409) == {"code": "busy"}
+        assert 0.3 <= waited < 3.0
+        assert edit_of(owner, activity) is None
+        assert body(api.put(path, sent))["edit"]["sport_override"] == "other"
+        assert edit_of(owner, activity) == ("x", "other", None)
+    finally:
+        # The edit's jobs were committed: Procrastinate's tables are not Django's to flush after the test.
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM procrastinate_periodic_defers")
+            cursor.execute("DELETE FROM procrastinate_jobs")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_busy_lock_leaves_the_transaction_usable(owner: Athlete) -> None:
+    """``AthleteBusy`` rolls back to the wait's own savepoint: the caller's transaction goes on."""
+    holder = holding_the_lock(owner)
+    try:
+        with transaction.atomic():
+            with pytest.raises(locks.AthleteBusy):
+                locks.lock_athlete(owner.pk, wait_s=0.2)
+            assert Activity.objects.of(owner).count() == 0  # the transaction still answers
+    finally:
+        holder.rollback()
+        holder.close()
+
+
+@pytest.mark.django_db
+def test_a_bounded_wait_leaves_the_lock_timeout_as_it_was(owner: Athlete) -> None:
+    """The wait is the lock statement's only: once the lock is held, the transaction's ``lock_timeout`` is
+    what it was, so nothing later in it (a row lock) times out."""
+    def timeout() -> Any:
+        with connection.cursor() as cursor:
+            cursor.execute("SHOW lock_timeout")
+            return cursor.fetchone()
+
+    with transaction.atomic():
+        before = timeout()
+        locks.lock_athlete(owner.pk, wait_s=0.5)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+                           "AND pid = pg_backend_pid() AND classid = %s AND objid = %s",
+                           [locks.ATHLETE_LOCK, owner.pk])
+            held = cursor.fetchone()
+        assert (held, timeout()) == ((1,), before)
+    assert before == ("0",)
+    with pytest.raises(ValueError, match="above 0"), transaction.atomic():
+        locks.lock_athlete(owner.pk, wait_s=0)
+
+
+@pytest.mark.django_db
+def test_an_edit_reads_the_workout_after_taking_the_lock(api: ApiClient, owner: Athlete,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of 7b, S4: the workout is looked up once the athlete's lock is held, so a change committed by
+    whoever held it (a recompute that read the file again) is what the edit works out from. Planted: the row
+    changes the moment the lock is taken."""
+    (activity,) = stored(owner, ride(T0))
+    real = locks.lock_athlete
+
+    def taken(athlete_id: int, **kwargs: Any) -> None:
+        real(athlete_id, **kwargs)
+        Activity.objects.of(owner).filter(pk=activity.pk).update(indoor=True)
+
+    monkeypatch.setattr(locks, "lock_athlete", taken)
+    body(api.put(f"workouts/{activity.pk}/edit", {"name": "", "sport_override": None, "rpe": 6.0}))
+    made = ActivityRoute.objects.of(owner).filter(activity=activity).values_list("indoor", flat=True).first()
+    assert made is True  # worked out from the row as it was once the lock was held

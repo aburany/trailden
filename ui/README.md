@@ -43,8 +43,10 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
     (checked by planting both), and a test holds its keys to `web/openapi.json`.
   - `src/layout/FreshnessNotice.tsx` with `src/api/freshness.ts`: a small notice at the top of every page while
     something waits for the worker: "Updating" (it refreshes the page's data by itself when it clears), or "Stuck"
-    with why and the plain link to `/status`. `GET freshness` is asked every 5 s while something is pending, else
-    at a page change or a window focus when the last answer is 30 s old.
+    with why and the plain link to `/status`. `GET freshness` is asked every 5 s while something is pending, every
+    30 s while it is stalled (nothing works on it: it changes when the worker starts again or a job is queued,
+    minutes away; a stuck worker over an evening then costs a sixth of the calls, and a worker that came back
+    still shows within half a minute), else at a page change or a window focus when the last answer is 30 s old.
   - `src/blocks/`: the Tailwind Plus Application UI blocks the pages use, adapted to TypeScript and to Catalyst's
     palette (month view, stacked list, empty state), under the same licence as Catalyst: read
     `src/blocks/NOTICE.md`. Catalyst comes first where it has the piece (heading, badge, button, pagination). The status page is a
@@ -82,16 +84,23 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   nearest bucket's) goes to the page, which hands it to the map: `RouteMap` marks where the route was then (a
   blue dot; `route.ts`, `pointAt`: between the two nearest points of the segment that holds that second, or the
   nearer end of a pause), and takes it away when the pointer leaves the chart. It says what it drew
-  (`data-hover`, and `data-hover-at`: where on its canvas, in pixels, never a place). No position is printed
-  anywhere.
-- **The edit form** (`src/pages/WorkoutEdit.tsx`, in the workout page's chunk): an Edit button opens a Catalyst
-  dialog with the name, the sport ("As the file says", or one of the sport module's) and the RPE; Save sends
-  `PUT .../edit` with the CSRF token (the fetch wrapper). The server checks every field (the form is
-  `noValidate`: the browser's own checks would hide the server's codes); a refusal shows under its field with its
-  code. The answer replaces the page's at once (the new numbers); the route, the chart, the list, the calendar
-  and the freshness answer are asked again, so the page says the records and fitness are being worked out and
-  then refreshes by itself. The name is shown as text everywhere (React makes no markup of it). No delete
-  button (design review, S12).
+  (`data-hover`, `data-hover-at`: where on its canvas, in pixels, never a place, and `data-hover-on-line`: whether
+  the route's line is drawn under the mark, from MapLibre's rendered features). No position is printed anywhere.
+- **The edit form** (`src/pages/WorkoutEdit.tsx`, in the workout page's chunk; its rules in
+  `src/pages/editFields.ts`, tested): an Edit button opens a Catalyst dialog with the name, the sport ("As the
+  file says", or one of the sport module's) and the RPE (a decimal comma, "7,5", is 7.5); Save sends `PUT
+  .../edit` with the CSRF token (the fetch wrapper). The server checks every field (the form is `noValidate`: the
+  browser's own checks would hide the server's codes); a refusal shows under its field with its code, and one
+  that names no field (`busy`, streams gone, a 422 on no field of the form) as a problem of the form, above the
+  buttons. **The dialog closes as soon as the save answers** (review of 7b, S6: the save's callbacks return
+  nothing, so TanStack waits for none of the calls they start). The answer replaces the page's at once (the new
+  numbers); when it says the records wait (a new sport or RPE), the freshness answer the frame holds is set to
+  pending first (S2), so the frame always sees pending turn into done and asks the page again, also when the
+  worker finished before the next freshness answer ("the records are being worked out" never sticks); a new name
+  alone queues nothing and says nothing of the kind. Then the page, its route, its chart, the list, the calendar
+  and the freshness answer are asked again, also after a save that failed but may have stored the edit (a 500,
+  no answer): the page shows what is stored. Not after a refusal (a 4xx: nothing stored). The name is shown as
+  text everywhere (React makes no markup of it). No delete button (design review, S12).
 - **The map: one shared module, `src/map/`** (7c's heatmap uses it too). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
   `newMap` (cooperative gestures: a page scrolls past the map; no full-screen button). `RouteMap.tsx` draws a
@@ -100,10 +109,14 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   route's box (`route.ts`, pure, tested). Loaded only through `lazyPage`, only for a workout with a line: MapLibre
   is in its own chunk (`RouteMap-*.js`, about 1.1 MB, 300 kB gzipped). No map at all without a line (an indoor
   ride without positions, a pool swim, strength); a virtual ride with positions shows its route, said to be
-  indoors. While the line is pending (after an update every workout waits for minutes) the page asks for it
-  every 5 s, so the map appears by itself. When the map has drawn it marks its container from what MapLibre
-  rendered (`data-map="ready"`, `data-route-drawn`, `data-cut-drawn`, `data-cut-opacity`): the browser check
-  reads them.
+  indoors. While the line is `pending` (a recompute of the athlete waits or runs: after an update every workout
+  waits for minutes) the page asks for it every 5 s (every 30 s while the freshness answer says stalled), so the
+  map appears by itself; `missing` (no line, and nothing will make it before the next update: the engine refused
+  it, or a recompute failed) says "The map is made at the next update" and is never asked for again (review of
+  7b, M1). When the map has drawn it marks its container from what MapLibre rendered (`data-map="ready"`,
+  `data-route-drawn`, `data-cut-drawn`, `data-cut-opacity`): the browser check reads them. A new route (another
+  workout, a line made again) resets them to "loading" first. The altitude band is stacked whatever the signs
+  (`stackStrategy: 'all'`), so it is right below sea level too.
 - `src/api/client.ts`: **the one fetch wrapper**. `credentials: "same-origin"`, `X-Requested-With:
   XMLHttpRequest` (Cloudflare Access then answers an expired login with 401, not a redirect), the CSRF token from
   `GET /api/v1/me` in `X-CSRFToken` on every unsafe call; a `csrf_failed` forgets the token, asks `me` again and
@@ -114,7 +127,12 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   so does Vite's `vite:preloadError` (a chunk an update removed). Never while `navigator.onLine` is false (the
   reload would show the browser's "no internet" page: the page shows `Problem` with a "Try again" instead), and
   never once the page is leaving (`pagehide`; a page shown again from the back/forward cache, `pageshow`,
-  reloads as usual): a plain error then. Every other error is an `ApiError` with the API's `code`.
+  reloads as usual): a plain error then. **Never for a background call** (`request(..., { background: true })`,
+  review of 7b, M2): a poll, an answer the page already shows asked again (`asPoll` in `api/freshness.ts`: the
+  freshness answer and the route while pending; a query's first answer is the page's own call). One tunnel
+  error page during a poll must not reload the tab and lose what is typed in a dialog: the poll fails with a
+  plain `ServerUnreachable`, TanStack keeps the last answer (the page shows no problem over it), and the next
+  tick asks again. Every other error is an `ApiError` with the API's `code`.
 - `src/boot.ts`: the first module `main.tsx` imports, so the reload guards are installed before the router reads
   the address and before any page file is asked for.
 - `src/lazyPage.ts`: **the one way to load a page (or part of one) from a chunk of its own** (a vitest test holds
@@ -192,7 +210,7 @@ its job and a worker that answers: "updating"; a mark and no job: "stuck"; and c
 
 Step 7b's workout page, at both sizes (screenshots `workout-run`, `workout-car`, `workout-virtual`,
 `workout-swim`, `workout-strength`, `workout-pending`, `workout-markup`, `workout-missing`,
-`workout-route-pending`). The car drive and the virtual ride are the made-up plan's own (`madeup.car_drive_day`
+`workout-route-missing`, `workout-route-pending`). The car drive and the virtual ride are the made-up plan's own (`madeup.car_drive_day`
 and `virtual_ride_day`, with the start and the days the check made the athlete with: the fixture's `setup` takes
 them); the fixture adds a strength session. It fails when:
 
@@ -204,16 +222,26 @@ them); the fixture adds a strength session. It fails when:
   scroll sideways;
 - an id with no workout (the API's 404) or an address that isn't an id doesn't say "No such workout";
 - the run's charts don't show pace and heart rate, or the strength session's show more than heart rate (its file's
-  speed of zeros must be hidden); hovering two places of a chart doesn't mark the map at two places, or leaving
-  the chart doesn't take the mark away (read from what MapLibre drew); the wheel over a chart doesn't ask the
+  speed of zeros must be hidden); hovering a quarter and a half of the way along a chart doesn't mark the map on
+  the route's line both times, at places at least 10 px apart (review of 7b: not only on and off; 30 % and 70 %
+  would be the same spot on an out-and-back), or leaving the chart doesn't take the mark away (read from what
+  MapLibre drew); the wheel over a chart doesn't ask the
   server for a chart of a window and draw finer buckets, or "Whole workout" doesn't go back; distance on the x
   axis isn't drawn; any policy violation while the tooltip shows fails the step (screenshots
   `workout-charts-hover`, `-zoomed`, `-distance`);
 - the edit form, on the strength session: an RPE of 11 doesn't come back as the server's `less_than_equal` under
   its field; a save of a name with markup, the sport Other and an RPE doesn't read back as text, or the page
-  doesn't say "updating" while the records and fitness jobs wait, and stop when a worker has run them; then all
-  back as the file says (`work`: the fixture's worker) (screenshots `workout-edit-refused`, `-edit-form`,
-  `-edited-updating`);
+  doesn't say "updating" and "the records are being worked out" while the records and fitness jobs wait, or
+  both don't go once a worker has run them, **with every freshness answer held back by the check until the
+  worker has run** (review of 7b, S2: the worker done before the first freshness answer after the save, the case
+  that stuck); then all back as the file says (`work`: the fixture's worker) (screenshots `workout-edit-refused`,
+  `-edit-form`, `-edited-updating`);
+- with the edit dialog open and a name typed in it, two freshness polls answered with an HTML 502 (a tunnel's
+  error page) load the page again, lose the typed text, or take the "updating" notice away; or the next poll,
+  answered again, doesn't clear it (review of 7b, M2; screenshot `workout-edit-poll-failed`);
+- a route not worked out and nothing waiting to make it (`noroute`: its row taken away, no job) doesn't say "The
+  map is made at the next update", says "updating", or is asked for again within 7 s (review of 7b, M1:
+  `pending` forever, asked every 5 s);
 - a route not worked out yet (`unroute`: its row taken away, a recompute of the athlete waiting) doesn't show
   "updating" and the "map comes soon" box, or the map doesn't appear by itself, with no page load, once the
   recompute's work is done for it (`reroute`: the file read again through `processing.process_raw_file`, the call

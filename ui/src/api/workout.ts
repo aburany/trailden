@@ -4,11 +4,20 @@
 // from the contract (openapi.ts).
 //
 // The route answer holds positions (where the athlete trains): it goes to the map and nowhere else (never a log,
-// never the address). While it is pending (the worker hasn't made the line yet: after an update every workout
-// waits for minutes) the page asks for it again every few seconds, so the map appears by itself.
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { request } from './client'
-import { FRESHNESS } from './freshness'
+// never the address). While it is `pending` (no line yet, and a recompute of the athlete waits or runs: after an
+// update every workout waits for minutes) the page asks for it again every few seconds, so the map appears by
+// itself; every half minute while the worker is stalled. `missing` (no line, and nothing will make it before the
+// next update) is never asked again (review of 7b, M1). Those asks are polls: background calls that never reload
+// the page (client.ts, review of 7b, M2).
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query'
+import { ApiError, request, type RequestOptions } from './client'
+import { FRESHNESS, POLL_STALLED_MS, asPoll, freshnessQuery, type Freshness } from './freshness'
 import { CALENDAR, WORKOUTS } from './workouts'
 import type { components } from './openapi'
 
@@ -42,8 +51,8 @@ export function fetchWorkout(id: number): Promise<WorkoutDetail> {
   return request<WorkoutDetail>('GET', `/api/v1/workouts/${id}`)
 }
 
-export function fetchWorkoutRoute(id: number): Promise<WorkoutRoute> {
-  return request<WorkoutRoute>('GET', `/api/v1/workouts/${id}/route`)
+export function fetchWorkoutRoute(id: number, options: RequestOptions = {}): Promise<WorkoutRoute> {
+  return request<WorkoutRoute>('GET', `/api/v1/workouts/${id}/route`, undefined, options)
 }
 
 /** The streams thinned to at most `maxPoints` buckets (the server caps it at 2000), of the window from `firstS` up
@@ -62,17 +71,22 @@ export function useWorkout(id: number | null) {
   })
 }
 
-/** How often to ask for the route again: every few seconds while it is pending, never otherwise. */
-export function routePollInterval(found: WorkoutRoute | undefined): number | false {
-  return found?.state === 'pending' ? ROUTE_POLL_MS : false
+/** How often to ask for the route again: only while it is pending (a recompute waits or runs), every few seconds,
+ * or every half minute while the freshness answer says the worker is stalled (as that answer's own poll); never
+ * otherwise (`missing` too: nothing will make it before the next update). */
+export function routePollInterval(found: WorkoutRoute | undefined, freshness?: Freshness): number | false {
+  if (found?.state !== 'pending') return false
+  return freshness?.stalled === true ? POLL_STALLED_MS : ROUTE_POLL_MS
 }
 
 export function useWorkoutRoute(id: number | null) {
+  // The frame's freshness answer (no call of its own: the frame asks it): stalled slows this poll too.
+  const freshness = useQuery(freshnessQuery).data
   return useQuery({
     queryKey: [WORKOUT_ROUTE, id],
-    queryFn: () => fetchWorkoutRoute(id as number),
+    queryFn: ({ client, queryKey }) => fetchWorkoutRoute(id as number, asPoll(client, queryKey)),
     enabled: id !== null,
-    refetchInterval: (query: { state: { data: WorkoutRoute | undefined } }) => routePollInterval(query.state.data),
+    refetchInterval: (query: { state: { data: WorkoutRoute | undefined } }) => routePollInterval(query.state.data, freshness),
   })
 }
 
@@ -94,22 +108,47 @@ export function saveWorkoutEdit(id: number, edit: WorkoutEditIn): Promise<Workou
   return request<WorkoutDetail>('PUT', `/api/v1/workouts/${id}/edit`, edit)
 }
 
-/** The edit form's save. The answer is the workout's page, worked out again: it replaces the page's answer at
- * once. Its line, its streams, the list and the calendar may have changed with the sport, and the records and the
- * fitness rows wait for the worker (freshness): all asked for again. */
+/** After a save the server answered: its answer is the workout's page, worked out again, and replaces the page's
+ * at once. When it says the records wait for the worker (the sport or the RPE changed), the freshness answer the
+ * frame holds is set to pending before it is asked again (review of 7b, S2): the frame then always sees pending
+ * turn into done, and asks the pages for their data again, so "the records are being worked out" goes, also when
+ * the worker was done before the first new freshness answer. A new name alone queues nothing: no "updating". */
+export function afterSave(client: QueryClient, id: number, found: WorkoutDetail): void {
+  client.setQueryData([WORKOUT, id], found)
+  if (found.records_pending) {
+    client.setQueryData<Freshness>(FRESHNESS, (held) => ({
+      pending: true, stalled: false, why: [], outdated: held?.outdated ?? false,
+    }))
+  }
+}
+
+/** After a save answered or failed: what it may have changed is asked again (its line, its streams, the list and
+ * the calendar may change with the sport; the freshness answer), and the page itself: an error after the
+ * server stored the edit (a 500 while it made its answer, or no answer at all) still shows the stored edit
+ * (review of 7b, S6). Nothing when the server said no (a 4xx: nothing was stored). Never awaited: the dialog
+ * closes as soon as the save answers. */
+export function afterSettled(client: QueryClient, id: number, error: unknown): void {
+  if (error instanceof ApiError && error.status < 500) return
+  for (const queryKey of [FRESHNESS, [WORKOUT, id], [WORKOUT_ROUTE, id], [WORKOUT_CHART, id], [WORKOUTS], [CALENDAR]]) {
+    void client.invalidateQueries({ queryKey })
+  }
+}
+
+/** The edit form's save (`afterSave`, `afterSettled`). Its callbacks return nothing, so TanStack waits for none of
+ * the calls they start. */
+export function saveEditOptions(client: QueryClient, id: number) {
+  return {
+    mutationFn: (edit: WorkoutEditIn) => saveWorkoutEdit(id, edit),
+    onSuccess: (found: WorkoutDetail) => {
+      afterSave(client, id, found)
+    },
+    onSettled: (_found: WorkoutDetail | undefined, error: unknown) => {
+      afterSettled(client, id, error)
+    },
+  }
+}
+
 export function useSaveWorkoutEdit(id: number) {
   const client = useQueryClient()
-  return useMutation({
-    mutationFn: (edit: WorkoutEditIn) => saveWorkoutEdit(id, edit),
-    onSuccess: (found) => {
-      client.setQueryData([WORKOUT, id], found)
-      return Promise.all([
-        client.invalidateQueries({ queryKey: FRESHNESS }),
-        client.invalidateQueries({ queryKey: [WORKOUT_ROUTE, id] }),
-        client.invalidateQueries({ queryKey: [WORKOUT_CHART, id] }),
-        client.invalidateQueries({ queryKey: [WORKOUTS] }),
-        client.invalidateQueries({ queryKey: [CALENDAR] }),
-      ])
-    },
-  })
+  return useMutation(saveEditOptions(client, id))
 }

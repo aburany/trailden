@@ -6,12 +6,13 @@ server's ``day`` and ``local_start`` next to them, fixed codes instead of senten
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Any
 
 from ninja import Field, Schema
-from pydantic import ConfigDict
+from pydantic import ConfigDict, field_validator
 
 from trailden_web.training.zones import MAX_ZONE_NAME
 
@@ -181,22 +182,65 @@ class WorkoutEdit(Schema):
 
 
 # The longest name a workout may get (the column has no limit; this is the form's): long enough for any real
-# name, and for the 7a check's long one.
+# name, and for the 7a check's long one. Counted on the text as sent.
 WORKOUT_NAME_MAX = 300
-# A name is one line of text: no control characters (a NUL can't even be stored).
-WORKOUT_NAME_PATTERN = r"^[^\x00-\x1f\x7f]*$"
+# A name is one line of text (review of 7b, S5). Refused anywhere in it, on the text as sent (pydantic's
+# ``string_pattern_mismatch``): the control characters (Cc: C0, DEL and C1; a NUL can't even be stored), the
+# line and paragraph separators (Zl, Zp), and the bidi controls (the marks ALM, LRM and RLM, the embeddings,
+# overrides and isolates: U+202E turns the rest of a line around on a page). Not all of Cf: the zero-width
+# joiner of a joined emoji and the tags of a flag must pass. A test derives each group from ``unicodedata``
+# and holds the pattern to them over every code point. As code points, so the pattern is plain ASCII.
+NAME_REFUSED_RANGES = (
+    (0x00, 0x1F), (0x7F, 0x9F),  # Cc
+    (0x061C, 0x061C), (0x200E, 0x200F),  # the bidi marks: ALM; LRM and RLM
+    (0x2028, 0x2029),  # Zl, Zp
+    (0x202A, 0x202E), (0x2066, 0x2069),  # the bidi embeddings and overrides; the isolates
+)
+
+
+def _escaped(code: int) -> str:
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+
+WORKOUT_NAME_PATTERN = "^[^" + "".join(
+    _escaped(first) if first == last else f"{_escaped(first)}-{_escaped(last)}"
+    for first, last in NAME_REFUSED_RANGES) + "]*$"
+# Shown as nothing on their own: white space, the format characters (Cf: a zero-width space, a joiner), the
+# marks that sit on another character (Mn, Me: a variation selector) and the Hangul fillers (letters that draw
+# nothing). A name of only these is stored as "": no name, so a page shows the sport's own (a blank heading
+# and an empty link otherwise).
+NAME_INVISIBLE_CATEGORIES = frozenset({"Cf", "Mn", "Me"})
+HANGUL_FILLERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
 RPE_MAX = 10.0  # CR-10
 
 
+def name_as_stored(text: str) -> str:
+    """A name as it is stored: without white space at its ends, and ``""`` when nothing in it shows (the
+    format characters at its ends stay: a flag ends with one)."""
+    stripped = text.strip()
+    if all(char.isspace() or unicodedata.category(char) in NAME_INVISIBLE_CATEGORIES
+           or ord(char) in HANGUL_FILLERS for char in stripped):
+        return ""
+    return stripped
+
+
 class WorkoutEditIn(Schema):
-    """The edit form, whole: all three every time (``processing.save_edit`` stores all three). Stored as
-    typed; a page shows it as text."""
+    """The edit form, whole: all three every time (``processing.save_edit`` stores all three). The name is
+    checked as sent (length, refused characters), then stored without white space at its ends (``""`` when
+    nothing in it shows: ``name_as_stored``); a page shows it as text. The RPE is a JSON number only (strict:
+    ``true`` or ``"7"`` is refused, not read as 1.0 or 7.0)."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(max_length=WORKOUT_NAME_MAX, pattern=WORKOUT_NAME_PATTERN)  # "" none
     sport_override: Sport | None  # None: the file's sport stands
-    rpe: Annotated[Finite, Field(gt=0, le=RPE_MAX)] | None  # the session's rating, CR-10; None: none
+    # The session's rating, CR-10; None: none.
+    rpe: Annotated[Finite, Field(gt=0, le=RPE_MAX, strict=True)] | None
+
+    @field_validator("name", mode="after")
+    @classmethod
+    def _stored_form(cls, value: str) -> str:
+        return name_as_stored(value)
 
 
 class AsRecorded(Schema):
@@ -262,7 +306,8 @@ class WorkoutDetail(Schema):
 class RouteState(StrEnum):
     ROUTE = "route"  # worked out: a line to draw
     NONE = "none"  # worked out: nothing to draw (no positions)
-    PENDING = "pending"  # not worked out yet: ask again
+    PENDING = "pending"  # not worked out yet, and a recompute waits or runs: ask again in a moment
+    MISSING = "missing"  # not worked out, and nothing will make it before the next update: don't ask again
 
 
 class SegmentKind(StrEnum):
@@ -291,7 +336,7 @@ class WorkoutRoute(Schema):
 
     state: RouteState
     outdated: bool  # made by another engine version or other settings: drawn as it is, made again later
-    indoor: bool | None  # a virtual ride or a treadmill with positions; None while pending
+    indoor: bool | None  # a virtual ride or a treadmill with positions; None without a row (pending, missing)
     box: RouteBox | None  # of the training segments; None without a line
     segments: list[RouteSegment]  # empty without a line
 

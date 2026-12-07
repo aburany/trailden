@@ -411,7 +411,7 @@
             }
           }
         },
-        "description": "Stores the athlete's name, sport and RPE for the workout and works its rows out again; answers its\npage. A sport the engine can't work the load out for: ``422 edit_refused`` (nothing stored); its streams\ngone: ``409`` with the storage's code.",
+        "description": "Stores the athlete's name, sport and RPE for the workout (its rows worked out again when the sport or\nthe RPE changed); answers its page. Nothing stored on any refusal: a sport the engine can't work the load\nout for, ``422 edit_refused``; the athlete's lock not free within a few seconds, ``409 busy``; its streams\ngone or broken (``streams_missing``, ``streams_unreadable``), or its file's row gone (``no_source``), a\n``409`` with that code. Any other storage failure is the server's: a 500, logged with its code.",
         "tags": [
           "workout"
         ],
@@ -612,7 +612,7 @@
             }
           }
         },
-        "description": "The workout's streams thinned to at most ``max_points`` buckets (up to 2000) of the window from\n``first_s`` up to, not including, ``last_s`` (the end when left out; a window must hold a second and end\nwithin the workout, else ``422 window_refused``).",
+        "description": "The workout's streams thinned to at most ``max_points`` buckets (up to 2000) of the window from\n``first_s`` up to, not including, ``last_s`` (the end when left out). A window must hold a second of the\nworkout, else ``422 window_refused`` on the bound at fault: ``last_s`` not after ``first_s`` (checked\nhere, before any query) or after the workout's end, ``first_s`` at or after it (the reader checks those\ntwo: only it reads the workout's length, from its streams).",
         "tags": [
           "workout"
         ]
@@ -1510,11 +1510,11 @@
       },
       "WorkoutEditIn": {
         "additionalProperties": false,
-        "description": "The edit form, whole: all three every time (``processing.save_edit`` stores all three). Stored as\ntyped; a page shows it as text.",
+        "description": "The edit form, whole: all three every time (``processing.save_edit`` stores all three). The name is\nchecked as sent (length, refused characters), then stored without white space at its ends (``\"\"`` when\nnothing in it shows: ``name_as_stored``); a page shows it as text. The RPE is a JSON number only (strict:\n``true`` or ``\"7\"`` is refused, not read as 1.0 or 7.0).",
         "properties": {
           "name": {
             "maxLength": 300,
-            "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e-\\u200f\\u2028-\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$",
             "title": "Name",
             "type": "string"
           },
@@ -1614,7 +1614,8 @@
         "enum": [
           "route",
           "none",
-          "pending"
+          "pending",
+          "missing"
         ],
         "title": "RouteState",
         "type": "string"

@@ -5,7 +5,8 @@ plain functions, no views. The maths is the engine's (``trailden_engine.display`
 - ``route(athlete, activity_id)``: one workout's route for its map: the engine's ``ActivityRoute``, whose
   ``detail`` line is the segments with their kinds (``route``, and ``cut``: a car drive or a lift, for the
   map to draw dimmed), with each point's second; the box; indoor or not. Or "no route" (worked out, nothing
-  to draw) or "pending" (not worked out yet). One query.
+  to draw), "pending" (not worked out yet, and a recompute of the athlete waits or runs: it will be there in
+  a moment) or "missing" (not worked out, and nothing will make it until the next update). One query.
 - ``heatmap(athlete, box, *, sport=None, first=None, last=None)``: the overview lines of every outdoor
   workout whose box meets ``box`` (and of one sport, and from the local day ``first`` to ``last``), without
   their cut segments. **It never loads a detail line**: the query names its columns, and a test runs it
@@ -26,10 +27,13 @@ Rules decided here once:
 - **The days** are local days, as everywhere (``days.py`` and the engine's ``local_day``): rows are read with
   two days to spare and kept by their day, as ``activities_read.between`` does.
 - **Up to date?** Each result says ``outdated`` (a line of another engine version or other settings: drawn as
-  it is; the next update makes it again), and the heatmap says ``pending`` (some workout of the athlete has
-  no route row yet: the next update's recompute fills it in). The athlete's freshness answer
-  (``freshness_read``) counts the routes too since step 7b: a missing or stale one is pending while a
-  recompute waits or runs, outdated otherwise (``routes.stale_route``).
+  it is; the next update makes it again). **A route row that isn't there has one meaning everywhere** (review
+  of 7b, M1): ``pending`` only while a recompute of the athlete waits or runs (``freshness_read
+  .recompute_alive``, the freshness answer's own test), else ``missing`` (the engine refused the line, or a
+  recompute failed: the next update's recompute makes it). A page asks again only while it is pending. The
+  heatmap says the same for its athlete (``pending``, ``missing``: some workout has no route row). The
+  athlete's freshness answer (``freshness_read``) counts the routes too since step 7b: a missing or stale one
+  is pending while a recompute waits or runs, outdated otherwise (``routes.stale_route``).
 
 **Positions.** Everything returned here holds where the athlete trains, so every result prints as counts
 (``repr``), never a position; nothing here logs, and an error names no value. A test that checks a result
@@ -58,12 +62,14 @@ from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, files, processing, routes, streams
 from trailden_web.training.activities_read import RANGE_BOUNDS
+from trailden_web.training.freshness_read import recompute_alive
 from trailden_web.training.models import Activity, ActivityEdit, ActivityRoute, ActivitySource
 
 ROUTE = "route"  # worked out: a line to draw
 NO_ROUTE = "none"  # worked out: nothing to draw (no position, or nothing that makes a line)
-PENDING = "pending"  # not worked out yet (no row): the next update's recompute, or the worker, fills it in
-STATES = (ROUTE, NO_ROUTE, PENDING)
+PENDING = "pending"  # no row yet, and a recompute of the athlete waits or runs: it makes the row
+MISSING = "missing"  # no row, and nothing waits to make it: the next update's recompute does
+STATES = (ROUTE, NO_ROUTE, PENDING, MISSING)
 
 LON_TURN = 360.0
 # A workout's local day is at most 14 hours from its UTC start (``trailden_engine.days``).
@@ -92,10 +98,10 @@ def _activity_id(activity_id: object) -> int:
 class WorkoutRoute:
     """One workout's route. ``route`` is the engine's result (``detail``: the line for the map, segments with
     ``kind``, ``lat``, ``lon``, ``seconds`` and ``coordinates()``; ``bbox``; ``indoor``; ``family``), None
-    while ``state`` is ``pending``. Prints as counts."""
+    while ``state`` is ``pending`` or ``missing`` (no row). Prints as counts."""
 
     activity_id: int
-    state: str  # ROUTE, NO_ROUTE or PENDING
+    state: str  # ROUTE, NO_ROUTE, PENDING or MISSING
     route: EngineRoute | None
     outdated: bool  # made by another engine version or other settings: the next update makes it again
 
@@ -114,16 +120,18 @@ class WorkoutRoute:
 
 def route(athlete: Athlete | int, activity_id: int) -> WorkoutRoute | None:
     """One workout's route; None when the athlete has no such workout (another athlete's id too). One query:
-    the activity with its route row (both lines: the engine reads them back together, and checks them)."""
+    the activity with its route row (both lines: the engine reads them back together, and checks them), and
+    whether a recompute of the athlete waits or runs (no row: ``pending`` then, else ``missing``)."""
     athlete_id = _athlete_id(athlete)
     activity_id = _activity_id(activity_id)
     names = ("route__id", *(f"route__{name}" for name in routes.COLUMNS))
-    found = Activity.objects.of(athlete_id).filter(pk=activity_id).values_list(*names).first()
+    found = (Activity.objects.of(athlete_id).filter(pk=activity_id)
+             .values_list(*names, Exists(recompute_alive(athlete_id))).first())
     if found is None:
         return None
     if found[0] is None:
-        return WorkoutRoute(activity_id, PENDING, None, outdated=False)
-    values = dict(zip(routes.COLUMNS, found[1:], strict=True))
+        return WorkoutRoute(activity_id, PENDING if found[-1] else MISSING, None, outdated=False)
+    values = dict(zip(routes.COLUMNS, found[1:-1], strict=True))
     stored = EngineRoute.from_dict(routes.route_dict(values))  # EngineError (a fixed code) if broken
     return WorkoutRoute(activity_id, ROUTE if stored.has_route else NO_ROUTE, stored,
                         outdated=not routes.is_current(stored.engine_version, stored.settings_version))
@@ -187,8 +195,11 @@ class HeatmapLine:
 @dataclass(frozen=True, repr=False)
 class Heatmap:
     lines: tuple[HeatmapLine, ...]  # oldest first
-    pending: bool  # a workout of the athlete has no route row yet: it is missing here
+    # A workout of the athlete has no route row yet (it is not here), and a recompute waits or runs: it comes.
+    pending: bool
     outdated: bool  # a route row of another engine version or other settings (drawn as it is)
+    # A workout of the athlete has no route row, and nothing waits to make it: the next update does.
+    missing: bool = False
 
     @property
     def points(self) -> int:
@@ -196,14 +207,15 @@ class Heatmap:
 
     def __repr__(self) -> str:
         return (f"Heatmap(lines={len(self.lines)}, points={self.points}, pending={self.pending!r}, "
-                f"outdated={self.outdated!r})")
+                f"outdated={self.outdated!r}, missing={self.missing!r})")
 
     # Written out, not the dataclass's: pytest drills into a generated ``==`` field by field when an
     # assert fails, and would print the points.
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Heatmap):
             return NotImplemented
-        return (self.lines, self.pending, self.outdated) == (other.lines, other.pending, other.outdated)
+        return ((self.lines, self.pending, self.outdated, self.missing)
+                == (other.lines, other.pending, other.outdated, other.missing))
 
 
 def checked_box(box: Sequence[float]) -> Box:
@@ -287,20 +299,23 @@ def heatmap(athlete: Athlete | int, box: Sequence[float], *, sport: str | None =
         segments = _segments(overview)
         if segments:  # a workout with cut segments only is not on the heatmap
             lines.append(HeatmapLine(activity_id, family, segments))
-    pending, outdated = _flags(athlete_id)
-    return Heatmap(tuple(lines), pending, outdated)
+    pending, outdated, missing = _flags(athlete_id)
+    return Heatmap(tuple(lines), pending, outdated, missing)
 
 
-def _flags(athlete_id: int) -> tuple[bool, bool]:
-    """Whether a workout of the athlete has no route row yet, and whether a row is of another engine version
-    or other settings. One query."""
+def _flags(athlete_id: int) -> tuple[bool, bool, bool]:
+    """Whether a workout of the athlete has no route row with a recompute of the athlete waiting or running
+    (pending), whether a row is of another engine version or other settings (outdated), and whether a workout
+    has no route row with nothing waiting to make it (missing). One query."""
     found = Athlete.objects.filter(pk=athlete_id).values_list(
         Exists(Activity.objects.of(athlete_id).filter(route__isnull=True)),
         Exists(ActivityRoute.objects.of(athlete_id).exclude(
-            engine_version=ENGINE_VERSION, settings_version=routes.ROUTE_SETTINGS.version()))).first()
+            engine_version=ENGINE_VERSION, settings_version=routes.ROUTE_SETTINGS.version())),
+        Exists(recompute_alive(athlete_id))).first()
     if found is None:
-        return False, False  # no such athlete: nothing of theirs is stored
-    return bool(found[0]), bool(found[1])
+        return False, False, False  # no such athlete: nothing of theirs is stored
+    without_row, outdated, recomputing = (bool(flag) for flag in found)
+    return without_row and recomputing, outdated, without_row and not recomputing
 
 
 # ------------------------------------------------------------------ one workout's chart
@@ -317,6 +332,20 @@ class WorkoutChart:
     problem: str  # "" or a fixed code
 
 
+FIRST_S = "first_s"
+LAST_S = "last_s"
+
+
+class WindowRefused(ValueError):
+    """A chart window the workout doesn't have: it holds no second (``last_s`` not after ``first_s``), it
+    starts at or after the workout's end (``first_s``), or it ends after it (``last_s``). ``field`` names the
+    bound at fault, as the API's query calls it; the text never holds a value."""
+
+    def __init__(self, field: str) -> None:
+        self.field = field
+        super().__init__(f"the window's {field} is outside the workout")
+
+
 def _edit_of(activity: Activity) -> ActivityEdit | None:
     try:
         edit = activity.edit
@@ -329,15 +358,18 @@ def chart(athlete: Athlete | int, activity_id: int, *, max_points: int = DEFAULT
           first_s: int = 0, last_s: int | None = None) -> WorkoutChart | None:
     """The engine's ``chart_of`` on one workout's stored streams: at most ``max_points`` buckets per channel,
     of the grid's seconds from ``first_s`` up to (not including) ``last_s`` (the end when None: a page that
-    zooms in asks again with a window). None when the athlete has no such workout. Worked out as its rows
-    are (``processing.worked_out_as``: the sport override counts). One query, then the streams file."""
+    zooms in asks again with a window). A window must hold a second of the workout: ``WindowRefused`` names
+    the bound at fault (``first_s`` at or after its end, ``last_s`` not after ``first_s`` or after its end).
+    None when the athlete has no such workout. Worked out as its rows are (``processing.worked_out_as``: the
+    sport override counts). One query, then the streams file."""
     athlete_id = _athlete_id(athlete)
     activity_id = _activity_id(activity_id)
     if type(max_points) is not int or max_points < 1:
         raise ValueError("max_points is a whole number of at least 1")
-    if type(first_s) is not int or first_s < 0 or (last_s is not None and (type(last_s) is not int
-                                                                         or last_s < first_s)):
-        raise ValueError("a window is two whole seconds, the first not after the last")
+    if type(first_s) is not int or first_s < 0 or (last_s is not None and type(last_s) is not int):
+        raise ValueError("a window is whole seconds from 0")
+    if last_s is not None and last_s <= first_s:
+        raise WindowRefused(LAST_S)  # it holds no second
     source = (ActivitySource.objects.of(athlete_id).filter(activity_id=activity_id)
               .select_related("activity", "activity__edit", "raw_file").order_by("id").first())
     if source is None:
@@ -347,9 +379,11 @@ def chart(athlete: Athlete | int, activity_id: int, *, max_points: int = DEFAULT
         stored = streams.read(activity.streams_path)
     except files.StorageError as exc:
         return WorkoutChart(activity_id, None, exc.code)
+    if first_s >= len(stored):
+        raise WindowRefused(FIRST_S)  # it starts at or after the workout's end: no second of it
+    if last_s is not None and last_s > len(stored):
+        raise WindowRefused(LAST_S)  # it ends after the workout
     last = len(stored) if last_s is None else last_s
-    if last > len(stored) or first_s > last:
-        raise ValueError("the window ends after the workout, or starts after it")
     rebuilt = processing.rebuilt(activity, source.raw_file, stored)
     engine = processing.worked_out_as(rebuilt, _edit_of(activity))
     found = chart_of(engine, ChartSettings(max_points=max_points), prepared=prepare_activity(engine),

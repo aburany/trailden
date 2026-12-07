@@ -2,9 +2,10 @@
 // records as they stood when it was done; its route on a map; its charts; the edit form (WorkoutEdit.tsx); and,
 // apart and named as such, what its file said. A workout still being worked out has no numbers and no charts
 // (pending); one whose rows are out of date says so. The map loads only for a workout with a line (MapLibre's own
-// chunk), the charts only with their numbers (ECharts' own chunk); while the line is pending the page asks for it
-// again by itself (api/workout.ts), so the map appears when the worker has made it. The second under a chart's
-// pointer is marked on the map (`hover`).
+// chunk), the charts only with their numbers (ECharts' own chunk); while the line is pending (a recompute waits or
+// runs) the page asks for it again by itself (api/workout.ts), so the map appears when the worker has made it; a
+// line that is missing (nothing will make it before the next update) is said so, and not asked for again. The
+// second under a chart's pointer is marked on the map (`hover`).
 import { ChevronLeftIcon, MapIcon } from '@heroicons/react/20/solid'
 import { useQuery } from '@tanstack/react-query'
 import { Suspense, useState } from 'react'
@@ -126,7 +127,15 @@ function MapSection({ route, hover }: { route: WorkoutRoute | undefined; hover: 
   if (route.state === 'pending') {
     return (
       <EmptyState icon={MapIcon} title="The map comes soon" className="mt-10" data-route="pending">
-        The route is worked out with the workout&apos;s other numbers; this page shows it when it is there.
+        The route is being worked out with the workout&apos;s other numbers; this page shows it when it is there.
+      </EmptyState>
+    )
+  }
+  if (route.state === 'missing') {
+    return (
+      <EmptyState icon={MapIcon} title="The map is made at the next update" className="mt-10" data-route="missing">
+        This workout&apos;s route hasn&apos;t been worked out, and nothing is working on it now: the app&apos;s next
+        update works it out. The rest of the page is as it should be.
       </EmptyState>
     )
   }
@@ -248,7 +257,10 @@ export default function Workout() {
           </div>
         </section>
       )}
-      {route.isError && <div className="mt-10"><Problem error={route.error} retry={() => void route.refetch()} /></div>}
+      {/* Only a route never had: a poll that failed keeps the answer shown, and the next one asks again. */}
+      {route.isError && route.data === undefined && (
+        <div className="mt-10"><Problem error={route.error} retry={() => void route.refetch()} /></div>
+      )}
       <AsRecorded found={found} />
     </article>
   )

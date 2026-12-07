@@ -479,15 +479,30 @@ async function runCharts(page, size, screens) {
     if (found === null) throw new Error('the chart is not on the page')
     return { ...found, row: found.y + 70 } // inside the first chart's plot
   }
+  // Two places of the pointer: the mark on the route's line at each (read from what MapLibre drew there), and at
+  // two places of the map apart (review of 7b: not only on and off). A quarter and a half of the way: on an
+  // out-and-back, 30 % and 70 % of the time are the same spot.
+  const marked = async () => {
+    const at = await attribute(page, '[data-map]', 'data-hover-at')
+    const onLine = await attribute(page, '[data-map]', 'data-hover-on-line')
+    if (onLine !== 'yes') throw new Error(`the hover mark is not on the route's line (${onLine})`)
+    const [x, y] = (at ?? '').split(',').map(Number)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`the hover mark is drawn at ${JSON.stringify(at)}`)
+    return { at, x, y }
+  }
   let box = await place()
-  await page.mouse.move(box.x + box.width * 0.3, box.row)
+  await page.mouse.move(box.x + box.width * 0.25, box.row)
   await page.waitForFunction(() => document.querySelector('[data-map]')?.getAttribute('data-hover') === 'on', null, { timeout: 15_000 })
-  const first = await attribute(page, '[data-map]', 'data-hover-at')
-  await page.mouse.move(box.x + box.width * 0.7, box.row)
+  const first = await marked()
+  await page.mouse.move(box.x + box.width * 0.5, box.row)
   await page.waitForFunction((was) => {
     const map = document.querySelector('[data-map]')
     return map?.getAttribute('data-hover') === 'on' && map.getAttribute('data-hover-at') !== was
-  }, first, { timeout: 15_000 })
+  }, first.at, { timeout: 15_000 })
+  const second = await marked()
+  const apart = Math.hypot(second.x - first.x, second.y - first.y)
+  if (!(apart >= 10)) throw new Error(`the hover mark moved ${apart.toFixed(1)} px for a quarter of the workout`)
+  notes.push(`${size}: the hover mark moved ${Math.round(apart)} px on the route's line`)
   await page.waitForTimeout(300) // the tooltip drawn
   if (screens) await page.screenshot({ path: join(screens, `${size}-workout-charts-hover.png`), fullPage: true }) // not scrolled
   box = await place()
@@ -518,6 +533,17 @@ async function runCharts(page, size, screens) {
   await shot(page, screens, size, 'workout-charts-distance')
 }
 
+/** The edit dialog of the workout page shown, opened and filled in; the form. */
+async function openEdit(page, name, sport, rpe) {
+  await page.locator('[data-edit-open]').click()
+  const form = page.locator('[data-form="workout-edit"]')
+  await form.waitFor()
+  await form.locator('input[name="name"]').fill(name)
+  await form.locator('select[name="sport_override"]').selectOption(sport)
+  await form.locator('input[name="rpe"]').fill(rpe)
+  return form
+}
+
 /** Phase B: the edit form, on the strength session. A refusal (an RPE of 11: the server's code under its field);
  * a save of a name with markup, a sport and a rating: the name reads back as text, the page shows the rows being
  * worked out again (freshness) and then nothing waiting; then everything back as the file says. */
@@ -525,15 +551,7 @@ async function editForm(page, size, screens) {
   fixture('clear') // a worker that answers: an edit's jobs read "updating", not "stuck"
   await openWorkout(page, extras.strength)
   const path = `/api/v1/workouts/${extras.strength}/edit`
-  const fill = async (name, sport, rpe) => {
-    await page.locator('[data-edit-open]').click()
-    const form = page.locator('[data-form="workout-edit"]')
-    await form.waitFor()
-    await form.locator('input[name="name"]').fill(name)
-    await form.locator('select[name="sport_override"]').selectOption(sport)
-    await form.locator('input[name="rpe"]').fill(rpe)
-    return form
-  }
+  const fill = (name, sport, rpe) => openEdit(page, name, sport, rpe)
   try {
     expected = [{ status: 422, path }]
     const form = await fill('Gym', '', '11')
@@ -545,18 +563,40 @@ async function editForm(page, size, screens) {
   } finally {
     expected = []
   }
-  const form = await fill(extras.markup_name, 'other', '7')
-  await shot(page, screens, size, 'workout-edit-form')
-  await form.locator('[data-edit-save]').click()
-  await form.waitFor({ state: 'detached' })
-  const heading = page.locator('[data-workout-name]')
-  if ((await heading.innerText()) !== extras.markup_name) throw new Error('the saved name doesn\'t read back as typed')
-  await markupIsText(page, page.locator('main'), 'the edited workout')
-  await page.locator('main').getByText('Other', { exact: true }).first().waitFor()
-  await page.locator('[data-freshness="pending"]').waitFor({ timeout: 20_000 }) // the records and fitness wait
-  await shot(page, screens, size, 'workout-edited-updating')
-  fixture('work')
+  // A save that works the rows out again: the records and fitness jobs wait. Every freshness answer is held back
+  // until the worker has run them (review of 7b, S2: the worker done before the first freshness answer after the
+  // save), so the page sees pending only from the save itself: it must still say the records are being worked
+  // out, and then that they are done.
+  const held = []
+  let release = () => undefined
+  const gate = new Promise((resolve) => { release = resolve })
+  const hold = async (route) => {
+    held.push(route.request().url())
+    await gate
+    await route.continue().catch(() => undefined)
+  }
+  await page.route('**/api/v1/freshness', hold)
+  try {
+    const form = await fill(extras.markup_name, 'other', '7')
+    await shot(page, screens, size, 'workout-edit-form')
+    await form.locator('[data-edit-save]').click()
+    await form.waitFor({ state: 'detached' }) // as soon as the save answered (review of 7b, S6)
+    const heading = page.locator('[data-workout-name]')
+    if ((await heading.innerText()) !== extras.markup_name) throw new Error('the saved name doesn\'t read back as typed')
+    await markupIsText(page, page.locator('main'), 'the edited workout')
+    await page.locator('main').getByText('Other', { exact: true }).first().waitFor()
+    await page.locator('[data-freshness="pending"]').waitFor({ timeout: 20_000 }) // the records and fitness wait
+    await page.locator('[data-records-pending]').waitFor()
+    await shot(page, screens, size, 'workout-edited-updating')
+    fixture('work') // the worker runs them; nothing waits any more
+    if (held.length === 0) throw new Error('the page asked for no freshness answer after the save')
+  } finally {
+    release()
+    await page.unroute('**/api/v1/freshness', hold)
+  }
+  notes.push(`${size}: the edit's freshness answers held until the worker had run: ${held.length}`)
   await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 })
+  await page.locator('[data-records-pending]').waitFor({ state: 'detached', timeout: 20_000 })
   await page.locator('[data-workout-numbers]').waitFor()
   // Back as the file says: no name, no sport of its own, no rating.
   const back = await fill('', '', '')
@@ -565,6 +605,47 @@ async function editForm(page, size, screens) {
   await page.locator('[data-workout-name]').getByText('Strength', { exact: true }).waitFor()
   fixture('work')
   await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 })
+  await page.locator('[data-records-pending]').waitFor({ state: 'detached', timeout: 20_000 })
+}
+
+/** A poll the server can't answer (a tunnel's error page: an HTML 502) while the edit dialog holds typed text:
+ * the page doesn't reload, the text stays, the last freshness answer stays shown, and the next poll asks again
+ * (review of 7b, M2). */
+async function pollThatFails(page, size, screens) {
+  fixture('pending') // something waits: the frame asks every 5 s
+  await openWorkout(page, extras.strength)
+  await page.locator('[data-freshness="pending"]').waitFor({ timeout: 20_000 })
+  const typed = 'Typed while the server is away'
+  const dialog = await openEdit(page, typed, '', '')
+  let loads = 0
+  const counted = (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1
+  }
+  let refused = 0
+  const tunnelError = (route) => {
+    refused += 1
+    return route.fulfill({ status: 502, contentType: 'text/html', body: '<!doctype html><title>502 Bad Gateway</title><h1>Bad gateway</h1>' })
+  }
+  page.on('request', counted)
+  await page.route('**/api/v1/freshness', tunnelError)
+  try {
+    expected = [{ status: 502, path: '/api/v1/freshness' }]
+    await until(() => refused >= 2, 20_000, 'two polls answered with the tunnel\'s error page')
+    await page.waitForTimeout(500) // what the page does with the second one
+    if (loads !== 0) throw new Error(`a failed poll loaded the page again (${loads} loads)`)
+    if ((await dialog.locator('input[name="name"]').inputValue()) !== typed) throw new Error('the typed name was lost')
+    await page.locator('[data-freshness="pending"]').waitFor() // the last answer kept
+    await shot(page, screens, size, 'workout-edit-poll-failed')
+  } finally {
+    await page.unroute('**/api/v1/freshness', tunnelError)
+    page.off('request', counted)
+    expected = []
+  }
+  notes.push(`${size}: ${refused} polls answered with an HTML 502 while the dialog was open: no reload, the text kept`)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  fixture('clear')
+  await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 }) // the next poll asked again
 }
 
 /** Opens a workout's page and waits until its route has answered: the route's state ("route", "none",
@@ -640,11 +721,36 @@ async function workoutPages(page, size, screens) {
   await go(page, '/workouts/abc')
   await page.locator('[data-workout-missing]').waitFor()
   await shot(page, screens, size, 'workout-missing')
-  await editForm(page, size, screens)
-  // A route not worked out yet, with a recompute waiting: the page says "updating" and the map comes soon; when
-  // the worker has made the line, the map appears by itself (no page load).
+}
+
+/** A route not worked out, and no recompute waiting (the engine refused the line, or a recompute failed): the page
+ * says the map is made at the next update, nothing says "updating", and the route is not asked for again (review
+ * of 7b, M1: it was "pending" forever, asked every 5 s). The run's line is made again at the end, whatever
+ * happened (later steps need it). */
+async function missingRoute(page, size, screens) {
+  fixture('noroute', extras.run)
+  try {
+    if ((await openWorkout(page, extras.run)) !== 'missing') throw new Error('the route without a recompute is not "missing"')
+    await page.locator('[data-route="missing"]').waitFor()
+    const routeKey = `GET /api/v1/workouts/${extras.run}/route`
+    const asked = appRequests.get(routeKey) ?? 0
+    await page.waitForTimeout(7_000) // more than a poll's 5 s
+    const again = (appRequests.get(routeKey) ?? 0) - asked
+    if (again !== 0) throw new Error(`the missing route was asked for again (${again} times in 7 s)`)
+    if ((await page.locator('[data-freshness]').count()) !== 0) throw new Error('a missing route says "updating"')
+    await shot(page, screens, size, 'workout-route-missing')
+  } finally {
+    await go(page, '/workouts').catch(() => undefined) // no page asking for the route while its line is made again
+    fixture('reroute', extras.run)
+  }
+}
+
+/** A route not worked out yet, with a recompute waiting: the page says "updating" and the map comes soon; when the
+ * worker has made the line, the map appears by itself (no page load). */
+async function pendingRoute(page, size, screens) {
   fixture('unroute', extras.run)
   let loads = 0
+  let rerouted = false
   const counted = (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1
   }
@@ -656,11 +762,13 @@ async function workoutPages(page, size, screens) {
     await shot(page, screens, size, 'workout-route-pending')
     const before = loads
     fixture('reroute', extras.run)
+    rerouted = true
     await page.locator('[data-map="ready"]').waitFor({ timeout: 60_000 })
     await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 })
     if (loads !== before) throw new Error('the page was loaded again for the map to appear')
   } finally {
     page.off('request', counted)
+    if (!rerouted) fixture('reroute', extras.run) // later steps need the run's line
   }
 }
 
@@ -720,6 +828,10 @@ async function walk(browser, base, size, screens) {
     if (new URL(page.url()).pathname !== `/workouts/${extras.markup}`) throw new Error(`the row led to ${page.url()}`)
   })
   await step('workout pages', () => workoutPages(page, size, screens))
+  await step('workout edit', () => editForm(page, size, screens))
+  await step('workout edit, a poll that fails', () => pollThatFails(page, size, screens))
+  await step('workout route missing', () => missingRoute(page, size, screens))
+  await step('workout route pending', () => pendingRoute(page, size, screens))
   await step('calendar', async () => {
     const today = todayInBudapest()
     await go(page, '/calendar')
@@ -876,6 +988,9 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
     expectedConsole = forGood ? [/dynamically imported module/i, /React Router caught the following error/i] : []
     await page.goto('/')
     await page.getByText('Signed in as').waitFor()
+    // The home page's own calls answered first: one still running (the first freshness answer, on a slow run)
+    // would be cancelled by the reload this step causes, and that is the reload's doing, not a failed call.
+    await page.waitForLoadState('networkidle')
     await navigateInApp(page, target)
     if (forGood) {
       await page.locator('[data-route-error="shown"]').waitFor({ timeout: 30_000 })
@@ -1087,5 +1202,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the map, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done)')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept)')
 }

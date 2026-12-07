@@ -37,8 +37,8 @@ from trailden_engine.testing.synth import Leg, Scenario, to_fit
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import days as day_rules
-from trailden_web.training import display_read, files, processing, routes
-from trailden_web.training.display_read import NO_ROUTE, PENDING, ROUTE
+from trailden_web.training import display_read, files, jobs, processing, routes
+from trailden_web.training.display_read import MISSING, NO_ROUTE, PENDING, ROUTE
 from trailden_web.training.models import Activity, ActivityRoute, AthleteProfile, RawFile
 
 # A planted place for the readers' own reprs: looked for in everything a result prints.
@@ -96,8 +96,19 @@ def test_one_workouts_route_pending_none_or_its_line(athlete: Athlete, other_ath
     assert virtual_route is not None
     assert virtual_route.route is not None
     assert (virtual_route.state, virtual_route.route.indoor) == (ROUTE, True)  # its own page only
-    pending = display_read.route(athlete, plain.pk)
-    assert pending is not None
+    # No row, and nothing waits to make it: missing (the next update makes it). A recompute of this athlete
+    # waiting or running (freshness's own test): pending, it comes in a moment. Still one query.
+    missing = display_read.route(athlete, plain.pk)
+    assert missing is not None
+    assert (missing.state, missing.route, missing.outdated) == (MISSING, None, False)
+    jobs.recompute_stale.defer(athlete_id=other_athlete.pk, everything=False)  # not this athlete's
+    still = display_read.route(athlete, plain.pk)
+    assert still is not None
+    assert still.state == MISSING
+    jobs.recompute_stale.defer(athlete_id=athlete.pk, everything=False)
+    count, _, pending = queries(lambda: display_read.route(athlete, plain.pk))
+    assert count == 1
+    assert isinstance(pending, display_read.WorkoutRoute)
     assert (pending.state, pending.route, pending.outdated) == (PENDING, None, False)
 
     ActivityRoute.objects.of(athlete).filter(activity=car).update(engine_version="0.0.1")
@@ -248,13 +259,18 @@ def test_the_heatmap_by_sport_by_local_day_and_up_to_date(athlete: Athlete) -> N
     # The days are the day rule's.
     rule = day_rules.days_of(athlete, [east, home])
     assert (rule[east.pk], rule[home.pk]) == (date(2026, 3, 2), date(2026, 3, 1))
-    # Up to date? A workout without a route row: pending; a row of other settings: outdated, still drawn.
+    # Up to date? A workout without a route row: missing, or pending while a recompute of the athlete waits
+    # (the workout page's rule, review of 7b M1); a row of other settings: outdated, still drawn.
     found = display_read.heatmap(athlete, WORLD)
-    assert (found.pending, found.outdated) == (False, False)
+    assert (found.pending, found.outdated, found.missing) == (False, False, False)
     ActivityRoute.objects.of(athlete).filter(activity=ride).update(settings_version="0.0.1+0123456789abcdef")
     ActivityRoute.objects.of(athlete).filter(activity=home).delete()
     found = display_read.heatmap(athlete, WORLD)
-    assert (found.pending, found.outdated, drawn(found)) == (True, True, [east.pk, ride.pk])
+    shown = (found.pending, found.outdated, found.missing, drawn(found))
+    assert shown == (False, True, True, [east.pk, ride.pk])
+    jobs.recompute_stale.defer(athlete_id=athlete.pk, everything=False)
+    found = display_read.heatmap(athlete, WORLD)
+    assert (found.pending, found.outdated, found.missing) == (True, True, False)
 
 
 @pytest.mark.django_db
@@ -309,7 +325,8 @@ def test_the_heatmap_runs_under_a_role_that_may_not_read_the_detail(athlete: Ath
     store_and_process(athlete, run(T0), car_run(T0 + days(1)))
     table = ActivityRoute._meta.db_table
     columns = [f.column for f in ActivityRoute._meta.concrete_fields if f.column != "detail"]
-    others = [m._meta.db_table for m in (Activity, Athlete, AthleteProfile)]
+    # The athlete's tables it reads besides, and Procrastinate's jobs (whether a recompute waits).
+    others = [m._meta.db_table for m in (Activity, Athlete, AthleteProfile)] + ["procrastinate_jobs"]
     with connection.cursor() as cursor:
         cursor.execute("CREATE ROLE trailden_no_detail NOLOGIN")
         cursor.execute(f"GRANT SELECT ({', '.join(columns)}) ON {table} TO trailden_no_detail")
@@ -375,6 +392,13 @@ def test_one_workouts_chart_is_the_engines_on_its_stored_streams(athlete: Athlet
                 {"first_s": 10**9}, {"max_points": 1.5}):
         with pytest.raises(ValueError, match=r"max_points|window"):
             display_read.chart(athlete, activity.pk, **bad)  # type: ignore[arg-type]
+    # A window the workout doesn't have names its bound at fault (the API's 422 says which).
+    for window, field in (({"first_s": 5, "last_s": 5}, "last_s"), ({"last_s": 10**9}, "last_s"),
+                          ({"first_s": 10**9}, "first_s"),
+                          ({"first_s": 10**9, "last_s": 10**9 + 1}, "first_s")):
+        with pytest.raises(display_read.WindowRefused) as refused:
+            display_read.chart(athlete, activity.pk, **window)
+        assert refused.value.field == field
     # The streams file gone (a restore of the database alone): a fixed code, no chart.
     files.absolute(activity.streams_path).unlink()
     gone = display_read.chart(athlete, activity.pk)

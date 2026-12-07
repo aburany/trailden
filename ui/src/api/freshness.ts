@@ -1,26 +1,42 @@
 // `GET /api/v1/freshness`: whether what the pages show is up to date (pending, stalled, outdated; design review
-// S3). The frame asks it (layout/Frame.tsx): every few seconds while something is pending, else when a page
-// changes or the window comes back after a while. When a pending state clears, every other answer the pages hold
-// is asked again (their numbers changed).
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+// S3). The frame asks it (layout/Frame.tsx): every few seconds while something is pending (every half minute
+// while it is stalled), else when a page changes or the window comes back after a while. When a pending state
+// clears, every other answer the pages hold is asked again (their numbers changed).
+//
+// Asking again for an answer the page already shows is a poll: a background call (client.ts), so a server that
+// can't be reached for a moment never reloads the page; the last answer stays and the next tick asks again
+// (review of 7b, M2).
+import { useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
-import { request } from './client'
+import { request, type RequestOptions } from './client'
 import type { components } from './openapi'
 
 export type Freshness = components['schemas']['Freshness']
 
 export const FRESHNESS = ['freshness'] as const
 export const POLL_PENDING_MS = 5_000 // while the worker has something to do
+// While it is stalled: nothing works on it, so the answer changes only when the worker starts again or a job is
+// queued (an update, the status page's recompute), minutes away, not seconds. Half a minute still shows a worker
+// that came back soon enough, and a stuck worker over an evening costs a sixth of the calls.
+export const POLL_STALLED_MS = 30_000
 export const FRESHNESS_STALE_MS = 30_000 // otherwise: asked again at a page change or a focus after this
 
-export function fetchFreshness(): Promise<Freshness> {
-  return request<Freshness>('GET', '/api/v1/freshness')
+/** A call that asks again for an answer the query already holds (the page shows it): a poll, made in the
+ * background (an unreachable server never reloads the page for it). A query's first answer is the page's own
+ * call. */
+export function asPoll(client: QueryClient, key: QueryKey): RequestOptions {
+  return { background: client.getQueryData(key) !== undefined }
 }
 
-/** How often to ask again: often while something is pending (stalled too: the worker may start again), never
- * otherwise (a page change asks when the answer is older than FRESHNESS_STALE_MS). */
+export function fetchFreshness(options: RequestOptions = {}): Promise<Freshness> {
+  return request<Freshness>('GET', '/api/v1/freshness', undefined, options)
+}
+
+/** How often to ask again: often while something is pending, every half minute while it is stalled (the worker
+ * may start again), never otherwise (a page change asks when the answer is older than FRESHNESS_STALE_MS). */
 export function pollInterval(found: Freshness | undefined): number | false {
-  return found?.pending === true ? POLL_PENDING_MS : false
+  if (found?.pending !== true) return false
+  return found.stalled ? POLL_STALLED_MS : POLL_PENDING_MS
 }
 
 /** Whether the pages' data must be asked for again: something was pending, and now nothing is. */
@@ -30,7 +46,7 @@ export function cleared(before: boolean | undefined, now: boolean | undefined): 
 
 export const freshnessQuery = {
   queryKey: FRESHNESS,
-  queryFn: fetchFreshness,
+  queryFn: ({ client }: { client: QueryClient }) => fetchFreshness(asPoll(client, FRESHNESS)),
   staleTime: FRESHNESS_STALE_MS,
   refetchOnWindowFocus: true,
   refetchInterval: (query: { state: { data: Freshness | undefined } }) => pollInterval(query.state.data),

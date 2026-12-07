@@ -5,8 +5,10 @@ workouts/{workout_id}/edit`` (the edit form: name, sport, RPE, through ``process
 
 **The edit is a PUT of the whole edit**, on a path of its own: ``save_edit`` stores all three values at once,
 as a form sends them, so the call replaces the edit (and asking twice changes nothing more). It answers the
-workout's page as ``GET`` does: the rows are worked out again in the same request (the new sport, the new
-load), and the records and the fitness rows wait for the worker (the freshness answer says "pending").
+workout's page as ``GET`` does: when the sport or the RPE changed, the rows are worked out again in the same
+request (the new sport, the new load), and the records and the fitness rows wait for the worker (the
+freshness answer says "pending"); a new name alone is written and nothing else (``processing.save_edit``).
+It waits a few seconds at most for the athlete's lock (a recompute may hold it for minutes): ``409 busy``.
 
 Through the readers only (``activities_read.detail``, ``records_read.activity_entries``, ``display_read``).
 Another athlete's workout is a 404, the same as no such workout. The id is the one value in the path: a
@@ -16,6 +18,7 @@ one door they leave the server through, to the page; nothing here logs one.
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Annotated
 
@@ -36,7 +39,7 @@ from trailden_engine.records import (
     effort_kind,
 )
 from trailden_engine.track import MAX_DURATION_S
-from trailden_web.api.core import NOT_FOUND, ApiError, athlete
+from trailden_web.api.core import INTERNAL_ERROR, NOT_FOUND, ApiError, athlete
 from trailden_web.api.schemas import (
     AsRecorded,
     ChartChannels,
@@ -58,10 +61,16 @@ from trailden_web.api.schemas import (
 )
 from trailden_web.api.workouts import workout_of
 from trailden_web.core.models import Athlete
-from trailden_web.training import activities_read, display_read, files, processing, records_read
+from trailden_web.training import activities_read, display_read, files, locks, processing, records_read
+
+LOGGER = logging.getLogger("trailden_web.api")
 
 WINDOW_REFUSED = "window_refused"
 EDIT_REFUSED = "edit_refused"
+BUSY = "busy"  # the athlete's lock was not free within the edit's wait: ask again in a moment
+# The storage's codes that are the workout's own state (its streams gone or broken: a 409 with the code). Any
+# other (no data folder, a failed write, a bad path) is the server's: logged by its code, a 500.
+STREAMS_PROBLEMS = frozenset({"streams_missing", "streams_unreadable"})
 # The largest id the database holds (a bigint): a larger one is refused before any query (a 422 on the path).
 ID_MAX = 2**63 - 1
 # The most buckets a chart may ask for: about two per pixel of a wide chart. Without a cap one call would send
@@ -108,9 +117,11 @@ def workout(request: HttpRequest, workout_id: WorkoutId) -> WorkoutDetail:
 @router.put("/workouts/{int:workout_id}/edit", operation_id="set_workout_edit",
             response=responses(WorkoutDetail, 404, 409, 422))
 def set_workout_edit(request: HttpRequest, workout_id: WorkoutId, body: WorkoutEditIn) -> WorkoutDetail:
-    """Stores the athlete's name, sport and RPE for the workout and works its rows out again; answers its
-    page. A sport the engine can't work the load out for: ``422 edit_refused`` (nothing stored); its streams
-    gone: ``409`` with the storage's code."""
+    """Stores the athlete's name, sport and RPE for the workout (its rows worked out again when the sport or
+    the RPE changed); answers its page. Nothing stored on any refusal: a sport the engine can't work the load
+    out for, ``422 edit_refused``; the athlete's lock not free within a few seconds, ``409 busy``; its streams
+    gone or broken (``streams_missing``, ``streams_unreadable``), or its file's row gone (``no_source``), a
+    ``409`` with that code. Any other storage failure is the server's: a 500, logged with its code."""
     who = athlete(request)
     sport = "" if body.sport_override is None else body.sport_override.value
     try:
@@ -118,8 +129,16 @@ def set_workout_edit(request: HttpRequest, workout_id: WorkoutId, body: WorkoutE
                                         rpe=body.rpe)
     except EngineError:
         raise ApiError(422, EDIT_REFUSED, loc=("body", "sport_override")) from None
-    except files.StorageError as exc:
+    except locks.AthleteBusy:
+        raise ApiError(409, BUSY) from None
+    except processing.ProcessingRefused as exc:
         raise ApiError(409, exc.code) from None
+    except files.StorageError as exc:
+        if exc.code in STREAMS_PROBLEMS:
+            raise ApiError(409, exc.code) from None
+        # A fixed code, never a path or the OS's text (StorageError holds neither).
+        LOGGER.error("api: set_workout_edit failed (storage: %s)", exc.code)
+        raise ApiError(500, INTERNAL_ERROR) from None
     if not found:
         raise ApiError(404, NOT_FOUND)
     return _page(who, workout_id)
@@ -130,8 +149,13 @@ def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
     entries = records_read.activity_entries(who, workout_id)
     heart_rate = power = None
     if not found.workout.pending:
-        # The whole workout as one bucket: the mean of its cleaned streams on the training seconds.
-        whole = display_read.chart(who, workout_id, max_points=1)
+        # The whole workout as one bucket: the mean of its cleaned streams on the training seconds. A chart
+        # the engine refuses costs the page its averages, never the page itself.
+        try:
+            whole = display_read.chart(who, workout_id, max_points=1)
+        except EngineError as exc:
+            LOGGER.warning("api: workout page without its averages (%s)", exc.code.value)
+            whole = None
         if whole is not None and whole.chart is not None:
             heart_rate = _first_mean(whole.chart.channels.get("heart_rate"))
             power = _first_mean(whole.chart.channels.get("power"))
@@ -186,15 +210,17 @@ def workout_chart(request: HttpRequest, workout_id: WorkoutId,
                   first_s: Annotated[int, Field(ge=0, le=GRID_MAX_S - 1)] = 0,
                   last_s: Annotated[int, Field(ge=1, le=GRID_MAX_S)] | None = None) -> WorkoutChart:
     """The workout's streams thinned to at most ``max_points`` buckets (up to 2000) of the window from
-    ``first_s`` up to, not including, ``last_s`` (the end when left out; a window must hold a second and end
-    within the workout, else ``422 window_refused``)."""
+    ``first_s`` up to, not including, ``last_s`` (the end when left out). A window must hold a second of the
+    workout, else ``422 window_refused`` on the bound at fault: ``last_s`` not after ``first_s`` (checked
+    here, before any query) or after the workout's end, ``first_s`` at or after it (the reader checks those
+    two: only it reads the workout's length, from its streams)."""
     if last_s is not None and last_s <= first_s:
-        raise ApiError(422, WINDOW_REFUSED, loc=("query", "last_s"))
+        raise ApiError(422, WINDOW_REFUSED, loc=("query", display_read.LAST_S))
     try:
         found = _found(display_read.chart(athlete(request), workout_id, max_points=max_points,
                                           first_s=first_s, last_s=last_s))
-    except ValueError:
-        raise ApiError(422, WINDOW_REFUSED, loc=("query", "last_s")) from None
+    except display_read.WindowRefused as exc:  # only the window: any other error is a 500
+        raise ApiError(422, WINDOW_REFUSED, loc=("query", exc.field)) from None
     if found.chart is None:
         return WorkoutChart(chart=None, problem=found.problem or None)
     data = found.chart.to_dict()

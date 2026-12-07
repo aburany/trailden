@@ -304,29 +304,67 @@ def record_internal_failure(athlete_id: int, raw_file_id: int, code: str) -> Non
             _mark_failed(raw, code)
 
 
-def save_edit(activity: Activity, *, name: str, sport_override: str, rpe: float | None) -> ActivityEdit:
-    """Store the athlete's own values for an activity (all three, as a form would), and work its curves and
-    load out again with them. Raises ``EngineError`` (nothing stored) when the load can't be worked out."""
+# What an edit did (``save_edit``).
+EDIT_UNCHANGED = "unchanged"  # the edit as it is stored: nothing written
+EDIT_NAME = "name"  # only the name changed: the name written, nothing worked out again, no mark, no job
+EDIT_WORKED_OUT = "worked_out"  # the sport or the RPE changed: stored, and the rows worked out again
+
+# How long the API's edit waits for the athlete's lock (review of 7b, S3). A recompute holds it for its whole
+# run, which can be minutes: a person gets "busy" after a few seconds instead of a request that hangs (and
+# that the app server kills at 60 s).
+EDIT_LOCK_WAIT_S = 3.0
+
+
+def save_edit(activity: Activity, *, name: str, sport_override: str, rpe: float | None) -> str:
+    """Store the athlete's own values for an activity (all three, as a form would): ``EDIT_*`` says what that
+    did. The activity is read again once the athlete's lock is held (whatever changed it meanwhile counts).
+    Raises ``EngineError`` (nothing stored) when the load can't be worked out."""
     with transaction.atomic():
         locks.lock_athlete(activity.athlete_id)
-        edit, _ = ActivityEdit.objects.update_or_create(
-            athlete_id=activity.athlete_id, activity=activity,
-            defaults={"name": name, "sport_override": sport_override, "rpe": rpe,
-                      "updated_at": timezone.now()})
-        rederive(activity, history.history_for(activity.athlete_id), curves=True)
-    return edit
+        current = Activity.objects.of(activity.athlete_id).get(pk=activity.pk)
+        return _store_edit(current, name=name, sport_override=sport_override, rpe=rpe)
+
+
+def _store_edit(activity: Activity, *, name: str, sport_override: str, rpe: float | None) -> str:
+    """The edit of ``save_edit``: the caller holds the athlete's lock, in a transaction, and read ``activity``
+    after taking it.
+
+    **Only the name changed** (the sport and the RPE as stored, or as none is stored: no override, no
+    rating): the name is written and nothing else (review of 7b, S1). No rederive, no mark, no job, and no
+    read of the streams, so a rename works when the streams file is gone. The same edit again writes
+    nothing. **The sport or the RPE changed**: all three are stored and the rows worked out again in this
+    transaction (``rederive``: the curves, the best efforts, the route, the load; the records and the fitness
+    rows are marked for the worker)."""
+    stored = edit_of(activity)
+    was = (stored.name, stored.sport_override, stored.rpe) if stored is not None else ("", "", None)
+    if was == (name, sport_override, rpe):
+        return EDIT_UNCHANGED
+    now = timezone.now()
+    if was[1:] == (sport_override, rpe):
+        ActivityEdit.objects.update_or_create(athlete_id=activity.athlete_id, activity=activity,
+                                              defaults={"name": name, "updated_at": now})
+        return EDIT_NAME
+    ActivityEdit.objects.update_or_create(
+        athlete_id=activity.athlete_id, activity=activity,
+        defaults={"name": name, "sport_override": sport_override, "rpe": rpe, "updated_at": now})
+    rederive(activity, history.history_for(activity.athlete_id), curves=True)
+    return EDIT_WORKED_OUT
 
 
 def edit_workout(athlete_id: int, activity_id: int, *, name: str, sport_override: str,
                  rpe: float | None) -> bool:
-    """``save_edit`` for the athlete's workout ``activity_id`` (the API's edit form, step 7b). False when the
-    athlete has no such workout (another athlete's too): nothing is stored. Raises ``EngineError`` as
-    ``save_edit`` does."""
+    """``save_edit`` for the athlete's workout ``activity_id`` (the API's edit form, step 7b). It waits at
+    most ``EDIT_LOCK_WAIT_S`` for the athlete's lock (``locks.AthleteBusy``: nothing stored), and looks the
+    workout up once it holds it (review of 7b, S4: a recompute that changed the row meanwhile counts). False
+    when the athlete has no such workout (another athlete's too): nothing is stored. Raises ``EngineError``
+    as ``save_edit`` does."""
     if type(athlete_id) is not int or type(activity_id) is not int:
         raise TypeError("the ids of an athlete and an activity")
-    activity = Activity.objects.of(athlete_id).filter(pk=activity_id).first()
-    if activity is None:
-        return False
-    save_edit(activity, name=name, sport_override=sport_override, rpe=rpe)
+    with transaction.atomic():
+        locks.lock_athlete(athlete_id, wait_s=EDIT_LOCK_WAIT_S)
+        activity = Activity.objects.of(athlete_id).filter(pk=activity_id).first()
+        if activity is None:
+            return False
+        _store_edit(activity, name=name, sport_override=sport_override, rpe=rpe)
     return True
 

@@ -100,9 +100,11 @@ export interface paths {
         get?: never;
         /**
          * Set Workout Edit
-         * @description Stores the athlete's name, sport and RPE for the workout and works its rows out again; answers its
-         *     page. A sport the engine can't work the load out for: ``422 edit_refused`` (nothing stored); its streams
-         *     gone: ``409`` with the storage's code.
+         * @description Stores the athlete's name, sport and RPE for the workout (its rows worked out again when the sport or
+         *     the RPE changed); answers its page. Nothing stored on any refusal: a sport the engine can't work the load
+         *     out for, ``422 edit_refused``; the athlete's lock not free within a few seconds, ``409 busy``; its streams
+         *     gone or broken (``streams_missing``, ``streams_unreadable``), or its file's row gone (``no_source``), a
+         *     ``409`` with that code. Any other storage failure is the server's: a 500, logged with its code.
          */
         put: operations["set_workout_edit"];
         post?: never;
@@ -139,8 +141,10 @@ export interface paths {
         /**
          * Workout Chart
          * @description The workout's streams thinned to at most ``max_points`` buckets (up to 2000) of the window from
-         *     ``first_s`` up to, not including, ``last_s`` (the end when left out; a window must hold a second and end
-         *     within the workout, else ``422 window_refused``).
+         *     ``first_s`` up to, not including, ``last_s`` (the end when left out). A window must hold a second of the
+         *     workout, else ``422 window_refused`` on the bound at fault: ``last_s`` not after ``first_s`` (checked
+         *     here, before any query) or after the workout's end, ``first_s`` at or after it (the reader checks those
+         *     two: only it reads the workout's length, from its streams).
          */
         get: operations["workout_chart"];
         put?: never;
@@ -456,8 +460,10 @@ export interface components {
         };
         /**
          * WorkoutEditIn
-         * @description The edit form, whole: all three every time (``processing.save_edit`` stores all three). Stored as
-         *     typed; a page shows it as text.
+         * @description The edit form, whole: all three every time (``processing.save_edit`` stores all three). The name is
+         *     checked as sent (length, refused characters), then stored without white space at its ends (``""`` when
+         *     nothing in it shows: ``name_as_stored``); a page shows it as text. The RPE is a JSON number only (strict:
+         *     ``true`` or ``"7"`` is refused, not read as 1.0 or 7.0).
          */
         WorkoutEditIn: {
             /** Name */
@@ -492,7 +498,7 @@ export interface components {
          * RouteState
          * @enum {string}
          */
-        RouteState: "route" | "none" | "pending";
+        RouteState: "route" | "none" | "pending" | "missing";
         /**
          * SegmentKind
          * @enum {string}

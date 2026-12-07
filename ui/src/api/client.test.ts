@@ -145,6 +145,48 @@ describe('errors', () => {
   })
 })
 
+describe('a background call (a poll, review of 7b M2)', () => {
+  it.each([
+    ['an expired login (401)', () => new Response('', { status: 401 })],
+    ['a tunnel\'s error page (an HTML 502)', () => new Response('<!doctype html><title>502</title>', {
+      status: 502, headers: { 'Content-Type': 'text/html' } })],
+    ['an answer whose JSON is broken', () => new Response('{"pending":', {
+      headers: { 'Content-Type': 'application/json' } })],
+    ['no answer at all', networkError],
+  ])('never reloads the page on %s: a plain ServerUnreachable, and the next call asks again', async (_, answer) => {
+    const { ServerUnreachable, isReloading, request } = await client()
+    answers.push(answer, answer, () => json(200, { pending: false }))
+    for (let i = 0; i < 2; i += 1) {
+      const error = await request('GET', '/api/v1/freshness', undefined, { background: true }).catch((found: unknown) => found)
+      expect(error).toBeInstanceOf(ServerUnreachable)
+      expect(error).toMatchObject({ offline: false })
+    }
+    expect(await request('GET', '/api/v1/freshness', undefined, { background: true })).toEqual({ pending: false })
+    expect([reloads, replaced.length, storage.size, isReloading()]).toEqual([0, 0, 0, false])
+    // The guard is not spent: the page's own call that meets the same still reloads (once).
+    answers.push(answer)
+    await expect(request('GET', '/api/v1/me')).rejects.toBeInstanceOf(ServerUnreachable)
+    expect(reloads).toBe(1)
+  })
+
+  it('still says offline when the browser is', async () => {
+    const { request } = await client()
+    vi.stubGlobal('navigator', { onLine: false })
+    answers.push(networkError)
+    const error = await request('GET', '/api/v1/freshness', undefined, { background: true }).catch((found: unknown) => found)
+    expect(error).toMatchObject({ offline: true })
+    expect(reloads).toBe(0)
+  })
+
+  it('gets the API\'s errors as any call does', async () => {
+    const { ApiError, request } = await client()
+    answers.push(() => json(404, { code: 'not_found' }))
+    const error = await request('GET', '/api/v1/workouts/7/route', undefined, { background: true }).catch((found: unknown) => found)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(reloads).toBe(0)
+  })
+})
+
 describe('a 204', () => {
   it.each([
     ['with the JSON type Ninja sends', { 'Content-Type': 'application/json; charset=utf-8' }],

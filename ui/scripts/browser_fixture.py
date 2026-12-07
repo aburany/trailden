@@ -15,6 +15,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``pending EMAIL``: a records mark with its job waiting, and a worker that answers: the pages say "updating".
 - ``stalled EMAIL``: a records mark and no job: the pages say "stuck".
 - ``clear EMAIL``: no mark, no waiting job of the athlete, a worker that answers: nothing to say.
+- ``noroute EMAIL ID``: the workout's route row taken away and nothing waiting (the engine refused the line, or a
+  recompute failed): the route is missing, made at the next update; nothing says "updating" (review of 7b, M1).
 - ``unroute EMAIL ID``: the workout's route row taken away, a recompute of the athlete waiting and a worker
   that answers: the route is pending, the pages say "updating" (step 7b).
 - ``work EMAIL``: a worker runs the jobs that wait (an edit's records and fitness jobs), then ``clear``.
@@ -164,6 +166,12 @@ def _most_records(athlete: Athlete) -> int:
     return int(found["activity_id"])
 
 
+def noroute(athlete: Athlete, activity_id: int) -> None:
+    """The route not worked out, and nothing waiting to make it."""
+    clear(athlete)
+    ActivityRoute.objects.of(athlete).filter(activity_id=activity_id).delete()
+
+
 def unroute(athlete: Athlete, activity_id: int) -> None:
     """The route not worked out yet, and the recompute that will make it waiting for a worker that answers."""
     clear(athlete)
@@ -192,6 +200,8 @@ def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
         print(json.dumps(setup(athlete, date.fromisoformat(rest[0]), int(rest[1]))))
+    elif mode == "noroute":
+        noroute(athlete, int(rest[0]))
     elif mode == "unroute":
         unroute(athlete, int(rest[0]))
     elif mode == "work":
