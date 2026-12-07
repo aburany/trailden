@@ -16,14 +16,17 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
 from pytest_django.fixtures import Settings
+from training_helpers import scratch
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, madeup
+from trailden_web.training import days, fitness, fitness_read, madeup
 from trailden_web.training.models import (
     Activity,
     ActivityCurves,
     ActivityLoad,
+    FitnessRecomputeMark,
     ImportBatch,
+    MetricSnapshot,
     RawFile,
     ThresholdEntry,
 )
@@ -51,7 +54,8 @@ def make(*args: str) -> str:
 
 def everything(data_dir: Path) -> tuple[object, ...]:
     """What the command could change: the rows and the files."""
-    tables = (Athlete, RawFile, Activity, ActivityLoad, ActivityCurves, ImportBatch, ThresholdEntry)
+    tables = (Athlete, RawFile, Activity, ActivityLoad, ActivityCurves, ImportBatch, ThresholdEntry,
+              MetricSnapshot)
     return (tuple(model.objects.count() for model in tables),
             sorted(str(p) for p in data_dir.rglob("*") if p.is_file()))
 
@@ -124,6 +128,16 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     planned[datetime(2025, 12, 12, 4, 15, tzinfo=UTC)] = date(2025, 12, 12)  # day 10 is the 11th
     assert by_start == planned
     assert by_start[datetime(2025, 12, 5, 4, 15, tzinfo=UTC)] == date(2025, 12, 4)  # it crosses midnight
+    # The fitness rows (step 5b): there, a full run's, from the first workout's day to the last one's.
+    stored = MetricSnapshot.objects.of(athlete).order_by("date", "scope", "key")
+    rows = [fitness.metric_row(r) for r in stored]
+    assert rows == scratch(athlete)
+    assert (rows[0].date, rows[-1].date) == (min(found.values()), max(found.values()))
+    assert {r.scope for r in rows} == {"all", "sport:run", "sport:ride", "sport:swim", "sport:walk_hike"}
+    assert not FitnessRecomputeMark.objects.of(athlete).exists()
+    # And what a page reads goes on to today.
+    today = fitness_read.local_today(days.home_zone_of(athlete))
+    assert fitness_read.series(athlete, madeup.DEFAULT_START, today).days[-1].date == today
 
     before = everything(data_dir)
     with pytest.raises(CommandError, match="exists already"):

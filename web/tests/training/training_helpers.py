@@ -7,17 +7,21 @@ up.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from django.db import connection
 from procrastinate.contrib.django import app
 
+from trailden_engine.days import local_day
+from trailden_engine.fitness import FitnessSettings, LoadRecord, MetricRow, daily_load, rows_of, run_model
+from trailden_engine.load import ActivityLoad as EngineLoad
 from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, store
+from trailden_web.training import batches, fitness, store
 from trailden_web.training.codes import ConnectionKind
-from trailden_web.training.models import ImportBatch
+from trailden_web.training.days import home_zone_of
+from trailden_web.training.models import ActivityLoad, ImportBatch
 
 T0 = datetime(2026, 3, 2, 7, 0, tzinfo=UTC)  # a Monday
 ORIGIN = (46.2, 14.1)
@@ -77,15 +81,15 @@ def _args(raw: object) -> dict[str, Any]:
 
 
 def run_jobs() -> int:
-    """Run the queued jobs here, in the test's own transaction, oldest first, until none is left (a job may
-    queue another). The real worker can't see a transaction that never commits; a test of the real worker
-    is in test_training_store.py."""
+    """Run the queued jobs here, in the test's own transaction, in the worker's order (higher priority first,
+    then oldest first), until none is left (a job may queue another). The real worker can't see a transaction
+    that never commits; a test of the real worker is in test_training_store.py."""
     app.perform_import_paths()
     count = 0
     while True:
         with connection.cursor() as cursor:
             cursor.execute("SELECT id, task_name, args FROM procrastinate_jobs WHERE status = 'todo' "
-                           "ORDER BY id LIMIT 1")
+                           "ORDER BY priority DESC, id LIMIT 1")
             row = cursor.fetchone()
             if row is None:
                 return count
@@ -98,3 +102,23 @@ def store_and_process(athlete: Athlete, *files: bytes) -> tuple[ImportBatch, lis
     batch, outcomes = store_all(athlete, *files)
     run_jobs()
     return ImportBatch.objects.of(athlete).get(pk=batch.pk), outcomes
+
+
+def records_of(athlete: Athlete) -> list[LoadRecord]:
+    """The athlete's workouts as the engine's records, made here from each load row's jsonb (not with
+    ``fitness.load_records``)."""
+    return [LoadRecord.of(EngineLoad.from_dict(load.data), load.activity.utc_offset_min, load.activity_id)
+            for load in ActivityLoad.objects.of(athlete).select_related("activity")]
+
+
+def scratch(athlete: Athlete, *, until: date | None = None,
+            settings: FitnessSettings | None = None) -> list[MetricRow]:
+    """The fitness rows of a full run from scratch over the stored loads (step 5b), up to the last workout's
+    day (or ``until``), ordered by day, scope and key."""
+    records = records_of(athlete)
+    if not records:
+        return []
+    home = home_zone_of(athlete)
+    last = max(local_day(r.start, r.utc_offset_min, home) for r in records)
+    run_ = run_model(daily_load(records, home, until or last), settings or fitness.FITNESS_SETTINGS)
+    return sorted(rows_of(run_), key=lambda r: (r.date, r.scope, r.key))

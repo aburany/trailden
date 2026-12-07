@@ -301,8 +301,9 @@ code to check) (named in the plan).
 | `ThresholdEntry` | the engine's `ThresholdEntry`, field for field: key, value, valid_from, basis (`manual` or `accepted_suggestion`), confidence, the Monday the suggestion was made, back-dated. A round trip gives back equal engine objects |
 | `Dismissal` | the engine's `Dismissal`: key, value, the instant |
 | `LoadRecomputeMark` | one per athlete: the earliest start whose load must be worked out again after a threshold change (our choice: see "Thresholds") |
+| `FitnessRecomputeMark` | one per athlete: the earliest local day whose fitness rows must be worked out again, or none for all of them (our choice: see "Fitness, fatigue and form") |
 | `AthleteProfile` | the athlete's own settings: for now only the home time zone (see "Which day a workout belongs to"). At most one row; no row means the defaults (our choice) |
-| `MetricSnapshot` | long and narrow (named in the plan): date, scope, key, value, low, high, model_version, explanation. **Empty**: fitness, fatigue and form come in step 5b, which only writes rows. A `date` is the local day `days.day_of` gives |
+| `MetricSnapshot` | long and narrow (named in the plan): date, scope, key, value, low, high, model_version, explanation. The engine's fitness, fatigue and form rows, one per day, scope (`all` or `sport:<family>`) and key (`load`, `fitness`, `fatigue`, `form`), kept up to date by a job (see "Fitness, fatigue and form"). A `date` is the local day `days.day_of` gives |
 
 The database checks what it can (our choice): one raw file per sha256 per athlete; one load and one curves
 row per activity; a failed raw file has a known code, and only a failed one has a code; a sha256 is 64
@@ -347,7 +348,8 @@ zone uses the home time zone**, at that instant: so a GPX file follows summer an
   `systemd-run`.
 
   Changing it rewrites nothing: the day of a file without an offset simply follows the new zone the next time
-  it is asked for. (Step 5b's per-day numbers will have to be worked out again for the days that move.)
+  it is asked for. Only the stored fitness rows of the days that move are worked out again, by a job (see
+  "Fitness, fatigue and form").
 - **The one function:** `trailden_web.training.days.days_of(athlete, activities)` gives each activity's day,
   with the home zone looked up once; `day_of(activity, home)` does one. Both call the engine's
   `trailden_engine.days.local_day(start, offset, zone)`, where the rule lives, so engine code (step 5b's
@@ -415,6 +417,7 @@ so. A job's arguments are integer ids only: Procrastinate logs them.
 |---|---|
 | `trailden.process_raw_file(athlete_id, raw_file_id)` | reads the kept file with the engine, then in one transaction: the activity and its source, its curves and load, and last the streams file. A file the engine refuses: `RawFile` `failed` with the `EngineError` code, no activity. Idempotent: a file processed by this engine version is left alone |
 | `trailden.recompute_load(athlete_id)` | after a threshold change: the load from the athlete's mark on |
+| `trailden.recompute_fitness(athlete_id)` | after a load or a workout's day changed: the fitness rows from the athlete's mark on. At most one waits per athlete, and it runs after the other jobs (see "Fitness, fatigue and form") |
 | `trailden.recompute(athlete_id, everything)` | rows of another engine version (or all) |
 
 Only the file itself can be refused: the engine's verdict, or our stored copy gone or changed
@@ -454,7 +457,107 @@ failed under another version, or with `internal_error`, is tried again; one stil
 counts only. Idempotent: run twice, the second run finds nothing to do. When the engine can't read again the
 file of an activity that exists (it changed on disk, or a new engine refuses it), the activity stays as it
 was and the run counts it as failed (our choice). One file's failure stops no other (counted as
-`internal_error`, logged by its class name). Nothing runs it by itself after an update yet.
+`internal_error`, logged by its class name). Every setup and update saves one such job per athlete
+(`ops/manage.sh recompute --defer`, the optional step `recompute`): a release with a new engine version gets
+its numbers worked out again, any other release finds nothing to do. It also looks at the fitness rows: rows
+made by other settings or another engine version, or loads without rows, are marked for the fitness job.
+
+### Fitness, fatigue and form (step 5b)
+
+The engine works out fitness, fatigue and form from the loads (`engine/README.md`, "Fitness, fatigue and
+form"); the web app keeps its daily rows in `MetricSnapshot`, always up to date, so the pages can read them.
+Code: `training/fitness.py` (keeping the rows) and `training/fitness_read.py` (what the pages read).
+
+**The rows.** For one athlete: one `LoadRecord` per activity that has a load row (its start, the offset its
+watch recorded, the family and the picked points of the load row, so an edit's sport override counts, and the
+activity's id as `ref`), the home zone from `days.home_zone_of`, then the engine's `daily_load`, `run_model`
+and `rows_of`. Each `MetricRow` is one `MetricSnapshot` row, column for column; the explanation is stored as
+the engine gives it. Scopes `all` and `sport:<family>`, keys `load`, `fitness`, `fatigue` and `form` (a
+sport's form has no row on a day its fitness is too low: its `fitness` row says `"form":
+"not_enough_fitness"`). The settings are the engine's defaults (`fitness.FITNESS_SETTINGS`): there is no
+profile to change them yet.
+
+**From the first workout's day to the last one's** (our choice). The stored rows end on the last workout's
+local day; the rest days after it, up to today, are worked out when they are read (below). So the stored rows
+depend on the loads, the home zone and the settings only, never on a clock, and no periodic task is needed.
+
+**What marks the rows stale.** Every change that moves a load or a day marks the athlete's rows as stale from
+a local day, in the same transaction as the change and under the athlete's lock (`fitness.mark_from`):
+
+| Change | Marks from |
+|---|---|
+| a file processed (a new activity) | its local day |
+| an activity read again by a version recompute | the earlier of its old and its new day (a new offset can move it) |
+| a load worked out again: a threshold change (`recompute_load`), an edit (sport override, RPE) | the earliest local day of the loads written (after a threshold change this can be the day before `valid_from`'s date: a workout on a trip west) |
+| a load row removed (its streams could not be read) | its day |
+| a home-zone change (`days.set_home_zone`) | the engine's `first_moved_day`; nothing when no day moves |
+| rows of other settings or another engine version (another `model_version`), loads without rows, or `recompute --all` | everything |
+
+The first five mark in the code that writes the load (`processing.derive`, `recompute.recompute_load_since`,
+`days.set_home_zone`); the last is found by the version recompute (`fitness.mark_if_outdated`), which every
+setup and update runs. The day goes into `FitnessRecomputeMark`, one row per athlete holding the earliest day
+(or none: everything), never into a job's arguments: they are logged, and a day is a hint at Ákos' life.
+
+**The job** `trailden.recompute_fitness(athlete_id)`, saved with the mark: in the change's transaction for an
+edit, a home-zone change or a command; inside a worker job (processing, a recompute) Procrastinate saves it on
+the worker's own connection, at once, before the mark is committed. Either way a mark is never left without a
+job, and a job whose change was rolled back finds no mark and does nothing. It takes the athlete's lock,
+reads and clears the mark, and works the rows out again from its day.
+
+- It goes on from the stored rows of the day before (`state_from_rows` + `continue_model`) when that gives
+  exactly the rows of a full run, and runs the whole history otherwise: the cases the engine README names (a
+  workout on or before the first day, the first day's only workout gone, a sport's first load or its last,
+  rows of other settings or another engine version, a stored day that is not whole). It checks a sport's last
+  load itself: the engine refuses a new sport, but would go on with one that has no load any more.
+- Every row from the start day on is deleted and written again (a day can lose its form row), and so is every
+  row after the last workout's day. The rows before the start day are not touched.
+- Rows are written a year at a time. Counts only are logged (`continued written=… removed=…`).
+
+**One waiting job per athlete** (our choice, to coalesce an import). The job is saved with Procrastinate's
+queueing lock `trailden.recompute_fitness:<athlete id>`. A change first looks for a waiting job and saves none
+when there is one: the mark only moves to the earlier day. One saved by another transaction at the same moment
+is refused by the queueing lock (in a savepoint, so the change's transaction goes on). Its priority
+(-1) is under every other job's (0), so the worker first processes the files that wait. An import of a year
+(286 files of the made-up athlete) saves 286 process jobs and **one** fitness job, which runs once, after all
+of them: one full run (0.28 s for that year, 7224 rows). A job already running doesn't block a new one: the
+next change saves another, which goes on from where the first one left the rows.
+
+**A failure.** An unexpected failure of the job is logged by its class name only and fails the job (the status
+page counts it). The rows stay as they were and so does the mark; the next change saves the job again, and so
+does the version recompute of the next update (`mark_if_outdated` re-saves the job of a mark that is left).
+
+**The rest days, up to today** (our choice). Fitness decays on rest days, and the pages need a value for every
+day up to today. The rows after the last stored day are worked out when they are read: the stored series
+continued from its last day with no load (`continue_model`), which gives exactly the rows a full run up to
+today would store (the engine guarantees it, a test checks it). Why not rows written by a daily task: a day
+starts at midnight in Ákos' home zone, not when a task runs, and a worker can be stopped; the reader would
+need to work out the missing days anyway, so a task would be a second way to the same numbers. Reading writes
+nothing, needs no worker, and costs little (a year of days, read and filled: 26 ms). "Today" is the local
+today in the athlete's home zone.
+
+**What the pages read** (`fitness_read`, plain functions; the pages are step 7):
+
+- `series(athlete, first, last, scope="all", today=None)`: the days of one scope from `first` to `last` that
+  have numbers (none before the first workout), stored days and rest days up to today. Each `FitnessDay` has
+  its rows (`explain_en(row)` turns one into English), `value(key)`, `settled(key)` (the row's `"settled"`; a
+  load always is), `form_reason` (`"not_enough_fitness"` when a sport's form has no value) and `stored`
+  (False: a rest day worked out on read). The series also says `pending` (something that will change the rows
+  waits for the worker: a fitness mark, a load recompute after a threshold change, or files of the athlete not
+  processed yet) and `outdated` (the stored rows were made by other settings or another engine version: no
+  rest day is worked out from them).
+- `contributions_of(athlete, day, scope, key)`: what each workout adds to one day's `fitness` or `fatigue`
+  (the engine's `contributions`), largest first, each with its activity's id, day, days ago, weight and share.
+  None for a day before the first workout, or a sport with no load in the history. 6 ms for a day of the
+  made-up year.
+
+**Privacy:** no day, offset, zone or number goes into a log line, a job's arguments or an error text; the leak
+test plants them (a second home zone that moves days, the mark's day, the stored numbers, a failing job with a
+day and a number in its error).
+
+**What only real data will show:** how long a real import's single fitness job takes (a year of made-up
+workouts: 0.28 s; the engine measured ten years at 0.33 s before writing), and how many rows ten years make
+(about 24 a day). Whether a stopped worker during a long import leaves the rows `pending` for long. And
+everything the engine README lists (whether the numbers land near other tools', the guessed weights).
 
 ### The made-up athlete
 
@@ -470,7 +573,8 @@ typed in. Its home is Budapest (the default home zone): the watch's FIT files ca
 indoor rides (an app) and GPX and TCX files none. **A trip** of nine days from 10 % of the span on is in New
 York: the watch's files there carry UTC-5, and its runs start at 23:15 local, so their day is the day before
 in UTC and in Budapest. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about 110 MB, about
-a minute on the dev box.
+a minute on the dev box. It ends with its fitness rows in place: the worker runs the one fitness job after the
+files.
 
 It refuses: unless the settings allow made-up data (`TRAILDEN_MADE_UP_DATA_ALLOWED`, only in
 `settings_dev`), and always under the production settings or with the production data folder; an email outside
@@ -493,6 +597,21 @@ workouts near midnight, abroad, around the start of summer time and after a chan
 folder is not a refused file; unreadable streams are read again from the raw file; nothing is written outside
 the data folder (Python audit hooks). Together about 16 s, and the day tests about 5 s more. No test runs two
 workers at once: the locks are proven by design, not by a race test.
+
+The fitness rows (`test_training_fitness.py`, `test_training_fitness_read.py`, about 12 s): after every kind of
+change (an import, a later, an earlier and a middle workout, a threshold change with a workout on a trip west,
+an RPE edit, a sport override that ends a sport and one that brings it back, a version recompute that moves a
+workout's day, a load row removed for unreadable streams, also the last workout's, a home-zone change, other
+settings, rows of another engine version, loads without rows) the stored rows equal a full run from scratch
+over the stored loads, made independently from each load row's jsonb, to the last bit; each test also checks
+whether the job went on from a stored day or ran everything, and that a continued job left the rows before its
+day untouched. An import saves one fitness job; a real worker runs it after the files; a failed job's mark gets
+a job again; one athlete's rows never touch another's. Reading: the rest days up to today equal a full run up to
+today and nothing is written; settled and "not enough fitness"; pending and outdated; today in the home zone;
+contributions add up to the stored value and name the activities. Eleven wrong changes to the code (a missing
+mark, the UTC date instead of the local day, always a full run, no check of a sport's last load ...) each fail
+them, except one guard that a second one covers. The leak test plants a second home zone, the mark's day and
+the stored numbers.
 
 ## Tests
 

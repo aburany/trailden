@@ -85,7 +85,10 @@ def test_every_jsonb_column_is_plain_json_and_gives_back_the_engines_results(ath
     report = ImportBatch.objects.of(athlete).get(pk=batch.pk).report
     assert plain_json(report) == report
     assert set(report) == {*REPORT_COUNTS, "errors"}
-    assert not MetricSnapshot.objects.exists()  # created empty: step 5b writes it
+    # The fitness rows (step 5b): their explanations too.
+    explanations = list(MetricSnapshot.objects.of(athlete).values_list("explanation", flat=True))
+    assert explanations
+    assert all(plain_json(e) == e for e in explanations)
 
 
 @pytest.mark.django_db

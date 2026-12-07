@@ -8,6 +8,10 @@ The derived rows are always worked out from the stored activity and its streams 
 a recompute does: so the first result and every later one come from the same inputs. The athlete's own values
 (``ActivityEdit``) count here: a sport override changes the family (and so the curves and the method), and the
 RPE scores a strength session.
+
+Every load row written here marks the athlete's fitness rows as stale from the workout's local day
+(``fitness.mark_workouts``), in the same transaction; a workout whose day moved when its file was read again
+marks its old day too.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 import numpy as np
@@ -44,7 +49,7 @@ from trailden_engine.model import (
 )
 from trailden_engine.pipeline import read_activity
 from trailden_engine.version import ENGINE_VERSION
-from trailden_web.training import batches, files, history, locks, streams
+from trailden_web.training import batches, files, fitness, history, locks, streams
 from trailden_web.training.codes import SOURCE_FIELDS, RawFileStatus, StoreError
 from trailden_web.training.models import (
     Activity,
@@ -132,7 +137,9 @@ def edit_of(activity: Activity) -> ActivityEdit | None:
 
 def derive(activity: Activity, engine: EngineActivity, threshold_history: ThresholdHistory,
            edit: ActivityEdit | None, *, curves: bool = True) -> None:
-    """Write the activity's curves (unless ``curves`` is False) and its load. Raises ``EngineError``."""
+    """Write the activity's curves (unless ``curves`` is False) and its load, and mark the athlete's fitness
+    rows as stale from the activity's local day. Raises ``EngineError``. The caller holds the athlete's lock,
+    in a transaction."""
     if edit is not None and edit.sport_override:
         engine = replace(engine, sport_family=edit.sport_override)
     prepared = prepare_activity(engine)
@@ -152,6 +159,7 @@ def derive(activity: Activity, engine: EngineActivity, threshold_history: Thresh
                   "picked_points": load.picked_points, "picked_confidence": load.picked_confidence.value,
                   "thresholds_valid_from": load.thresholds_valid_from, "data": load.to_dict(),
                   "engine_version": load.engine_version, "computed_at": now})
+    fitness.mark_workouts(activity.athlete_id, [(activity.start_time, activity.utc_offset_min)])
 
 
 def source_raw_file(activity: Activity) -> RawFile:
@@ -228,8 +236,12 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> bool:
         raise files.StorageError(StoreError.RAW_FILE_CHANGED.value)
     values = activity_values(engine, streams_rel)
     source = ActivitySource.objects.of(raw.athlete_id).filter(raw_file=raw).select_related("activity").first()
+    moved_from: tuple[datetime, int | None] | None = None
     if source is not None:
         activity = source.activity
+        before = (activity.start_time, activity.utc_offset_min)
+        if before != (values["start_time"], values["utc_offset_min"]):
+            moved_from = before  # its day may move: the fitness rows of the old day are stale too
         for name, value in values.items():
             setattr(activity, name, value)
         activity.updated_at = timezone.now()
@@ -253,6 +265,8 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> bool:
     locks.lock_athlete(raw.athlete_id)
     derive(activity, rebuilt(activity, raw, engine.streams), history.history_for(raw.athlete_id),
            edit_of(activity))
+    if moved_from is not None:
+        fitness.mark_workouts(raw.athlete_id, [moved_from])
     batches.refresh_report(raw.athlete_id, raw.batch_id)
     return streams.write(streams_rel, engine.streams)
 

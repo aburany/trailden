@@ -8,7 +8,8 @@ home zone, also when the zone is changed later.
 
 - ``days_of(athlete, activities)``: the day of each activity, the home zone looked up once (a year at a time).
 - ``day_of(activity, home)``: one activity, with a zone looked up already.
-- ``home_zone_of(athlete)`` / ``set_home_zone(athlete, name)``: read and change the home zone.
+- ``home_zone_of(athlete)`` / ``set_home_zone(athlete, name)``: read and change the home zone (a change marks
+  the fitness rows of the days it moves).
 
 Neither the offset nor the home zone goes into a log line or an error text: both say where the athlete was.
 """
@@ -20,10 +21,13 @@ from collections.abc import Iterable
 from datetime import date, tzinfo
 from zoneinfo import ZoneInfo
 
+from django.db import transaction
 from django.utils import timezone
 
 from trailden_engine.days import local_day
+from trailden_engine.fitness import first_moved_day
 from trailden_web.core.models import Athlete
+from trailden_web.training import locks
 from trailden_web.training.models import Activity, AthleteProfile
 from trailden_web.training.zones import DEFAULT_HOME_ZONE, ZoneRefused, checked_zone
 
@@ -54,10 +58,21 @@ def home_zone_of(athlete: Athlete | int) -> ZoneInfo:
 def set_home_zone(athlete: Athlete, name: str) -> ZoneInfo:
     """Change the athlete's home zone. Raises ``ZoneRefused`` (nothing stored) for a name that is not a zone.
 
-    Nothing else is rewritten: the day of a workout is worked out when it is asked for."""
+    No workout is rewritten: the day of a workout is worked out when it is asked for. Only the stored fitness
+    rows depend on it: the days of workouts without a recorded offset can move, so the rows are marked stale
+    from the first day that moves (the engine's ``first_moved_day``; none moves: nothing is marked), and the
+    fitness job works them out again. The zone is changed and the rows marked under the athlete's lock."""
+    from trailden_web.training import fitness  # here, not at the top: fitness reads the home zone from here
+
     zone = checked_zone(name)
-    AthleteProfile.objects.of(athlete).update_or_create(
-        athlete=athlete, defaults={"home_time_zone": zone.key, "updated_at": timezone.now()})
+    with transaction.atomic():
+        locks.lock_athlete(_athlete_id(athlete))
+        old = home_zone_of(athlete)
+        AthleteProfile.objects.of(athlete).update_or_create(
+            athlete=athlete, defaults={"home_time_zone": zone.key, "updated_at": timezone.now()})
+        moved = first_moved_day(fitness.load_records(_athlete_id(athlete)), old, zone)
+        if moved is not None:
+            fitness.mark_from(_athlete_id(athlete), moved)
     return zone
 
 

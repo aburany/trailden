@@ -47,7 +47,7 @@ def test_typing_a_value_recomputes_exactly_the_activities_from_its_valid_from_on
     # One job, and no instant in its arguments (a job's arguments are logged).
     assert queued() == [(RECOMPUTE_LOAD_TASK, {"athlete_id": athlete.pk})]
     assert LoadRecomputeMark.objects.of(athlete).get().since == d
-    assert run_jobs() == 1
+    assert run_jobs() == 2  # the load recompute, then the fitness rows
     assert not LoadRecomputeMark.objects.of(athlete).exists()
     after = loads(athlete)
     recomputed = {start for start, row in after.items() if row.computed_at != before[start].computed_at}

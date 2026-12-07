@@ -6,8 +6,11 @@
 - ``recompute_stale``: after an engine version bump (or for everything, ``everything=True``). An activity
   whose own row, curves or load were made by another engine version is read again from its raw file:
   streams, activity and derived rows. A raw file that failed under another engine version (or with an
-  internal error) is tried again, and one still waiting is processed. Idempotent: run twice, the second run
-  finds nothing to do.
+  internal error) is tried again, and one still waiting is processed. Then the fitness rows: those made by
+  other settings or another engine version are marked to be worked out again by the fitness job
+  (``fitness.mark_if_outdated``). Idempotent: run twice, the second run finds nothing to do.
+
+Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from django.db.models import Q
 from trailden_engine.errors import ErrorCode
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import files, history, locks, processing
+from trailden_web.training import files, fitness, history, locks, processing
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.models import Activity, ActivityLoad, ActivitySource, LoadRecomputeMark, RawFile
 
@@ -97,6 +100,8 @@ def recompute_load_since(athlete_id: int, since: datetime) -> LoadRecompute:
         except files.StorageError as exc:
             LOGGER.warning("activity %s: load not recomputed: %s", activity.pk, exc.code)
             ActivityLoad.objects.of(athlete_id).filter(activity=activity).delete()
+            # Its load is gone until the version recompute reads it again: the fitness rows count it no more.
+            fitness.mark_workouts(athlete_id, [(activity.start_time, activity.utc_offset_min)])
             result.unreadable += 1
             continue
         result.done += 1
@@ -145,6 +150,9 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
                 counts.activities += 1
             else:
                 counts.retried += 1
+    # The fitness rows: those of other settings or another engine version, or all with ``everything``. The
+    # activities read again above marked their own days already.
+    fitness.mark_if_outdated(athlete_id, everything=everything)
     LOGGER.info("recompute: %s", counts.line())
     return counts
 

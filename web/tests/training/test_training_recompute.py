@@ -10,7 +10,7 @@ from training_helpers import T0, days, queued, ride, run, run_jobs, store_and_pr
 
 from trailden_web.core.models import Athlete
 from trailden_web.training import files, processing, thresholds
-from trailden_web.training.jobs import RECOMPUTE_TASK
+from trailden_web.training.jobs import RECOMPUTE_FITNESS_TASK, RECOMPUTE_TASK
 from trailden_web.training.models import (
     Activity,
     ActivityCurves,
@@ -71,7 +71,9 @@ def test_all_recomputes_every_activity_to_the_same_rows_and_the_job_does_the_sam
     assert all(after[a][0] != before[a][0] and after[a][1:] == before[a][1:] for a in before)
 
     assert recompute("--all", "--defer") == f"athlete {athlete.pk}: job saved\n"
-    assert queued() == [(RECOMPUTE_TASK, {"athlete_id": athlete.pk, "everything": True})]
+    # (The recompute above left one fitness job, for the worker.)
+    assert queued() == [(RECOMPUTE_FITNESS_TASK, {"athlete_id": athlete.pk}),
+                        (RECOMPUTE_TASK, {"athlete_id": athlete.pk, "everything": True})]
     run_jobs()
     again = snapshot(athlete)
     assert all(again[a][0] != after[a][0] and again[a][1:] == after[a][1:] for a in after)
@@ -136,7 +138,8 @@ def test_streams_that_cant_be_read_hand_the_activity_to_the_version_recompute(at
     lost, kept = Activity.objects.of(athlete).order_by("start_time")
     files.absolute(lost.streams_path).unlink()  # e.g. after a restore of the database alone
     thresholds.type_in(athlete, T0 - days(1), {"ride.ftp": 300.0})
-    assert run_jobs() == 2  # the load recompute, then the version recompute it saved
+    # The load recompute, then the version recompute it saved, then one fitness recompute for both.
+    assert run_jobs() == 3
     for activity in (lost, kept):
         load = ActivityLoad.objects.of(athlete).get(activity=activity)
         assert load.thresholds_valid_from == T0 - days(1)

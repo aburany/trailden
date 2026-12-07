@@ -405,13 +405,32 @@ class LoadRecomputeMark(models.Model):
         return f"LoadRecomputeMark {self.pk}"
 
 
+class FitnessRecomputeMark(models.Model):
+    """The earliest local day from which an athlete's fitness rows (``MetricSnapshot``) must be worked out
+    again: a load or the day of a workout changed (``fitness.mark_from``). ``since`` None: the whole history.
+
+    The fitness job reads and clears it under the athlete's lock. It is kept here, not in the job's arguments,
+    because a job's arguments are logged and a day is a hint at the athlete's life. At most one row per
+    athlete: a later change only moves ``since`` to the earlier day, so an import of a year leaves one
+    mark."""
+
+    athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
+    since = models.DateField(null=True, blank=True)
+
+    objects = ScopedQuerySet.as_manager()
+
+    def __str__(self) -> str:
+        return f"FitnessRecomputeMark {self.pk}"  # never the day: it would end up in logs
+
+
 class AthleteProfile(models.Model):
     """The athlete's own settings for the training app. At most one row; no row means the defaults.
 
     ``home_time_zone``: a named IANA zone (``Europe/Budapest`` unless changed). It decides the day of a
     workout whose file recorded no offset (``days.day_of``). It is checked whenever the row is saved
-    (``save``, and so ``days.set_home_zone``); the database checks its shape. Changing it rewrites nothing:
-    the day is worked out each time it is asked for."""
+    (``save``, and so ``days.set_home_zone``); the database checks its shape. Changing it rewrites no
+    workout: the day is worked out each time it is asked for. Only the fitness rows of the days it moves are
+    worked out again, by a job (``days.set_home_zone``)."""
 
     athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
     home_time_zone = models.CharField(max_length=MAX_ZONE_NAME, default=DEFAULT_HOME_ZONE)
@@ -437,13 +456,20 @@ class AthleteProfile(models.Model):
 class MetricSnapshot(models.Model):
     """Long and narrow (named in the plan): one number per day, scope and key, e.g. fitness of all sports.
 
-    Empty in this step: fitness, fatigue and form come in step 5b, which only writes rows. A ``date`` is the
-    local day of ``days.day_of``: the recorded offset, else the athlete's home zone. When the home zone
-    changes, the rows of the days it moves must be worked out again (5b's job: nothing here rewrites them)."""
+    The engine's fitness, fatigue and form rows (``trailden_engine.fitness.rows_of``): one ``MetricRow`` per
+    row, column for column, its explanation as it is. Only ``fitness.py`` writes them, under the athlete's
+    lock. Every change of a load or of a workout's day marks the athlete's rows as stale from that day
+    (``FitnessRecomputeMark``), and the fitness job works them out again from there. The rows run from the
+    first workout's day to the last workout's day; the rest days after it, up to today, are worked out when
+    they are read (``fitness_read.series``), never stored by a clock.
+
+    A ``date`` is the local day of ``days.day_of``: the recorded offset, else the athlete's home zone. A
+    change of the home zone marks the first day it moves (``days.set_home_zone``)."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     date = models.DateField()
-    scope = models.CharField(max_length=32)  # "all", or a sport family
+    # "all" (every sport summed: the classic number), or "sport:<family>", such as "sport:run".
+    scope = models.CharField(max_length=32)
     key = models.CharField(max_length=64)
     value = models.FloatField()
     low = models.FloatField(null=True, blank=True)

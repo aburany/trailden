@@ -21,6 +21,7 @@ from training_helpers import T0, days, queued, ride, run, run_jobs, store_and_pr
 from trailden_web.core.models import Athlete
 from trailden_web.training import thresholds
 from trailden_web.training.days import day_of, days_of, home_zone_of, set_home_zone
+from trailden_web.training.jobs import RECOMPUTE_FITNESS_TASK
 from trailden_web.training.models import Activity, ActivityCurves, ActivityLoad, AthleteProfile
 from trailden_web.training.zones import (
     DEFAULT_HOME_ZONE,
@@ -123,7 +124,8 @@ def test_a_new_home_zone_moves_the_day_of_files_without_an_offset_and_rewrites_n
     assert days_by_start(athlete) == {late: date(2026, 1, 15), late + days(1): date(2026, 1, 16),
                                       NEW_YORK_EVENING + days(2): date(2026, 1, 17)}  # its own offset
     assert everything(athlete) == before
-    assert queued() == []  # and nothing is queued to rewrite it
+    # Nothing is queued to rewrite them, only the fitness rows from the first day that moved (step 5b).
+    assert queued() == [(RECOMPUTE_FITNESS_TASK, {"athlete_id": athlete.pk})]
     assert set_home_zone(athlete, DEFAULT_HOME_ZONE).key == DEFAULT_HOME_ZONE
     assert days_by_start(athlete)[late] == date(2026, 1, 16)
     assert AthleteProfile.objects.of(athlete).count() == 1
@@ -155,7 +157,7 @@ def test_a_threshold_recompute_keeps_the_stored_offset_and_a_version_recompute_r
     rows.update(utc_offset_min=600)  # not what the file says: a threshold recompute must leave it
 
     thresholds.type_in(athlete, T0 - days(1), {"run.critical_speed": 3.7})
-    assert run_jobs() == 1
+    assert run_jobs() == 2  # the load recompute, then the fitness rows
     load = ActivityLoad.objects.of(athlete).get()
     assert load.thresholds_valid_from == T0 - days(1)  # the recompute did run
     assert rows.get().utc_offset_min == 600

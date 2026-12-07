@@ -15,13 +15,14 @@ import logging
 
 from procrastinate.contrib.django import app
 
-from trailden_web.training import processing, recompute
+from trailden_web.training import fitness, processing, recompute
 
 LOGGER = logging.getLogger("trailden_web.training")
 
 PROCESS_TASK = "trailden.process_raw_file"
 RECOMPUTE_LOAD_TASK = "trailden.recompute_load"
 RECOMPUTE_TASK = "trailden.recompute"
+RECOMPUTE_FITNESS_TASK = fitness.RECOMPUTE_FITNESS_TASK
 INTERNAL = "internal_error"
 
 
@@ -63,4 +64,15 @@ def recompute_stale(athlete_id: int, everything: bool) -> None:
         recompute.recompute_stale(athlete_id, everything=everything)
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("recompute failed: %s", type(exc).__name__)
+        raise JobFailed(INTERNAL) from None
+
+
+@app.task(name=RECOMPUTE_FITNESS_TASK, priority=fitness.FITNESS_PRIORITY)
+def recompute_fitness(athlete_id: int) -> None:
+    """After a load or a workout's day changed: the fitness rows from the athlete's mark on. At most one waits
+    per athlete (``fitness.queue_job``), and it runs after the files that wait to be processed."""
+    try:
+        fitness.recompute_marked(athlete_id)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("recompute_fitness failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None
