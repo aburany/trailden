@@ -7,7 +7,9 @@ the offset is stored on the activity, never a local date: the day of a file with
 home zone, also when the zone is changed later.
 
 - ``days_of(athlete, activities)``: the day of each activity, the home zone looked up once (a year at a time).
-- ``day_of(activity, home)``: one activity, with a zone looked up already.
+- ``local_starts_of(athlete, activities)``: the local start of each activity, the home zone looked up once
+  (its date is the day ``days_of`` gives; the pages show both).
+- ``day_of(activity, home)`` / ``local_start_of(activity, home)``: one activity, its zone looked up already.
 - ``home_zone_of(athlete)`` / ``set_home_zone(athlete, name)``: read and change the home zone (a change marks
   the fitness rows of the days it moves, and the records when a day moves).
 
@@ -18,13 +20,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from datetime import date, tzinfo
+from datetime import date, datetime, tzinfo
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.utils import timezone
 
-from trailden_engine.days import local_day
+from trailden_engine.days import local_day, local_start
 from trailden_engine.fitness import first_moved_day
 from trailden_web.core.models import Athlete
 from trailden_web.training import locks
@@ -85,6 +87,12 @@ def day_of(activity: Activity, home: tzinfo) -> date:
     return local_day(activity.start_time, activity.utc_offset_min, home)
 
 
+def local_start_of(activity: Activity, home: tzinfo) -> datetime:
+    """The start of ``activity`` on the clock the athlete had: in the recorded offset, else in ``home`` (its
+    athlete's ``home_zone_of``). Its date is ``day_of``."""
+    return local_start(activity.start_time, activity.utc_offset_min, home)
+
+
 def days_of(athlete: Athlete | int, activities: Iterable[Activity]) -> dict[int, date]:
     """The day of each activity (by id), with the home zone looked up once. Each must be the athlete's."""
     athlete_id = _athlete_id(athlete)
@@ -94,4 +102,17 @@ def days_of(athlete: Athlete | int, activities: Iterable[Activity]) -> dict[int,
         if activity.athlete_id != athlete_id:
             raise ValueError("an activity of another athlete")
         out[activity.pk] = day_of(activity, home)
+    return out
+
+
+def local_starts_of(athlete: Athlete | int, activities: Iterable[Activity]) -> dict[int, datetime]:
+    """The local start of each activity (by id), with the home zone looked up once. Each must be the
+    athlete's. ``local_starts_of(...)[id].date() == days_of(...)[id]``."""
+    athlete_id = _athlete_id(athlete)
+    home = home_zone_of(athlete_id)
+    out: dict[int, datetime] = {}
+    for activity in activities:
+        if activity.athlete_id != athlete_id:
+            raise ValueError("an activity of another athlete")
+        out[activity.pk] = local_start_of(activity, home)
     return out

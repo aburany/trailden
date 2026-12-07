@@ -1,0 +1,303 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Trailden",
+    "version": "1",
+    "description": "Trailden's JSON API. Sign-in is Cloudflare Access (the app checks its token on every request); an unsafe call (not GET) also needs the CSRF token from GET /me in the X-CSRFToken header. Errors are {\"code\": \"<fixed code>\"}, plus \"detail\" (a list of {\"loc\", \"type\"}) for a 422. Units are in the names; times are UTC instants, with the server's local day and start next to them."
+  },
+  "paths": {
+    "/api/v1/me": {
+      "get": {
+        "operationId": "me",
+        "summary": "Me",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/v1/me/home-zone": {
+      "put": {
+        "operationId": "set_home_zone",
+        "summary": "Set Home Zone",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeZone"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "me"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeZoneIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Counts": {
+        "properties": {
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "files_waiting": {
+            "title": "Files Waiting",
+            "type": "integer"
+          },
+          "files_failed": {
+            "title": "Files Failed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workouts",
+          "files_waiting",
+          "files_failed"
+        ],
+        "title": "Counts",
+        "type": "object"
+      },
+      "Me": {
+        "description": "Who is signed in, and what every page needs before it asks for anything else.",
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "home_zone": {
+            "title": "Home Zone",
+            "type": "string"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "first_workout_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Workout Day"
+          },
+          "last_workout_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Workout Day"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release"
+          },
+          "csrf_token": {
+            "title": "Csrf Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "home_zone",
+          "today",
+          "first_workout_day",
+          "last_workout_day",
+          "counts",
+          "release",
+          "csrf_token"
+        ],
+        "title": "Me",
+        "type": "object"
+      },
+      "Error": {
+        "description": "Every answer other than 2xx.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ErrorItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "Error",
+        "type": "object"
+      },
+      "ErrorItem": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Loc",
+            "type": "array"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "type"
+        ],
+        "title": "ErrorItem",
+        "type": "object"
+      },
+      "HomeZone": {
+        "properties": {
+          "home_zone": {
+            "title": "Home Zone",
+            "type": "string"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          }
+        },
+        "required": [
+          "home_zone",
+          "today"
+        ],
+        "title": "HomeZone",
+        "type": "object"
+      },
+      "HomeZoneIn": {
+        "properties": {
+          "home_zone": {
+            "maxLength": 64,
+            "title": "Home Zone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "home_zone"
+        ],
+        "title": "HomeZoneIn",
+        "type": "object"
+      }
+    }
+  },
+  "servers": []
+}

@@ -1,0 +1,11 @@
+"""The JSON API (Django Ninja), mounted at ``api/v1/`` (``urls.py``). Its rules: ``core.py`` and
+``web/README.md``, "The API". Endpoints call the readers (``training/*_read.py``, ``training/days.py``) and
+never the ORM: a test reads this package's code to check.
+"""
+
+from trailden_web.api import me
+from trailden_web.api.core import make_api
+
+PREFIX = "/api/v1/"
+
+api = make_api("api-1", [("", me.router)])

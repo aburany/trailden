@@ -253,7 +253,12 @@ def test_the_command_exists_under_its_hyphenated_name() -> None:
 
 
 def run_console_script(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
-    code = f"from trailden_web.manage import main; main(['trailden-web', *{list(args)!r}])"
+    # The real web app in a fresh process: never with the real systemctl (helpers' rule, 7 Dec), so the
+    # tunnel reads "unknown" there as in every other test.
+    code = ("import os, django; os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'trailden_web.settings'); "
+            "django.setup(); import trailden_web.status as status; "
+            "status.SYSTEMCTL = '/nonexistent/systemctl'; "
+            f"from trailden_web.manage import main; main(['trailden-web', *{list(args)!r}])")
     full = {"PATH": os.environ["PATH"], "TRAILDEN_SECRET_KEY": "k" * 40, **env}
     return subprocess.run([sys.executable, "-I", "-c", code], env=full, capture_output=True, text=True,
                           check=False)
@@ -269,13 +274,10 @@ def test_trailden_web_status_report_works_when_the_database_is_down(tmp_path: Pa
     assert out.startswith("Trailden status report\n")
     assert "database: not ok\n" in out
     assert "migrations_unapplied: unknown\n" in out
-    # This is a fresh process with the real systemctl, so the tunnel's own line is whatever this machine says.
-    tunnel = re.search(r"^tunnel: (.*)$", out, re.MULTILINE)
-    assert tunnel is not None
-    assert tunnel.group(1) in {"running", "not running", "not set up", "unknown"}
-    extra = ", tunnel_not_running" if tunnel.group(1) == "not running" else ""
+    # No systemctl in this process (run_console_script), so the tunnel reads "unknown".
+    assert "tunnel: unknown\n" in out
     # No backup has ever run in this made-up setup, and the report says so.
-    assert f"problems: database_down, login_not_configured{extra}, backup_never_ran\n" in out
+    assert "problems: database_down, login_not_configured, backup_never_ran\n" in out
     assert "last_backup: never\n" in out
     assert "backups_kept: 0\n" in out
     assert "status: not ok\n" in out

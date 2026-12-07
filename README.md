@@ -46,6 +46,11 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   for the points of one sport is an open question, kept as an input (`engine/README.md`, "Load and thresholds").
 - Step 5c is built: best efforts, records, streaks and totals, worked out by the engine and kept in the database
   (records by key, always up to date; streaks and totals read on demand); no pages yet (`web/README.md`).
+- Step 7.0, phase A is built: what the pages stand on. The JSON API made once (sign-in, CSRF token, JSON errors,
+  the contract in `web/openapi.json`; two endpoints so far: `me` and the home zone), the serving of the built
+  pages behind the login (WhiteNoise, a check that stops a release with a broken build), the security headers
+  (two content policies), the readers of workouts and of fitness charts, and the test fixtures (`web/README.md`,
+  "The API" and "The built pages"). The pages themselves come in phase B (`ui/`).
 
 ## Working on it
 

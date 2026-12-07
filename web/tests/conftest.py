@@ -11,13 +11,16 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pytest
-from access_helpers import FakeCloudflare, KeyPair, keys_reply, make_key, token_for
+from access_helpers import OWNER, FakeCloudflare, KeyPair, keys_reply, make_key, token_for
+from api_helpers import ApiClient, History, Workout, history_plan, load_history
 
-from trailden_web import access, status
+from trailden_web import access, clock, status
+from trailden_web.core.models import Athlete
 
 PG_USER = "trailden"
 TRUSTED_ORIGIN = "https://trailden.wolfsden.zone"  # the one origin web_test_settings.py trusts
@@ -120,3 +123,46 @@ def signed_in(monkeypatch: pytest.MonkeyPatch, key_a: KeyPair) -> dict[str, str]
     monkeypatch.setattr(access, "urllib_transport", FakeCloudflare(body=keys_reply(key_a)))
     # A browser sends its Origin with every POST; the origin check (origin.py) wants the real site's.
     return {"Cf-Access-Jwt-Assertion": token_for(key_a), "Origin": TRUSTED_ORIGIN}
+
+
+# --- the API (step 7.0) ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def owner(db: None) -> Athlete:
+    """The athlete of the signed-in address (``signed_in``): the one an API test must store its rows for. An
+    athlete of another address would see none of them, and an API test could pass on no data (review, M6)."""
+    athlete, _ = Athlete.objects.get_or_create(email=OWNER)
+    return athlete
+
+
+@pytest.fixture
+def api(signed_in: dict[str, str], owner: Athlete) -> ApiClient:
+    """The API as the signed-in owner, the CSRF token on every unsafe call (``api_helpers.ApiClient``)."""
+    return ApiClient(signed_in)
+
+
+@pytest.fixture(scope="session")
+def made_up_plan() -> tuple[Workout, ...]:
+    """The made-up history, made once per test session (``api_helpers.history_plan``)."""
+    return history_plan()
+
+
+@pytest.fixture
+def history(owner: Athlete, made_up_plan: tuple[Workout, ...]) -> History:
+    """The made-up history stored for the owner, inside the test's own transaction. Written straight into the
+    tables (a few milliseconds): committed rows shared by the whole session would be wiped by the tests that
+    flush the database, and would show up in tests that expect empty tables."""
+    return load_history(owner, made_up_plan)
+
+
+@pytest.fixture
+def clock_at(monkeypatch: pytest.MonkeyPatch) -> Callable[[datetime], None]:
+    """Set the app's clock (``trailden_web.clock.now``) to a moment of the test's choosing."""
+
+    def set_to(moment: datetime) -> None:
+        if moment.tzinfo is None:
+            raise ValueError("an aware moment")
+        monkeypatch.setattr(clock, "now", lambda: moment)
+
+    return set_to

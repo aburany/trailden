@@ -14,6 +14,7 @@ CSRF_TRUSTED_ORIGINS = ["https://trailden.wolfsden.zone"]
 # Like production: the host-bound cookie name needs the Secure flag.
 CSRF_COOKIE_NAME = "__Host-csrftoken"
 CSRF_COOKIE_SECURE = True
+CSRF_COOKIE_HTTPONLY = True  # as production: a script gets the token from GET /api/v1/me, never the cookie
 
 # The tests never talk to a real PostgreSQL: conftest.py points this at its own throwaway server. Until
 # then the database is a folder that doesn't exist, so a test that slipped past the fixture can only fail.
@@ -25,6 +26,8 @@ TRAILDEN_ALLOWED_EMAILS = ("owner@example.invalid",)
 
 # Never read the real data folder or release file of the machine the tests run on.
 TRAILDEN_DATA_DIR = Path("/nonexistent/trailden-data")
+# Nor the build in the checkout: a test plants a build of its own (the "frontend" fixture in conftest.py).
+TRAILDEN_FRONTEND_ROOT = Path("/nonexistent/trailden-frontend")
 TRAILDEN_RESULT_DIR = Path("/nonexistent/trailden-results")
 TRAILDEN_RELEASE_FILE = TRAILDEN_RESULT_DIR / "release"
 

@@ -11,7 +11,7 @@ from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from training_helpers import T0, days, ride, run, run_jobs, store_all, store_and_process
 
-import trailden_web.training as training_package
+import trailden_web
 from trailden_web.core.models import Athlete
 from trailden_web.training import files, jobs, processing, recompute, store, thresholds
 from trailden_web.training.models import (
@@ -124,6 +124,8 @@ def test_the_database_refuses_a_row_that_mixes_two_athletes(athlete: Athlete, ot
 
 # The only calls that may leave the athlete out: the list of athletes itself, and the Athlete table.
 UNSCOPED_ALLOWED = {("recompute.py", "athletes_with_data")}
+# Tables that belong to no athlete (the athletes themselves, the worker's heartbeat, Procrastinate's jobs).
+NOT_AN_ATHLETES = {"Athlete", "WorkerHeartbeat", "ProcrastinateJob"}
 
 
 def _model_calls(tree: ast.AST) -> list[tuple[ast.Call, str, str]]:
@@ -137,9 +139,20 @@ def _model_calls(tree: ast.AST) -> list[tuple[ast.Call, str, str]]:
     return found
 
 
-def test_every_query_of_the_training_app_names_one_athlete() -> None:
-    root = Path(training_package.__file__).parent
-    sources = sorted(p for p in root.rglob("*.py") if "migrations" not in p.parts and p.name != "models.py")
+def _sources() -> list[Path]:
+    """Every module of the web app (review M6: API code is outside the training app), but migrations and the
+    model definitions."""
+    root = Path(trailden_web.__file__).parent
+    return sorted(p for p in root.rglob("*.py") if "migrations" not in p.parts and p.name != "models.py")
+
+
+def test_every_query_of_the_web_app_names_one_athlete() -> None:
+    from django.apps import apps
+
+    owned = {model.__name__ for model in apps.get_models()
+             if any(f.name == "athlete" for f in model._meta.get_fields())}
+    sources = _sources()
+    assert {p.parent.name for p in sources} >= {"trailden_web", "training", "api", "commands"}
     unscoped = []
     for path in sources:
         tree = ast.parse(path.read_text())
@@ -147,7 +160,13 @@ def test_every_query_of_the_training_app_names_one_athlete() -> None:
                   for inner in ast.walk(fn)}
         for call, model, method in _model_calls(tree):
             keywords = {k.arg for k in call.keywords}
-            if model == "Athlete" or method == "of" or keywords & {"athlete", "athlete_id"}:
+            if model in NOT_AN_ATHLETES:
+                assert model not in owned, model
+                continue
+            if model not in owned:
+                unscoped.append(f"{path.name}:{call.lineno} {model}: a table without an athlete field")
+                continue
+            if method == "of" or keywords & {"athlete", "athlete_id"}:
                 continue
             if (path.name, owners.get(id(call), "")) in UNSCOPED_ALLOWED:
                 continue

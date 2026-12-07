@@ -22,15 +22,23 @@ PROCRASTINATE_AUTODISCOVER_MODULE_NAME = ""
 # A finished job is deleted, a failed one stays (the status page counts them).
 PROCRASTINATE_WORKER_DEFAULTS = {"delete_jobs": "successful"}
 
-# The login check is first: nothing else runs for a request before it has been checked.
+# The login check is first: nothing else runs for a request before it has been checked. Then the origin check
+# (every unsafe request), then our headers (headers.py: the two content policies, no-store by default), then
+# Django's security headers. WhiteNoise (serving.AssetsMiddleware) answers a built file under /assets/ before
+# anything below it runs, so everything above it sees its answers, and the login check guards the files too.
 MIDDLEWARE = [
     "trailden_web.access.AccessMiddleware",
     "trailden_web.origin.TrustedOriginMiddleware",
+    "trailden_web.headers.SecurityHeadersMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    "trailden_web.serving.AssetsMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+
+# A refused CSRF token under /api/ is the API's JSON 403; Django's own page elsewhere (views.csrf_failure).
+CSRF_FAILURE_VIEW = "trailden_web.views.csrf_failure"
 
 ROOT_URLCONF = "trailden_web.urls"
 WSGI_APPLICATION = "trailden_web.wsgi.application"
@@ -58,6 +66,10 @@ DATABASES = {
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 TRAILDEN_DATA_DIR = Path(os.environ.get("TRAILDEN_DATA_DIR") or "/srv/training/data")
+
+# The built pages (Vite's output from ui/): index.html, .vite/manifest.json and assets/. In the package, so
+# the wheel the NAS installs carries them; never from the environment. Only assets/ is served (serving.py).
+TRAILDEN_FRONTEND_ROOT = BASE_DIR / "frontend"
 
 # The small files ops/ leaves for the status page (see ops/lib.sh, and statefiles.py for how they are read)
 # are in a folder only root can write, so this app can read them and can never change or replace one. The

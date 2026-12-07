@@ -1,4 +1,5 @@
-"""The pages. The login check (access.py) has already run for every one except /healthz."""
+"""The server's pages, and the shell of the built ones. The login check (access.py) has already run for
+every one except /healthz."""
 
 from __future__ import annotations
 
@@ -9,14 +10,24 @@ from pathlib import Path
 from django.conf import settings
 from django.db import Error as DatabaseError
 from django.db import connection
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBase,
+    HttpResponseNotAllowed,
+    HttpResponseRedirect,
+)
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils.cache import add_never_cache_headers
+from django.views.csrf import csrf_failure as django_csrf_failure
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from trailden_web import statefiles
+from trailden_web import serving, statefiles
 from trailden_web.access import athlete_of
+from trailden_web.api.core import CSRF_FAILED, NOT_FOUND, error_response
+from trailden_web.headers import use_app_policy
 from trailden_web.report import (
     UPDATE_RUNNING_MAX_MINUTES,
     UpdateResult,
@@ -52,10 +63,47 @@ def healthz(request: HttpRequest) -> HttpResponse:
     return _plain("ok", 200) if answer == (1,) else _plain("not ok", 503)
 
 
-@never_cache
-@require_GET
-def home(request: HttpRequest) -> HttpResponse:
-    return render(request, "home.html", {"email": athlete_of(request).email})
+def csrf_failure(request: HttpRequest, reason: str = "") -> HttpResponse:
+    """Django's CSRF refusal (``CSRF_FAILURE_VIEW``). Under ``/api/`` it is the API's JSON 403, like every API
+    error (an unsafe call to a path no route has, which Django's check refuses before the API is reached);
+    elsewhere it is Django's own page."""
+    if request.path_info == "/api" or request.path_info.startswith("/api/"):
+        return error_response(403, CSRF_FAILED)
+    return django_csrf_failure(request, reason=reason)
+
+
+# The first part of a path the pages' own routes may never use (web/README.md, "The built pages"): the server
+# answers those. A path under one of them that no route matched is a 404, never the shell: a script that asks
+# for a chunk an update removed must get an error, not a page.
+RESERVED = ("status", "healthz", "api", "assets")
+
+
+def _not_found(api: bool) -> HttpResponse:
+    if api:
+        return error_response(404, NOT_FOUND)
+    return _plain("Not found.", 404)
+
+
+def app_shell(request: HttpRequest, rest: str = "") -> HttpResponseBase:
+    """``/`` and every other path no route matched: the pages' shell (``index.html`` of the build), which runs
+    the React app; the app reads the path and shows its page. ``Cache-Control: no-cache`` (asked again at each
+    load, so a new release is seen) and the app policy (``headers.py``).
+
+    While there is no build (before phase B of step 7, or in development before the first build) this is a
+    plain server page that says so, with the sign-in and a link to the status page."""
+    first = rest.split("/", 1)[0]
+    if first in RESERVED:
+        return _not_found(api=first == "api")
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    shell = serving.read_shell()
+    if shell is None:
+        response = render(request, "home.html", {"email": athlete_of(request).email})
+        add_never_cache_headers(response)
+        return response
+    response = HttpResponse(shell, content_type="text/html; charset=utf-8")
+    response["Cache-Control"] = "no-cache"
+    return use_app_policy(response)
 
 
 @never_cache

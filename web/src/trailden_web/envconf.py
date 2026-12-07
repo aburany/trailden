@@ -68,6 +68,26 @@ def csrf_trusted_origins(hosts: list[str]) -> list[str]:
     return [f"https://{host}" for host in hosts if host not in LOCAL_HOSTS]
 
 
+_IPV4 = r"\d{1,3}(?:\.\d{1,3}){3}"
+_ORIGIN = re.compile(rf"https?://(?:{_LABEL}(?:\.{_LABEL})*|{_IPV4}|\[::1\])(?::\d{{1,5}})?")
+
+# The development server (8000 by default, 8102 in web/README.md) and Vite's (5173), each by both local names.
+DEV_ORIGINS = ",".join(f"http://{host}:{port}" for port in (8000, 8102, 5173)
+                       for host in ("localhost", "127.0.0.1"))
+
+
+def parse_dev_origins(raw: str) -> list[str]:
+    """The origins the development settings trust: ``scheme://host[:port]``, as a browser writes them (no
+    path, no slash at the end, lower case)."""
+    origins = _split(raw)
+    if not origins:
+        raise ImproperlyConfigured("TRAILDEN_DEV_ORIGINS has no origin")
+    for origin in origins:
+        if not _ORIGIN.fullmatch(origin):
+            raise ImproperlyConfigured("TRAILDEN_DEV_ORIGINS has an entry that is not scheme://host:port")
+    return list(dict.fromkeys(origins))
+
+
 def parse_team_domain(raw: str) -> str | None:
     _ascii_only(raw, "TRAILDEN_ACCESS_TEAM_DOMAIN")
     value = raw.strip().lower()

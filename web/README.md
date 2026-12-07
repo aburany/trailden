@@ -1,9 +1,10 @@
 # trailden-web
 
 The Trailden web app: Django, PostgreSQL, run by gunicorn on the NAS container, with a background worker
-(Procrastinate). So far it has the login check, a health check, a placeholder home page that shows who is
-signed in, a status page with a report to paste, and the worker with one job (a heartbeat). The JSON API
-(Django Ninja is already a dependency) comes later. The systemd units are in `ops/systemd/`; the Cloudflare tunnel
+(Procrastinate). So far it has the login check, a health check, a status page with a report to paste, the
+worker with its jobs, the JSON API (Django Ninja; two endpoints so far, see "The API"), and the serving of the
+pages that step 7 builds in `ui/` (see "The built pages"; until they are built, `/` is a plain page that says
+so). The systemd units are in `ops/systemd/`; the Cloudflare tunnel
 that makes the app reachable is `trailden-tunnel.service` there (see `ops/README.md`, "Web address").
 
 ```
@@ -123,8 +124,13 @@ Other things the settings do:
 - `trailden_web.origin.TrustedOriginMiddleware`, right after the login check, refuses (403) every request that
   is not GET, HEAD, OPTIONS or TRACE unless its `Origin` header is exactly one of `CSRF_TRUSTED_ORIGINS`: a
   missing header, `null`, a different site or the right host over `http://` are all refused. Django's own CSRF
-  check (with the token) runs after it. The development settings trust `http://localhost:8000` and
-  `http://127.0.0.1:8000`.
+  check (with the token) runs after it, for the status page's buttons and for every unsafe API call (see "The
+  API"). The development settings trust the origins in `TRAILDEN_DEV_ORIGINS` (see "Running it on your own
+  machine").
+- The middleware, in order: the login check, the origin check, our headers (`headers.py`), Django's security
+  headers, WhiteNoise for the built files (`serving.py`), then Django's common, CSRF and frame middleware.
+  WhiteNoise answers a file before anything below it runs, so everything above it sees its answers, and the
+  login check guards the files like every page.
 - The production CSRF cookie is named `__Host-csrftoken`: the browser keeps it for this exact host only, over
   https, and refuses one set by a sibling host. (It needs `Secure`, so the development settings keep the
   plain name.)
@@ -250,6 +256,141 @@ Procrastinate keeps its job queue in the same PostgreSQL database (its tables ar
   "0 min ago" a moment after the start. A tick that was missed while no worker ran is not made up.
 - `trailden-web procrastinate worker --one-shot` works through the queue and stops (the tests use it).
 
+## The API
+
+Django Ninja, mounted at `/api/v1/` (code: `src/trailden_web/api/`). Made once, in step 7.0, so no page decides
+these things again. Ninja's defaults are wrong for this app in six ways (design review of 7 Dec, M1); every one
+is set here:
+
+| What | Ninja's default | Here |
+|---|---|---|
+| Docs page and schema route | `/docs` (loads Swagger from a CDN) and `/openapi.json` | none. The contract is the file `web/openapi.json` |
+| CSRF | switched off for its routes | Django's check (the token, and its Origin rule) on every unsafe call, as for the status page |
+| JSON with NaN or infinity | written, and no browser parses it | refused: the answer is a 500 (and a failing test) |
+| A body that isn't JSON (`text/plain`, a form) | parsed anyway | 400 `bad_request`; NaN and infinity in a body too |
+| Errors | HTML for a 404, a 405 and a 500; a 500 logs the exception's text | JSON of one shape; a 500 logs the class name and the operation only |
+| Cache | no `Cache-Control` | `no-store` (the header middleware) |
+
+**Sign-in.** One auth class for every endpoint (`core.SignedIn`): the athlete the login check set on the
+request. No endpoint takes an athlete id from the client. A call that is not GET, HEAD, OPTIONS or TRACE also
+needs Django's CSRF token in the `X-CSRFToken` header (Ákos, 7 Dec: the API follows the status page's rule).
+The token comes from `GET /api/v1/me` (`csrf_token`), because the cookie is `HttpOnly`. So an unsafe call
+passes three checks, in this order: the login check (403, plain text), the origin check (403, plain text) and
+the token (403, `{"code": "csrf_failed"}`). An unsafe call to a path under `/api/` that no route has is refused
+by Django's own CSRF check before any route: under `/api/` that refusal is the same JSON
+(`CSRF_FAILURE_VIEW`, `views.csrf_failure`); elsewhere it stays Django's page.
+
+**Errors.** Every answer of the API other than 2xx is JSON (the login and origin checks answer before it, in
+plain text, as for every page): `{"code": "<fixed code>"}`, and for a 422 also `"detail"`, a
+list of `{"loc": [...], "type": "<code>"}`: where (`"body"` or `"query"`, then the field's name) and which rule
+(pydantic's code, such as `missing` or `string_too_long`, or the endpoint's own, such as `zone_refused`). Never a
+sentence, never the value sent. The codes so far: `not_found` (404, also any unknown path under `/api/`),
+`method_not_allowed` (405, with `Allow`), `csrf_failed` and `forbidden` (403), `bad_request` (400),
+`invalid_request` (422, pydantic's), `zone_refused` (422) and `internal_error` (500). An unexpected exception is
+logged as `api: <operation id> failed (<class name>)`, never its text. Django also logs the path of every 4xx and
+5xx (`Not Found: /api/v1/...`): that is one reason for the rule on paths below.
+
+**The contract is a file.** `web/openapi.json` is the API's OpenAPI schema; the front end's TypeScript types
+are made from it (`ui/`, step 7 phase B). A test holds the file equal to `api.get_openapi_schema()`. After a
+change to an endpoint, write it again:
+
+```
+DJANGO_SETTINGS_MODULE=trailden_web.settings_dev .venv/bin/trailden-web openapi_schema > web/openapi.json
+```
+
+It lives in `web/`, outside the package: the server never needs it, and the NAS's wheel doesn't carry it.
+
+**The API's rules** (design review, S2), for every endpoint that comes later:
+
+- Every operation has an explicit `operation_id` (it becomes the front end's name for it; the default would
+  change when a function moves), and a path of its own (one operation per path: a log line names the
+  operation by the path's URL name). A test checks both.
+- Units are in the names, in SI: `distance_m`, `moving_s`, `avg_speed_mps`. The front end formats (km, min/km)
+  in one place.
+- Times: an instant is UTC (`start`), with the offset the watch recorded (`utc_offset_min`, can be null) and,
+  from the server, the local `day` and `local_start` (`training/days.py`). **The browser never works out a day**:
+  it lacks the home zone rule, and its own zone is wrong on a trip. "Today" comes from the server too (`me`).
+- Nothing personal in a URL **path**: no date, coordinate or name (Django logs paths). Use query parameters.
+- An id of another athlete answers 404, the same as no such id.
+- Every list is paged (`offset`, `limit`; the answer says the next offset).
+- Codes and numbers, not sentences: an English text (`explain_en`) is an extra field, never the only form. A
+  reader's `ValueError` (a bad scope, the first day after the last) is mapped per endpoint, not by a global
+  handler.
+- Endpoints call the readers (`training/*_read.py`, `training/days.py`) and the one clock (`trailden_web.clock`),
+  never the ORM and never `timezone.now()`: a test reads the package's code to check.
+
+**The clock.** `trailden_web.clock.now()` is "now" for every endpoint; the readers take `now` or `today` as an
+argument. A test sets it with the `clock_at` fixture.
+
+**The endpoints so far.**
+
+| Call | Answers |
+|---|---|
+| `GET /api/v1/me` (`me`) | `email`, `home_zone`, `today` (in the home zone), `first_workout_day` and `last_workout_day` (local days; null without workouts), `counts` (`workouts`, `files_waiting`, `files_failed`), `release` (`vN.N.N`, null when unknown), `csrf_token` |
+| `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused` |
+
+Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`).
+
+## The built pages
+
+The pages are a React app (`ui/`, step 7 phase B), built by Vite into `src/trailden_web/frontend/` (the setting
+`TRAILDEN_FRONTEND_ROOT`) and **committed to git**: the NAS installs a wheel, has no Node and builds nothing.
+No `collectstatic` either, and nothing in `ops/`. The folder name is neither `dist` nor `build`, which
+`.gitignore` ignores.
+
+| File | How it is served |
+|---|---|
+| `index.html` (the shell) | never as a file. `views.app_shell` answers it for `/` and every path no route has, with `Cache-Control: no-cache` (a new release is seen at the next load) and the app policy |
+| `.vite/manifest.json` | never. The system check reads it |
+| `assets/<name>-<hash>.<ext>` | by WhiteNoise (`serving.AssetsMiddleware`), at `/assets/`, behind the login: `Cache-Control: private, max-age=31536000, immutable`, no `Access-Control-Allow-Origin`, the app policy. ETag, 304 and ranges are WhiteNoise's. A file without Vite's hash in its name: `private, no-cache` |
+
+- **Routes.** `/healthz`, `/status...` (server pages), `/api/...` (JSON) and `/assets/...` (the files) are the
+  server's. Every other GET is the shell, and the app reads the path. The pages' own routes may not start with
+  `status`, `healthz`, `api` or `assets`: an unknown path under those is a 404 (JSON under `api`), never the
+  shell. So a tab open across an update that asks for a chunk the new build doesn't have gets an error, not a
+  page. A method other than GET on a client route is a 405.
+- **`/status` stays a server page with no script.** It holds the Update button, so it must work when a release
+  ships a broken bundle. The app links to it with a plain link.
+- **WhiteNoise's settings** are given in code (`serving._whitenoise_config`), not as `WHITENOISE_*` settings, so
+  nothing elsewhere can change what is served: only `<frontend>/assets` at `/assets/`; no `STATIC_ROOT`, no
+  `WHITENOISE_ROOT` (it would serve `index.html` and the manifest), no Django finders, no
+  `Access-Control-Allow-Origin: *` (WhiteNoise's default). Files are found once at start (in development, on
+  every request, so a new build shows without a restart). `django.contrib.staticfiles` is not installed and not
+  needed.
+- **Vite's names.** The cache header trusts Vite's default `[name]-[hash]` (8 letters, digits, `_` or `-`).
+  Don't change Vite's file names, and don't use Vite's `public/` folder (its files land outside `assets/` and
+  are not served).
+- **No build yet.** Until a build is committed (and in development before the first build), `/` and every
+  client route are a plain server page that says the pages aren't built, with the status link.
+
+**The check.** A Django system check (`serving.check_frontend`, id `trailden_web.E001`) says when a build is
+incomplete: no shell, no manifest, a manifest that isn't Vite's, or a file the manifest or the shell's `<script>`
+and `<link>` tags name that is missing or outside `assets/`. Under the production settings it is an Error, and
+`trailden-web migrate` runs every system check first (a test runs the real command against a planted broken
+build): the setup of a release with a broken build stops there, and `ops/update.sh` rolls it back. In
+development it is a Warning (`trailden_web.W001`).
+
+**Known gap: no folder at all passes the check.** Until phase B commits the first build there is no folder, and
+the check would otherwise stop every setup, the tests' own included. So a release whose `frontend/` folder is
+missing entirely still installs (and shows "the pages aren't built"). When phase B commits the first build,
+that case should become an Error too (or a test should hold that the committed build is complete and tracked by
+git, as the review's M2 proposes).
+
+**Security headers** (`headers.py`, one middleware):
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` on the shell and every file under `/assets/` (the app policy) | `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://tiles.openfreemap.org; worker-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` |
+| `Content-Security-Policy` on everything else (the strict default: server pages, JSON, errors) | `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` |
+| `Permissions-Policy` | every feature off (camera, geolocation, microphone, payment, usb ...) |
+| `Cross-Origin-Resource-Policy` | `same-origin` |
+| `Cache-Control` | `no-store` where an answer set none; never on a built file |
+
+The built files carry the app policy too, because a worker started from a file (MapLibre's) runs under its own
+file's policy, not the page's. OpenFreeMap is the one outside host (`headers.TILE_HOST`, Ákos' answer of 7 Dec);
+its real list of hosts is checked in the browser after phase B. The policy is for the built bundle only: Vite's
+own dev server is not behind it.
+
 ## Running it on your own machine
 
 `trailden_web.settings_dev` is for a developer's machine: DEBUG on, a throwaway secret key, hosts
@@ -268,6 +409,26 @@ TRAILDEN_DEV_LOGIN_EMAIL=dev@example.invalid DJANGO_SETTINGS_MODULE=trailden_web
 
 Then open http://127.0.0.1:8102/ . Without `DJANGO_SETTINGS_MODULE`, `trailden-web` uses the production
 settings, which need `TRAILDEN_SECRET_KEY` (this is how the NAS runs `migrate`).
+
+**Origins.** The origin check refuses an unsafe request whose `Origin` isn't trusted, port included. The
+development settings trust the origins in `TRAILDEN_DEV_ORIGINS` (comma separated, each `scheme://host:port`,
+nothing after it), by default the development server on 8000 and 8102 and Vite's dev server on 5173, each as
+`localhost` and as `127.0.0.1`. Another port: set the variable.
+
+**The pages in development** (step 7 phase B). Run the Django server as above (8102, with the dev login), and
+Vite's dev server in `ui/` (5173). Vite serves the pages itself and passes the API and the status page on to
+Django, in `ui/vite.config.ts`:
+
+```
+server: {
+  port: 5173,
+  proxy: { "/api": "http://127.0.0.1:8102", "/status": "http://127.0.0.1:8102" },
+}
+```
+
+The browser then sends Vite's origin (`http://localhost:5173`), which the development settings trust, and the
+dev login signs every proxied request in. Vite's dev server is not behind the app's content policy (it needs
+inline scripts and a websocket); the policy is checked on the built bundle, served by Django.
 
 `trailden-web` is Django's `manage.py` as a console script (`trailden-web check`, `makemigrations`, ...).
 gunicorn runs `trailden_web.wsgi:application`. A command name with a hyphen (`status-report`) is turned into
@@ -356,7 +517,9 @@ zone uses the home time zone**, at that instant: so a GPX file follows summer an
   it is asked for. Only the stored fitness rows of the days that move are worked out again, by a job (see
   "Fitness, fatigue and form").
 - **The one function:** `trailden_web.training.days.days_of(athlete, activities)` gives each activity's day,
-  with the home zone looked up once; `day_of(activity, home)` does one. Both call the engine's
+  with the home zone looked up once; `day_of(activity, home)` does one. `local_starts_of` and
+  `local_start_of` give the start on the athlete's clock that the day comes from (step 7.0: the pages show
+  both). Both call the engine's
   `trailden_engine.days.local_day(start, offset, zone)`, where the rule lives, so engine code (step 5b's
   suggestions on local weeks) can use the same rule. Steps 5b (`MetricSnapshot.date`), 5c and 7 call these;
   nothing else decides a day.
@@ -558,6 +721,14 @@ today in the athlete's home zone.
   (the engine's `contributions`), largest first, each with its activity's id, day, days ago, weight and share.
   None for a day before the first workout, or a sport with no load in the history. 6 ms for a day of the
   made-up year.
+- `chart(athlete, first, last, scopes=None, today=None)` (step 7.0): the same numbers, lean, for drawing years:
+  one shared list of `days`, and per scope (default: every scope stored) a value per day for `load`,
+  `fitness`, `fatigue` and `form` (None: no number that day), `form_reason` per day, and `settled_from` per key
+  (the first day of the chart from which every number of that key is settled; None: not settled on its last
+  day). The stored values are read in one query, as bare columns plus the two flags read from the explanation
+  in the database; the rest days up to today as `series` works them out. `series` stays the reader of the day
+  a user clicks (the review measured it at 15 times the cost for ten years). A test holds the two equal, day by
+  day, for every scope. **A sport's "usual level" is not defined here** (Ákos decides it at step 7c).
 
 **Privacy:** no day, offset, zone or number goes into a log line, a job's arguments or an error text; the leak
 test plants them (a second home zone that moves days, the mark's day, the stored numbers, a failing job with a
@@ -681,6 +852,31 @@ how long their pass takes; whether 7 days is the right window for "new" (a watch
 how often a real version recompute leaves activities on an old version; whether the pages need the ten-year
 weekly totals often enough to store them.
 
+### Workouts as the pages read them (step 7.0)
+
+`training/activities_read.py`, plain functions returning dataclasses, like the two readers above:
+
+- `overview(athlete)`: how many workouts, the first and the last workout's local day, files waiting and
+  refused (what `GET /api/v1/me` shows).
+- `page(athlete, offset=0, limit=50)`: newest first, at most 200 a page; `next_offset` is None on the last page
+  (one more row is read instead of counting them all).
+- `month(athlete, year, month)`: the workouts whose **local day** is in the month (read with two days to spare
+  at each end, then kept by their day), by day and start.
+- `detail(athlete, activity_id)`: one workout; None for no such workout, another athlete's too.
+
+Each `Workout` has its start (UTC), the watch's offset, its `day` and `local_start` (from `days.py` only), its
+sport, indoor, the athlete's name for it, `distance_m`, `moving_s`, `climb_m`, `load_points` and `pending`.
+Three rules, decided here once:
+
+- **The numbers are the cleaned ones everywhere** (Ákos, 7 Dec): the best-efforts row's distance, moving time and
+  climbing, which the totals add up. A workout without its best efforts or its load (the worker hasn't run yet)
+  is `pending`, with no numbers: it never falls back to the file's summary. The summary is only on the detail,
+  as `as_recorded` (elapsed and timer seconds, distance, ascent, speed, heart rate, power, cadence).
+- **The sport** is the one the derived rows were worked out for (an edit's override counts): the best efforts'
+  family, else the load's; a pending workout takes the override, else the file's family.
+- **A list is one query** for the workouts (edit, load and best efforts joined; their jsonb not read), plus the
+  home zone. The review measured 101 queries for a page of 50 read naively.
+
 ### The made-up athlete
 
 `trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
@@ -772,3 +968,28 @@ download function is replaced by one that fails the test. Keys and tokens are ma
 - `test_status_leaks.py`: nothing planted shows up in the page, the report or the log.
 - `test_web_jobs.py`: the heartbeat task is registered and periodic, and a real worker
   (`procrastinate worker --one-shot`) runs a queued heartbeat and deletes the finished job.
+- `test_api.py` (step 7.0): walks the API's own list of operations: no login is 403; an unsafe call without
+  the Origin, from another site or without the CSRF token is 403, and with them passes; every signed-in answer is
+  JSON with `no-store`, also a wrong method; an unknown path under `/api/` is a JSON 404 and there is no docs or
+  schema route. NaN or infinity in a result is a 500; an exception logs its class and operation only; a 422 says
+  where and which rule, never the value; a body must be strict JSON. `me` and the home zone. Privacy: no value,
+  date or name sent comes back in an error or reaches a log. A probe API made by the same factory
+  (`api_probe_urls.py`) has the failing routes the real one doesn't.
+- `test_api_contract.py`: `web/openapi.json` is the API; the API's code never uses the ORM or a clock of its
+  own.
+- `test_serving.py`: the built files behind the login (403 without, 200 with), their exact headers (also on a
+  304), a missing file is a 404 never the shell, the shell and the not-built page, the exact `Cache-Control` of
+  a hashed file, the shell and a JSON answer, the middleware order, and the system check: a planted build with a
+  missing file or without `index.html` is an Error, and `trailden-web migrate` stops on it (a real run in a
+  fresh process) and runs with a whole one.
+- `training/test_training_activities_read.py` and `training/test_training_fitness_chart.py`: the readers of
+  step 7.0, with their query counts.
+
+**Fixtures for the API** (`conftest.py`, `api_helpers.py`): `owner` (the athlete of the signed-in address:
+store an API test's rows for this one, or the test passes on no data), `api` (a client that sends the signed
+headers, and on an unsafe call the site's Origin and the CSRF token from `GET me`), `history` (a small made-up
+history: a trip west, a file without an offset, a sport override, a pending workout, a workout whose UTC date and
+local day are in different months, a file waiting and one refused; made once per test session and written into
+each test's own transaction: committed rows would be wiped by the tests that flush the database), and `clock_at`
+(sets the app's clock). `test_training_scope.py` reads the code of the whole `trailden_web` package (it read only
+`training/` before), so a query of the API or anywhere else must name its athlete too.

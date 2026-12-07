@@ -175,10 +175,31 @@ def test_dev_settings_start_with_an_empty_environment() -> None:
     got = values("trailden_web.settings_dev")
     assert got["DEBUG"] is True
     assert got["ALLOWED_HOSTS"] == ["localhost", "127.0.0.1"]
-    # The development server's own origins, so the origin check (origin.py) lets its POSTs through.
-    assert got["CSRF_TRUSTED_ORIGINS"] == ["http://localhost:8000", "http://127.0.0.1:8000"]
+    # The development server's own origins (8000, and 8102 as web/README.md runs it) and Vite's dev server
+    # (5173), so the origin check (origin.py) lets their unsafe requests through (step 7.0, review M4).
+    assert got["CSRF_TRUSTED_ORIGINS"] == [
+        "http://localhost:8000", "http://127.0.0.1:8000", "http://localhost:8102", "http://127.0.0.1:8102",
+        "http://localhost:5173", "http://127.0.0.1:5173"]
     assert got["TRAILDEN_DEV_LOGIN_EMAIL"] is None
     assert got["MIDDLEWARE"][0] == "trailden_web.access.AccessMiddleware"
+
+
+def test_dev_settings_take_their_origins_from_one_variable() -> None:
+    got = values("trailden_web.settings_dev", TRAILDEN_DEV_ORIGINS="http://localhost:3000, http://[::1]:5173")
+    assert got["CSRF_TRUSTED_ORIGINS"] == ["http://localhost:3000", "http://[::1]:5173"]
+
+
+@pytest.mark.parametrize("value", ["localhost:5173", "http://localhost:5173/", "http://localhost:5173/api",
+                                   "http://LOCALHOST:5173", "*", " , "])
+def test_dev_settings_refuse_an_origin_of_the_wrong_shape(value: str) -> None:
+    reply = load("trailden_web.settings_dev", TRAILDEN_DEV_ORIGINS=value)
+    assert reply.returncode != 0
+    assert "TRAILDEN_DEV_ORIGINS" in reply.stderr
+
+
+def test_production_has_no_dev_origins() -> None:
+    got = values("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY, TRAILDEN_DEV_ORIGINS="http://x:1")
+    assert got["CSRF_TRUSTED_ORIGINS"] == ["https://trailden.wolfsden.zone"]
 
 
 def test_dev_settings_take_the_dev_login_and_ignore_other_hosts() -> None:
