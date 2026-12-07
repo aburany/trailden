@@ -38,6 +38,7 @@ from trailden_web.training.jobs import (
     PROCESS_TASK,
     RECOMPUTE_FITNESS_TASK,
     RECOMPUTE_LOAD_TASK,
+    RECOMPUTE_RECORDS_TASK,
     RECOMPUTE_TASK,
 )
 from trailden_web.training.models import (
@@ -120,7 +121,7 @@ def test_an_import_saves_one_fitness_job_and_its_rows_are_a_full_runs(
     files_ = [ride(T0), run(T0 + days(1)), strength(T0 + days(3)), ride(T0 + days(5)), run(T0 + days(5))]
     store_all(athlete, *files_)
     assert [name for name, _ in queued()] == [PROCESS_TASK] * 5
-    assert run_jobs() == 6  # five files, then one fitness job for all five
+    assert run_jobs() == 7  # five files, then one fitness job for all five (and one records job)
     assert done(results) == [True]  # nothing was stored: the whole history
     assert_like_scratch(athlete)
     rows = MetricSnapshot.objects.of(athlete)
@@ -243,7 +244,8 @@ def test_a_version_recompute_that_moves_a_workouts_day_marks_its_old_day_too(
     Activity.objects.of(athlete).filter(pk=activity.pk).update(engine_version="0.0.0-old")
     call_command("recompute", stdout=io.StringIO())
     assert Activity.objects.of(athlete).get(pk=activity.pk).utc_offset_min == 600
-    assert queued() == [(RECOMPUTE_FITNESS_TASK, {"athlete_id": athlete.pk})]
+    assert queued() == [(RECOMPUTE_FITNESS_TASK, {"athlete_id": athlete.pk}),
+                        (RECOMPUTE_RECORDS_TASK, {"athlete_id": athlete.pk})]
     run_jobs()
     assert done(results) == [True, True, False]
     assert_like_scratch(athlete)
@@ -378,9 +380,10 @@ def test_recompute_all_marks_everything_and_the_job_does_it_once(
         athlete: Athlete, results: list[fitness.FitnessRecompute]) -> None:
     store_and_process(athlete, ride(T0), run(T0 + days(2)), ride(T0 + days(5)))
     call_command("recompute", "--all", stdout=io.StringIO())
-    assert queued() == [(RECOMPUTE_FITNESS_TASK, {"athlete_id": athlete.pk})]
+    assert queued() == [(RECOMPUTE_FITNESS_TASK, {"athlete_id": athlete.pk}),
+                        (RECOMPUTE_RECORDS_TASK, {"athlete_id": athlete.pk})]
     assert FitnessRecomputeMark.objects.of(athlete).get().since is None
-    assert run_jobs() == 1
+    assert run_jobs() == 2
     assert done(results) == [True, True]
     assert_like_scratch(athlete)
 
@@ -447,10 +450,12 @@ def test_a_mark_left_by_a_failed_job_gets_a_job_again(athlete: Athlete,
     with pytest.raises(jobs.JobFailed):
         run_jobs()
     assert FitnessRecomputeMark.objects.of(athlete).get().since == D0 + timedelta(days=6)  # kept
-    assert queued() == []  # the failed job is no longer waiting
+    # The failed job is no longer waiting (the records job, saved after it, still is).
+    assert queued() == [(RECOMPUTE_RECORDS_TASK, {"athlete_id": athlete.pk})]
     monkeypatch.undo()
     assert recompute.recompute_stale(athlete.pk).line() == "activities=0 retried=0 failed=0 errors=none"
-    assert queued() == [(RECOMPUTE_FITNESS_TASK, {"athlete_id": athlete.pk})]
+    assert queued() == [(RECOMPUTE_RECORDS_TASK, {"athlete_id": athlete.pk}),
+                        (RECOMPUTE_FITNESS_TASK, {"athlete_id": athlete.pk})]
     run_jobs()
     assert_like_scratch(athlete)
 

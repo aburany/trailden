@@ -1,0 +1,350 @@
+"""What the pages read of best efforts, records, streaks and totals (step 7 makes the pages): plain functions.
+
+- ``family_records(athlete, family, year=None)``: a family's records, all-time or in one year: for every
+  effort, today's best three (the stored entries whose rank now is 3 or better), best first.
+- ``activity_entries(athlete, activity_id)``: an activity's entries, its badges ("2nd best 5 km at the time",
+  all-time and in its year).
+- ``new_entries(athlete, since=None)``: the entries announced as new (``records.is_fresh``), newest first.
+- ``streaks(athlete, now=None)``: the current and the longest streaks of days and of weeks, for the
+  athlete's local today.
+- ``totals(athlete, period, first, last, scope="all")``: the totals of the weeks, months or years from the
+  one holding ``first`` to the one holding ``last``, for all sports or one (``sport:<family>``).
+
+**The records are stored** (``Achievement``, kept up to date by the records job). **Streaks and totals are
+worked out here, on read** (our choice), by the engine's ``streaks_of`` and ``totals_of`` over every stored
+stage-A row, from the row's columns (start, offset, family, distance, moving time, climbing), never its jsonb:
+- streaks depend on "now" (the athlete's local today), and a day starts at midnight in the home zone, not
+  when a job runs; stored streaks would need a job every midnight, and the reader would need the rows anyway;
+- totals carry the load points, which change without any stage-A write (a threshold recompute, an RPE edit).
+  Read here, the points are always the stored load's (``picked_points``), with nothing to keep up to date.
+Ten years of a workout a day are read in tens of milliseconds (web README, "Best efforts, records, streaks
+and totals").
+
+Every result says whether it is up to date (``Freshness``): something that will change it may still wait for
+the worker (``pending``), or stored rows are of another engine version or other settings (``outdated``: the
+next update's recompute works them out again). Nothing here writes, and nothing is logged.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+
+from django.db.models import Exists, QuerySet
+from django.utils import timezone
+
+from trailden_engine.errors import EngineError
+from trailden_engine.fitness import SCOPE_ALL, family_of
+from trailden_engine.load.codes import FAMILIES
+from trailden_engine.records import (
+    EFFORT_LONGEST_DISTANCE,
+    EFFORT_LONGEST_TIME,
+    EFFORT_MOST_CLIMB,
+    KIND_DISTANCE,
+    KIND_DURATION,
+    PERIOD_ALL,
+    PERIOD_MONTH,
+    PERIOD_WEEK,
+    PERIOD_YEAR,
+    ActivityEfforts,
+    HistoryItem,
+    PeriodTotal,
+    RecordEntry,
+    Streaks,
+    distance_code,
+    effort_kind,
+    streaks_of,
+    totals_of,
+    year_period,
+)
+from trailden_engine.records.items import month_of, week_of, year_of
+from trailden_engine.version import ENGINE_VERSION
+from trailden_web.core.models import Athlete
+from trailden_web.training import days, records
+from trailden_web.training.codes import RawFileStatus
+from trailden_web.training.models import (
+    Achievement,
+    Activity,
+    BestEffort,
+    LoadRecomputeMark,
+    RawFile,
+    RecordsRecomputeMark,
+)
+
+WHOLE_ACTIVITY = (EFFORT_LONGEST_DISTANCE, EFFORT_LONGEST_TIME, EFFORT_MOST_CLIMB)
+TOTAL_PERIODS = (PERIOD_WEEK, PERIOD_MONTH, PERIOD_YEAR)
+# A workout's local day is at most 14 hours from its UTC date (``trailden_engine.days``): the rows read for a
+# range of totals reach two days past it, so no workout of a week, month or year at its ends is missed.
+MARGIN = timedelta(days=2)
+NEW_LIMIT = 50
+
+
+def _athlete_id(athlete: Athlete | int) -> int:
+    athlete_id = athlete.pk if isinstance(athlete, Athlete) else athlete
+    if type(athlete_id) is not int:
+        raise TypeError("an athlete, or the id of one")
+    return athlete_id
+
+
+@dataclass(frozen=True)
+class Freshness:
+    """Whether what was read is up to date."""
+
+    # Something waits for the worker that will change it: the records job (a change came in), a load
+    # recompute (a threshold changed: the totals' points), or files of the athlete not processed yet.
+    pending: bool
+    # Stored rows of another engine version or other settings: best efforts of another engine version or
+    # other effort settings (or an activity without them yet), or entries of other record settings. The next
+    # update's version recompute works them out again.
+    outdated: bool
+
+    @property
+    def up_to_date(self) -> bool:
+        return not self.pending and not self.outdated
+
+
+def freshness(athlete: Athlete | int) -> Freshness:
+    """Asked in one query (each part an ``EXISTS``): a page calls it with every read."""
+    athlete_id = _athlete_id(athlete)
+    current = Achievement.objects.of(athlete_id).filter(retired_at__isnull=True)
+    found = Athlete.objects.filter(pk=athlete_id).values_list(
+        Exists(RecordsRecomputeMark.objects.of(athlete_id)),
+        Exists(LoadRecomputeMark.objects.of(athlete_id)),
+        Exists(RawFile.objects.of(athlete_id).filter(status=RawFileStatus.WAITING.value)),
+        # Stage A of another engine version or other effort settings, or an activity without it.
+        Exists(BestEffort.objects.of(athlete_id).exclude(
+            engine_version=ENGINE_VERSION, settings_version=records.EFFORT_SETTINGS.version())),
+        Exists(Activity.objects.of(athlete_id).filter(best_efforts__isnull=True)),
+        Exists(current.exclude(engine_version=ENGINE_VERSION,
+                               settings_version=records.RECORD_SETTINGS.version()))).first()
+    if found is None:
+        return Freshness(pending=False, outdated=False)  # no such athlete: nothing of theirs is stored
+    marked, loading, waiting, old_efforts, missing, old_entries = (bool(flag) for flag in found)
+    return Freshness(pending=marked or loading or waiting, outdated=old_efforts or missing or old_entries)
+
+
+# ------------------------------------------------------------------ records
+
+
+@dataclass(frozen=True)
+class Record:
+    """One stored entry: the engine's ``RecordEntry`` (its ``ref`` is the activity's id), when its key was
+    first found, and whether it was announced as new then."""
+
+    entry: RecordEntry
+    found_at: datetime
+    announced: bool
+
+    @property
+    def activity_id(self) -> int:
+        return self.entry.ref
+
+
+def record_of(row: Achievement) -> Record:
+    """A stored row as a ``Record``. The row must have its activity (the readers below ask only for those)."""
+    if row.activity_id is None:
+        raise ValueError("an entry without its activity")
+    entry = RecordEntry(
+        key=row.key, family=row.family, effort=row.effort, period=row.period, ref=row.activity_id,
+        start=row.start, day=row.day, value=row.value, score=row.score, rank_at_time=row.rank_at_time,
+        rank_now=row.rank_now, engine_version=row.engine_version, settings_version=row.settings_version)
+    return Record(entry, row.found_at, row.announced)
+
+
+def effort_order(family: str, effort: str) -> tuple[int, int, str]:
+    """The order a page lists a family's efforts in: the distances shortest first (as the settings name
+    them), then the durations shortest first, then the longest distance, the longest moving time and the most
+    climbing."""
+    kind = effort_kind(effort)
+    if kind == KIND_DISTANCE:
+        table = sorted(records.EFFORT_SETTINGS.distances.get(family, ()), key=lambda entry: entry[1])
+        codes = [distance_code(name) for name, _ in table]
+        return 0, codes.index(effort) if effort in codes else len(codes), effort
+    if kind == KIND_DURATION:
+        return 1, int(effort.rsplit(":", 1)[1]), effort
+    return 2, WHOLE_ACTIVITY.index(effort) if effort in WHOLE_ACTIVITY else len(WHOLE_ACTIVITY), effort
+
+
+def _current(athlete_id: int) -> QuerySet[Achievement]:
+    """The entries the last pass made, with their activity: what the pages show."""
+    return Achievement.objects.of(athlete_id).filter(retired_at__isnull=True, activity__isnull=False)
+
+
+@dataclass(frozen=True)
+class EffortRecords:
+    effort: str
+    records: tuple[Record, ...]  # best first (rank now; two of equal rank: the earlier)
+
+
+@dataclass(frozen=True)
+class FamilyRecords:
+    family: str
+    period: str  # "all" or "year:<year>"
+    efforts: tuple[EffortRecords, ...]  # in ``effort_order``; only efforts that have an entry
+    freshness: Freshness
+
+
+def family_records(athlete: Athlete | int, family: str, year: int | None = None) -> FamilyRecords:
+    """The records of one sport family, all-time (``year`` None) or in one calendar year (of the local day):
+    for every effort, the entries whose rank now is ``RecordSettings.max_rank`` (3) or better."""
+    athlete_id = _athlete_id(athlete)
+    if family not in FAMILIES:
+        raise ValueError("not a sport family")
+    try:
+        period = PERIOD_ALL if year is None else year_period(year)
+    except EngineError:
+        raise ValueError("a year is a whole number from 1 to 9999") from None
+    rows = (_current(athlete_id).filter(family=family, period=period,
+                                        rank_now__lte=records.RECORD_SETTINGS.max_rank)
+            .order_by("rank_now", "start", "key"))
+    by_effort: dict[str, list[Record]] = {}
+    for row in rows:
+        by_effort.setdefault(row.effort, []).append(record_of(row))
+    efforts = tuple(EffortRecords(effort, tuple(found)) for effort, found in
+                    sorted(by_effort.items(), key=lambda pair: effort_order(family, pair[0])))
+    return FamilyRecords(family, period, efforts, freshness(athlete_id))
+
+
+def _ordered(found: Iterable[Record]) -> tuple[Record, ...]:
+    """All-time first, then by year; in a period, in ``effort_order``."""
+    return tuple(sorted(found, key=lambda r: (r.entry.period != PERIOD_ALL, r.entry.period,
+                                               effort_order(r.entry.family, r.entry.effort))))
+
+
+@dataclass(frozen=True)
+class ActivityRecords:
+    activity_id: int
+    records: tuple[Record, ...]  # all-time first, then its year; in ``effort_order``
+    freshness: Freshness
+
+
+def activity_entries(athlete: Athlete | int, activity_id: int) -> ActivityRecords:
+    """An activity's entries: each says its rank at the time (its badge) and its rank now."""
+    athlete_id = _athlete_id(athlete)
+    if type(activity_id) is not int:
+        raise TypeError("the id of an activity")
+    rows = _current(athlete_id).filter(activity_id=activity_id)
+    return ActivityRecords(activity_id, _ordered(record_of(row) for row in rows), freshness(athlete_id))
+
+
+@dataclass(frozen=True)
+class NewRecords:
+    since: datetime
+    records: tuple[Record, ...]  # newest found first
+    freshness: Freshness
+
+
+def new_entries(athlete: Athlete | int, since: datetime | None = None, *, limit: int = NEW_LIMIT,
+                now: datetime | None = None) -> NewRecords:
+    """The entries announced as new (``records.is_fresh``), found at or after ``since`` (default: within
+    ``records.FRESH_WITHIN`` before now), newest first, at most ``limit``. An entry that was retired since is
+    left out."""
+    athlete_id = _athlete_id(athlete)
+    if since is None:
+        since = (timezone.now() if now is None else now) - records.FRESH_WITHIN
+    if since.tzinfo is None or since.utcoffset() is None:
+        raise ValueError("an aware time")
+    if type(limit) is not int or limit < 1:
+        raise ValueError("a limit is a whole number of at least 1")
+    rows = (_current(athlete_id).filter(announced=True, found_at__gte=since)
+            .order_by("-found_at", "-start", "key")[:limit])
+    found = [record_of(row) for row in rows]
+    found.sort(key=lambda r: (-r.found_at.timestamp(), -r.entry.start.timestamp(),
+                              r.entry.period != PERIOD_ALL, r.entry.period,
+                              effort_order(r.entry.family, r.entry.effort)))
+    return NewRecords(since, tuple(found), freshness(athlete_id))
+
+
+# ------------------------------------------------------------------ streaks and totals, worked out on read
+
+
+def _items(rows: Iterable[tuple[Any, ...]]) -> list[HistoryItem]:
+    """Stage-A rows read from their columns (``_COLUMNS``, and the load's points when asked for), as the
+    engine's items: start, offset, family, the activity's own totals and its versions. The efforts and the
+    marks only the records read (indoor, cut, GPS height, the distance's source) are left empty: streaks and
+    totals never read them (a test holds the results to the engine's over the full rows)."""
+    return [HistoryItem(row[0], ActivityEfforts(
+        start=row[1], utc_offset_min=row[2], family=row[3], indoor=False, cut=None, gpx_altitude=False,
+        distance_source="", distance_m=row[5], moving_s=row[4], climb_m=row[6], efforts=(),
+        engine_version=row[7], settings_version=row[8]), row[9] if len(row) > len(_COLUMNS) else None)
+        for row in rows]
+
+
+_COLUMNS = ("activity_id", "start", "utc_offset_min", "family", "moving_s", "distance_m", "climb_m",
+            "engine_version", "settings_version")
+_POINTS = "activity__load__picked_points"  # a left join: None when the activity has no load row
+
+
+@dataclass(frozen=True)
+class StreaksNow:
+    streaks: Streaks  # the engine's: today, the current and the longest streaks of days and of weeks
+    freshness: Freshness
+
+
+def streaks(athlete: Athlete | int, *, now: datetime | None = None) -> StreaksNow:
+    """The streaks for the athlete's local today (``now``: the moment to work them out for, default now),
+    from every stored stage-A row. Rules: the engine's ``streaks_of`` (a workout day is 10 minutes of moving
+    time, all sports together)."""
+    athlete_id = _athlete_id(athlete)
+    rows = BestEffort.objects.of(athlete_id).values_list(*_COLUMNS)  # no points: streaks don't read them
+    found = streaks_of(_items(rows), days.home_zone_of(athlete_id), timezone.now() if now is None else now,
+                       records.STREAK_SETTINGS)
+    return StreaksNow(found, freshness(athlete_id))
+
+
+def period_start(period: str, day: date) -> date:
+    """The first day of the week (its Monday), the month or the year that holds ``day``."""
+    if period == PERIOD_WEEK:
+        return week_of(day)
+    if period == PERIOD_MONTH:
+        return month_of(day)
+    if period == PERIOD_YEAR:
+        return year_of(day)
+    raise ValueError("a period is 'week', 'month' or 'year'")
+
+
+def _next_start(period: str, first: date) -> date:
+    """The first day of the period after the one that starts on ``first``."""
+    if period == PERIOD_WEEK:
+        return first + timedelta(days=7)
+    if period == PERIOD_MONTH:
+        return (first + timedelta(days=32)).replace(day=1)
+    return first.replace(year=first.year + 1)
+
+
+@dataclass(frozen=True)
+class Totals:
+    period: str  # "week", "month" or "year"
+    first: date  # the first day of the first period of the range
+    last: date  # the first day of the last period of the range
+    scope: str
+    totals: tuple[PeriodTotal, ...]  # the engine's, oldest first; only periods that hold an activity
+    freshness: Freshness
+
+
+def totals(athlete: Athlete | int, period: str, first: date, last: date, scope: str = SCOPE_ALL) -> Totals:
+    """The totals of ``scope`` (``all`` or ``sport:<family>``) for every week, month or year from the one that
+    holds the local day ``first`` to the one that holds ``last``. Periods with no activity have no total (as
+    the engine's ``totals_of``): a page shows them as zero. The points are the stored loads' picked points; an
+    activity without a load row adds none and is counted in ``without_points``."""
+    athlete_id = _athlete_id(athlete)
+    if period not in TOTAL_PERIODS:
+        raise ValueError("a period is 'week', 'month' or 'year'")
+    try:
+        family_of(scope)
+    except EngineError:
+        raise ValueError("a scope is 'all' or 'sport:<family>'") from None
+    if first > last:
+        raise ValueError("the first day is after the last")
+    low, high = period_start(period, first), period_start(period, last)
+    since = datetime.combine(low, time.min, tzinfo=UTC) - MARGIN
+    until = datetime.combine(_next_start(period, high), time.min, tzinfo=UTC) + MARGIN
+    rows = BestEffort.objects.of(athlete_id).filter(start__gte=since, start__lt=until)
+    if scope != SCOPE_ALL:
+        rows = rows.filter(family=family_of(scope))  # one sport's totals need only its own rows
+    found = tuple(t for t in totals_of(_items(rows.values_list(*_COLUMNS, _POINTS)),
+                                       days.home_zone_of(athlete_id))
+                  if t.period == period and t.scope == scope and low <= t.first_day <= high)
+    return Totals(period, low, high, scope, found, freshness(athlete_id))

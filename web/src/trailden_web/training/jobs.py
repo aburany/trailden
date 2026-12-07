@@ -15,7 +15,7 @@ import logging
 
 from procrastinate.contrib.django import app
 
-from trailden_web.training import fitness, processing, recompute
+from trailden_web.training import fitness, processing, recompute, records
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -23,6 +23,7 @@ PROCESS_TASK = "trailden.process_raw_file"
 RECOMPUTE_LOAD_TASK = "trailden.recompute_load"
 RECOMPUTE_TASK = "trailden.recompute"
 RECOMPUTE_FITNESS_TASK = fitness.RECOMPUTE_FITNESS_TASK
+RECOMPUTE_RECORDS_TASK = records.RECOMPUTE_RECORDS_TASK
 INTERNAL = "internal_error"
 
 
@@ -75,4 +76,16 @@ def recompute_fitness(athlete_id: int) -> None:
         fitness.recompute_marked(athlete_id)
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("recompute_fitness failed: %s", type(exc).__name__)
+        raise JobFailed(INTERNAL) from None
+
+
+@app.task(name=RECOMPUTE_RECORDS_TASK, priority=records.RECORDS_PRIORITY)
+def recompute_records(athlete_id: int) -> None:
+    """After a stage-A row was written or removed, a day moved, or a setting or the engine version changed:
+    the athlete's records, from every stored stage-A row. At most one waits per athlete
+    (``records.queue_job``), and it runs after the files that wait to be processed."""
+    try:
+        records.recompute_marked(athlete_id)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("recompute_records failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None

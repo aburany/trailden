@@ -16,18 +16,21 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
 from pytest_django.fixtures import Settings
-from training_helpers import scratch
+from training_helpers import fresh_records, scratch, stored_records
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, fitness, fitness_read, madeup
+from trailden_web.training import days, fitness, fitness_read, madeup, records_read
 from trailden_web.training.models import (
+    Achievement,
     Activity,
     ActivityCurves,
     ActivityLoad,
+    BestEffort,
     FitnessRecomputeMark,
     ImportBatch,
     MetricSnapshot,
     RawFile,
+    RecordsRecomputeMark,
     ThresholdEntry,
 )
 
@@ -55,7 +58,7 @@ def make(*args: str) -> str:
 def everything(data_dir: Path) -> tuple[object, ...]:
     """What the command could change: the rows and the files."""
     tables = (Athlete, RawFile, Activity, ActivityLoad, ActivityCurves, ImportBatch, ThresholdEntry,
-              MetricSnapshot)
+              MetricSnapshot, BestEffort, Achievement)
     return (tuple(model.objects.count() for model in tables),
             sorted(str(p) for p in data_dir.rglob("*") if p.is_file()))
 
@@ -138,6 +141,15 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     # And what a page reads goes on to today.
     today = fitness_read.local_today(days.home_zone_of(athlete))
     assert fitness_read.series(athlete, madeup.DEFAULT_START, today).days[-1].date == today
+    # The best efforts and the records (step 5c): there, a fresh records_of's; streaks and totals read.
+    assert BestEffort.objects.of(athlete).count() == 17
+    assert Achievement.objects.of(athlete).filter(retired_at__isnull=True).exists()
+    assert stored_records(athlete) == fresh_records(athlete)
+    assert not RecordsRecomputeMark.objects.of(athlete).exists()
+    assert records_read.family_records(athlete, "run").efforts
+    assert records_read.streaks(athlete).streaks.days_longest.length >= 2
+    months = records_read.totals(athlete, "month", madeup.DEFAULT_START, max(found.values())).totals
+    assert sum(t.count for t in months) == 17
 
     before = everything(data_dir)
     with pytest.raises(CommandError, match="exists already"):

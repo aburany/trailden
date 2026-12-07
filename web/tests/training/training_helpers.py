@@ -16,12 +16,14 @@ from procrastinate.contrib.django import app
 from trailden_engine.days import local_day
 from trailden_engine.fitness import FitnessSettings, LoadRecord, MetricRow, daily_load, rows_of, run_model
 from trailden_engine.load import ActivityLoad as EngineLoad
+from trailden_engine.records import ActivityEfforts, HistoryItem, RecordEntry, RecordSettings
+from trailden_engine.records import records_of as engine_records_of
 from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import Athlete
 from trailden_web.training import batches, fitness, store
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.days import home_zone_of
-from trailden_web.training.models import ActivityLoad, ImportBatch
+from trailden_web.training.models import Achievement, ActivityLoad, BestEffort, ImportBatch
 
 T0 = datetime(2026, 3, 2, 7, 0, tzinfo=UTC)  # a Monday
 ORIGIN = (46.2, 14.1)
@@ -122,3 +124,29 @@ def scratch(athlete: Athlete, *, until: date | None = None,
     last = max(local_day(r.start, r.utc_offset_min, home) for r in records)
     run_ = run_model(daily_load(records, home, until or last), settings or fitness.FITNESS_SETTINGS)
     return sorted(rows_of(run_), key=lambda r: (r.date, r.scope, r.key))
+
+
+def stage_a_items(athlete: Athlete) -> list[HistoryItem]:
+    """The athlete's stored best efforts (step 5c) as the engine's items, made here from each row's jsonb (not
+    with ``records.stored_items``), with the picked points of its load row (None: no load row)."""
+    points = dict(ActivityLoad.objects.of(athlete).values_list("activity_id", "picked_points"))
+    return [HistoryItem(row.activity_id, ActivityEfforts.from_dict(row.data), points.get(row.activity_id))
+            for row in BestEffort.objects.of(athlete).order_by("id")]
+
+
+def fresh_records(athlete: Athlete, settings: RecordSettings | None = None) -> list[RecordEntry]:
+    """The records of a fresh ``records_of`` over the stored best efforts, by key."""
+    found = engine_records_of(stage_a_items(athlete), home_zone_of(athlete), settings)
+    return sorted(found, key=lambda entry: entry.key)
+
+
+def stored_records(athlete: Athlete) -> list[RecordEntry]:
+    """The stored entries that are not retired, as the engine's ``RecordEntry``, by key (made here, not with
+    ``records_read``)."""
+    out = []
+    for row in Achievement.objects.of(athlete).filter(retired_at__isnull=True).order_by("key"):
+        assert row.activity_id is not None
+        out.append(RecordEntry(row.key, row.family, row.effort, row.period, row.activity_id, row.start,
+                               row.day, row.value, row.score, row.rank_at_time, row.rank_now,
+                               row.engine_version, row.settings_version))
+    return out

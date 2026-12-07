@@ -9,7 +9,7 @@ home zone, also when the zone is changed later.
 - ``days_of(athlete, activities)``: the day of each activity, the home zone looked up once (a year at a time).
 - ``day_of(activity, home)``: one activity, with a zone looked up already.
 - ``home_zone_of(athlete)`` / ``set_home_zone(athlete, name)``: read and change the home zone (a change marks
-  the fitness rows of the days it moves).
+  the fitness rows of the days it moves, and the records when a day moves).
 
 Neither the offset nor the home zone goes into a log line or an error text: both say where the athlete was.
 """
@@ -59,10 +59,13 @@ def set_home_zone(athlete: Athlete, name: str) -> ZoneInfo:
     """Change the athlete's home zone. Raises ``ZoneRefused`` (nothing stored) for a name that is not a zone.
 
     No workout is rewritten: the day of a workout is worked out when it is asked for. Only the stored fitness
-    rows depend on it: the days of workouts without a recorded offset can move, so the rows are marked stale
-    from the first day that moves (the engine's ``first_moved_day``; none moves: nothing is marked), and the
-    fitness job works them out again. The zone is changed and the rows marked under the athlete's lock."""
-    from trailden_web.training import fitness  # here, not at the top: fitness reads the home zone from here
+    rows and records depend on it: the days of workouts without a recorded offset can move, so the fitness
+    rows are marked stale from the first day that moves (the engine's ``first_moved_day``; none moves: nothing
+    is marked), and the records when the day of a stored best-efforts row moves
+    (``records.mark_if_days_move``: an entry stores its day and year); their jobs work them out again. The
+    zone is changed and the rows marked under the athlete's lock."""
+    # Here, not at the top: fitness and records read the home zone from here.
+    from trailden_web.training import fitness, records
 
     zone = checked_zone(name)
     with transaction.atomic():
@@ -73,6 +76,7 @@ def set_home_zone(athlete: Athlete, name: str) -> ZoneInfo:
         moved = first_moved_day(fitness.load_records(_athlete_id(athlete)), old, zone)
         if moved is not None:
             fitness.mark_from(_athlete_id(athlete), moved)
+        records.mark_if_days_move(_athlete_id(athlete), old, zone)
     return zone
 
 

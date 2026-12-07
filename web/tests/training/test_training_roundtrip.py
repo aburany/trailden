@@ -27,15 +27,17 @@ from trailden_engine.load import (
 )
 from trailden_engine.load.codes import Confidence
 from trailden_engine.pipeline import read_activity
+from trailden_engine.records import ActivityEfforts, efforts_of
 from trailden_engine.testing.synth import Leg, Scenario, to_fit
 from trailden_web.core.models import Athlete
-from trailden_web.training import files, history, streams, thresholds
+from trailden_web.training import files, history, records, streams, thresholds
 from trailden_web.training.codes import REPORT_COUNTS, SOURCE_FIELDS
 from trailden_web.training.models import (
     Activity,
     ActivityCurves,
     ActivityLoad,
     ActivitySource,
+    BestEffort,
     ImportBatch,
     MetricSnapshot,
     RawFile,
@@ -68,7 +70,8 @@ def test_every_jsonb_column_is_plain_json_and_gives_back_the_engines_results(ath
     for source in ActivitySource.objects.of(athlete).select_related("activity"):
         raw = raws[source.raw_file_id]
         assert raw.stored_path is not None
-        fresh = prepare_activity(read_activity(files.absolute(raw.stored_path).read_bytes()))
+        read = read_activity(files.absolute(raw.stored_path).read_bytes())
+        fresh = prepare_activity(read)
         curves = ActivityCurves.objects.of(athlete).get(activity=source.activity)
         load = ActivityLoad.objects.of(athlete).get(activity=source.activity)
         # Plain JSON, no NaN or infinity, and back into the engine's types: equal to a fresh read of the file.
@@ -82,6 +85,11 @@ def test_every_jsonb_column_is_plain_json_and_gives_back_the_engines_results(ath
             expected.picked_method.value, expected.picked_points, expected.picked_confidence.value,
             expected.family)
         assert plain_json(source.fields) == list(SOURCE_FIELDS)
+        # The best efforts (step 5c): equal to stage A on a fresh read.
+        efforts = BestEffort.objects.of(athlete).get(activity=source.activity)
+        assert plain_json(efforts.data) == efforts.data
+        assert ActivityEfforts.from_dict(efforts.data) == efforts_of(
+            read, records.EFFORT_SETTINGS, prepared=fresh, curves=curves_of(fresh))
     report = ImportBatch.objects.of(athlete).get(pk=batch.pk).report
     assert plain_json(report) == report
     assert set(report) == {*REPORT_COUNTS, "errors"}

@@ -43,7 +43,7 @@ def test_a_fit_a_gpx_and_a_tcx_file_each_become_an_activity(athlete: Athlete, da
     assert queued() == [(PROCESS_TASK, {"athlete_id": athlete.pk, "raw_file_id": r.pk}) for r in raws]
     assert ImportBatch.objects.of(athlete).get().status == BatchStatus.PROCESSING.value
 
-    assert run_jobs() == 4  # the three files, then one fitness recompute for the three
+    assert run_jobs() == 5  # the three files, then one fitness and one records recompute for the three
     activities = list(Activity.objects.of(athlete).order_by("start_time"))
     assert [(a.family, a.start_time) for a in activities] == [
         ("ride", T0), ("run", T0 + days(1)), ("run", T0 + days(2))]

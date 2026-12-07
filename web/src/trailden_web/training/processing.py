@@ -11,7 +11,8 @@ RPE scores a strength session.
 
 Every load row written here marks the athlete's fitness rows as stale from the workout's local day
 (``fitness.mark_workouts``), in the same transaction; a workout whose day moved when its file was read again
-marks its old day too.
+marks its old day too. With the curves, the activity's best efforts (stage A of the records, step 5c) are
+written too, and the athlete's records are marked as stale (``records``).
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ from trailden_engine.model import (
 )
 from trailden_engine.pipeline import read_activity
 from trailden_engine.version import ENGINE_VERSION
-from trailden_web.training import batches, files, fitness, history, locks, streams
+from trailden_web.training import batches, files, fitness, history, locks, records, streams
 from trailden_web.training.codes import SOURCE_FIELDS, RawFileStatus, StoreError
 from trailden_web.training.models import (
     Activity,
@@ -137,9 +138,11 @@ def edit_of(activity: Activity) -> ActivityEdit | None:
 
 def derive(activity: Activity, engine: EngineActivity, threshold_history: ThresholdHistory,
            edit: ActivityEdit | None, *, curves: bool = True) -> None:
-    """Write the activity's curves (unless ``curves`` is False) and its load, and mark the athlete's fitness
-    rows as stale from the activity's local day. Raises ``EngineError``. The caller holds the athlete's lock,
-    in a transaction."""
+    """Write the activity's curves and best efforts (unless ``curves`` is False: a threshold recompute, which
+    changes neither) and its load, and mark the athlete's fitness rows as stale from the activity's local day,
+    and the records when the best efforts were written. Raises ``EngineError`` (the curves or the load); best
+    efforts the engine refuses leave the activity without them (``records.store_efforts``). The caller holds
+    the athlete's lock, in a transaction."""
     if edit is not None and edit.sport_override:
         engine = replace(engine, sport_family=edit.sport_override)
     prepared = prepare_activity(engine)
@@ -150,6 +153,7 @@ def derive(activity: Activity, engine: EngineActivity, threshold_history: Thresh
             athlete_id=activity.athlete_id, activity=activity,
             defaults={"family": found.family, "data": found.to_dict(), "engine_version": found.engine_version,
                       "computed_at": now})
+        records.store_efforts(activity, engine, prepared, found, now)
     rpe = edit.rpe if edit is not None else None
     in_force = thresholds_at(threshold_history, prepared.start)
     load = compute_load(prepared, in_force, LOAD_SETTINGS, LOAD_POLICY, rpe=rpe)
@@ -160,6 +164,8 @@ def derive(activity: Activity, engine: EngineActivity, threshold_history: Thresh
                   "thresholds_valid_from": load.thresholds_valid_from, "data": load.to_dict(),
                   "engine_version": load.engine_version, "computed_at": now})
     fitness.mark_workouts(activity.athlete_id, [(activity.start_time, activity.utc_offset_min)])
+    if curves:
+        records.mark_stale(activity.athlete_id)
 
 
 def source_raw_file(activity: Activity) -> RawFile:

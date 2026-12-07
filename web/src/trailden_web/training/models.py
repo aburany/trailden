@@ -3,8 +3,8 @@
 The import chain (named in the plan): ``SourceConnection`` -> ``ImportBatch`` (holds the report) ->
 ``RawFile`` (sha256, source id, FIT file_id). ``Activity`` is the canonical record; ``ActivitySource`` says
 which raw file gave which of its parts. The athlete's own values (``ActivityEdit``) are kept apart, so a
-recompute never overwrites them. Derived rows (``ActivityCurves``, ``ActivityLoad``) hold the engine's
-results as jsonb and store the ``engine_version`` that made them.
+recompute never overwrites them. Derived rows (``ActivityCurves``, ``ActivityLoad``, ``BestEffort``) hold the
+engine's results as jsonb and store the ``engine_version`` that made them.
 
 A child row's athlete is always its parent's: besides Django's foreign key, the database has a second one on
 (parent id, athlete id) (migration 0002), so a row can never point at another athlete's row.
@@ -327,6 +327,113 @@ class ActivityLoad(models.Model):
         return f"ActivityLoad {self.pk}"
 
 
+def _offset_plausible(name: str) -> models.CheckConstraint:
+    """An offset is none, or from UTC-12:00 to UTC+14:00 in 15-minute steps (the engine's bounds)."""
+    return models.CheckConstraint(
+        condition=Q(utc_offset_min__isnull=True)
+        | (Q(utc_offset_min__gte=MIN_OFFSET_MIN) & Q(utc_offset_min__lte=MAX_OFFSET_MIN)
+           & Q(Exact(F("utc_offset_min") % OFFSET_STEP_MIN, 0))),
+        name=name)
+
+
+class BestEffort(models.Model):
+    """Stage A of the records (step 5c): what one activity gives to them, ``efforts_of(...).to_dict()``.
+
+    The plan's ``BestEffort``, as **one row per activity** (our choice): the engine works out an activity's
+    best efforts together (every distance, every duration, its own totals) and stage B reads them together,
+    so one jsonb per activity is what is written and read; a row per effort would only be split up and put
+    together again. The columns next to the jsonb are copies of the result's own values, the ones streaks
+    and totals read (``records_read``), so a page never parses ten years of jsonb. Written with the curves
+    (``processing.derive``); a threshold recompute leaves it (the efforts don't depend on thresholds)."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    activity = models.OneToOneField(Activity, on_delete=models.CASCADE, related_name="best_efforts")
+    family = models.CharField(max_length=16, choices=choices(SPORT_FAMILIES))  # the one used (edits count)
+    start = models.DateTimeField()  # the result's start (UTC): its day, week, year and record keys
+    utc_offset_min = models.SmallIntegerField(null=True, blank=True)  # the result's: the watch's offset
+    distance_m = models.FloatField(null=True, blank=True)  # the cleaned distance; None: none
+    moving_s = models.IntegerField()  # training seconds
+    climb_m = models.FloatField(null=True, blank=True)  # None: no altitude
+    data = models.JSONField()
+    engine_version = models.CharField(max_length=32)
+    settings_version = models.CharField(max_length=32)  # ``EffortSettings.version()``
+    computed_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.CheckConstraint(condition=Q(family__in=list(SPORT_FAMILIES)),
+                                   name="training_besteffort_family_known"),
+            models.CheckConstraint(condition=Q(moving_s__gte=0), name="training_besteffort_moving"),
+            models.CheckConstraint(
+                condition=(Q(distance_m__isnull=True) | (Q(distance_m__gte=0) & Q(distance_m__lt=INFINITY)))
+                & (Q(climb_m__isnull=True) | (Q(climb_m__gte=0) & Q(climb_m__lt=INFINITY))),
+                name="training_besteffort_sums"),
+            _offset_plausible("training_besteffort_offset_plausible"),
+        ]
+
+    def __str__(self) -> str:
+        return f"BestEffort {self.pk}"
+
+
+class Achievement(models.Model):
+    """Stage B of the records (step 5c): one ``RecordEntry`` of the engine, kept by its key.
+
+    One row per athlete and ``key``, ever (our choice): a key that is no longer made (an older import pushed
+    the activity below the third place, its sport changed, it was deleted) is **retired** (``retired_at``),
+    not deleted, and comes back in place, with its first ``found_at``, when it is made again.
+    So a key is announced at most once (``announced`` is decided once, when it is first found:
+    ``records.is_fresh``). Only ``records.py`` writes them, under the athlete's lock. The key is a hash of
+    things that can be guessed: like the value, it never goes into a log line, an error or a job's arguments.
+
+    ``activity`` is set to NULL when its activity is deleted (the records job, which the deletion marks, then
+    retires the row), so a re-import of the same file finds its key again and does not announce it twice. The
+    pages read only rows that are not retired and have an activity (``records_read``)."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    activity = models.ForeignKey(Activity, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name="achievements")
+    key = models.CharField(max_length=32)
+    family = models.CharField(max_length=16, choices=choices(SPORT_FAMILIES))
+    effort = models.CharField(max_length=64)  # "distance:5k", "duration:power:300", "longest:distance" ...
+    period = models.CharField(max_length=16)  # "all" or "year:<year>"
+    start = models.DateTimeField()  # the activity's start (UTC)
+    day = models.DateField()  # its local day (``days.day_of``'s rule)
+    value = models.FloatField()  # as measured: seconds, W, m/s or metres
+    score = models.BigIntegerField()  # the same in the whole steps ranks compare
+    rank_at_time = models.IntegerField()
+    rank_now = models.IntegerField()
+    engine_version = models.CharField(max_length=32)
+    settings_version = models.CharField(max_length=32)  # ``RecordSettings.version()``
+    found_at = models.DateTimeField()  # when the key was first found: never changed
+    announced = models.BooleanField()  # a "new" entry for the pages: decided once, when first found
+    retired_at = models.DateTimeField(null=True, blank=True)  # None: made by the last pass
+    updated_at = models.DateTimeField()  # when the stored values last changed
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "key"], name="training_achievement_one_per_key"),
+            models.CheckConstraint(condition=Q(key__regex=r"^[0-9a-f]{32}$"),
+                                   name="training_achievement_key"),
+            models.CheckConstraint(condition=Q(family__in=list(SPORT_FAMILIES)),
+                                   name="training_achievement_family_known"),
+            models.CheckConstraint(condition=Q(period__regex=r"^(all|year:[0-9]{4})$"),
+                                   name="training_achievement_period"),
+            models.CheckConstraint(condition=Q(rank_at_time__gte=1) & Q(rank_now__gte=F("rank_at_time")),
+                                   name="training_achievement_ranks"),
+        ]
+        indexes = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.Index(fields=["athlete", "family", "period"], name="training_achievement_list"),
+            models.Index(fields=["athlete", "found_at"], name="training_achievement_found"),
+        ]
+
+    def __str__(self) -> str:
+        return f"Achievement {self.pk}"  # never the key: it would end up in logs
+
+
 class ThresholdEntry(models.Model):
     """One value the athlete set: the engine's ``ThresholdEntry``, column for column.
 
@@ -421,6 +528,20 @@ class FitnessRecomputeMark(models.Model):
 
     def __str__(self) -> str:
         return f"FitnessRecomputeMark {self.pk}"  # never the day: it would end up in logs
+
+
+class RecordsRecomputeMark(models.Model):
+    """An athlete's records (``Achievement``) must be worked out again: a stage-A row was written or removed,
+    the home zone moved a workout's day, or the settings or the engine version changed
+    (``records.mark_stale``). The row is the mark: it holds nothing, because the job always works out the
+    whole history (a tenth of a second for ten years). At most one per athlete; the records job deletes it."""
+
+    athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
+
+    objects = ScopedQuerySet.as_manager()
+
+    def __str__(self) -> str:
+        return f"RecordsRecomputeMark {self.pk}"
 
 
 class AthleteProfile(models.Model):

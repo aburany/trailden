@@ -5,10 +5,13 @@
   thresholds). Every sport: the swim and "other" heart rates are copies of the run and ride ones.
 - ``recompute_stale``: after an engine version bump (or for everything, ``everything=True``). An activity
   whose own row, curves or load were made by another engine version is read again from its raw file:
-  streams, activity and derived rows. A raw file that failed under another engine version (or with an
-  internal error) is tried again, and one still waiting is processed. Then the fitness rows: those made by
-  other settings or another engine version are marked to be worked out again by the fitness job
-  (``fitness.mark_if_outdated``). Idempotent: run twice, the second run finds nothing to do.
+  streams, activity and derived rows. So is one whose best efforts (stage A of the records, step 5c) are
+  missing or of another engine version or other effort settings: an update fills in the rows of workouts
+  stored before step 5c. A raw file that failed under another engine version (or with an internal error) is
+  tried again, and one still waiting is processed. Then the fitness rows and the records: those made by other
+  settings or another engine version are marked to be worked out again by their jobs
+  (``fitness.mark_if_outdated``, ``records.mark_if_outdated``). Idempotent: run twice, the second run finds
+  nothing to do.
 
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
@@ -25,7 +28,7 @@ from django.db.models import Q
 from trailden_engine.errors import ErrorCode
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import files, fitness, history, locks, processing
+from trailden_web.training import files, fitness, history, locks, processing, records
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.models import Activity, ActivityLoad, ActivitySource, LoadRecomputeMark, RawFile
 
@@ -115,7 +118,9 @@ def stale_raw_files(athlete_id: int, *, everything: bool) -> list[int]:
     if not everything:
         activities = activities.filter(
             ~Q(engine_version=ENGINE_VERSION) | Q(curves__isnull=True) | Q(load__isnull=True)
-            | ~Q(curves__engine_version=ENGINE_VERSION) | ~Q(load__engine_version=ENGINE_VERSION))
+            | ~Q(curves__engine_version=ENGINE_VERSION) | ~Q(load__engine_version=ENGINE_VERSION)
+            | Q(best_efforts__isnull=True) | ~Q(best_efforts__engine_version=ENGINE_VERSION)
+            | ~Q(best_efforts__settings_version=records.EFFORT_SETTINGS.version()))
     from_activities = set(ActivitySource.objects.of(athlete_id).filter(activity__in=activities)
                           .values_list("raw_file_id", flat=True))
     failed = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.FAILED.value,
@@ -150,9 +155,10 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
                 counts.activities += 1
             else:
                 counts.retried += 1
-    # The fitness rows: those of other settings or another engine version, or all with ``everything``. The
-    # activities read again above marked their own days already.
+    # The fitness rows and the records: those of other settings or another engine version, or all with
+    # ``everything``. The activities read again above marked them already.
     fitness.mark_if_outdated(athlete_id, everything=everything)
+    records.mark_if_outdated(athlete_id, everything=everything)
     LOGGER.info("recompute: %s", counts.line())
     return counts
 

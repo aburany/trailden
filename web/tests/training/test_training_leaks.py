@@ -3,10 +3,10 @@
 Marker values are planted in the files (the device's product name and serial number, a GPX track name, TCX
 notes, a position, a broken file's text, the watch's offset from UTC), in the source id, in the athlete's home
 time zones, and in the text of an error no one expected. Every logger is read at DEBUG while a real worker
-imports, a threshold change recomputes, a home-zone change marks the fitness rows (step 5b) and the fitness
-job works them out, and the recompute and sweep commands run. None of the markers may show up in the log, the
-commands' output, a stored error code or a batch report; nor may a workout's day (the fitness mark's day) or
-a stored fitness number. A job's arguments are ids only.
+imports, a threshold change recomputes, a home-zone change marks the fitness rows (step 5b) and the records
+(step 5c) and their jobs work them out, and the recompute and sweep commands run. None of the markers may show
+up in the log, the commands' output, a stored error code or a batch report; nor may a workout's day (the
+fitness mark's day), a stored fitness number, or a record's key or value. A job's arguments are ids only.
 """
 
 from __future__ import annotations
@@ -26,15 +26,23 @@ from training_helpers import run_jobs, store_all
 
 from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, days, files, fitness, jobs, store, thresholds
+from trailden_web.training import batches, days, files, fitness, jobs, records, store, thresholds
 from trailden_web.training.codes import ConnectionKind
-from trailden_web.training.jobs import PROCESS_TASK, RECOMPUTE_FITNESS_TASK, RECOMPUTE_LOAD_TASK
+from trailden_web.training.jobs import (
+    PROCESS_TASK,
+    RECOMPUTE_FITNESS_TASK,
+    RECOMPUTE_LOAD_TASK,
+    RECOMPUTE_RECORDS_TASK,
+)
 from trailden_web.training.models import (
+    Achievement,
     Activity,
+    BestEffort,
     FitnessRecomputeMark,
     ImportBatch,
     MetricSnapshot,
     RawFile,
+    RecordsRecomputeMark,
 )
 
 T0 = Scenario((Leg(600, 3.0),)).start
@@ -86,6 +94,15 @@ def stored_numbers(athlete: Athlete) -> list[str]:
     return sorted({repr(v) for v in values if len(repr(v)) >= 8})
 
 
+def record_markers(athlete: Athlete) -> list[str]:
+    """The stored records (step 5c): every key (a hash of guessable things), and the values of the entries and
+    of the best efforts' own totals, as Python prints them (long enough not to be anything else by chance)."""
+    rows = Achievement.objects.of(athlete).values_list("key", "value")
+    sums = BestEffort.objects.of(athlete).values_list("distance_m", "climb_m")
+    values = {v for _, v in rows} | {v for pair in sums for v in pair if v is not None}
+    return sorted({key for key, _ in rows} | {repr(v) for v in values if len(repr(v)) >= 8})
+
+
 @pytest.mark.django_db(transaction=True)
 def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCaptureFixture,
                                          capsys: pytest.CaptureFixture[str],
@@ -126,6 +143,7 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         call_command("procrastinate", "worker", "--one-shot")
         assert not FitnessRecomputeMark.objects.of(athlete).exists()
         numbers = stored_numbers(athlete)
+        keys = record_markers(athlete)
         call_command("recompute", "--all", stdout=out)
         call_command("sweep_files", "--minutes", "0", stdout=out)
     finally:
@@ -134,8 +152,8 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
             cursor.execute("DELETE FROM procrastinate_jobs")
 
     # A job's arguments are ids only (Procrastinate logs them): the fitness job's too.
-    assert names == [PROCESS_TASK] * 5 + [RECOMPUTE_LOAD_TASK, RECOMPUTE_FITNESS_TASK]
-    assert [sorted(a) for a in arguments] == [["athlete_id", "raw_file_id"]] * 5 + [["athlete_id"]] * 2
+    assert names == [PROCESS_TASK] * 5 + [RECOMPUTE_LOAD_TASK, RECOMPUTE_FITNESS_TASK, RECOMPUTE_RECORDS_TASK]
+    assert [sorted(a) for a in arguments] == [["athlete_id", "raw_file_id"]] * 5 + [["athlete_id"]] * 3
     assert all(type(value) is int for a in arguments for value in a.values())
     assert len(numbers) >= 5  # the fitness rows were there, with numbers worth looking for
     # The offset and the zone were really there (the test is meaningless otherwise), and were used.
@@ -156,10 +174,12 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
     everything = "\n".join([caplog.text, out.getvalue(), printed.out, printed.err, json.dumps(report),
                             json.dumps(codes),
                             *(str(r.msg) for r in caplog.records), *(repr(r.args) for r in caplog.records)])
-    for marker in (*MARKERS, *DAY_FORMS, *numbers):
+    assert len(keys) >= 10  # the records were there, with keys and values worth looking for
+    for marker in (*MARKERS, *DAY_FORMS, *numbers, *keys):
         assert marker not in everything, marker
     assert not re.search(r"(?<!\w)-570(?!\d)", everything)  # the offset in minutes, never inside an id
     assert "fitness rows of athlete" in caplog.text  # the fitness job logged, in counts only
+    assert "records of athlete" in caplog.text  # and the records job
 
 
 @pytest.mark.django_db
@@ -180,4 +200,25 @@ def test_a_failing_fitness_job_logs_its_class_name_only(athlete: Athlete, caplog
     everything = "\n".join([caplog.text, *(str(r.msg) for r in caplog.records),
                             *(repr(r.args) for r in caplog.records)])
     for marker in ("PLANTEDFITNESSq7", "2026-01-01", "41.98765432"):
+        assert marker not in everything, marker
+
+
+@pytest.mark.django_db
+def test_a_failing_records_job_logs_its_class_name_only(athlete: Athlete, caplog: pytest.LogCaptureFixture,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    caplog.set_level(logging.DEBUG)
+    planted = "PLANTEDRECORDSq7 0123456789abcdef0123456789abcdef on 2026-01-01: 1234.56789"
+
+    def boom(*args: object, **kwargs: object) -> object:
+        raise RuntimeError(planted)  # a failure no one expected, with a key, a day and a value in its text
+
+    monkeypatch.setattr(records, "records_of", boom)
+    store_all(athlete, to_fit(Scenario((Leg(900, 3.1, 150, cadence=84),), "running", start=T0)))
+    with pytest.raises(jobs.JobFailed, match=r"^internal_error$"):
+        run_jobs()
+    assert "recompute_records failed: RuntimeError" in caplog.text
+    assert RecordsRecomputeMark.objects.of(athlete).exists()  # left for the next change, or the next update
+    everything = "\n".join([caplog.text, *(str(r.msg) for r in caplog.records),
+                            *(repr(r.args) for r in caplog.records)])
+    for marker in ("PLANTEDRECORDSq7", "0123456789abcdef", "2026-01-01", "1234.56789"):
         assert marker not in everything, marker

@@ -44,6 +44,8 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
 - Step 5a (engine only) is built: training load per sport on one scale (one hour at threshold = 100 points), the
   thresholds found from my own data with a history, and the cleaning and curves they need. Which method counts
   for the points of one sport is an open question, kept as an input (`engine/README.md`, "Load and thresholds").
+- Step 5c is built: best efforts, records, streaks and totals, worked out by the engine and kept in the database
+  (records by key, always up to date; streaks and totals read on demand); no pages yet (`web/README.md`).
 
 ## Working on it
 

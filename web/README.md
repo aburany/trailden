@@ -304,6 +304,9 @@ code to check) (named in the plan).
 | `FitnessRecomputeMark` | one per athlete: the earliest local day whose fitness rows must be worked out again, or none for all of them (our choice: see "Fitness, fatigue and form") |
 | `AthleteProfile` | the athlete's own settings: for now only the home time zone (see "Which day a workout belongs to"). At most one row; no row means the defaults (our choice) |
 | `MetricSnapshot` | long and narrow (named in the plan): date, scope, key, value, low, high, model_version, explanation. The engine's fitness, fatigue and form rows, one per day, scope (`all` or `sport:<family>`) and key (`load`, `fitness`, `fatigue`, `form`), kept up to date by a job (see "Fitness, fatigue and form"). A `date` is the local day `days.day_of` gives |
+| `BestEffort` | the plan's table, as one row per activity (our choice): its best efforts and own totals, `efforts_of(...).to_dict()` as jsonb, `engine_version`, `settings_version`, and as columns the values streaks and totals read (family, start, offset, distance, moving time, climbing). See "Best efforts, records, streaks and totals" |
+| `Achievement` | named in the plan: one row per athlete and record key (the engine's `RecordEntry`, column for column: family, effort, period, activity, start, day, value, score, ranks, versions), with when the key was first found, whether it was announced as new, and when it was retired. Kept up to date by a job |
+| `RecordsRecomputeMark` | one per athlete: its records must be worked out again (our choice, as `FitnessRecomputeMark`) |
 
 The database checks what it can (our choice): one raw file per sha256 per athlete; one load and one curves
 row per activity; a failed raw file has a known code, and only a failed one has a code; a sha256 is 64
@@ -317,12 +320,12 @@ one on (parent id, athlete id) (migration 0002). So a raw file can't sit in anot
 source can't join one athlete's activity to another's file, a load row can't belong to another athlete's
 activity.
 
-Times: the start is stored in UTC, with the offset the watch recorded next to it. No local date is stored
-(see the next section).
+Times: the start is stored in UTC, with the offset the watch recorded next to it. No local date is stored on
+the activity (see the next section); derived rows that carry a day (`MetricSnapshot.date`,
+`Achievement.day`) are worked out again when a home-zone change moves one.
 
-Not in this step: `Lap` (the engine outputs no laps yet), `Gear`, `BestEffort` (step 5c), `StrengthSet`,
-`BodyMeasurement`, `Dashboard`, `Widget`, `Achievement`. The file's own totals (`DeviceTotals`) are not stored
-yet.
+Not in this step: `Lap` (the engine outputs no laps yet), `Gear`, `StrengthSet`, `BodyMeasurement`,
+`Dashboard`, `Widget`. The file's own totals (`DeviceTotals`) are not stored yet.
 
 ### Which day a workout belongs to
 
@@ -333,8 +336,10 @@ zone uses the home time zone**, at that instant: so a GPX file follows summer an
 - **What is stored:** only the offset the device recorded, on the activity (`utc_offset_min`, in minutes, east
   positive: UTC-5 is `-300`). It comes from the FIT file's `activity` message (`engine/README.md`, "Which day
   a workout belongs to"). GPX and TCX never carry one, and many FIT files don't (an indoor app, an older
-  device): then it is empty, which is normal, not an error. **No local date is stored** (Ákos' decision): for a
-  file without an offset it would go stale when the home zone changes.
+  device): then it is empty, which is normal, not an error. **No local date is stored on the activity** (Ákos'
+  decision): for a file without an offset it would go stale when the home zone changes. Derived rows that carry
+  a day (the fitness rows, the records' `Achievement.day`) are marked for a recompute when a home-zone change
+  moves one (`days.set_home_zone`).
 - **The bounds** (our choice): an offset outside UTC-12:00 to UTC+14:00, or not a whole multiple of 15
   minutes, counts as none (the home zone decides). The database refuses one too.
 - **The home time zone:** a named zone from the IANA database, such as `Europe/Budapest`, per athlete, in
@@ -418,6 +423,7 @@ so. A job's arguments are integer ids only: Procrastinate logs them.
 | `trailden.process_raw_file(athlete_id, raw_file_id)` | reads the kept file with the engine, then in one transaction: the activity and its source, its curves and load, and last the streams file. A file the engine refuses: `RawFile` `failed` with the `EngineError` code, no activity. Idempotent: a file processed by this engine version is left alone |
 | `trailden.recompute_load(athlete_id)` | after a threshold change: the load from the athlete's mark on |
 | `trailden.recompute_fitness(athlete_id)` | after a load or a workout's day changed: the fitness rows from the athlete's mark on. At most one waits per athlete, and it runs after the other jobs (see "Fitness, fatigue and form") |
+| `trailden.recompute_records(athlete_id)` | after a best-efforts row was written or removed, a day moved, or a setting or the engine version changed: the athlete's records, from every stored best-efforts row. At most one waits per athlete, and it runs after the other jobs (see "Best efforts, records, streaks and totals") |
 | `trailden.recompute(athlete_id, everything)` | rows of another engine version (or all) |
 
 Only the file itself can be refused: the engine's verdict, or our stored copy gone or changed
@@ -460,7 +466,10 @@ was and the run counts it as failed (our choice). One file's failure stops no ot
 `internal_error`, logged by its class name). Every setup and update saves one such job per athlete
 (`ops/manage.sh recompute --defer`, the optional step `recompute`): a release with a new engine version gets
 its numbers worked out again, any other release finds nothing to do. It also looks at the fitness rows: rows
-made by other settings or another engine version, or loads without rows, are marked for the fitness job.
+made by other settings or another engine version, or loads without rows, are marked for the fitness job. And
+at the records (step 5c): an activity without a best-efforts row, or with one of another engine version or
+other effort settings, is read again (so the first update with step 5c fills in the rows of the workouts stored
+before it), and entries of other record settings or another engine version are marked for the records job.
 
 ### Fitness, fatigue and form (step 5b)
 
@@ -559,6 +568,119 @@ workouts: 0.28 s; the engine measured ten years at 0.33 s before writing), and h
 (about 24 a day). Whether a stopped worker during a long import leaves the rows `pending` for long. And
 everything the engine README lists (whether the numbers land near other tools', the guessed weights).
 
+### Best efforts, records, streaks and totals (step 5c)
+
+The engine works out an activity's best efforts (stage A) and, from those alone, the records, streaks and
+totals (stage B: `engine/README.md`, "Best efforts, records, streaks and totals"). The web app keeps what the
+pages of plan item 1.8 need, always up to date. Code: `training/records.py` (keeping them) and
+`training/records_read.py` (what the pages read).
+
+**Stage A, stored per activity** (`BestEffort`). Where the curves are written (`processing.derive`), the
+engine's `efforts_of` runs on the same prepared activity and the same curves (after the sport override), and
+its result is stored as jsonb, with the engine version and the effort settings' version. One row per activity,
+not one per effort (our choice): stage A makes an activity's efforts together and stage B reads them together,
+so rows per effort would only be split up and put together again. Next to the jsonb, copies of the values
+streaks and totals read (family, start, the watch's offset, distance, moving time, climbing), so a page never
+parses ten years of jsonb. A threshold recompute (`derive(..., curves=False)`) leaves the row alone: the
+efforts don't depend on thresholds. A missing row, or one of another engine version or other effort
+settings, is stale: the version recompute reads that activity again, so **the first update with this step
+fills in the rows of the workouts stored before it** (`recompute --defer`). If the engine refuses the efforts
+of one activity (it never should), the activity keeps its curves and load, gets no row, and is tried again by
+every version recompute (our choice: a bug in the records must not lose a workout); a log line names the
+activity's id and the code.
+
+**Stage B, the records** (`Achievement`). The engine's `records_of` over every stored best-efforts row, one
+row per record key. Our choices:
+
+- **A full pass every time.** A pass reads every stored row, works out every entry, and writes only what
+  changed: a new key is inserted, a key whose values moved is updated, a key no longer made is **retired**
+  (`retired_at`), never deleted, and one that is made again comes back in place. Ten years of a workout a day:
+  0.35 s for a pass with nothing to change, 0.54 s for the first (every key new). A pass with nothing changed
+  writes nothing (a test compares every column before and after).
+- **What happens to a key that is no longer made** (an older import pushed the activity below third place at
+  the time, its sport changed, it was deleted, a home-zone change moved it to another year): it is retired and
+  kept, with the time it was first found. The pages read only keys that are not retired. A deleted activity's
+  entries keep their key, value and day with no activity (`activity` set to NULL), so a re-import of the same
+  file finds the same keys and does not announce them again.
+- **"New" is decided once, when a key is first found** (`announced`): a key is new when it is found within 7
+  days of its activity's start (`records.FRESH_WITHIN`, a guess). A file synced the day after the workout
+  announces its records. **A year of old history imported at once announces none** (its keys are found
+  months after the workouts), and neither does a key that appears because an older import, a deletion, a
+  sport override, a home-zone change or a new setting moved an old activity up. A retired key that comes back
+  keeps its first-found time and is never announced a second time. Known gap: a workout uploaded more than a
+  week after it was done is never "new".
+- **Mixed versions** (while a version recompute works through the files): every stored row is used, whatever
+  its version. Keys don't depend on a version, so an entry stays under its key and only its values move; a row
+  the new engine can't make again (its file can no longer be read) keeps counting with its old numbers instead
+  of the records waiting for it forever. The worker runs one job at a time and the records job after the
+  others (its priority), so after an update the records are normally worked out once, when every file was read
+  again. Either way an entry that drops out halfway and comes back keeps its first-found time: it never comes
+  back as "new" (a test runs a pass halfway through a version recompute).
+
+**What marks the records stale.** The mark is `RecordsRecomputeMark` (one row per athlete, holding nothing:
+the job always does the whole history), set in the change's transaction, under the athlete's lock
+(`records.mark_stale`), with the job saved for it as the fitness job's is (one waiting job per athlete,
+Procrastinate's queueing lock `trailden.recompute_records:<athlete id>`, priority -1):
+
+| Change | Where |
+|---|---|
+| a best-efforts row written: a file processed, a version recompute, an edit (the sport override) | `processing.derive` (not with `curves=False`) |
+| a best-efforts row removed, on its own or with its activity (a deletion) | a `post_delete` receiver on `BestEffort` (`TrainingConfig.ready`; Django sends it for a cascade too, in the deletion's transaction). There is no delete path yet; one added later is covered, and should take the athlete's lock first, as every other writer does |
+| a home-zone change that moves the local day of a stored row (an entry stores its day, and a day can cross New Year) | `days.set_home_zone` (`records.mark_if_days_move`); nothing when no day moves |
+| entries of other record settings or another engine version, best-efforts rows without entries (or entries without rows), `recompute --all` | `records.mark_if_outdated`, run by the version recompute (every update) |
+
+An import of a year saves one records job, which runs once after the files. **Totals are not stored**, so a
+load row written alone (a threshold recompute, an RPE edit) marks nothing here.
+
+**The job** `trailden.recompute_records(athlete_id)`: takes the athlete's lock, reads and deletes the mark,
+runs the pass, in one transaction. It logs counts only (`entries=… found=… changed=… retired=…
+announced=…`). An unexpected failure is logged by its class name only and fails the job; the mark stays, and
+the next change or the next update saves the job again (`mark_if_outdated` re-saves the job of a mark that is
+left).
+
+**Streaks and totals are worked out on read** (our choice), by the engine's `streaks_of` and `totals_of` over
+the stored best-efforts rows, from their columns, never their jsonb:
+
+- Streaks depend on "now" (the athlete's local today in the home zone): stored streaks would need a job at
+  every midnight, and a reader would still have to check the day.
+- Totals carry the load points (`picked_points`), which change without any stage-A write. Read here, they are
+  always the stored load's, with nothing to keep up to date and no trigger on load rows. An activity without a
+  load row adds no points and is counted in `without_points`.
+- Measured on ten years of a workout a day (3650 activities, a scratch run on the dev box): streaks
+  38 ms; totals of the last 12 weeks 9 ms, of a year by month 14 ms, of ten years by year for one sport 25
+  ms, of every week of ten years for all sports 71 ms (the worst read: 17 ms query, 11 ms building the
+  engine's items, 31 ms in `totals_of`); each read includes the 5 ms freshness query. If the pages show the
+  ten-year weekly chart often, store the totals then: the records job is the place, with load rows as a
+  trigger.
+
+**What the pages read** (`records_read`, plain functions; the pages are step 7). Each result carries
+`freshness` (`pending`: the records job, a load recompute or files of the athlete still wait; `outdated`:
+best efforts of another engine version or other settings, an activity without them, or entries of other
+record settings; the next update works them out again):
+
+- `family_records(athlete, family, year=None)`: a family's records, all-time or in one year (of the local
+  day): for every effort, today's best three (entries whose rank now is 3 or better), best first; the efforts
+  in a page's order (distances shortest first, then durations, then longest distance, longest moving time, most
+  climbing). Each entry is the engine's `RecordEntry` with its first-found time and its "new" flag.
+- `activity_entries(athlete, activity_id)`: an activity's entries, its badges ("2nd best 5 km at the time":
+  `rank_at_time`; `rank_now` too), all-time first.
+- `new_entries(athlete, since=None)`: the entries announced as new, found since `since` (default: the last
+  7 days), newest first, at most 50.
+- `streaks(athlete, now=None)`: the engine's `Streaks` for the athlete's local today: current and longest
+  streaks of days and of weeks, whether today and this week count already.
+- `totals(athlete, period, first, last, scope="all")`: the engine's `PeriodTotal` of every week, month or
+  year from the one holding `first` to the one holding `last`, for `all` or `sport:<family>`. Periods without
+  an activity have no total (a page shows them as zero).
+
+**Privacy:** a record key is a hash of things that can be guessed, so like a value, a day or an offset it never
+goes into a log line, a job's arguments or an error text; the leak test plants them (every stored key and
+value) and a failing records job with a key, a day and a value in its error.
+
+**What only real data will show:** how many entries ten real years make (5600 for the made-up ten years) and
+how long their pass takes; whether 7 days is the right window for "new" (a watch that syncs late, a trip);
+how often a real version recompute leaves activities on an old version; whether the pages need the ten-year
+weekly totals often enough to store them.
+
 ### The made-up athlete
 
 `trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
@@ -573,8 +695,8 @@ typed in. Its home is Budapest (the default home zone): the watch's FIT files ca
 indoor rides (an app) and GPX and TCX files none. **A trip** of nine days from 10 % of the span on is in New
 York: the watch's files there carry UTC-5, and its runs start at 23:15 local, so their day is the day before
 in UTC and in Budapest. A year is 286 workouts (143 runs, 104 rides, 26 swims, 13 hikes), about 110 MB, about
-a minute on the dev box. It ends with its fitness rows in place: the worker runs the one fitness job after the
-files.
+a minute on the dev box. It ends with its fitness rows, its best efforts and its records in place: the worker
+runs the one fitness job and the one records job after the files.
 
 It refuses: unless the settings allow made-up data (`TRAILDEN_MADE_UP_DATA_ALLOWED`, only in
 `settings_dev`), and always under the production settings or with the production data folder; an email outside
@@ -612,6 +734,17 @@ contributions add up to the stored value and name the activities. Eleven wrong c
 mark, the UTC date instead of the local day, always a full run, no check of a sport's last load ...) each fail
 them, except one guard that a second one covers. The leak test plants a second home zone, the mark's day and
 the stored numbers.
+
+The records (`test_training_records.py`, `test_training_records_read.py`, about 17 s): after every kind of
+change (an import, older history, a deleted activity and its re-import, a best-efforts row removed, a sport
+override and back, a home-zone change across New Year, other record settings, entries of another engine
+version, rows stored before this step and filled in by the update) the stored entries equal a fresh
+`records_of` over the stored rows, made independently from each row's jsonb, and every key keeps its
+first-found time. A pass with nothing changed writes nothing; a version recompute with a pass halfway never
+makes an entry come back as new; a year of history announces nothing and yesterday's workout does. Reading:
+the records, an activity's badges, the new entries, and streaks and totals equal to the engine's over the full
+rows (weeks, months and years at their ends, a trip west, a workout without a load row). The stored best
+efforts equal stage A on a fresh read of the file (`test_training_roundtrip.py`).
 
 ## Tests
 

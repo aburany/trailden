@@ -11,8 +11,10 @@ from training_helpers import T0, ride, store_and_process
 
 from trailden_web.core.models import Athlete
 from trailden_web.training.models import (
+    Achievement,
     Activity,
     ActivityEdit,
+    BestEffort,
     Dismissal,
     ImportBatch,
     MetricSnapshot,
@@ -84,3 +86,41 @@ def test_the_metric_snapshot_table_is_empty_and_takes_one_number_per_day_scope_a
     MetricSnapshot.objects.create(**row)
     refused(lambda: MetricSnapshot.objects.create(**row))
     assert MetricSnapshot.objects.of(athlete).get().explanation == {"codes": ["made_up"]}
+
+
+@pytest.mark.django_db
+def test_the_records_tables_keep_one_row_per_activity_and_one_per_key_of_sane_values(
+        athlete: Athlete) -> None:
+    store_and_process(athlete, ride(T0, minutes=30))
+    activity = Activity.objects.of(athlete).get()
+    best = BestEffort.objects.of(athlete).get()
+    row = {"athlete": athlete, "activity": activity, "family": "ride", "start": T0, "moving_s": 1,
+           "data": {}, "engine_version": "x", "settings_version": "y"}
+    refused(lambda: BestEffort.objects.create(**row))  # one per activity
+
+    def update(**values: object) -> Callable[[], object]:
+        return lambda: BestEffort.objects.filter(pk=best.pk).update(**values)
+
+    refused(update(family="yoga"))
+    refused(update(moving_s=-1))
+    refused(update(distance_m=-1.0))
+    refused(update(climb_m=float("inf")))
+    refused(update(utc_offset_min=7))  # not in 15-minute steps
+    refused(update(utc_offset_min=15 * 60))  # past UTC+14:00
+
+    entry = Achievement.objects.of(athlete).first()
+    assert entry is not None
+    values = {f.attname: getattr(entry, f.attname) for f in Achievement._meta.concrete_fields
+              if f.attname != "id"}
+    refused(lambda: Achievement.objects.create(**values))  # one per athlete and key
+
+    def change(**new: object) -> Callable[[], object]:
+        return lambda: Achievement.objects.filter(pk=entry.pk).update(**new)
+
+    refused(change(key="X" * 32))
+    refused(change(key="ab"))
+    refused(change(period="year:26"))
+    refused(change(period="month:2026-01"))
+    refused(change(family="yoga"))
+    refused(change(rank_at_time=0))
+    refused(change(rank_at_time=3, rank_now=2))  # today's rank is never better than the one at the time
