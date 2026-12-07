@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
-from trailden_engine.days import local_day
+from trailden_engine.days import local_day, week_start
 from trailden_engine.errors import Stage
 from trailden_engine.load.codes import ESTIMATED_HR_GROUPS, Confidence
 from trailden_engine.load.curves import ActivityCurves
@@ -175,14 +175,9 @@ class Dismissal:
                          parse_iso(data["at"], Stage.THRESHOLDS))
 
 
-def _monday_on_or_before(day: date) -> date:
-    """The Monday that starts the week of ``day``."""
-    return day - timedelta(days=day.weekday())
-
-
 def _first_monday_after(day: date) -> date:
     """The first Monday whose windows hold a workout of ``day``: the Monday strictly after it."""
-    return _monday_on_or_before(day) + WEEK
+    return week_start(day) + WEEK
 
 
 def _dismissed(key: str, value: float, when: datetime, dismissed: Sequence[Dismissal],
@@ -321,7 +316,7 @@ def suggest(
     if table.first_start is None or table.days is None:
         return ()
     first_start = table.first_start
-    last = _monday_on_or_before(local_day(now, None, home))
+    last = week_start(local_day(now, None, home))
     monday = max(_first_monday_after(table.days[0]), last - WEEK * (s.max_hr_window_days // 7 + 1))
     # The run of each open suggestion: its first value, the entry it would replace, whether it leans on a
     # max suggested with it, and the Monday the run began.

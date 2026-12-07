@@ -77,15 +77,21 @@ file follows summer and winter time.
   clock time): the recorded offset when it is plausible, else the named home zone at that instant. It takes a
   `tzinfo`, so the caller looks the home zone up once. It refuses a naive start. Every later step uses it (the
   web app's `trailden_web.training.days.day_of` wraps it).
+- **The week rule** is `trailden_engine.days.week_start(day)`: a week runs Monday to Sunday, and a workout
+  belongs to the week of its local day, so weeks start on Monday at 00:00 in my home time zone. The threshold
+  suggestions (5b) and the records, streaks and totals (5c) both use it.
 - **The offset is a hint at where I was.** It is shown by `inspect` (my eyes only) and nowhere else: not in
   `structure`, the inventory or an error report (`tests/test_privacy.py` plants one), not in a log or a job's
-  arguments. It is **kept** in two results that are stored, never pasted: on the activity, and (since step
-  5b) in the activity's curves (`ActivityCurves.to_dict()`, key `utc_offset_min`). It is not in an estimate,
-  a suggestion or its evidence, nor in a metric row or its explanation.
+  arguments. It is **kept** in three results that are stored, never pasted: on the activity, (since step
+  5b) in the activity's curves (`ActivityCurves.to_dict()`, key `utc_offset_min`), and (since step 5c) in
+  the activity's best efforts (`ActivityEfforts.to_dict()`, the same key). It is not in an estimate, a
+  suggestion or its evidence, nor in a metric row or its explanation, a record entry, a streak or a total.
 - **Who reads it** (step 5b): the offset goes from `Activity` to `PreparedActivity` and `ActivityCurves`
   (`utc_offset_min`; curves stored before that have no such key and read as "none"), so the threshold
   suggestions can count a workout in the week of its local day ("Thresholds change only when I say so"). The
-  daily load of the fitness model takes it on each `LoadRecord` ("Fitness, fatigue and form").
+  daily load of the fitness model takes it on each `LoadRecord` ("Fitness, fatigue and form"). Step 5c
+  keeps it on each activity's `ActivityEfforts`, where the records, streaks and totals read it for the day,
+  the week, the month and the year ("Best efforts, records, streaks and totals").
 
 ## Archives and the inventory
 
@@ -1090,6 +1096,240 @@ How big the steps are that a method change or an accepted threshold makes in the
 my files carry an offset, so how often a day is decided by the home zone. How many rows a real history
 makes (about 24 a day for six scopes), and whether storing a row for every rest day is worth it.
 
+## Best efforts, records, streaks and totals
+
+Step 5c (`trailden_engine.records`): the maths behind the plan's "records, streaks, first dashboard". Plain
+Python and numpy; nothing is stored here and no page is made.
+
+```python
+from trailden_engine.records import HistoryItem, efforts_of, records_of, streaks_of, totals_of
+
+efforts = efforts_of(activity, prepared=prepared, curves=curves)   # stage A: once per activity, then stored
+
+items = [HistoryItem(ref, efforts, points) ...]     # stage B: the stored results, never a stream
+entries = records_of(items, home)                   # ranks at the time and now, each with its key
+streaks = streaks_of(items, home, now)              # days and weeks in a row: current and longest
+totals = totals_of(items, home)                     # per week, month and year; per sport and all
+```
+
+**Two stages** (the step's own shape). Stage A reads one activity's 1 Hz streams and gives a small plain
+record, `ActivityEfforts`. Stage B reads those records **alone**: a new workout costs one stage-A run and
+one cheap stage-B pass, never a second look at ten years of streams. The load points are handed to stage B
+next to each record (`HistoryItem.points`), not inside it: they change when a threshold changes, and the
+efforts don't. `home` is my home time zone, a `tzinfo` with **no default**, wherever a day, a week, a month
+or a year is involved.
+
+Every rule below says where it comes from: **named in the plan**, **recalled, not checked**, or **our
+choice**.
+
+### Best efforts by distance (stage A)
+
+The shortest time in which an activity covers a standard distance in one continuous stretch.
+
+- **The distances** (settings, `EffortSettings.distances`; **our choice**: the plan names none): runs 400 m,
+  1 km, 1 mile (1609.344 m), 5 km, 10 km, half marathon (21 097.5 m), marathon (42 195 m); rides 10, 20, 40,
+  50, 100 km; swims 100, 200, 400, 800, 1500 m; walks and hikes 1, 5, 10 km. The other families have none.
+- **Elapsed time, not moving time** (**our choice**; that Strava's best efforts do the same is **recalled,
+  not checked**). The clock of a stretch runs through every pause inside it, as a race clock does: a 5 km
+  with two minutes at a crossing took two minutes longer. The curves have the same rule (a window is
+  consecutive seconds of the wall clock). With moving time, two flat-out halves with a rest between them
+  would be a "record" kilometre nobody ran.
+- **The distance is step 5a's cleaned one** (`PreparedActivity.steps`: the metres moved in each training
+  second), not the file's raw channel (**our choice**). A stray GPS point is dropped; a stretch too fast for
+  the sport (a car) or a lift is cut. **A dropped, cut, paused or unknown second adds no metres, and its time
+  still counts.** So whatever the cleaning touches can only make an effort slower, never faster: a 500 m GPS
+  jump in a steady 5:00 /km run leaves the best kilometre at 300 s (as written it would be 150 s).
+- **Device or GPS distance** (`distance_source`, kept on the result): the maths is the same for both, and
+  both may set records (**our choice**). A distance built from GPS points wobbles and reads a little long;
+  what that does to records only real files will show.
+- **Exact, not sampled** (**our choice**). Within a second the speed is taken as constant, so the distance
+  is a straight line between two seconds. The shortest stretch then always starts or ends on a whole second
+  (between two seconds the stretch's time changes in a straight line, so its minimum is at an end). Both
+  cases are tried for every second, and the other end is found inside its second on that straight line. A
+  scratch check against a dense search (200 starts a second, 1994 random cases with pauses) never found a
+  shorter stretch. Ties go to the earliest stretch. A distance counts as covered when the activity comes
+  within a millionth of a metre of it, so a 400 m repeat recorded as exactly 400 m is not lost to rounding.
+- **Pool swims** (**our choice**; the shape of pool files is seen in one public sample only). The streams
+  give no lengths, only the 1 Hz distance (the engine reads no `length` messages yet). A pool watch often
+  writes the distance once per length: it stands still, then gains 25 m in one second. The cleaning drops
+  such a jump as too fast, so for an indoor swim, and only there, the file's own distance is used, and
+  **a jump is spread evenly over the seconds since the distance last moved**: the length, and the rest at
+  the wall before it, which the file does not show. That can only read slow (by a rest). Taken as written,
+  a window would catch four jumps in the time of three lengths. A jump with no time before it is left out.
+  With the lengths themselves the efforts would be exact; that needs the reader to read them.
+
+### Best efforts by duration (stage A)
+
+Copied from the activity's mean-maximal curves, value and start, never worked out a second way: **power on
+rides, grade-adjusted speed on runs, swim speed on swims** (`EffortSettings.duration_channels`; the pairing
+is the step's own), at the curves' durations (5 s, 1, 3, 5, 10, 20, 30, 60 min). A treadmill run has no
+pace curve, so it has no duration efforts. Heart rate is not a best effort.
+
+### The activity's own totals (stage A)
+
+- **Distance:** the sum of the same cleaned metres. A car drive is not in it, so it can differ from the
+  workout's summary distance, which is not cleaned (**our choice**).
+- **Moving time:** the training seconds: timer running, and not cut (**our choice**). With auto-pause that
+  is the time moving; without it, standing at a crossing counts.
+- **Climbing:** the summary's rule (a change counts once it is 2 m from the last turning point) on the 1 Hz
+  altitude of the training seconds, **started again after every cut stretch**, so the height a lift or a
+  car gained is not climbed (**our choice**). Without a cut it is the summary's rule on the 1 Hz grid; the
+  summary itself reads the file's own samples, so the two can differ a little for a file that does not
+  record every second.
+
+Nothing is left out in stage A: a treadmill run or a run with a drive in it still gets its efforts, with the
+marks stage B needs (`indoor`, `cut`, `gpx_altitude`).
+
+### Records and ranks (stage B)
+
+Per sport family: every distance effort (lower time is better), every duration effort (higher is better),
+and three marks of a whole activity: `longest:distance`, `longest:moving_time`, `most:climb`. Each of them
+all-time (period `all`) and per calendar year (`year:2026`: the year of the activity's local day; **named
+in the plan** as records, the lists themselves are the step's).
+
+- **Who may set a record** (**our choices**):
+  - An activity with a stretch **cut out** (a car, a lift) sets none, except by its power. The slow parts
+    of a real drive survive the cut (two minutes in town at 29 km/h read as a 400 m in 50 s), so what is
+    left is no pace and no distance to compare. This is what "a car drive never makes a record" rests on.
+  - **Indoor distance is not a record**: no distance effort, no longest distance and no most climbing from
+    a treadmill, a trainer or a virtual ride. **A pool swim is the exception** (its distance is counted
+    lengths). Time and power are real indoors: longest moving time and power count.
+  - Grade-adjusted speed from **GPS height** (a GPX file) reads a little fast: no record from it.
+- **Rank at the time** (as Strava shows a best, 2nd and 3rd best: **recalled, not checked**). Activities are
+  taken in the order they started. `rank_at_time` is 1 plus the number of **earlier** efforts as good or
+  better; `rank_now` counts the later ones too. An entry is made for every rank at the time up to
+  `RecordSettings.max_rank` (3). `rank_now` is never the smaller, so today's three best are all among them.
+- **Ties** (**our choice**). Values are compared as a page shows them, rounded half up: whole seconds, whole
+  watts, whole metres, hundredths of a m/s (`score`; `value` keeps what was measured). Two efforts equal in
+  those units are a tie, and **the earlier one stays ahead**: equalling a record is not a new record. Two
+  activities that start in the same instant are ordered by `ref`.
+- **An activity edited later** (a sport override; **our choice**): stage B remembers nothing. The corrected
+  activity goes through stage A again (the cleaning depends on the sport) and then counts only in its new
+  family's lists; its old entries are no longer made, and activities after it in the old lists can move up.
+- **Keys** (**named in the plan**: a deterministic key, so a recompute does not announce twice; the recipe
+  is **our choice**). `record_key(family, effort, period, start second, duplicate)`: 32 hex digits of a
+  SHA-256. The activity's own identity is its **start instant in whole seconds** (and, only when two
+  activities of one family start in the same second, their place in the order of `ref`). No athlete, no row
+  id and **no rank** is in it. So: the same history gives the same keys, in any order, after any recompute,
+  for any athlete and after the activities were deleted and imported again. **An import of older history**
+  changes the ranks stored under the keys of later activities and makes no new key for them (nothing to
+  announce again); an entry that falls below `max_rank` is simply no longer made; the imported activities
+  get keys of their own, dated in the past (whether to announce those is the storage part's choice). A
+  sport override changes the family, and so the keys. A new home zone can move a workout without an offset
+  across New Year: its year key changes, its all-time key does not.
+- **Keys and values are private.** A key is a hash of things that can be guessed, so it is treated like the
+  record it names: never in a log line, an error text or a job's arguments.
+
+### Streaks (stage B; **named in the plan**, every rule **our choice**)
+
+Days in a row with a workout and weeks in a row with at least one: current and longest, each with its first
+and last day (`Streak`; of a streak of weeks, the Monday of its first week and the Sunday of its last).
+
+- **Days are local days** (the day rule above) and **weeks start on Monday in the home zone**: the same
+  Monday rule as the threshold suggestions. Both are dates, never spans of 24 hours, so the night the clocks
+  change cannot break a streak, and the week around New Year is one week.
+- **A workout day:** a day whose activities add up to at least `StreakSettings.min_day_seconds` of moving
+  time, all sports together (**10 minutes, a guess**). A 3-minute walk does not keep a streak alive; a
+  warm-up and a short strength session on one day do. 0 means any activity.
+- **A workout week:** a week with at least one workout day.
+- **Current:** the streak that reaches today or yesterday (this week or last week). A streak whose last
+  workout was yesterday is not broken yet, because today is not over; `today_counts` and
+  `this_week_counts` say whether today (this week) is in it already. After a whole day (week) with nothing
+  the current streak is empty.
+- **Today** is the day in the home zone at `now`, or the latest activity's own day when that is later (on a
+  trip east a workout can be on a day that has not begun at home).
+- **Longest:** of two equally long ones, the earlier.
+
+### Totals (stage B; **named in the plan**)
+
+`totals_of` gives, for every week (named by its Monday), month and year that holds an activity, and for
+`all` and each `sport:<family>` (the fitness model's scopes): the count, distance, moving time, climbing and
+load points. An activity counts in the week, month and year of its local day. One without a distance or an
+altitude adds 0; one whose points were not handed in adds 0 and is counted in `without_points`. Indoor
+activities and the cleaned part of an activity with a drive in it count in the totals (**our choice**: a
+total is what I did, a record is what can be compared). Sums are made with `math.fsum`, so a year is the sum
+of its months and `all` the sum of the sports. Pure functions: what is stored and what is worked out on
+read is the storage part's choice.
+
+### Results and errors
+
+Plain frozen dataclasses with strict `to_dict()` / `from_dict()` (NaN and infinity become `None`; tested
+with `json.dumps(..., allow_nan=False)`): `EffortSettings`, `ActivityEfforts`, `RecordSettings`,
+`RecordEntry`, `StreakSettings`, `Streak`, `Streaks`, `PeriodTotal`. Each result carries `ENGINE_VERSION`,
+and where a setting changes it a `settings_version` (the engine version and 16 hex digits of a hash of the
+settings, as the fitness model's `model_version`): `EffortSettings.version()` on a stage-A result,
+`RecordSettings.version()` on an entry, `StreakSettings.version()` on the streaks. A total depends on no
+setting. `ActivityEfforts` keeps the watch's offset (it decides the local day), as the curves do: stored,
+never pasted. Only `EngineError` leaves, with the stage `records`: a wrong type, a naive time, the same
+`ref` twice or a bad dict is `invalid_input`, anything else `internal_error`; no message holds a value.
+
+### Speed
+
+Measured on the dev box (Python 3.12, numpy), best of 15. Stage A alone, given the cleaned streams and the
+curves: a **6-hour ride** (5 distances) **8.9 ms**, a 4-hour run that holds a marathon (7 distances)
+4.6 ms, a pool swim of 120 lengths in jumps 1.5 ms (`test_records_efforts.py` asserts under 0.5 s). A
+stored result is about 1.4 kB of JSON.
+
+**Ten years of a workout a day** (3650 activities of realistic length: runs, rides, pool swims, hikes,
+strength; 7190 hours of 1 Hz streams, which would be 0.2 GB for each channel if they were all held), made
+and worked through **one activity at a time**: stage A **7.3 s** (2.0 ms an activity), next to 2.7 s for
+step 5a's cleaning and curves and 1.5 s for making the made-up streams. Stage B over the 3650 stored
+results: records **0.11 s** (5634 entries), streaks 7 ms, totals 27 ms (3909 rows). The whole process never
+held more than **45 MB** (peak resident size; 13 MB of traced Python and numpy memory during stage A, 9 MB
+of it the 3650 stored results; 16 MB in stage B). `test_records_streaks_totals.py` runs this loop (about
+11 s) and asserts generous bounds.
+
+### Guesses
+
+Every number with no source: the 10 minutes that make a workout day; the steps values are compared in
+(a second, a watt, a metre, 0.01 m/s); three ranks; the millionth of a metre. The standard distances are
+the usual ones, chosen, not measured. The sanity limits these rules lean on (the top speed of every sport,
+the 30 seconds that make a stretch "sustained", the lift's 0.8 m/s) are step 5a's guesses.
+
+### Known limits
+
+- **An effort can read slow, never fast, when data is missing**: a GPS dropout that the distance jumps over
+  afterwards loses those metres (the jump is dropped as too fast), and a pool effort holds one rest too
+  many when its lengths come in jumps.
+- **A wrong distance under the sport's top speed is not caught**: GPS wobble while standing, a jump of a
+  few metres, a drive in town that never goes over the run limit of 32 km/h for 30 seconds (it is then not
+  cut and not marked). A drive on a ride is never caught under 100 km/h.
+- **An activity with any cut sets no pace or distance record at all**, also when the cut was a short lift
+  on a long hike. Its efforts are still measured and stored.
+- **Indoor distances never rank**, so a treadmill 5 km is on the activity's page only.
+- **A ski lift counts as climbing and as distance.** Step 5a cuts a lift only on a run, a walk or a hike.
+  A day of alpine skiing therefore has the lifts' height in its climbing, in `most:climb`, in
+  `longest:distance` and in the totals. Skiing has no standard distances, so no distance effort is touched.
+- **An indoor activity whose speed stream was dropped** (a wrong wheel size: step 5a does not use it) has
+  no distance at all here: no efforts by distance, and 0 m in the totals.
+- **"The year is the sum of its months" holds to a relative 1e-12** (and to 1e-9 m where the sums are
+  small). An absolute 1e-9 m cannot be promised at 10 000 km: it is below what a float can tell apart there.
+- **Stage B takes the stored results as they are**: it does not check that they were all made by one engine
+  version or with one set of distances. During a recompute a history can be mixed; the storage part
+  decides when it is complete.
+- A missing `home` (the argument left out) is `internal_error`, not `invalid_input`, as in step 5b; a wrong
+  type is `invalid_input`.
+- **"Today" is the home zone's.** On a trip west my day ends later than at home, and a streak can read as
+  broken a few hours early. The caller can pass a later `now`.
+- **Streaks know no rest-day rule** (no "at least 5 days a week"), and a streak of days counts every sport.
+- **The key's identity is the start second.** If a later engine reads another start out of the same file,
+  the keys change and records are announced again. The same workout imported twice gets two keys (the
+  import step's job, as for the load).
+- **A rank can change later** (older history, an edit, a deletion); the entry keeps its key and gets the
+  new rank. An entry is the state of today's history, not a log of what was announced.
+- **The week rule is `days.week_start`** (moved there from a private helper of `load/suggestions.py` when
+  this step was committed), so the suggestions and this step share one rule.
+- `ENGINE_VERSION` was not bumped (the version is decided at release).
+
+### What only real data will show
+
+How pool files really record lengths, and whether spreading a jump over the rest reads too slow to be
+worth showing. How often a GPS-built distance makes a best effort that the device's own would not. How many
+real activities carry a cut, and whether "no record from a cut activity" throws away efforts I care about.
+Whether whole seconds are the right step for 400 m and 100 m swims. Whether 10 minutes is the right workout
+day. Whether elapsed time reads right for runs with long stops (a best 10 km with a café in it). How many
+entries a real history makes, and how many of them an older import moves.
+
 ## Tests
 
 ```
@@ -1108,6 +1348,11 @@ and were worked out for weeks that start on Monday 00:00 UTC, so they run with *
 zones: a Monday 00:30 in Budapest, trips with their own offset, and the week the clocks change.
 `tests/test_fitness_model.py` and `tests/test_fitness_rows.py` are the fitness model, with expected numbers
 worked out by hand from the recursion.
+`tests/test_records_efforts.py` is stage A of the records (activities from arrays: a steady run, a pause
+inside a stretch, a GPS jump, a car, a lift, pool lengths in jumps), `tests/test_records_history.py` the
+ranks, the years and the keys, and `tests/test_records_streaks_totals.py` the streaks, the totals and ten
+years of daily workouts made one at a time. Stage B's histories are stage-A results written by hand
+(`records_helpers.made`), because stage B reads nothing else.
 `trailden_engine.testing.synth` builds the made-up files
 (FIT through Garmin's encoder, GPX and TCX as text). It places points with the engine's own Earth
 radius, so `tests/test_reference_values.py` checks distance, time zones and positions against

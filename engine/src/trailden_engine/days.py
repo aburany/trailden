@@ -54,3 +54,9 @@ def local_start(start: datetime, utc_offset_min: int | None, home: tzinfo) -> da
 def local_day(start: datetime, utc_offset_min: int | None, home: tzinfo) -> date:
     """The day a workout belongs to: the date of its local start (see ``local_start``)."""
     return local_start(start, utc_offset_min, home).date()
+
+
+def week_start(day: date) -> date:
+    """The Monday that starts the week of ``day``: a week runs Monday to Sunday in the home zone, and a
+    workout belongs to the week of its local day (``local_day``). The one week rule every step uses."""
+    return day - timedelta(days=day.weekday())

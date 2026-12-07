@@ -51,6 +51,7 @@ class Stage(StrEnum):
     THRESHOLDS = "thresholds"  # load code: thresholds and their history
     POINTS = "points"  # load code: points per activity
     FITNESS = "fitness"  # fitness, fatigue and form from the daily load
+    RECORDS = "records"  # best efforts, records, streaks and totals
 
 
 class EngineError(Exception):

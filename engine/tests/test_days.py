@@ -142,3 +142,18 @@ def test_an_implausible_offset_falls_back_to_the_home_zone() -> None:
 ])
 def test_without_an_offset_the_home_zone_follows_summer_time(start: datetime, expected: date) -> None:
     assert days.local_day(start, None, BUDAPEST) == expected
+
+
+def test_the_week_starts_on_the_monday_on_or_before_the_day() -> None:
+    # 2026-01-05 is a Monday; the week around New Year is one week, named by its Monday in December.
+    assert days.week_start(date(2026, 1, 5)) == date(2026, 1, 5)
+    assert days.week_start(date(2026, 1, 11)) == date(2026, 1, 5)  # Sunday
+    assert days.week_start(date(2026, 1, 1)) == date(2025, 12, 29)  # Thursday
+
+
+def test_a_sunday_night_in_new_york_and_a_monday_in_budapest_are_two_weeks() -> None:
+    # Sunday 2026-03-08 23:30 in New York (UTC-4 that day) is Monday 04:30 in Budapest.
+    start = datetime(2026, 3, 9, 3, 30, tzinfo=UTC)
+    home = ZoneInfo("Europe/Budapest")
+    assert days.week_start(days.local_day(start, -240, home)) == date(2026, 3, 2)
+    assert days.week_start(days.local_day(start, None, home)) == date(2026, 3, 9)
