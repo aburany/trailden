@@ -59,8 +59,39 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   are missing (pending) or out of date (another version of the maths, or worked out for the sport it had before:
   "being worked out again" while the worker runs, from `freshness`); the records badges ("2nd best 5 km at the
   time", `src/records.ts`: the words for the engine's effort codes, ranks and years, and each value in its unit);
-  the map; and, apart and named as such, **as recorded**: what the file itself said (a car drive is in it). An
-  address that isn't a workout's id asks nothing (`api/workout.ts`, `workoutId`); a 404 says "No such workout".
+  the map; the charts; the edit form; and, apart and named as such, **as recorded**: what the file itself said
+  (a car drive is in it). An address that isn't a workout's id asks nothing (`api/workout.ts`, `workoutId`); a
+  404 says "No such workout".
+- **The charts: one shared module, `src/chart/`** (7c's fitness and records charts use it too). `setup.ts`
+  imports ECharts piece by piece (`echarts/core`, the line chart, grid, tooltip, axis pointer, zoom, canvas
+  renderer), and every chart starts from it: `useUTC`, no animation, and **the tooltip drawn in the canvas**
+  (`renderMode: 'richText'`, `tooltip()`). `WorkoutCharts.tsx` (loaded through `lazyPage`, only with the
+  workout's numbers: ECharts is in its own chunk, `WorkoutCharts-*.js`, about 540 kB, 182 kB gzipped) draws one
+  chart per channel, stacked on one x axis: **speed or pace by sport** (`series.ts`: pace is the distance per km,
+  500 m or 100 m over the bucket's mean speed, never a mean of paces; its band is that over the highest and the
+  lowest speed; a bucket too slow to read as a pace is a gap; the pace axis is capped at 1.6 times the median, so
+  a standstill doesn't flatten the rest), **heart rate, power, altitude, cadence**, each with the band from its
+  buckets' lowest to their highest value. **A channel with no real values is hidden** (every mean missing or 0:
+  a strength file's speed of zeros). **Time or distance on the x axis** (a switch; distance only when the
+  workout has one). **A zoom** (the wheel, a pinch, the slider) asks the server for the window shown
+  (`first_s`/`last_s`, at most 2000 buckets, the window's width a pixel each): its finer buckets are drawn in
+  place of the whole workout's there (`merged`), down to the seconds; "Whole workout" goes back. The tooltip
+  lists every channel at the pointer. When drawn it marks its container (`data-chart="ready"`,
+  `data-channels`, `data-axis`, `data-window`, `data-window-drawn`, `data-bucket-s`).
+- **The pointer's place on the map.** The second under a chart's pointer (`secondAt`: on the distance axis, the
+  nearest bucket's) goes to the page, which hands it to the map: `RouteMap` marks where the route was then (a
+  blue dot; `route.ts`, `pointAt`: between the two nearest points of the segment that holds that second, or the
+  nearer end of a pause), and takes it away when the pointer leaves the chart. It says what it drew
+  (`data-hover`, and `data-hover-at`: where on its canvas, in pixels, never a place). No position is printed
+  anywhere.
+- **The edit form** (`src/pages/WorkoutEdit.tsx`, in the workout page's chunk): an Edit button opens a Catalyst
+  dialog with the name, the sport ("As the file says", or one of the sport module's) and the RPE; Save sends
+  `PUT .../edit` with the CSRF token (the fetch wrapper). The server checks every field (the form is
+  `noValidate`: the browser's own checks would hide the server's codes); a refusal shows under its field with its
+  code. The answer replaces the page's at once (the new numbers); the route, the chart, the list, the calendar
+  and the freshness answer are asked again, so the page says the records and fitness are being worked out and
+  then refreshes by itself. The name is shown as text everywhere (React makes no markup of it). No delete
+  button (design review, S12).
 - **The map: one shared module, `src/map/`** (7c's heatmap uses it too). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
   `newMap` (cooperative gestures: a page scrolls past the map; no full-screen button). `RouteMap.tsx` draws a
@@ -102,8 +133,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   aside).
 - Fonts: the system's (no font host, no font files). Nothing in `localStorage`; no service worker.
 - MapLibre and ECharts are loaded only by a page that draws (their own chunks; a Python test checks the entry
-  chunk holds neither). ECharts is imported piece by piece (`echarts/core`, the chart and components used); it
-  left the build with the probe and comes back with phase B's charts.
+  chunk holds neither). ECharts is imported piece by piece (`src/chart/setup.ts`).
 
 ## The content policy, as the browser check found it (7 Dec)
 
@@ -115,9 +145,11 @@ The built pages run under the app policy of `web/src/trailden_web/headers.py` (`
   from this site, so `worker-src 'self'` is enough (no `blob:`). The worker runs under **its own file's** policy:
   served with the strict default instead, every tile request of the worker was refused (`connect-src`), so the
   built files must keep the app policy (they do: by path, `/assets/`).
-- **ECharts' tooltip**: `renderMode: 'richText'` (drawn in the canvas). The default HTML tooltip is refused by
-  the policy (`style-src-attr`, it writes style attributes). Found by 7.0's probe; the check of it returns with
-  phase B's charts.
+- **ECharts' tooltip**: `renderMode: 'richText'` (drawn in the canvas, `src/chart/setup.ts`). ECharts' own
+  HTML tooltip is refused by the policy (`style-src-attr`: its markers are spans with style attributes; planted,
+  the browser check failed with 1184 violations). An HTML tooltip whose text is plain (no markers) passed: the
+  policy refuses style attributes in markup, not styles set through the DOM, which is also how the charts' box
+  gets its height. The canvas tooltip is the rule anyway: one way, nothing to keep in mind.
 - Catalyst, Headless UI and motion (the sidebar's current-page indicator, the phone menu's dialog) needed
   nothing: their styles are set through the DOM, which the policy allows.
 - `Permissions-Policy`: Chromium (Linux) warned about two feature names it doesn't know, `bluetooth` and
@@ -171,10 +203,26 @@ them); the fixture adds a strength session. It fails when:
 - the pending workout shows numbers; the name with markup shows as anything but text; the long name makes the page
   scroll sideways;
 - an id with no workout (the API's 404) or an address that isn't an id doesn't say "No such workout";
+- the run's charts don't show pace and heart rate, or the strength session's show more than heart rate (its file's
+  speed of zeros must be hidden); hovering two places of a chart doesn't mark the map at two places, or leaving
+  the chart doesn't take the mark away (read from what MapLibre drew); the wheel over a chart doesn't ask the
+  server for a chart of a window and draw finer buckets, or "Whole workout" doesn't go back; distance on the x
+  axis isn't drawn; any policy violation while the tooltip shows fails the step (screenshots
+  `workout-charts-hover`, `-zoomed`, `-distance`);
+- the edit form, on the strength session: an RPE of 11 doesn't come back as the server's `less_than_equal` under
+  its field; a save of a name with markup, the sport Other and an RPE doesn't read back as text, or the page
+  doesn't say "updating" while the records and fitness jobs wait, and stop when a worker has run them; then all
+  back as the file says (`work`: the fixture's worker) (screenshots `workout-edit-refused`, `-edit-form`,
+  `-edited-updating`);
 - a route not worked out yet (`unroute`: its row taken away, a recompute of the athlete waiting) doesn't show
   "updating" and the "map comes soon" box, or the map doesn't appear by itself, with no page load, once the
   recompute's work is done for it (`reroute`: the file read again through `processing.process_raw_file`, the call
   the recompute makes; only that workout, so the pending one stays pending).
+
+Planted to check the check (step 7b): the car's stretch drawn solid with the run (2 failures: no dimmed stretch,
+at both sizes); a map that ignores the pointer (the hover step failed at both sizes); a zoom that asks the server
+for nothing (failed at both sizes); ECharts' own HTML tooltip (1184 policy violations). The zoom is driven with the
+mouse wheel; the chart's place is read again before each move (a screenshot scrolls the page to the top).
 
 A second Django server on the same database signs in an athlete without workouts (another made-up email) for the
 two empty states. A page is loaded only once the current page's calls are done (`go`): a load cancels the calls

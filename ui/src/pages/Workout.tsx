@@ -1,11 +1,13 @@
 // One workout's page, `/workouts/<id>` (step 7b): its name, sport, day and local time; its cleaned numbers; its
-// records as they stood when it was done; its route on a map; and, apart and named as such, what its file said.
-// A workout still being worked out has no numbers (pending); one whose rows are out of date says so. The map
-// loads only for a workout with a line (MapLibre's own chunk); while the line is pending the page asks for it
-// again by itself (api/workout.ts), so the map appears when the worker has made it.
+// records as they stood when it was done; its route on a map; its charts; the edit form (WorkoutEdit.tsx); and,
+// apart and named as such, what its file said. A workout still being worked out has no numbers and no charts
+// (pending); one whose rows are out of date says so. The map loads only for a workout with a line (MapLibre's own
+// chunk), the charts only with their numbers (ECharts' own chunk); while the line is pending the page asks for it
+// again by itself (api/workout.ts), so the map appears when the worker has made it. The second under a chart's
+// pointer is marked on the map (`hover`).
 import { ChevronLeftIcon, MapIcon } from '@heroicons/react/20/solid'
 import { useQuery } from '@tanstack/react-query'
-import { Suspense } from 'react'
+import { Suspense, useState } from 'react'
 import { useParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { freshnessQuery } from '../api/freshness'
@@ -21,8 +23,10 @@ import { lazyPage } from '../lazyPage'
 import { badgeText, badgeValue } from '../records'
 import { SPORTS, rateLabel, rateText, workoutName } from '../sport'
 import { Problem } from './Problem'
+import { WorkoutEdit } from './WorkoutEdit'
 
 const RouteMap = lazyPage(() => import('../map/RouteMap'))
+const WorkoutCharts = lazyPage(() => import('../chart/WorkoutCharts'))
 
 const METHODS: Record<string, string> = {
   power: 'power',
@@ -117,7 +121,7 @@ function Records({ found }: { found: WorkoutDetail }) {
   )
 }
 
-function MapSection({ route }: { route: WorkoutRoute | undefined }) {
+function MapSection({ route, hover }: { route: WorkoutRoute | undefined; hover: number | null }) {
   if (route === undefined || route.state === 'none') return null // no map at all without a line
   if (route.state === 'pending') {
     return (
@@ -138,7 +142,7 @@ function MapSection({ route }: { route: WorkoutRoute | undefined }) {
       </Text>
       <div className="mt-3">
         <Suspense fallback={<div className="h-72 w-full rounded-lg bg-zinc-50 sm:h-96 dark:bg-white/5" data-map="loading" />}>
-          <RouteMap route={route} />
+          <RouteMap route={route} hover={hover} />
         </Suspense>
       </div>
     </section>
@@ -190,6 +194,7 @@ export default function Workout() {
   // The frame's freshness answer, read here (not useFreshness: the frame's own notice asks the pages for
   // their data again when it clears, once).
   const freshness = useQuery(freshnessQuery)
+  const [hover, setHover] = useState<number | null>(null)
   if (id === null) return <NoSuchWorkout />
   if (detail.isPending) return <><BackLink /><Text className="mt-8">Loading…</Text></>
   if (detail.isError) {
@@ -203,7 +208,10 @@ export default function Workout() {
   return (
     <article data-workout-page={w.id} data-route-state={route.data?.state ?? (route.isError ? 'error' : 'loading')}>
       <BackLink />
-      <Heading className="mt-4 break-words" data-workout-name>{name}</Heading>
+      <div className="mt-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        <Heading className="min-w-0 break-words" data-workout-name>{name}</Heading>
+        <WorkoutEdit found={found} />
+      </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm/6 text-zinc-500 dark:text-zinc-400">
         <Badge color={sport.badge}>{sport.label}</Badge>
         {w.indoor && <Badge color="zinc">Indoors</Badge>}
@@ -225,7 +233,21 @@ export default function Workout() {
         </>
       )}
       <Records found={found} />
-      <MapSection route={route.data} />
+      <MapSection route={route.data} hover={hover} />
+      {!w.pending && (
+        <section className="mt-10" aria-labelledby="charts-heading">
+          <Subheading id="charts-heading">Charts</Subheading>
+          <Text className="mt-1">
+            The cleaned streams: the line is each stretch&apos;s mean, the band its lowest to highest. Zoom with the
+            wheel, a pinch or the slider{route.data?.state === 'route' ? '; the pointer\'s place shows on the map' : ''}.
+          </Text>
+          <div className="mt-3">
+            <Suspense fallback={<div className="h-72 w-full rounded-lg bg-zinc-50 dark:bg-white/5" data-chart="loading" />}>
+              <WorkoutCharts id={w.id} sport={w.sport} onHover={setHover} />
+            </Suspense>
+          </div>
+        </section>
+      )}
       {route.isError && <div className="mt-10"><Problem error={route.error} retry={() => void route.refetch()} /></div>}
       <AsRecorded found={found} />
     </article>

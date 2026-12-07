@@ -1,6 +1,12 @@
 """One workout's page (step 7b): ``GET workouts/{workout_id}`` (the workout, its edit, what its file said, its
 records at the time, whether its rows are out of date), ``GET workouts/{workout_id}/route`` (the line for its
-map) and ``GET workouts/{workout_id}/chart`` (its thinned streams, for the charts of phase B).
+map), ``GET workouts/{workout_id}/chart`` (its thinned streams, for its charts) and ``PUT
+workouts/{workout_id}/edit`` (the edit form: name, sport, RPE, through ``processing.save_edit``).
+
+**The edit is a PUT of the whole edit**, on a path of its own: ``save_edit`` stores all three values at once,
+as a form sends them, so the call replaces the edit (and asking twice changes nothing more). It answers the
+workout's page as ``GET`` does: the rows are worked out again in the same request (the new sport, the new
+load), and the records and the fitness rows wait for the worker (the freshness answer says "pending").
 
 Through the readers only (``activities_read.detail``, ``records_read.activity_entries``, ``display_read``).
 Another athlete's workout is a 404, the same as no such workout. The id is the one value in the path: a
@@ -19,6 +25,7 @@ from ninja import Field, Path, Router
 from trailden_engine.display import CHART_CHANNELS, KIND_CUT
 from trailden_engine.display.chart import DEFAULT_MAX_POINTS
 from trailden_engine.display.chart import ChartSeries as EngineSeries
+from trailden_engine.errors import EngineError
 from trailden_engine.load.curves import CHANNEL_POWER
 from trailden_engine.records import (
     EFFORT_LONGEST_TIME,
@@ -45,13 +52,16 @@ from trailden_web.api.schemas import (
     WorkoutChart,
     WorkoutDetail,
     WorkoutEdit,
+    WorkoutEditIn,
     WorkoutRoute,
     responses,
 )
 from trailden_web.api.workouts import workout_of
-from trailden_web.training import activities_read, display_read, records_read
+from trailden_web.core.models import Athlete
+from trailden_web.training import activities_read, display_read, files, processing, records_read
 
 WINDOW_REFUSED = "window_refused"
+EDIT_REFUSED = "edit_refused"
 # The largest id the database holds (a bigint): a larger one is refused before any query (a 422 on the path).
 ID_MAX = 2**63 - 1
 # The most buckets a chart may ask for: about two per pixel of a wide chart. Without a cap one call would send
@@ -92,7 +102,30 @@ def _badge(record: records_read.Record) -> RecordBadge:
 
 @router.get("/workouts/{int:workout_id}", operation_id="workout", response=responses(WorkoutDetail, 404, 422))
 def workout(request: HttpRequest, workout_id: WorkoutId) -> WorkoutDetail:
+    return _page(athlete(request), workout_id)
+
+
+@router.put("/workouts/{int:workout_id}/edit", operation_id="set_workout_edit",
+            response=responses(WorkoutDetail, 404, 409, 422))
+def set_workout_edit(request: HttpRequest, workout_id: WorkoutId, body: WorkoutEditIn) -> WorkoutDetail:
+    """Stores the athlete's name, sport and RPE for the workout and works its rows out again; answers its
+    page. A sport the engine can't work the load out for: ``422 edit_refused`` (nothing stored); its streams
+    gone: ``409`` with the storage's code."""
     who = athlete(request)
+    sport = "" if body.sport_override is None else body.sport_override.value
+    try:
+        found = processing.edit_workout(who.pk, workout_id, name=body.name, sport_override=sport,
+                                        rpe=body.rpe)
+    except EngineError:
+        raise ApiError(422, EDIT_REFUSED, loc=("body", "sport_override")) from None
+    except files.StorageError as exc:
+        raise ApiError(409, exc.code) from None
+    if not found:
+        raise ApiError(404, NOT_FOUND)
+    return _page(who, workout_id)
+
+
+def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
     found = _found(activities_read.detail(who, workout_id))
     entries = records_read.activity_entries(who, workout_id)
     heart_rate = power = None

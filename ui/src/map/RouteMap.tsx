@@ -3,13 +3,19 @@
 // fitted to the route's box (widened to hold a car drive: route.ts). Loaded only through lazyPage (MapLibre is
 // in its own chunk), only for a workout that has a line.
 //
+// `hover` is a second of the workout (a chart's pointer): the map marks where the route was then (route.ts,
+// `pointAt`), and the mark goes when it is null.
+//
 // When the map has drawn it says so on its container, from the map itself (what MapLibre rendered, not what it
 // was given): data-map="ready", data-route-drawn and data-cut-drawn (how many rendered features each layer has
-// in view), data-cut-opacity (the cut layer's line opacity). The browser check reads them.
+// in view), data-cut-opacity (the cut layer's line opacity), and for the hover mark data-hover ("on" when one is
+// drawn, "off") with data-hover-at, where on the map's canvas it is drawn (pixels, never a place). The browser
+// check reads them.
 import { NavigationControl, type Map as MapLibreMap } from 'maplibre-gl'
 import { useEffect, useRef, useState } from 'react'
+import type { FeatureCollection, Point } from 'geojson'
 import type { WorkoutRoute } from '../api/workout'
-import { routeBounds, routeLayers } from './route'
+import { pointAt, routeBounds, routeLayers } from './route'
 import { followSize, newMap } from './setup'
 
 export const ROUTE_COLOUR = '#e11d48' // rose-600
@@ -17,6 +23,8 @@ export const CUT_COLOUR = '#71717a' // zinc-500
 export const CUT_OPACITY = 0.6
 const START_COLOUR = '#16a34a' // green-600
 const FINISH_COLOUR = '#18181b' // zinc-900
+const HOVER_COLOUR = '#2563eb' // blue-600
+const NOTHING: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] }
 
 type Drawn = { route: number; cut: number; cutOpacity: number }
 
@@ -53,11 +61,26 @@ function addRoute(map: MapLibreMap, route: WorkoutRoute): void {
       'circle-stroke-width': 2,
     },
   })
+  map.addSource('route-hover', { type: 'geojson', data: NOTHING })
+  map.addLayer({
+    id: 'route-hover', type: 'circle', source: 'route-hover',
+    paint: { 'circle-radius': 7, 'circle-color': HOVER_COLOUR, 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 3 },
+  })
 }
 
-export default function RouteMap({ route }: { route: WorkoutRoute }) {
+/** The hover mark as drawn: off, or where on the canvas (pixels). */
+function hoverDrawn(map: MapLibreMap): string | null {
+  const found = map.queryRenderedFeatures({ layers: ['route-hover'] })[0]
+  if (found === undefined || found.geometry.type !== 'Point') return null
+  const at = map.project(found.geometry.coordinates as [number, number])
+  return `${Math.round(at.x)},${Math.round(at.y)}`
+}
+
+export default function RouteMap({ route, hover = null }: { route: WorkoutRoute; hover?: number | null }) {
   const container = useRef<HTMLDivElement>(null)
+  const mapRef = useRef<MapLibreMap | null>(null)
   const [state, setState] = useState<{ ready: boolean } & Drawn>({ ready: false, route: 0, cut: 0, cutOpacity: 1 })
+  const [hoverAt, setHoverAt] = useState<string | null>(null)
   useEffect(() => {
     if (container.current === null || route.box === null) return undefined
     const bounds = routeBounds(route.box, route.segments)
@@ -65,14 +88,32 @@ export default function RouteMap({ route }: { route: WorkoutRoute }) {
     map.addControl(new NavigationControl({ showCompass: false }), 'top-right')
     map.on('load', () => {
       addRoute(map, route)
-      map.once('idle', () => setState({ ready: true, ...drawn(map) }))
+      map.once('idle', () => {
+        mapRef.current = map
+        setState({ ready: true, ...drawn(map) })
+      })
     })
     const stop = followSize(map, container.current)
     return () => {
+      mapRef.current = null
       stop()
       map.remove()
     }
   }, [route])
+  // The hover mark: moved to where the route was at that second, or taken away.
+  useEffect(() => {
+    const map = mapRef.current
+    if (map === null || !state.ready) return
+    const at = hover === null ? null : pointAt(route.segments, hover)
+    const source = map.getSource('route-hover')
+    if (source === undefined || !('setData' in source)) return
+    ;(source as { setData: (data: FeatureCollection<Point>) => void }).setData(at === null ? NOTHING : {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: at } }],
+    })
+    map.once('idle', () => setHoverAt(hoverDrawn(map)))
+    map.triggerRepaint()
+  }, [hover, route, state.ready])
   return (
     <div
       ref={container}
@@ -82,6 +123,8 @@ export default function RouteMap({ route }: { route: WorkoutRoute }) {
       data-route-drawn={state.ready ? state.route : undefined}
       data-cut-drawn={state.ready ? state.cut : undefined}
       data-cut-opacity={state.ready ? state.cutOpacity : undefined}
+      data-hover={hoverAt === null ? 'off' : 'on'}
+      data-hover-at={hoverAt ?? undefined}
       className="h-72 w-full overflow-hidden rounded-lg ring-1 ring-zinc-950/10 sm:h-96 dark:ring-white/10"
     />
   )

@@ -452,6 +452,121 @@ async function mapDrawn(page) {
   }
 }
 
+/** The workout page's charts, once drawn. */
+async function chartReady(page) {
+  const chart = page.locator('[data-charts] [data-chart="ready"]')
+  await chart.waitFor({ timeout: 60_000 })
+  return chart
+}
+
+/** The attribute of the first element `selector` finds, read in the page. */
+function attribute(page, selector, name) {
+  return page.evaluate(([where, what]) => document.querySelector(where)?.getAttribute(what) ?? null, [selector, name])
+}
+
+/** Phase B: the run's charts. Pace and heart rate drawn; the tooltip (drawn in the canvas: any HTML tooltip would
+ * be refused by the policy, and the step fails on a violation); the pointer's place marked on the map, moving with
+ * it and gone when the pointer leaves; a zoom that asks the server for its window and draws it finer; "Whole
+ * workout" back; distance on the x axis. */
+async function runCharts(page, size, screens) {
+  const chart = await chartReady(page)
+  const channels = (await chart.getAttribute('data-channels')).split(',')
+  if (!channels.includes('speed') || !channels.includes('heart_rate')) throw new Error(`the run's charts are ${channels}`)
+  // Where the chart is now (a screenshot scrolls the page to the top: asked again before each move).
+  const place = async () => {
+    await chart.scrollIntoViewIfNeeded()
+    const found = await chart.boundingBox()
+    if (found === null) throw new Error('the chart is not on the page')
+    return { ...found, row: found.y + 70 } // inside the first chart's plot
+  }
+  let box = await place()
+  await page.mouse.move(box.x + box.width * 0.3, box.row)
+  await page.waitForFunction(() => document.querySelector('[data-map]')?.getAttribute('data-hover') === 'on', null, { timeout: 15_000 })
+  const first = await attribute(page, '[data-map]', 'data-hover-at')
+  await page.mouse.move(box.x + box.width * 0.7, box.row)
+  await page.waitForFunction((was) => {
+    const map = document.querySelector('[data-map]')
+    return map?.getAttribute('data-hover') === 'on' && map.getAttribute('data-hover-at') !== was
+  }, first, { timeout: 15_000 })
+  await page.waitForTimeout(300) // the tooltip drawn
+  if (screens) await page.screenshot({ path: join(screens, `${size}-workout-charts-hover.png`), fullPage: true }) // not scrolled
+  box = await place()
+  await page.mouse.move(box.x + box.width * 0.7, box.y - 80) // off the chart
+  await page.waitForFunction(() => document.querySelector('[data-map]')?.getAttribute('data-hover') === 'off', null, { timeout: 15_000 })
+  // A zoom: the wheel over the chart, then the server asked for that window, drawn in finer buckets.
+  const key = `GET /api/v1/workouts/${extras.run}/chart`
+  const asked = appRequests.get(key) ?? 0
+  const coarse = Number(await chart.getAttribute('data-bucket-s'))
+  box = await place()
+  await page.mouse.move(box.x + box.width * 0.5, box.row)
+  for (let i = 0; i < 5; i += 1) await page.mouse.wheel(0, -300)
+  await page.waitForFunction(() => {
+    const drawn = document.querySelector('[data-charts] [data-chart]')
+    return drawn?.getAttribute('data-window') !== 'whole' && drawn?.getAttribute('data-window') === drawn?.getAttribute('data-window-drawn')
+      && drawn?.getAttribute('data-chart') === 'ready'
+  }, null, { timeout: 20_000 })
+  if ((appRequests.get(key) ?? 0) <= asked) throw new Error('the zoom asked the server for nothing')
+  const fine = Number(await attribute(page, '[data-charts] [data-chart]', 'data-bucket-s'))
+  if (!(fine < coarse)) throw new Error(`zoomed, the buckets are ${fine} s, not finer than ${coarse} s`)
+  notes.push(`${size}: the run's chart zoomed to ${await attribute(page, '[data-charts] [data-chart]', 'data-window')} s, buckets ${coarse} s -> ${fine} s`)
+  await shot(page, screens, size, 'workout-charts-zoomed')
+  await page.locator('[data-zoom-reset]').click()
+  await page.waitForFunction(() => document.querySelector('[data-charts] [data-chart]')?.getAttribute('data-window') === 'whole')
+  // Distance on the x axis.
+  await page.locator('[data-axis-button="distance"]').click()
+  await page.locator('[data-charts] [data-chart="ready"][data-axis="distance"]').waitFor({ timeout: 20_000 })
+  await shot(page, screens, size, 'workout-charts-distance')
+}
+
+/** Phase B: the edit form, on the strength session. A refusal (an RPE of 11: the server's code under its field);
+ * a save of a name with markup, a sport and a rating: the name reads back as text, the page shows the rows being
+ * worked out again (freshness) and then nothing waiting; then everything back as the file says. */
+async function editForm(page, size, screens) {
+  fixture('clear') // a worker that answers: an edit's jobs read "updating", not "stuck"
+  await openWorkout(page, extras.strength)
+  const path = `/api/v1/workouts/${extras.strength}/edit`
+  const fill = async (name, sport, rpe) => {
+    await page.locator('[data-edit-open]').click()
+    const form = page.locator('[data-form="workout-edit"]')
+    await form.waitFor()
+    await form.locator('input[name="name"]').fill(name)
+    await form.locator('select[name="sport_override"]').selectOption(sport)
+    await form.locator('input[name="rpe"]').fill(rpe)
+    return form
+  }
+  try {
+    expected = [{ status: 422, path }]
+    const form = await fill('Gym', '', '11')
+    await form.locator('[data-edit-save]').click()
+    await form.locator('[data-error-code="less_than_equal"]').waitFor()
+    await shot(page, screens, size, 'workout-edit-refused')
+    await form.getByRole('button', { name: 'Cancel' }).click()
+    await form.waitFor({ state: 'detached' })
+  } finally {
+    expected = []
+  }
+  const form = await fill(extras.markup_name, 'other', '7')
+  await shot(page, screens, size, 'workout-edit-form')
+  await form.locator('[data-edit-save]').click()
+  await form.waitFor({ state: 'detached' })
+  const heading = page.locator('[data-workout-name]')
+  if ((await heading.innerText()) !== extras.markup_name) throw new Error('the saved name doesn\'t read back as typed')
+  await markupIsText(page, page.locator('main'), 'the edited workout')
+  await page.locator('main').getByText('Other', { exact: true }).first().waitFor()
+  await page.locator('[data-freshness="pending"]').waitFor({ timeout: 20_000 }) // the records and fitness wait
+  await shot(page, screens, size, 'workout-edited-updating')
+  fixture('work')
+  await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 })
+  await page.locator('[data-workout-numbers]').waitFor()
+  // Back as the file says: no name, no sport of its own, no rating.
+  const back = await fill('', '', '')
+  await back.locator('[data-edit-save]').click()
+  await back.waitFor({ state: 'detached' })
+  await page.locator('[data-workout-name]').getByText('Strength', { exact: true }).waitFor()
+  fixture('work')
+  await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 })
+}
+
 /** Opens a workout's page and waits until its route has answered: the route's state ("route", "none",
  * "pending"). */
 async function openWorkout(page, id) {
@@ -470,6 +585,7 @@ async function workoutPages(page, size, screens) {
   await page.locator('[data-workout-numbers] [data-stat="distance"]').waitFor()
   await noSidewaysScroll(page, 'a workout')
   await shot(page, screens, size, 'workout-run')
+  await runCharts(page, size, screens)
   // The run with a car drive: the drive is drawn, in its own layer, dimmed.
   if ((await openWorkout(page, extras.car)) !== 'route') throw new Error('the car drive has no route')
   drawn = await mapDrawn(page)
@@ -495,6 +611,11 @@ async function workoutPages(page, size, screens) {
     if ((await openWorkout(page, id)) !== 'none') throw new Error(`${name}: the route isn't "none"`)
     if ((await page.locator('[data-map], [data-route]').count()) !== 0) throw new Error(`${name}: a map is shown`)
     await page.locator('[data-workout-numbers]').waitFor()
+    if (name === 'workout-strength') {
+      // A strength file's speed of zeros: no speed chart, only heart rate.
+      const shown = await (await chartReady(page)).getAttribute('data-channels')
+      if (shown !== 'heart_rate') throw new Error(`the strength session charts ${shown}`)
+    }
     await noSidewaysScroll(page, name) // the swim has the very long name
     await shot(page, screens, size, name)
   }
@@ -519,6 +640,7 @@ async function workoutPages(page, size, screens) {
   await go(page, '/workouts/abc')
   await page.locator('[data-workout-missing]').waitFor()
   await shot(page, screens, size, 'workout-missing')
+  await editForm(page, size, screens)
   // A route not worked out yet, with a recompute waiting: the page says "updating" and the map comes soon; when
   // the worker has made the line, the map appears by itself (no page load).
   fixture('unroute', extras.run)
@@ -965,5 +1087,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a pending route that appeared by itself')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the map, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done)')
 }

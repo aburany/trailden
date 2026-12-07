@@ -11,6 +11,7 @@ from enum import StrEnum
 from typing import Annotated, Any
 
 from ninja import Field, Schema
+from pydantic import ConfigDict
 
 from trailden_web.training.zones import MAX_ZONE_NAME
 
@@ -177,6 +178,25 @@ class WorkoutEdit(Schema):
     name: str  # "" none
     sport_override: Sport | None  # None: the file's sport stands
     rpe: float | None  # the session's rating, CR-10
+
+
+# The longest name a workout may get (the column has no limit; this is the form's): long enough for any real
+# name, and for the 7a check's long one.
+WORKOUT_NAME_MAX = 300
+# A name is one line of text: no control characters (a NUL can't even be stored).
+WORKOUT_NAME_PATTERN = r"^[^\x00-\x1f\x7f]*$"
+RPE_MAX = 10.0  # CR-10
+
+
+class WorkoutEditIn(Schema):
+    """The edit form, whole: all three every time (``processing.save_edit`` stores all three). Stored as
+    typed; a page shows it as text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=WORKOUT_NAME_MAX, pattern=WORKOUT_NAME_PATTERN)  # "" none
+    sport_override: Sport | None  # None: the file's sport stands
+    rpe: Annotated[Finite, Field(gt=0, le=RPE_MAX)] | None  # the session's rating, CR-10; None: none
 
 
 class AsRecorded(Schema):

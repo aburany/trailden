@@ -71,7 +71,10 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   of the training time drawn dimmed; no map for a workout without positions). Three endpoints (`workout`, its
   `route`, its `chart`); the freshness answer now counts the route lines; the probe of 7.0 is gone (the real page
   carries the map). The made-up athlete's routes have shapes now (loops, out-and-backs, a car drive, a virtual
-  ride). Phase B (the charts and the edit form) comes next (`web/README.md`, "The API"; `ui/README.md`).
+  ride). Phase B is built too: **the charts** (speed or pace by sport, heart rate, power, altitude, cadence, with
+  each stretch's lowest-to-highest band; time or distance on the x axis; a zoom asks the server for finer
+  buckets), **the pointer's place on the map**, and **the edit form** (name, sport, RPE; `PUT .../edit`)
+  (`web/README.md`, "The API"; `ui/README.md`).
 
 ## Working on it
 

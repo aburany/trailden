@@ -56,3 +56,40 @@ export function routeBounds(box: RouteBox, segments: RouteSegment[] = []): [[num
   }
   return [[west, south], [east, north]]
 }
+
+/** Where the route was at `second` (seconds after the workout's first, as the chart's x axis counts them): on
+ * the segment that holds it, between its two nearest points (a straight line between them, as the map draws it);
+ * in a gap between segments (a pause), the nearer end. Null without a point. For the chart's hover: never
+ * printed. */
+export function pointAt(segments: RouteSegment[], second: number): [number, number] | null {
+  let best: [number, number] | null = null
+  let gap = Infinity
+  for (const segment of segments) {
+    const { seconds, coordinates } = segment
+    if (seconds.length === 0) continue
+    const first = seconds[0]
+    const last = seconds[seconds.length - 1]
+    if (second >= first && second <= last) {
+      // The last point at or before the second, by halving.
+      let lo = 0
+      let hi = seconds.length - 1
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1
+        if (seconds[mid] <= second) lo = mid
+        else hi = mid
+      }
+      const span = seconds[hi] - seconds[lo]
+      const f = span > 0 ? Math.min(1, Math.max(0, (second - seconds[lo]) / span)) : 0
+      const [x0, y0] = coordinates[lo]
+      const [x1, y1] = coordinates[hi]
+      return [x0 + f * (x1 - x0), y0 + f * (y1 - y0)]
+    }
+    const away = second < first ? first - second : second - last
+    if (away < gap) {
+      gap = away
+      const at = second < first ? coordinates[0] : coordinates[coordinates.length - 1]
+      best = [at[0], at[1]]
+    }
+  }
+  return best
+}

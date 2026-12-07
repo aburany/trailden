@@ -349,6 +349,7 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` (below) |
 | `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `as_recorded` (the file's own summary), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
 | `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`), `outdated`, `indoor` (null while pending), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
+| `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does, worked out again. `name` at most 300 characters, one line (no control characters); `sport_override` from `Sport`; `rpe` above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; streams gone: 409 with the storage's code |
 | `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second or ends after the workout: 422 `window_refused` |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
@@ -378,12 +379,22 @@ none, is `404 not_found` on all three. Through the readers only:
   (the badges may change, e.g. right after an edit).
 - **The route** (`display_read.route`): the 3 m detail line, each point with its second (phase B's hover);
   `pending` while there is no row (the page asks again every 5 s, so the map appears by itself).
+- **The edit** (`PUT .../edit`, through `processing.edit_workout`, which finds the athlete's workout and calls
+  `processing.save_edit`): **a PUT of the whole edit, on a path of its own**, our choice over a `PATCH` of the
+  workout: `save_edit` stores all three values at once, as a form sends them, so the call replaces the edit
+  (asking twice changes nothing more), and the workout itself is not what changes. The CSRF token, as every
+  unsafe call. `save_edit` works the rows out again in the same transaction (the new sport's best efforts, load,
+  route), so the answer already has the new numbers; the records and the fitness rows wait for the worker
+  (`records_pending`, and the freshness answer says pending). The name is stored as typed (it is the first text
+  the athlete types that the app keeps; the pages show it as text); a value sent is never echoed in an error or
+  logged (a test plants one). A sport the engine refuses rolls the whole edit back (422 `edit_refused`).
 - **The chart** (`display_read.chart`): every parameter bounded in the schema (without a cap one call would send
   the whole 1 Hz stream: a 10-hour ride is 36,000 seconds a channel); the cap is 2000 buckets, about two per
   pixel of a wide chart.
 
 Queries: the page 6 with the login's (the workout and the home zone, its records and their freshness, the chart
-reader's activity, plus the streams file), the route 2, the chart 2 (and the file).
+reader's activity, plus the streams file), the route 2, the chart 2 (and the file). The edit works the rows out
+again (as `save_edit` always has) and then answers the page.
 
 **A workout** (`Workout`, in the list and the calendar; `training/activities_read.py` decides it): `id`, `start`
 (UTC), `utc_offset_min`, `day` and `local_start` (the server's, `days.py`), `sport` (an enum of the engine's sport
@@ -1246,12 +1257,13 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   (the grid, the week totals and how they compare with the records' totals), `training/test_training_freshness_read.py`
   (the four states, the athlete scoping of "stalled", agreement with the records' and the fitness readers'
   freshness, one query), and `between` and the half-made pending workout in `test_training_activities_read.py`.
-- Step 7b: `training/test_api_workout_page.py` (the workout page's three endpoints through the real store path and
+- Step 7b: `training/test_api_workout_page.py` (the workout page's four endpoints through the real store path and
   jobs: the numbers, the averages held to the load's own, the records at the time and their units, a pending
   workout, a sport override shown at once, rows of another version or another sport, another athlete's id and ids
   out of range, the route of each kind of workout with each point's second, a pending and an outdated route, a
   route that reaches no log, the chart held to the reader's, every chart parameter bounded, a chart without its
-  streams; query counts), the route lines in `training/test_training_freshness_read.py`, and the made-up routes in
+  streams; the edit stored and answered, every refusal storing nothing, another athlete's never edited, an edit the
+  engine refuses rolled back; query counts), the route lines in `training/test_training_freshness_read.py`, and the made-up routes in
   `training/test_training_madeup.py` (part 0).
 
 **Fixtures for the API** (`conftest.py`, `api_helpers.py`): `owner` (the athlete of the signed-in address:

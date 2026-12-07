@@ -17,6 +17,7 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``clear EMAIL``: no mark, no waiting job of the athlete, a worker that answers: nothing to say.
 - ``unroute EMAIL ID``: the workout's route row taken away, a recompute of the athlete waiting and a worker
   that answers: the route is pending, the pages say "updating" (step 7b).
+- ``work EMAIL``: a worker runs the jobs that wait (an edit's records and fitness jobs), then ``clear``.
 - ``reroute EMAIL ID``: the waiting recompute's work for that workout: its file read again through the same
   call the recompute makes (``processing.process_raw_file``, which makes the line), the jobs that left run by
   a worker, then ``clear``. Only that workout: the recompute would also work out the pending workout again.
@@ -170,6 +171,12 @@ def unroute(athlete: Athlete, activity_id: int) -> None:
     jobs.recompute_stale.defer(athlete_id=athlete.pk, everything=False)
 
 
+def work(athlete: Athlete) -> None:
+    """A worker runs what waits, then nothing waits."""
+    call_command("procrastinate", "worker", "--one-shot")
+    clear(athlete)
+
+
 def reroute(athlete: Athlete, activity_id: int) -> None:
     """The waiting recompute's work for one workout (its file read again: the line is made), then nothing
     waits."""
@@ -187,6 +194,8 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(setup(athlete, date.fromisoformat(rest[0]), int(rest[1]))))
     elif mode == "unroute":
         unroute(athlete, int(rest[0]))
+    elif mode == "work":
+        work(athlete)
     elif mode == "reroute":
         reroute(athlete, int(rest[0]))
     elif mode == "pending":

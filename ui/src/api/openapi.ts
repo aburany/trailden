@@ -90,6 +90,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workouts/{workout_id}/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Workout Edit
+         * @description Stores the athlete's name, sport and RPE for the workout and works its rows out again; answers its
+         *     page. A sport the engine can't work the load out for: ``422 edit_refused`` (nothing stored); its streams
+         *     gone: ``409`` with the storage's code.
+         */
+        put: operations["set_workout_edit"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workouts/{workout_id}/route": {
         parameters: {
             query?: never;
@@ -426,6 +448,18 @@ export interface components {
          * @description What the athlete typed in for the workout (``processing.save_edit``).
          */
         WorkoutEdit: {
+            /** Name */
+            name: string;
+            sport_override: components["schemas"]["Sport"] | null;
+            /** Rpe */
+            rpe: number | null;
+        };
+        /**
+         * WorkoutEditIn
+         * @description The edit form, whole: all three every time (``processing.save_edit`` stores all three). Stored as
+         *     typed; a page shows it as text.
+         */
+        WorkoutEditIn: {
             /** Name */
             name: string;
             sport_override: components["schemas"]["Sport"] | null;
@@ -779,6 +813,77 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    set_workout_edit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workout_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkoutEditIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkoutDetail"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

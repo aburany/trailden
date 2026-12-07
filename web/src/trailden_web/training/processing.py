@@ -316,3 +316,17 @@ def save_edit(activity: Activity, *, name: str, sport_override: str, rpe: float 
         rederive(activity, history.history_for(activity.athlete_id), curves=True)
     return edit
 
+
+def edit_workout(athlete_id: int, activity_id: int, *, name: str, sport_override: str,
+                 rpe: float | None) -> bool:
+    """``save_edit`` for the athlete's workout ``activity_id`` (the API's edit form, step 7b). False when the
+    athlete has no such workout (another athlete's too): nothing is stored. Raises ``EngineError`` as
+    ``save_edit`` does."""
+    if type(athlete_id) is not int or type(activity_id) is not int:
+        raise TypeError("the ids of an athlete and an activity")
+    activity = Activity.objects.of(athlete_id).filter(pk=activity_id).first()
+    if activity is None:
+        return False
+    save_edit(activity, name=name, sport_override=sport_override, rpe=rpe)
+    return True
+

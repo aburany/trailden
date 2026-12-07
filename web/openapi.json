@@ -332,6 +332,101 @@
         ]
       }
     },
+    "/api/v1/workouts/{workout_id}/edit": {
+      "put": {
+        "operationId": "set_workout_edit",
+        "summary": "Set Workout Edit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workout_id",
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Workout Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkoutDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Stores the athlete's name, sport and RPE for the workout and works its rows out again; answers its\npage. A sport the engine can't work the load out for: ``422 edit_refused`` (nothing stored); its streams\ngone: ``409`` with the storage's code.",
+        "tags": [
+          "workout"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkoutEditIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/v1/workouts/{workout_id}/route": {
       "get": {
         "operationId": "workout_route",
@@ -1411,6 +1506,48 @@
           "rpe"
         ],
         "title": "WorkoutEdit",
+        "type": "object"
+      },
+      "WorkoutEditIn": {
+        "additionalProperties": false,
+        "description": "The edit form, whole: all three every time (``processing.save_edit`` stores all three). Stored as\ntyped; a page shows it as text.",
+        "properties": {
+          "name": {
+            "maxLength": 300,
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "sport_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rpe": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 10.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rpe"
+          }
+        },
+        "required": [
+          "name",
+          "sport_override",
+          "rpe"
+        ],
+        "title": "WorkoutEditIn",
         "type": "object"
       },
       "RouteBox": {

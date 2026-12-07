@@ -108,7 +108,8 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
     assert found == {(API + "me", "get"), (API + "me/home-zone", "put"), (API + "workouts", "get"),
                      (API + "calendar", "get"), (API + "freshness", "get"),
                      (API + "workouts/{workout_id}", "get"), (API + "workouts/{workout_id}/route", "get"),
-                     (API + "workouts/{workout_id}/chart", "get")}
+                     (API + "workouts/{workout_id}/chart", "get"),
+                     (API + "workouts/{workout_id}/edit", "put")}
 
 
 def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> None:

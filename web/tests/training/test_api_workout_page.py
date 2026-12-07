@@ -33,6 +33,7 @@ from training_helpers import (
 
 from trailden_engine.display import KIND_CUT, KIND_ROUTE
 from trailden_engine.version import ENGINE_VERSION
+from trailden_web.api.schemas import RPE_MAX, WORKOUT_NAME_MAX
 from trailden_web.api.workout import CHART_POINTS_MAX, GRID_MAX_S, ID_MAX, unit_of
 from trailden_web.core.models import Athlete
 from trailden_web.training import activities_read, display_read, files, processing, thresholds
@@ -367,3 +368,115 @@ def test_a_chart_without_its_streams_says_so(api: ApiClient, owner: Athlete) -> 
     # The page still has its workout (no averages: the chart reader can't read the streams).
     page = body(api.get(f"workouts/{activity.pk}"))
     assert (page["workout"]["pending"], page["avg_heart_rate"]) == (False, None)
+
+
+# --- PUT workouts/{workout_id}/edit ----------------------------------------------------------------------
+
+MARKUP = '<img src=x onerror="alert(1)"><b>bold</b> & "quoted"'
+
+
+def edit_of(owner: Athlete, activity: Activity) -> tuple[str, str, float | None] | None:
+    found = ActivityEdit.objects.of(owner).filter(activity=activity).values_list(
+        "name", "sport_override", "rpe").first()
+    return None if found is None else (found[0], found[1], found[2])
+
+
+@pytest.mark.django_db
+def test_the_edit_is_stored_and_the_page_comes_back(api: ApiClient, owner: Athlete) -> None:
+    (activity,) = stored(owner, ride(T0))
+    sent = {"name": MARKUP, "sport_override": "other", "rpe": 7.5}
+    found = body(api.put(f"workouts/{activity.pk}/edit", sent))
+    # Stored as typed, through save_edit: the rows worked out again for the new sport in the same request.
+    assert edit_of(owner, activity) == (MARKUP, "other", 7.5)
+    assert found["edit"] == sent
+    assert (found["workout"]["name"], found["workout"]["sport"], found["workout"]["pending"]) == (
+        MARKUP, "other", False)
+    assert found["outdated"] is False
+    # The records and the fitness rows wait for the worker: the page and the freshness answer say so.
+    assert found["records_pending"] is True
+    assert body(api.get("freshness"))["pending"] is True
+    assert body(api.get(f"workouts/{activity.pk}")) == found
+    # Back to what the file says: no name, no sport of its own, no rating.
+    cleared = body(api.put(f"workouts/{activity.pk}/edit", {"name": "", "sport_override": None, "rpe": None}))
+    assert edit_of(owner, activity) == ("", "", None)
+    assert (cleared["workout"]["name"], cleared["workout"]["sport"], cleared["edit"]) == (
+        "", "ride", {"name": "", "sport_override": None, "rpe": None})
+    # The longest name the form takes.
+    longest = "n" * WORKOUT_NAME_MAX
+    assert body(api.put(f"workouts/{activity.pk}/edit", {"name": longest, "sport_override": None,
+                                                          "rpe": RPE_MAX}))["edit"]["name"] == longest
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("sent", "where", "rule"), [
+    ({"rpe": 0}, "rpe", "greater_than"),
+    ({"rpe": 10.5}, "rpe", "less_than_equal"),
+    ({"rpe": "seven"}, "rpe", "float_parsing"),
+    ({"name": "n" * (WORKOUT_NAME_MAX + 1)}, "name", "string_too_long"),
+    ({"name": "two\nlines"}, "name", "string_pattern_mismatch"),
+    ({"name": "a\x00b"}, "name", "string_pattern_mismatch"),
+    ({"name": 42}, "name", "string_type"),
+    ({"sport_override": "rowing"}, "sport_override", "enum"),
+])
+def test_a_refused_edit_stores_nothing(api: ApiClient, owner: Athlete, sent: dict[str, Any], where: str,
+                                       rule: str) -> None:
+    (activity,) = stored(owner, ride(T0))
+    whole = {"name": "Before", "sport_override": None, "rpe": 5.0}
+    body(api.put(f"workouts/{activity.pk}/edit", whole))
+    detail = refused(api.put(f"workouts/{activity.pk}/edit", {**whole, **sent}), "invalid_request")
+    assert detail == [{"loc": ["body", where], "type": rule}]
+    assert edit_of(owner, activity) == ("Before", "", 5.0)
+
+
+@pytest.mark.django_db
+def test_an_edit_must_be_whole_finite_and_nothing_else(api: ApiClient, owner: Athlete,
+                                                       caplog: pytest.LogCaptureFixture) -> None:
+    (activity,) = stored(owner, ride(T0))
+    path = f"workouts/{activity.pk}/edit"
+    missing = refused(api.put(path, {"name": "x", "sport_override": None}), "invalid_request")
+    assert missing == [{"loc": ["body", "rpe"], "type": "missing"}]
+    extra = refused(api.put(path, {"name": "x", "sport_override": None, "rpe": None, "MARKER-FIELD": 1}),
+                    "invalid_request")
+    assert [item["type"] for item in extra] == ["extra_forbidden"]  # the client's field name is left out
+    endless = refused(api.call("put", path, raw='{"name": "x", "sport_override": null, "rpe": 1e999}'),
+                      "invalid_request")
+    assert endless == [{"loc": ["body", "rpe"], "type": "finite_number"}]
+    marker = "MARKER-NAME-q9 " * 30  # too long: refused, and never echoed or logged
+    answer = api.put(path, {"name": marker, "sport_override": None, "rpe": None})
+    assert answer.status_code == 422
+    assert "MARKER" not in answer.content.decode()
+    assert "MARKER" not in caplog.text
+    assert edit_of(owner, activity) is None
+
+
+@pytest.mark.django_db
+def test_another_athletes_workout_is_never_edited(api: ApiClient, owner: Athlete,
+                                                  other_athlete: Athlete) -> None:
+    store_and_process(other_athlete, run(T0))
+    theirs = Activity.objects.of(other_athlete).get()
+    sent = {"name": "Mine now", "sport_override": None, "rpe": None}
+    for path in (f"workouts/{theirs.pk}/edit", "workouts/987654321/edit"):
+        assert body(api.put(path, sent), 404) == {"code": "not_found"}
+    assert not ActivityEdit.objects.filter(activity=theirs).exists()
+
+
+@pytest.mark.django_db
+def test_an_edit_the_engine_refuses_or_without_streams_stores_nothing(
+        api: ApiClient, owner: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    from trailden_engine.errors import EngineError, ErrorCode, Stage
+
+    (activity,) = stored(owner, ride(T0))
+    path = f"workouts/{activity.pk}/edit"
+    sent = {"name": "x", "sport_override": "strength", "rpe": None}
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise EngineError(ErrorCode.INVALID_INPUT, Stage.LOAD)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(processing, "rederive", refuse)  # inside save_edit's transaction: rolled back
+        detail = refused(api.put(path, sent), "edit_refused")
+    assert detail == [{"loc": ["body", "sport_override"], "type": "edit_refused"}]
+    assert edit_of(owner, activity) is None
+    files.absolute(activity.streams_path).unlink()
+    assert body(api.put(path, sent), 409) == {"code": "streams_missing"}
+    assert edit_of(owner, activity) is None
