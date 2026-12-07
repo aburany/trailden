@@ -226,6 +226,9 @@ class ActivityCurves:
     engine_version: str
     standout: dict[str, float] = field(default_factory=dict)  # by CHANNEL_*: best effort / rest of activity
     gpx_altitude: bool = False  # the grade came from GPS height (a GPX file): the pace reads a little fast
+    # The offset from UTC the watch recorded, in minutes (None: the file has none). With the athlete's home
+    # zone it says which local day, and so which week, the activity belongs to (``trailden_engine.days``).
+    utc_offset_min: int | None = None
 
     def __post_init__(self) -> None:
         expect(
@@ -238,7 +241,8 @@ class ActivityCurves:
             and (self.pace_excluded is None or isinstance(self.pace_excluded, str))
             and isinstance(self.engine_version, str) and isinstance(self.standout, dict)
             and all(isinstance(k, str) and is_number(v) for k, v in self.standout.items())
-            and isinstance(self.gpx_altitude, bool),
+            and isinstance(self.gpx_altitude, bool)
+            and (self.utc_offset_min is None or is_whole(self.utc_offset_min)),
             Stage.CURVES)
 
     def curve(self, channel: str) -> MeanMaximalCurve | None:
@@ -258,12 +262,14 @@ class ActivityCurves:
             "engine_version": self.engine_version,
             "standout": {name: finite(v) for name, v in sorted(self.standout.items())},
             "gpx_altitude": bool(self.gpx_altitude),
+            "utc_offset_min": self.utc_offset_min,
         }
 
     @staticmethod
     @guard_from_dict(Stage.CURVES)
     def from_dict(data: Mapping[str, Any]) -> ActivityCurves:
         pace = data["pace_excluded"]
+        offset = data.get("utc_offset_min")  # curves stored before step 5b have no such key: no offset
         return ActivityCurves(
             start=parse_iso(data["start"], Stage.CURVES),
             family=req_str(data["family"]),
@@ -277,6 +283,7 @@ class ActivityCurves:
             engine_version=req_str(data["engine_version"]),
             standout={req_str(name): req_float(v) for name, v in data["standout"].items()},
             gpx_altitude=req_bool(data["gpx_altitude"]),
+            utc_offset_min=None if offset is None else req_int(offset),
         )
 
 
@@ -335,6 +342,7 @@ def curves_of(prepared: PreparedActivity) -> ActivityCurves:
         engine_version=ENGINE_VERSION,
         standout=dict(sorted(standout.items())),
         gpx_altitude=bool(prepared.altitude_from_gpx),
+        utc_offset_min=prepared.utc_offset_min,
     )
 
 

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 
 import numpy as np
 
 from trailden_engine.load import (
     ActivityCurves,
+    Dismissal,
     Suggestion,
     ThresholdEntry,
     ThresholdHistory,
@@ -18,9 +19,10 @@ from trailden_engine.load import (
     build_history,
     curves_of,
     prepare_activity,
-    suggest_history,
     thresholds_at,
 )
+from trailden_engine.load import suggest as engine_suggest
+from trailden_engine.load import suggest_history as engine_suggest_history
 from trailden_engine.model import Activity, FloatArray
 from trailden_engine.testing.arrays import START, active_of, blocks, make_activity
 
@@ -33,6 +35,24 @@ CSS = 1.0  # m/s
 HR_THRESHOLD = 160.0
 HR_MAX = 190.0
 HR_REST = 50.0
+
+
+def suggest(all_curves: Sequence[ActivityCurves], history: ThresholdHistory, as_of: datetime,
+            dismissed: Sequence[Dismissal] = (), settings: ThresholdSettings | None = None, *,
+            home: tzinfo = UTC) -> tuple[Suggestion, ...]:
+    """The engine's ``suggest`` with **UTC as the home zone**, unless a test names another.
+
+    The engine takes no default: a caller must say whose Mondays it means. The made-up seasons of these
+    tests carry no offset and were worked out by hand for weeks that start on Monday at 00:00 UTC, which is
+    exactly a home zone of UTC. ``test_load_local_weeks.py`` covers the other zones."""
+    return engine_suggest(all_curves, history, as_of, dismissed, settings, home=home)
+
+
+def suggest_history(all_curves: Sequence[ActivityCurves], history: ThresholdHistory,
+                    dismissed: Sequence[Dismissal] = (), settings: ThresholdSettings | None = None, *,
+                    home: tzinfo = UTC) -> tuple[Suggestion, ...]:
+    """The engine's ``suggest_history`` with UTC as the home zone (see ``suggest`` above)."""
+    return engine_suggest_history(all_curves, history, dismissed, settings, home=home)
 
 
 def manual_set(values: Mapping[str, float] | None = None, *, with_hr: bool = True) -> ThresholdSet:

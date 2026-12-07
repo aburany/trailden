@@ -1,4 +1,8 @@
-"""Thresholds: typed in or accepted, each change recomputes exactly the activities from its valid_from on."""
+"""Thresholds: typed in or accepted, each change recomputes exactly the activities from its valid_from on.
+
+Suggestions are made for the athlete's own weeks: Monday 00:00 in his home zone (Europe/Budapest unless he
+changes it), each workout on its local day.
+"""
 
 from __future__ import annotations
 
@@ -12,9 +16,11 @@ from trailden_engine.errors import EngineError
 from trailden_engine.load import Dismissal as EngineDismissal
 from trailden_web.core.models import Athlete
 from trailden_web.training import history, recompute, thresholds
+from trailden_web.training.days import set_home_zone
 from trailden_web.training.jobs import RECOMPUTE_LOAD_TASK
 from trailden_web.training.models import (
     Activity,
+    ActivityCurves,
     ActivityLoad,
     Dismissal,
     LoadRecomputeMark,
@@ -60,7 +66,9 @@ def test_typing_a_value_recomputes_exactly_the_activities_from_its_valid_from_on
 def test_accepting_a_suggestion_recomputes_from_its_monday_and_keeps_the_load_before(
         athlete: Athlete) -> None:
     thresholds.type_in(athlete, EARLY, {"ride.ftp": 250.0, "ride.max_hr": 188.0})
-    monday = datetime(2026, 3, 9, tzinfo=UTC)  # the Monday after the two hard rides
+    # The Monday after the two hard rides, where the athlete lives: Monday 9 March 00:00 in Budapest (the
+    # home zone unless he changes it) is Sunday 8 March 23:00 UTC.
+    monday = datetime(2026, 3, 8, 23, tzinfo=UTC)
     store_and_process(athlete, ride(T0 - days(7)), ride(T0, hard_watts=300),
                       ride(T0 + days(2), hard_watts=300), ride(monday + days(1)))
     open_now = thresholds.open_suggestions(athlete, monday + days(2))
@@ -81,6 +89,56 @@ def test_accepting_a_suggestion_recomputes_from_its_monday_and_keeps_the_load_be
         assert after[start].data == before[start].data
     # Once accepted, it is no longer open.
     assert "ride.ftp" not in {s.key for s in thresholds.open_suggestions(athlete, monday + days(2))}
+
+
+def ftp_offer(athlete: Athlete, as_of: datetime) -> datetime | None:
+    """The ``valid_from`` of the FTP suggestion open at ``as_of``, or None when there is none."""
+    found = [s for s in thresholds.open_suggestions(athlete, as_of) if s.key == "ride.ftp"]
+    return found[0].valid_from if found else None
+
+
+@pytest.mark.django_db
+def test_a_week_starts_on_monday_where_the_athlete_lives(athlete: Athlete) -> None:
+    """Sunday 8 March 23:30 UTC is Monday 9 March 00:30 in Budapest: a ride of the week that starts there."""
+    thresholds.type_in(athlete, EARLY, {"ride.ftp": 250.0, "ride.max_hr": 188.0})
+    store_and_process(athlete, ride(T0), ride(datetime(2026, 3, 8, 23, 30, tzinfo=UTC), hard_watts=300))
+    this_monday, next_monday = datetime(2026, 3, 9, 12, tzinfo=UTC), datetime(2026, 3, 16, 12, tzinfo=UTC)
+    # At home in Budapest: Monday 9 March can't know the ride yet; Monday 16 March (Sunday 23:00 UTC) can.
+    assert ftp_offer(athlete, this_monday) is None
+    assert ftp_offer(athlete, next_monday) == datetime(2026, 3, 15, 23, tzinfo=UTC)
+    assert [s.made_at for s in thresholds.import_steps(athlete) if s.key == "ride.ftp"] \
+        == [datetime(2026, 3, 15, 23, tzinfo=UTC)]
+    # Where the clock is UTC all year the same ride is a Sunday evening ride: Monday 9 March proposes it.
+    set_home_zone(athlete, "Atlantic/Reykjavik")
+    assert ftp_offer(athlete, this_monday) == datetime(2026, 3, 9, tzinfo=UTC)
+    assert [s.made_at for s in thresholds.import_steps(athlete) if s.key == "ride.ftp"] \
+        == [datetime(2026, 3, 9, tzinfo=UTC)]
+
+
+@pytest.mark.django_db
+def test_a_trip_workout_counts_in_the_week_of_its_own_local_day(athlete: Athlete) -> None:
+    """Monday 9 March 03:00 UTC is 04:00 on Monday in Budapest, but 22:00 on Sunday on a watch at UTC-5."""
+    thresholds.type_in(athlete, EARLY, {"ride.ftp": 250.0, "ride.max_hr": 188.0})
+    trip = datetime(2026, 3, 9, 3, tzinfo=UTC)
+    store_and_process(athlete, ride(T0), ride(trip, hard_watts=300, utc_offset_s=-5 * 3600))
+    assert Activity.objects.of(athlete).get(start_time=trip).utc_offset_min == -300
+    this_monday = datetime(2026, 3, 9, 12, tzinfo=UTC)
+    monday_at_home = datetime(2026, 3, 8, 23, tzinfo=UTC)  # Monday 9 March 00:00 in Budapest
+    # A Sunday ride where it was ridden: Monday 9 March proposes it, although it started after 00:00 at home.
+    assert ftp_offer(athlete, this_monday) == monday_at_home
+
+    # Curves stored before step 5b hold no offset: the one on the activity is used all the same.
+    for row in ActivityCurves.objects.of(athlete):
+        row.data.pop("utc_offset_min")
+        row.save()
+    assert all(c.utc_offset_min == (-300 if c.start == trip else None)
+               for c in thresholds.stored_curves(athlete))
+    assert ftp_offer(athlete, this_monday) == monday_at_home
+
+    # The activity's offset decides, not the curves': without one this is a Monday ride at home.
+    Activity.objects.of(athlete).filter(start_time=trip).update(utc_offset_min=None)
+    assert ftp_offer(athlete, this_monday) is None
+    assert ftp_offer(athlete, datetime(2026, 3, 16, 12, tzinfo=UTC)) == datetime(2026, 3, 15, 23, tzinfo=UTC)
 
 
 @pytest.mark.django_db

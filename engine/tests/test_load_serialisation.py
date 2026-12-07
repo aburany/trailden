@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from load_helpers import day, manual_set, ride_day, steady
+from load_helpers import day, manual_set, ride_day, steady, suggest, suggest_history
 
 from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.load import (
@@ -39,8 +39,6 @@ from trailden_engine.load import (
     load_for_activity,
     method_coverage,
     prepare_activity,
-    suggest,
-    suggest_history,
     thresholds_at,
 )
 from trailden_engine.model import Activity

@@ -11,9 +11,12 @@ The steps (see the README, "Load and thresholds"):
 
 The thresholds change only when the athlete says so. What the activities say is offered as suggestions:
 
-    open_now = suggest(all_curves, history, as_of)    # at most one per value, each with its evidence
-    steps = suggest_history(all_curves, history)      # at an import: the steps of the past
-    history = accept(history, *chosen)                # only now does a load change
+    open_now = suggest(all_curves, history, as_of, home=home)   # at most one per value, with its evidence
+    steps = suggest_history(all_curves, history, home=home)     # at an import: the steps of the past
+    history = accept(history, *chosen)                          # only now does a load change
+
+``home`` is the athlete's home time zone: a week starts on Monday at 00:00 there, and a workout belongs to
+the week of its local day (``trailden_engine.days``).
 """
 
 from trailden_engine.load.codes import (

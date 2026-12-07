@@ -3,9 +3,13 @@
 **An estimate changes no number by itself.** It is shown as a ``Suggestion``, with the activities behind it,
 and only ``accept`` puts its value into the history. The rules (all our choice):
 
-- **Made on Mondays.** A week's proposal is the estimate of the windows that end on that Monday at 00:00 UTC
-  (``estimates.py``). Its value depends on the activities in those windows and on nothing else: not on
-  earlier estimates, not on the values in force, not on what was accepted or dismissed.
+- **Made on the athlete's own Mondays.** A week starts on Monday at 00:00 in his home time zone (``home``,
+  a named zone; required). A workout belongs to the week of its **local day**
+  (``trailden_engine.days.local_day``: the offset its watch recorded, else the home zone), so a run late on
+  a Sunday evening on a trip counts in that Sunday's week, whatever the clock at home said.
+  A week's proposal is the estimate of the windows that end on that Monday: the workouts of the 90 (365)
+  local days before it (``estimates.py``). Its value depends on the activities in those windows and on
+  nothing else: not on earlier estimates, not on the values in force, not on what was accepted or dismissed.
 - **What is shown.** A proposal becomes a suggestion when it is at least medium (the window shows a hard
   effort near it), and it is the **first value** of its key or a **rise** of at least 2 % (2 bpm) over the
   value in force. A lower value is never suggested: the athlete types it in.
@@ -20,15 +24,19 @@ and only ``accept`` puts its value into the history. The rules (all our choice):
 - **Dismissals.** A dismissed suggestion is not made again for 90 days within 5 % (5 bpm) of its value.
 
 ``suggest_history`` is for an import: it walks every Monday of the past and lists the steps.
+
+A Monday is worked out from its **date** (00:00 on that date in the home zone), never by adding seven days
+to an instant: the week in which the clocks change is an hour shorter or longer.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
+from trailden_engine.days import local_day
 from trailden_engine.errors import Stage
 from trailden_engine.load.codes import ESTIMATED_HR_GROUPS, Confidence
 from trailden_engine.load.curves import ActivityCurves
@@ -39,6 +47,7 @@ from trailden_engine.load.estimates import (
     Table,
     estimate_of,
     ordered_curves,
+    start_of_day,
     week_candidates,
 )
 from trailden_engine.load.serial import (
@@ -92,7 +101,7 @@ class Suggestion:
     in_force: float | None  # the value it would replace (None: nothing is set for the key at that time)
     change: float | None  # value against in_force, in ``change_unit`` (None: a first value)
     change_unit: str  # "percent" for power and speeds, "bpm" for heart rates
-    made_at: datetime  # the Monday 00:00 UTC it was first made
+    made_at: datetime  # the Monday it was first made: 00:00 in the athlete's home zone, as an instant
     valid_from: datetime  # what an accepted entry gets: made_at, or the first activity's start (back-dated)
     back_dated: bool  # a first value, dated back to the first activity
     confidence: Confidence  # medium or high: a low estimate is never suggested
@@ -166,14 +175,14 @@ class Dismissal:
                          parse_iso(data["at"], Stage.THRESHOLDS))
 
 
-def _first_monday_after(moment: datetime) -> datetime:
-    """Monday 00:00 UTC strictly after ``moment``. (The athlete's own time zone comes in step 5b.)"""
-    return _monday_at_or_before(moment) + WEEK
-
-
-def _monday_at_or_before(moment: datetime) -> datetime:
-    day = moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+def _monday_on_or_before(day: date) -> date:
+    """The Monday that starts the week of ``day``."""
     return day - timedelta(days=day.weekday())
+
+
+def _first_monday_after(day: date) -> date:
+    """The first Monday whose windows hold a workout of ``day``: the Monday strictly after it."""
+    return _monday_on_or_before(day) + WEEK
 
 
 def _dismissed(key: str, value: float, when: datetime, dismissed: Sequence[Dismissal],
@@ -277,11 +286,12 @@ def _suggestion(table: Table, pick: _Pick) -> Suggestion:
 
 
 def _checked(curves: Sequence[ActivityCurves], history: ThresholdHistory, dismissed: Sequence[Dismissal],
-             settings: ThresholdSettings | None) -> tuple[Table, ThresholdSettings]:
+             settings: ThresholdSettings | None, home: tzinfo) -> tuple[Table, ThresholdSettings]:
     expect(isinstance(history, ThresholdHistory) and isinstance(dismissed, (list, tuple))
            and all(isinstance(d, Dismissal) for d in dismissed)
-           and (settings is None or isinstance(settings, ThresholdSettings)), Stage.THRESHOLDS)
-    return Table(ordered_curves(curves)), settings or ThresholdSettings()
+           and (settings is None or isinstance(settings, ThresholdSettings))
+           and isinstance(home, tzinfo), Stage.THRESHOLDS)
+    return Table(ordered_curves(curves), home), settings or ThresholdSettings()
 
 
 @guard(Stage.THRESHOLDS)
@@ -291,8 +301,13 @@ def suggest(
     as_of: datetime,
     dismissed: Sequence[Dismissal] = (),
     settings: ThresholdSettings | None = None,
+    *,
+    home: tzinfo,
 ) -> tuple[Suggestion, ...]:
     """The suggestions that are open at ``as_of``: at most one per key, in the order of ``ALL_KEYS``.
+
+    ``home`` is the athlete's home time zone (a named zone such as ``ZoneInfo("Europe/Budapest")``): weeks
+    start on Monday at 00:00 there, and a workout belongs to the week of its local day (the module text).
 
     The proposal is that of the last Monday at or before ``as_of``, against the values in force then. To
     date it, the Mondays of the last year are replayed: a suggestion keeps the first Monday of the unbroken
@@ -301,18 +316,19 @@ def suggest(
     (A year is as far back as a date goes: a suggestion open for longer moves its date along.)
     Dismissals are applied last, at ``as_of``. A key whose value the athlete set after that last Monday gets
     no suggestion until the next one: he has just decided it."""
-    table, s = _checked(curves, history, dismissed, settings)
+    table, s = _checked(curves, history, dismissed, settings, home)
     now = require_aware(as_of, Stage.THRESHOLDS)
-    if not table.starts:
+    if table.first_start is None or table.days is None:
         return ()
-    first_start = table.starts[0]
-    last = _monday_at_or_before(now)
-    moment = max(_first_monday_after(first_start), last - WEEK * (s.max_hr_window_days // 7 + 1))
+    first_start = table.first_start
+    last = _monday_on_or_before(local_day(now, None, home))
+    monday = max(_first_monday_after(table.days[0]), last - WEEK * (s.max_hr_window_days // 7 + 1))
     # The run of each open suggestion: its first value, the entry it would replace, whether it leans on a
     # max suggested with it, and the Monday the run began.
     running: dict[str, tuple[float, ThresholdEntry | None, bool, datetime]] = {}
     picks: dict[str, _Pick] = {}
-    while moment <= last:
+    while monday <= last:
+        moment = start_of_day(monday, home)
         picks = _decide(week_candidates(table, moment, history.stored_at(moment), s), moment, history,
                         first_start, (), s)
         for key in [k for k in running if k not in picks]:
@@ -323,7 +339,7 @@ def suggest(
                     and abs(pick.candidate.value - before[0]) < _noise(key, before[0], s))
             if before is None or not same:
                 running[key] = (pick.candidate.value, pick.replaces, pick.with_max, moment)
-        moment += WEEK
+        monday += WEEK
     # The last Monday's picks, without the dismissed ones, dated to the start of their run.
     final = {key: pick for key, pick in picks.items()
              if history.entry_at(key, now) is pick.replaces
@@ -340,8 +356,12 @@ def suggest_history(
     history: ThresholdHistory,
     dismissed: Sequence[Dismissal] = (),
     settings: ThresholdSettings | None = None,
+    *,
+    home: tzinfo,
 ) -> tuple[Suggestion, ...]:
     """For an import of past activities: every step the weekly suggestions would have made, oldest first.
+
+    ``home`` is the athlete's home time zone, as for ``suggest``.
 
     Every Monday from the first activity on is visited. Its proposals are what ``suggest`` would propose that
     week: their values, confidence, warnings and evidence come from that week's windows and from ``history``
@@ -358,15 +378,16 @@ def suggest_history(
     Each step stands by itself: ``accept`` takes any subset. A step the athlete does not want is passed back
     in ``dismissed`` (with its ``made_at`` as ``at``); the walk then leaves it out for the 90 days after it,
     and the steps it was hiding are listed."""
-    table, s = _checked(curves, history, dismissed, settings)
-    if not table.starts:
+    table, s = _checked(curves, history, dismissed, settings, home)
+    if table.first_start is None or table.days is None:
         return ()
-    first_start, last_start = table.starts[0], table.starts[-1]
+    first_start, last_day = table.first_start, table.days[-1]
     merged = history  # what the athlete set, plus the steps listed so far: only for "is it a rise"
     listed: list[Suggestion] = []
     running: dict[str, tuple[int, float, _Pick]] = {}  # the open step of a key: index, first value, pick
-    moment = _first_monday_after(first_start)
+    monday = _first_monday_after(table.days[0])
     while True:
+        moment = start_of_day(monday, home)
         candidates = week_candidates(table, moment, history.stored_at(moment), s)
         for key, (index, original, shown) in list(running.items()):
             c = candidates.get(key)
@@ -391,9 +412,9 @@ def suggest_history(
                 listed.append(_suggestion(table, pick))
         if picks:
             merged = merged.with_entries(pick.entry() for pick in picks.values())
-        if moment > last_start:
+        if monday > last_day:  # the Monday after the last workout's day has been visited
             break
-        moment += WEEK
+        monday += WEEK
     return tuple(listed)
 
 

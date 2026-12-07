@@ -50,6 +50,7 @@ class Stage(StrEnum):
     CURVES = "curves"  # load code: mean-maximal curves
     THRESHOLDS = "thresholds"  # load code: thresholds and their history
     POINTS = "points"  # load code: points per activity
+    FITNESS = "fitness"  # fitness, fatigue and form from the daily load
 
 
 class EngineError(Exception):

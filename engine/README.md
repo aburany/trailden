@@ -79,9 +79,13 @@ file follows summer and winter time.
   web app's `trailden_web.training.days.day_of` wraps it).
 - **The offset is a hint at where I was.** It is shown by `inspect` (my eyes only) and nowhere else: not in
   `structure`, the inventory or an error report (`tests/test_privacy.py` plants one), not in a log or a job's
-  arguments.
-- The load code (`load/`) doesn't read the offset yet: suggestions are still made on UTC Mondays, and
-  `PreparedActivity` carries no offset. Step 5b changes that.
+  arguments. It is **kept** in two results that are stored, never pasted: on the activity, and (since step
+  5b) in the activity's curves (`ActivityCurves.to_dict()`, key `utc_offset_min`). It is not in an estimate,
+  a suggestion or its evidence, nor in a metric row or its explanation.
+- **Who reads it** (step 5b): the offset goes from `Activity` to `PreparedActivity` and `ActivityCurves`
+  (`utc_offset_min`; curves stored before that have no such key and read as "none"), so the threshold
+  suggestions can count a workout in the week of its local day ("Thresholds change only when I say so"). The
+  daily load of the fitness model takes it on each `LoadRecord` ("Fitness, fatigue and form").
 
 ## Archives and the inventory
 
@@ -304,10 +308,13 @@ history = build_history(entries)                       # the thresholds I set, e
 load = compute_load(prepared, thresholds_at(history, prepared.start), settings, policy, rpe=...)
 # or, in one call: load_for_activity(activity, history, settings, policy, rpe=...)
 
-open_now = suggest(all_curves, history, as_of)         # what the activities say now: at most one per value
-steps = suggest_history(all_curves, history)           # at an import: the steps of the past
-history = accept(history, *chosen)                     # only now does a load change
+open_now = suggest(all_curves, history, as_of, home=home)   # what the activities say now: one per value at most
+steps = suggest_history(all_curves, history, home=home)     # at an import: the steps of the past
+history = accept(history, *chosen)                          # only now does a load change
 ```
+
+`home` is my home time zone (a named zone, e.g. `ZoneInfo("Europe/Budapest")`): the weeks of the suggestions
+are mine. It has no default.
 
 ### The scale (named in the plan)
 
@@ -522,6 +529,8 @@ Heart-rate thresholds are kept per group (`run`, `ride`, `swim`, `other`): runni
 rule the rest stands on). The window is the 90 days before an instant (365 for max heart rate); only
 activities that started *before* that instant count. Not earlier estimates, not the thresholds in force, not
 what was accepted or dismissed. What I have set is used for one thing: to say **how sure** an estimate is.
+(`estimate_thresholds` cuts its window by the start instants, as said here. The weekly suggestions count
+whole local days: see "Made on my own Mondays" below.)
 
 **Evidence of a hard effort** (our choice; the numbers are guesses). An estimate is only as good as the effort
 behind it: easy rides say nothing about a threshold. An activity counts as a hard effort when:
@@ -602,10 +611,16 @@ between must fit too. Two entries for the same value and instant are refused as 
 speeds) or bpm (heart rates); `made_at`; the `valid_from` an accepted entry gets; `back_dated`; `confidence`
 (medium or high); the estimator's `basis`; `warnings`; and the `evidence`.
 
-- **Made on Mondays.** A week's proposal is the estimate of the windows that end on that Monday at 00:00 UTC.
-  By the rule above its value depends on that window's activities only. **What I set decides only whether
-  it is shown**, never what is proposed: accepting everything can therefore not rebuild a history that feeds
-  itself. (UTC keeps this step simple: **my own time zone comes in step 5b.**)
+- **Made on my own Mondays** (our choice, on my day rule). A week starts on **Monday at 00:00 in my home time
+  zone** (`home`), and a workout belongs to the week of its **local day** (`trailden_engine.days.local_day`:
+  the offset its watch recorded, else my home zone). So a ride at 00:30 on a Monday in Budapest is that
+  Monday's week, although it is still Sunday in UTC; and a run on a Sunday evening in New York is that
+  Sunday's week, although it is already Monday at home. A week's proposal is the estimate of the windows
+  that end on that Monday: **the workouts of the 90 (365) local days before it.** By the rule above its
+  value depends on that window's activities only. **What I set decides only whether it is shown**, never
+  what is proposed: accepting everything can therefore not rebuild a history that feeds itself.
+  A Monday is always worked out from its date (00:00 on that date at home), never by adding seven days to an
+  instant: in the week the clocks change, the Mondays are 6 days 23 hours or 7 days 1 hour apart.
 - **Shown when it matters:** the proposal is at least medium, and it is the **first value** of its key or a
   **rise of at least 2 %** (power, speeds) **or 2 bpm** over the value in force (the noise rule). A weekly
   wobble is not a suggestion.
@@ -632,9 +647,11 @@ speeds) or bpm (heart rates); `made_at`; the `valid_from` an accepted entry gets
 
 **Accepting.** `accept(history, *suggestions)` returns a new history in which each suggestion is an entry
 (an entry already there for the same value and instant is replaced).
-**`valid_from` of the entry is the suggestion's `valid_from`**: the Monday 00:00 UTC it was made, or the start
+**`valid_from` of the entry is the suggestion's `valid_from`**: the Monday it was made (00:00 in my home
+zone, stored as an instant: Sunday 23:00 UTC in a Budapest winter, 22:00 UTC in summer), or the start
 of the first activity for a back-dated first value. **Accepting re-scores every load from that
-instant on**: step 5b's recompute-from-a-day starts there. (`thresholds_back_dated` on a load says that its
+instant on**; the fitness rows are then worked out again from the earliest local day of those workouts
+("Fitness, fatigue and form", "Working out again from a day"). (`thresholds_back_dated` on a load says that its
 activity started before the suggestion was made.) The under-max rule is checked once, on the result, and a
 break is refused (`invalid_input`, nothing changed). So **a threshold heart rate and the max it needs are
 accepted in one call**, `accept(history, threshold, maximum)`; the max first and the threshold after works
@@ -721,7 +738,8 @@ curves and load together: a ride with power and heart rate **1.6 ms**; a run wit
 and speed **3.4 ms**; the same run with a cadence lock to check **5.4 ms**; a run whose speed is made from the
 distance **3.1 ms**. (`test_load_serialisation.py` asserts under 100 ms.) `suggest_history` over 10 years of
 daily rides takes **0.09 s**, of daily runs **0.13 s**; `suggest` (it replays a year of Mondays) **16 to
-22 ms** (best of 5; `test_load_suggestions.py` asserts under 1 s and 0.2 s).
+22 ms** (best of 5; `test_load_suggestions.py` asserts under 1 s and 0.2 s). Counting each workout on its
+local day (step 5b) did not slow this down: see "Fitness, fatigue and form", "Speed".
 
 ### Guesses
 
@@ -793,7 +811,16 @@ coverage; "a level over 10 times the threshold is a wrong threshold"; the 100 m 
   rests (`swim_rests_unknown`). A pool length that comes as a jump is given the pace of the other lengths,
   which is a guess about that length. The reader does not use the FIT length messages, which would say it
   exactly. CSS is typed in.
-- **Weeks are UTC weeks** until step 5b brings my time zone.
+- **A threshold is in force from an instant, a week is made of local days.** A workout on a trip to the
+  west, late on its own Sunday, is in the windows of the Monday that has already begun at home: it can be
+  evidence for a suggestion whose `valid_from` is a few hours **before** its own start, and once that is
+  accepted its own load is scored with the new value (as for a back-dated first value). The other way
+  round, a Monday-morning workout far to the east is of the new week, and keeps the old value.
+- **Changing the home zone moves the Mondays.** Suggestions are worked out when asked for, so the open ones
+  simply get the new zone's Mondays. What is stored keeps its instants: an accepted entry its `valid_from`,
+  and a dismissal its `at`. A step of `suggest_history` that was dismissed under another zone's Monday
+  (also: under the UTC Mondays of before step 5b) may be listed once more: the dismissal starts an hour or
+  more after the new Monday, so that week is not covered. Dismiss it again.
 - **Duplicates.** The same workout imported twice is two witnesses, and two peaks.
 - `ENGINE_VERSION` was not bumped with these changes (the version is decided at release).
 
@@ -813,6 +840,256 @@ my easy ones; whether my easy runs keep the median under 85 % of my max, so that
 real spread between power points and TRIMP points on my interval sessions (that is the open question above);
 how many activities each method covers (`method_coverage`).
 
+## Fitness, fatigue and form
+
+Turns the load of every workout into three numbers per day: **fitness** (what the training of the last weeks
+adds up to), **fatigue** (what the last days took out of me) and **form** (the one against the other). Once
+for every sport, and once as the classic single number for all sports together, which is the one to compare
+with Strava, TrainingPeaks or intervals.icu. Pure Python and numpy, no database: writing the rows into the
+web app's `MetricSnapshot` table is a later step. Code: `trailden_engine/fitness/`.
+
+Every rule says where it comes from, with the same labels as above: **named in the plan**, **recalled, not
+checked** (there was no network when this was written), **our choice**, **guess**.
+
+```python
+records = [LoadRecord.of(load, utc_offset_min, ref) ...]   # one per workout: start, offset, family, points
+daily = daily_load(records, home, until)                   # points per local day and sport family
+run = run_model(daily, settings)                           # fitness, fatigue, form: "all" and per sport
+rows = rows_of(run)                                        # long, narrow rows, each with its explanation
+text = explain_en(rows[0])                                 # the explanation as a sentence
+parts = contributions(daily, day, "sport:run", "fitness")  # what each workout adds to one number
+
+state = state_from_rows(rows_of_one_stored_day)            # or run.state_at(day)
+later = continue_model(state, daily_load(records, home, until, since=next_day), settings)
+```
+
+### The daily load
+
+- **A workout counts on the local day it starts** (my rule, "Which day a workout belongs to"): the day comes
+  from `trailden_engine.days.local_day`, with the offset the watch recorded and my home zone. There is no
+  second day rule. `home` is required and has no default.
+- A `LoadRecord` is all the model needs of a workout: its start instant, the recorded offset (or none), its
+  sport family and its points (`ActivityLoad.picked_points`), and optionally `ref`, the web app's own number
+  for the workout, which is only handed back with the workout's contribution. `LoadRecord.of(load, offset,
+  ref)` makes one from step 5a's load. A family that is not one of the nine, negative points, NaN or a naive
+  start are `invalid_input`.
+- **Days without a workout count as 0. The series runs from the first workout's day to `until`**, both
+  included (our choice). A workout whose day is after `until` is left out and counted
+  (`records_after`). On a trip east a workout's local day can be ahead of today at home: pass the later of
+  today and the last workout's day when nothing may be dropped.
+- A day's points are added with `math.fsum`, which rounds the exact sum once, so **the order of the records
+  can't change a number** (our choice).
+- A day across a clock change is one day: the series is counted in calendar days, never in 24-hour steps.
+
+### The two averages
+
+Both are averages of the daily load in which recent days count more (named in the plan), with **time
+constants of 42 days for fitness and 7 days for fatigue** (named in the plan; both are settings).
+
+- **The recursion** (recalled, not checked): every day the value moves a fixed share of the way to that
+  day's load,
+
+  `value_today = value_yesterday + (load_today − value_yesterday) / days`
+
+  with `days` = 42 or 7. This is the form TrainingPeaks' Performance Management Chart is usually described
+  with (CTL and ATL), as I recall it. A workout of `p` points adds `p/42` to fitness on its day, and
+  `(41/42)^n` of that is left `n` days later; a constant load `L` gives `L × (1 − (41/42)^n)` after `n` days
+  and ends at `L`.
+- **The other form is a setting** (`gain="exponential"`; recalled, not checked): the same step with
+  `1 − e^(−1/days)` instead of `1/days`, which some other tools are described with. Fitness then moves 1.2 %
+  slower and fatigue 6.8 % slower per day (0.02353 against 0.02381, 0.1331 against 0.1429); a constant load
+  ends at the same value. **Which of the two a given tool really uses was not checked**: if my numbers and a
+  tool's differ by a few percent after a hard week, try the other setting first.
+- **A history starts from 0** (our choice): there is nothing before the first workout. So the numbers of the
+  first months are too low: see "Settled".
+
+### The classic number (scope `all`; named in the plan)
+
+The load of all sports summed, with no weights: `load`, `fitness` (CTL), `fatigue` (ATL) and `form` (TSB),
+in points.
+
+### Per sport (scope `sport:<family>`)
+
+For every sport family **that has any load in the history** (a workout of 0 points is no load), from the
+first day of the history on:
+
+| | counts for the sport | Source |
+|---|---|---|
+| fitness of an endurance sport | its own load + **0.25** × the load of the **other endurance sports** | named in the plan; the 0.25 is a **guess**, not from a source |
+| fitness of strength | strength load only: **strength stands alone**, and adds nothing to another sport's fitness | named in the plan |
+| fatigue of any sport, strength too | its own load + **0.6** × **all other load**, strength included | named in the plan ("a hard ride also tires the legs for running"); the 0.6 is a **guess**, not from a source |
+
+- **"Other endurance"** (our choice, to make the plan's words exact): every family except strength, and
+  except the sport itself. `multisport` and `other` (cardio classes, HIIT) are endurance.
+- Both weights are settings (`cross_fitness`, `cross_fatigue`, each from 0 to 1).
+- A sport gets a series as soon as it has load anywhere in the history, and the series starts on the
+  history's first day: someone who starts swimming after years of running starts with 0.25 of that
+  endurance as swim fitness, not with nothing.
+
+### Form
+
+- **Classic: fitness minus fatigue, in points. Per sport: that difference as a percentage of the sport's
+  fitness** (named in the plan).
+- **Form of a day is made from the day before** (`form_day="yesterday"`; recalled, not checked, and our
+  choice to follow it): form on day `d` = fitness − fatigue of day `d − 1`, "how fresh I start the day".
+  This is how TrainingPeaks' form (TSB) is usually described, as I recall it, so the default pair
+  (recursion and form) is one tool's as recalled. It also means a day's form does not change when that
+  day's workout comes in, and tomorrow's is known tonight. **Other tools are described with the same day's
+  numbers** (recalled, not checked): `form_day="today"` gives exactly the same series one day earlier. On
+  the first day of a history the classic form is 0 (nothing minus nothing).
+- **A sport's form has no value while its fitness is under 5 points** (`min_fitness_for_form`; our choice,
+  the 5 is a **guess**): the reason is `not_enough_fitness`. Five points a day is about 35 points a week,
+  less than one easy hour; under that, one ordinary workout reads as minus several hundred percent. The
+  fitness used is the same one the form is made from (the day before's by default). There is never a
+  division by zero: the floor must be above 0.
+- **What a sport's form does not mean.** With 0.25 against 0.6, steady training in several sports sits
+  **below zero for good**: a run of 50 and a ride of 50 every day give run fitness 62.5, run fatigue 80 and
+  run form −28 %. A sport that is a small part of the week reads far lower (a swim of 10 a day next to 100
+  of other endurance: fitness 35, fatigue 70, form −100 %), and strength, whose fitness counts nothing
+  else, lower still. In steady training of endurance sports only, the form is
+  `(0.25 − 0.6) × other / (own + 0.25 × other)`; strength in the week lowers it further, because it counts
+  for every sport's fatigue and for no other sport's fitness. So a sport's form is read against its own
+  usual level, not against zero; only the classic number is 0 in steady training. Both weights being
+  guesses, this is the first thing to look at with real data.
+- **No injury-risk score** (named in the plan): there is no acute:chronic workload ratio, under any name.
+  Nothing here divides fatigue by fitness for its own sake, sets a band or a warning, or uses a word of
+  risk. A sport's form in percent is the plan's own definition; it does carry the same two numbers, so it
+  is shown as freshness and nothing else. `tests/test_fitness_rows.py` checks that no key, code, sentence
+  or public name mentions one.
+
+### Settled (our choice)
+
+A history starts from 0, so the averages read too low until enough days are behind them. A number is
+**settled** when the history is at least **3 time constants** long (`settle_time_constants`): fitness after
+126 days, fatigue after 21. Form needs the longer of the two, and with the default convention one day more
+(it is made from the day before). A day's load is a fact and always settled.
+
+Why 3: after `n` days the days seen carry `1 − (41/42)^n` of the weight of fitness. After 42 days that is
+64 %: with a truly constant load fitness reads 36 % low and a sport's form −57 % where 0 % is true. After 84
+days 87 % (form −15 %); after 126 days 95 % (form −5 %). The 3 is a **guess** at "close enough".
+Until then every sentence says "not enough data".
+
+### What each workout adds (`contributions`; named in the plan)
+
+The averages are linear, so a day's value is a plain sum, one part per workout. A workout of `p` points,
+`n` days before, adds `weight × p × gain × (1 − gain)^n`: weight 1 for the sport itself (and for `all`), the
+cross weight for another sport (a ride's part of run fitness carries the 0.25), 0 where a sport does not
+count. `contributions(daily, day, scope, key)` returns them largest first, each with its record (and its
+`ref`), its day, the weight and the share. **They add up to the value** (tested to 1e-9, over ten years
+too), together with `carried`: what is left of the state a continued series started from, which is 0 for a
+full history. Workouts that add nothing are left out. It is worked out when asked for (24 ms for one number
+over 18 250 workouts); it is not stored in the rows.
+
+### Rows
+
+`rows_of(run)` gives `MetricRow(date, scope, key, value, low, high, model_version, explanation)` (named in
+the plan): one row per day, scope and key. It maps onto the web app's `MetricSnapshot` columns one to one
+and fits them: `scope` at most 32 characters, `key` at most 64, `model_version` at most 32, `value` always
+a finite number. `to_dict()` / `from_dict()` are strict JSON (NaN and infinity in an explanation become
+`null`; a NaN value can't make a row at all).
+
+| scope | key | value | `explanation` (data: a fixed code and numbers) |
+|---|---|---|---|
+| `all` | `load` | points of the day, all sports | `code: daily_load`, `activities` |
+| `sport:<family>` | `load` | the sport's own points | the same, plus `fitness_input` and `fatigue_input`: what the day counts as for the sport |
+| both | `fitness`, `fatigue` | points | `code: weighted_average`, `time_constant_days`, `gain`, `previous` (the value of the day before), `input` (what the day counts as), `own`, `cross_weight` (sports only), `history_days`, `needs_days`, `settled` |
+| `all` | `form` | points | `code: form_points`, `from` (`yesterday` or `today`), `fitness`, `fatigue` (the two numbers it was made from), `history_days`, `needs_days`, `settled` |
+| `sport:<family>` | `form` | percent | `code: form_percent`, the same |
+
+- `low` and `high` are `None` for now.
+- **No value, no row** (the column can't hold a null). A sport's form under the fitness floor has no row.
+  **The page still knows:** the sport's `fitness` row of the same day then holds `"form":
+  "not_enough_fitness"` and `min_fitness`. And "not enough data" in general is `"settled": false` on the
+  row itself.
+- **`model_version`** is the engine's version, a `+`, and the first 16 hex digits of a SHA-256 of the
+  settings (`0.1.0+` and 16 digits: 22 characters). Any changed setting gives another text, so rows made
+  with other numbers can be told, and `continue_model` refuses a state of another model.
+- **The explanation holds only what one step knows**: the value of the day before and what the day counted
+  as. That is the exact, linear reading of a single day (`value = previous + (input − previous) × gain`),
+  and it is why a continued series gives the very same rows as a full run. The workouts behind a value are
+  `contributions`.
+- `explain_en(row)` is the one English renderer: one or two template sentences per row, with "Not enough
+  data yet" while the history is too short, and "No form is shown for this day: not enough data" on a
+  fitness row whose form has no value. No offset, no file value and no free text is in a row.
+
+### Working out again from a day
+
+`continue_model(state, daily, settings)` goes on from a stored day: `state` is fitness and fatigue of every
+scope on the day before (`run.state_at(day)`, or `state_from_rows(rows)` from that day's stored rows: it
+reads the first day of the history out of their `history_days`), and `daily` is `daily_load(...,
+since=the next day)`. **The result is the full run's, to the last bit** (tested: values, inputs and rows),
+because a full run is the same function started from an empty state.
+
+What the step that stores the rows has to do (not built here):
+
+- **Recompute from the earliest local day whose load changed**: the day of a workout that was added,
+  removed, moved or re-scored. After a threshold change that is the earliest **local day** of the workouts
+  from the new value's `valid_from` on, which can be the day before `valid_from`'s own date (a workout on a
+  trip to the west). Fetch the workouts with a day's margin and let `since` cut by local day.
+- **Replace every row from that day on**, do not only overwrite: a day can lose its form row.
+- **Run the whole history again** (`run_model`) when: a workout is added before the first day; the first
+  day's only workout is removed (the history starts later); **a sport gets its first load** (its series
+  starts on the first day; `continue_model` refuses, `invalid_input`); a sport loses its last load (its
+  rows go); a setting or the engine's version changed (`model_version`); or the stored state is missing.
+  A full run of ten years takes a third of a second.
+- **When the home zone changes**, the days of workouts **without a recorded offset** can move (those with
+  one keep their watch's day). `first_moved_day(records, old_home, new_home)` gives the earliest day that
+  changes, or `None`: recompute from there, or the whole history when the first day itself moves. The
+  Mondays of the threshold suggestions move too; nothing of those is stored, except what was accepted or
+  dismissed ("Known limits" of the load code).
+
+### Results and errors
+
+Plain frozen dataclasses. `FitnessSettings`, `ModelState` and `MetricRow` have `to_dict()` / `from_dict()`.
+`DailyLoad` and `FitnessRun` hold numpy arrays (days × families, days × scopes) and are not stored. Only
+`EngineError` leaves, with stage `fitness`: a wrong type, a day that is an instant, a family that is not
+one, a state of another model or a series that does not start on the day after its state is
+`invalid_input`; anything else `internal_error`. No message holds a value.
+
+### Speed
+
+Measured on the dev box (Python 3.12, numpy), best of 7: **ten years of a workout a day in each of five
+sports** (18 250 workouts, 3650 days, 6 scopes, 87 583 rows): the daily load **24 ms**, the model **10 ms**,
+the rows **0.28 s**; all three **0.33 s** (`test_fitness_rows.py` asserts under 10 s), about 44 MB while the
+rows are built. One number's contributions: 24 ms. Going on for the last 30 days with their rows: 16 ms.
+The suggestions with local weeks are as fast as before: `suggest_history` over ten years of daily rides
+0.08 s, of daily runs 0.11 s; `suggest` 14 and 19 ms (best of 5, home zone `Europe/Budapest`).
+
+### Guesses
+
+Every number with no source: the cross weights **0.25** and **0.6** (the plan says so itself); the fitness
+floor of 5 points for a sport's form; "settled" as 3 time constants. The 42 and 7 days are the usual ones
+(named in the plan). Which recursion and which form convention a given tool uses is recalled, not checked.
+
+### Known limits
+
+- **The first four months read too low** (a history starts from 0), and say so. Importing the whole
+  Strava history first is what fixes it.
+- **A sport's form is below zero in steady mixed training**, and far below for a sport that is a small part
+  of the week ("What a sport's form does not mean"). Strength form will mostly have no value at all, or a
+  very low one.
+- **Fitness mixes methods.** The points come from step 5a, where the method for a sport's points is still
+  an open question: a change of method inside a sport shows as a step in its load, and so as a slow bend
+  in fitness.
+- **A changed threshold moves the past.** Accepting a suggestion re-scores every workout from its
+  `valid_from` on, and with it fitness, fatigue and form from that day on.
+- **A workout on a trip is counted on the watch's day**, so two days at home can hold three days' workouts
+  after a long flight east, or one none. That is my day rule; the averages do not care.
+- **Rest days are not known in advance**: the series ends on `until`, and nothing is forecast.
+- **The same workout imported twice counts twice** (the import step's job).
+- `ENGINE_VERSION` was not bumped (the version is decided at release). Curves stored before this step
+  have no `utc_offset_min` key; the web app takes the offset from the activity instead.
+
+### What only real data will show
+
+Whether the classic number lands near Strava's and intervals.icu's on my history, and with which of the two
+recursions and form conventions. Whether 0.25 and 0.6 make sense: what a sport's form reads in an ordinary
+week of mine, and whether it tells me anything the classic one does not. Whether a floor of 5 hides the
+form of a sport I care about, or still lets silly percentages through. Whether 126 days is the right wait.
+How big the steps are that a method change or an accepted threshold makes in the fitness line. How many of
+my files carry an offset, so how often a day is decided by the home zone. How many rows a real history
+makes (about 24 a day for six scopes), and whether storing a row for every rest day is worth it.
+
 ## Tests
 
 ```
@@ -825,7 +1102,12 @@ sums of seconds), never computed by engine code. The load tests (`tests/test_loa
 build made-up activities from arrays (`trailden_engine.testing.arrays`) when a file would only slow them down.
 `tests/test_load_review_cases.py` holds the cases the independent reviews found, one test each;
 `tests/test_load_suggestions.py` the suggestions, their acceptance and the import, with the reviewers' shapes
-(auto-pause, short heart-rate ramps, one long hot ride) instead of flat lines.
+(auto-pause, short heart-rate ramps, one long hot ride) instead of flat lines. Those seasons carry no offset
+and were worked out for weeks that start on Monday 00:00 UTC, so they run with **UTC as the home zone**
+(`load_helpers.suggest`): every expected number is unchanged. `tests/test_load_local_weeks.py` has the other
+zones: a Monday 00:30 in Budapest, trips with their own offset, and the week the clocks change.
+`tests/test_fitness_model.py` and `tests/test_fitness_rows.py` are the fitness model, with expected numbers
+worked out by hand from the recursion.
 `trailden_engine.testing.synth` builds the made-up files
 (FIT through Garmin's encoder, GPX and TCX as text). It places points with the engine's own Earth
 radius, so `tests/test_reference_values.py` checks distance, time zones and positions against

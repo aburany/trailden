@@ -1,7 +1,11 @@
 """What the activities of one window say about each threshold: the estimates behind the suggestions.
 
-An estimate is made for an instant (the suggestions use Mondays at 00:00 UTC) from the activities that started
-**before** it: the last 90 days, 365 for max heart rate. The rules, one per value, are in the README.
+An estimate is made for an instant from the activities that started **before** it: the last 90 days, 365 for
+max heart rate. The rules, one per value, are in the README.
+
+The suggestions make theirs for the athlete's own Mondays (00:00 in his home time zone) and count whole
+**local days**: a workout is in a window when its local day (``trailden_engine.days.local_day``: the offset
+its watch recorded, else the home zone) is one of the 90 (365) days before that Monday (``Table.window``).
 
 **The value of an estimate depends on nothing but those activities.** Not on earlier estimates, and not on the
 thresholds in force. The values the athlete set are used for one thing only: to say how sure the estimate is,
@@ -23,12 +27,13 @@ import math
 from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
+from trailden_engine.days import local_day
 from trailden_engine.errors import Stage
 from trailden_engine.load.codes import ESTIMATED_HR_GROUPS, Confidence
 from trailden_engine.load.curves import (
@@ -200,10 +205,23 @@ def ordered_curves(curves: Sequence[ActivityCurves]) -> list[ActivityCurves]:
 
 
 class Table:
-    """The numbers the estimates need from each activity, as arrays in start order: a window is a slice."""
+    """The numbers the estimates need from each activity, as arrays in which a window is a slice.
 
-    def __init__(self, ordered: Sequence[ActivityCurves]) -> None:
+    Without ``home`` the rows are in start order and a window is cut by the start **instants**
+    (``estimate_thresholds``). With ``home`` (the athlete's home time zone) every activity counts on its
+    **local day** (``trailden_engine.days.local_day``): the rows are in day order, then start order, and a
+    window is a number of whole days (the suggestions)."""
+
+    def __init__(self, ordered: Sequence[ActivityCurves], home: tzinfo | None = None) -> None:
+        self.home = home
+        self.days: list[date] | None = None
+        if home is not None:
+            by_day = sorted(((local_day(c.start, c.utc_offset_min, home), c) for c in ordered),
+                            key=lambda pair: pair[0])  # stable: activities of one day stay in start order
+            self.days = [day for day, _ in by_day]
+            ordered = [c for _, c in by_day]
         self.starts = [c.start for c in ordered]
+        self.first_start = min(self.starts) if self.starts else None  # the earliest instant, in any order
         self.families = [c.family for c in ordered]
 
         def flag(values: Sequence[bool]) -> BoolArray:
@@ -238,6 +256,26 @@ class Table:
             [c.standout.get(CHANNEL_POWER, np.nan) for c in ordered], dtype=np.float64)
         self.standout_gas: FloatArray = np.array(
             [c.standout.get(CHANNEL_GAS, np.nan) for c in ordered], dtype=np.float64)
+
+    def window(self, moment: datetime, days: int) -> tuple[int, int, datetime]:
+        """The rows ``[lo, hi)`` of the window of ``days`` days that ends at ``moment``, and the instant the
+        window starts.
+
+        By instant: the activities that started in the ``days`` x 24 hours before ``moment``. By local day
+        (``moment`` is then a midnight in the home zone): the activities whose local day is one of the
+        ``days`` days before the day that starts at ``moment``."""
+        if self.days is None or self.home is None:
+            start = moment - timedelta(days=days)
+            return bisect_left(self.starts, start), bisect_left(self.starts, moment), start
+        last = local_day(moment, None, self.home)
+        first = last - timedelta(days=days)
+        return bisect_left(self.days, first), bisect_left(self.days, last), start_of_day(first, self.home)
+
+
+def start_of_day(day: date, home: tzinfo) -> datetime:
+    """The instant (UTC) at which ``day`` starts in the zone ``home``: 00:00 on the clock there. On a day
+    whose midnight the clocks skip, it is the first instant of that day."""
+    return datetime.combine(day, time.min, tzinfo=home).astimezone(UTC)
 
 
 # ---------------------------------------------------------------- one window's candidate for one value
@@ -497,12 +535,13 @@ def week_candidates(t: Table, moment: datetime, set_by_him: Mapping[str, Thresho
                     s: ThresholdSettings) -> dict[str, Candidate]:
     """Every value's candidate for the windows that end at ``moment``, in the order of ``ALL_KEYS``.
     ``set_by_him`` holds the values the athlete set that are in force at ``moment``: they only tell which
-    efforts count as hard (see the module text). Keys that can't be estimated are left out."""
-    hi = bisect_left(t.starts, moment)
-    short_span = (moment - timedelta(days=s.window_days), moment)
-    long_span = (moment - timedelta(days=s.max_hr_window_days), moment)
-    lo = bisect_left(t.starts, short_span[0])
-    long_lo = bisect_left(t.starts, long_span[0])
+    efforts count as hard (see the module text). Keys that can't be estimated are left out.
+
+    What is in a window is the table's rule (``Table.window``): by start instant, or by local day."""
+    lo, hi, short_from = t.window(moment, s.window_days)
+    long_lo, _, long_from = t.window(moment, s.max_hr_window_days)
+    short_span = (short_from, moment)
+    long_span = (long_from, moment)
 
     def his(key: str) -> float | None:
         found = set_by_him.get(key)

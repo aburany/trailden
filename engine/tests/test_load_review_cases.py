@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
-from load_helpers import curves, day, import_all, manual_set, ride_day, typed
+from load_helpers import curves, day, import_all, manual_set, ride_day, suggest, suggest_history, typed
 
 from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.load import (
@@ -48,8 +48,6 @@ from trailden_engine.load import (
     mean_maximal,
     normalized,
     prepare_activity,
-    suggest,
-    suggest_history,
     thresholds_at,
 )
 from trailden_engine.load.estimates import (

@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
-from load_helpers import LONG_AGO, curves, day, import_all, ride_day, typed
+from load_helpers import LONG_AGO, curves, day, import_all, ride_day, suggest, suggest_history, typed
 
 from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.load import (
@@ -30,8 +30,6 @@ from trailden_engine.load import (
     build_history,
     estimate_thresholds,
     load_for_activity,
-    suggest,
-    suggest_history,
     thresholds_at,
 )
 from trailden_engine.load.estimates import (

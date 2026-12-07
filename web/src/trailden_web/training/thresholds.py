@@ -8,11 +8,16 @@ earliest changed ``valid_from`` is worked out again by a job, saved in the same 
 Each change holds the athlete's lock while it reads the history, lets the engine check it and writes it: two
 changes at the same moment can't each pass the "threshold heart rate under max" rule and together store a
 history the engine would refuse.
+
+Suggestions are made for the athlete's own weeks: Monday 00:00 in his home time zone, each workout on its
+local day (``days.home_zone_of``, and the offset stored on the activity). The offset is taken from the
+``Activity`` row, never from the stored curves: rows written before step 5b don't hold it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import datetime
 
 from django.db import transaction
@@ -23,7 +28,7 @@ from trailden_engine.load import ThresholdEntry as EngineEntry
 from trailden_engine.load import accept as engine_accept
 from trailden_engine.load.curves import ActivityCurves as EngineCurves
 from trailden_web.core.models import Athlete
-from trailden_web.training import history, jobs, locks, recompute
+from trailden_web.training import days, history, jobs, locks, recompute
 from trailden_web.training.models import ActivityCurves, Dismissal
 
 
@@ -54,21 +59,26 @@ def dismiss(athlete: Athlete, key: str, value: float, at: datetime) -> EngineDis
 
 
 def stored_curves(athlete: Athlete) -> list[EngineCurves]:
-    """Every activity's curves: what the estimator reads."""
-    rows = ActivityCurves.objects.of(athlete).order_by("activity__start_time", "activity_id")
-    return [EngineCurves.from_dict(row.data) for row in rows]
+    """Every activity's curves: what the estimator reads. Each carries the offset its activity has now (the
+    one the watch recorded, or none), which with the home zone says which week the workout is in."""
+    rows = (ActivityCurves.objects.of(athlete).select_related("activity")
+            .order_by("activity__start_time", "activity_id"))
+    return [replace(EngineCurves.from_dict(row.data), utc_offset_min=row.activity.utc_offset_min)
+            for row in rows]
 
 
 def open_suggestions(athlete: Athlete, as_of: datetime) -> tuple[Suggestion, ...]:
-    """What the activities suggest at ``as_of`` (the engine's ``suggest``), the dismissals left out."""
+    """What the activities suggest at ``as_of`` (the engine's ``suggest``), the dismissals left out. Weeks
+    are the athlete's own: they start on Monday at 00:00 in his home zone."""
     return suggest(stored_curves(athlete), history.history_for(athlete), as_of,
-                   history.dismissals_of(athlete))
+                   history.dismissals_of(athlete), home=days.home_zone_of(athlete))
 
 
 def import_steps(athlete: Athlete) -> tuple[Suggestion, ...]:
-    """For an import of the past: every step the weekly suggestions would have made (``suggest_history``)."""
+    """For an import of the past: every step the weekly suggestions would have made (``suggest_history``),
+    on the athlete's own Mondays."""
     return suggest_history(stored_curves(athlete), history.history_for(athlete),
-                           history.dismissals_of(athlete))
+                           history.dismissals_of(athlete), home=days.home_zone_of(athlete))
 
 
 def _change(athlete: Athlete, make: Callable[[ThresholdHistory], ThresholdHistory]) -> ThresholdHistory:

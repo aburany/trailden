@@ -72,6 +72,9 @@ class PreparedActivity:
     jump_metres: float = 0.0  # metres in distance steps dropped as too fast (in a pool: lengths in one jump)
     seconds_cut_climb: int = 0  # timer seconds cut out of the training time (a stretch on a lift)
     speed_dropped: bool = False  # indoors: the speed stream read faster than the sport and is not used
+    # The offset from UTC the watch recorded, in minutes (``Activity.utc_offset_min``; None: the file has
+    # none). Only the day rule reads it (``trailden_engine.days``): it says which week a workout is in.
+    utc_offset_min: int | None = None
 
     def __post_init__(self) -> None:
         n = int(self.active.shape[0]) if is_bool_array(self.active) else -1
@@ -88,7 +91,8 @@ class PreparedActivity:
             and is_whole(self.seconds_cut) and self.seconds_cut >= 0
             and is_whole(self.seconds_cut_climb) and self.seconds_cut_climb >= 0
             and isinstance(self.speed_dropped, bool)
-            and is_number(self.jump_metres) and self.jump_metres >= 0,
+            and is_number(self.jump_metres) and self.jump_metres >= 0
+            and (self.utc_offset_min is None or is_whole(self.utc_offset_min)),
             Stage.PREPARE)
 
     @property
@@ -202,4 +206,5 @@ def prepare_activity(activity: Activity) -> PreparedActivity:
         jump_metres=float(checked.jump_metres),
         seconds_cut_climb=seconds_cut_climb,
         speed_dropped=speed_dropped,
+        utc_offset_min=activity.utc_offset_min,
     )

@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import numpy as np
 import pytest
-from load_helpers import day, manual_set, steady
+from load_helpers import day, manual_set, steady, suggest_history
 
 from trailden_engine.load import (
     CHANNEL_HR,
@@ -24,7 +24,6 @@ from trailden_engine.load import (
     hr_key,
     mean_maximal,
     prepare_activity,
-    suggest_history,
 )
 from trailden_engine.load.estimates import WARN_CADENCE_LOCK
 from trailden_engine.model import BoolArray, FloatArray
