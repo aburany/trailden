@@ -37,7 +37,7 @@ export default function Settings() {
   }, [stored])
 
   if (me.isPending) return <Text>Loading…</Text>
-  if (me.isError) return <Problem error={me.error} />
+  if (me.isError) return <Problem error={me.error} retry={() => void me.refetch()} />
 
   const submit = (event: FormEvent) => {
     event.preventDefault()

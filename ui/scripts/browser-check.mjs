@@ -1,6 +1,9 @@
 // The browser check (step 7.0, review S10): the built bundle, served by Django with its real headers, in the
 // box's headless Chromium, at a desktop and a phone size. It fails on any content-policy violation, any console
-// error, any failed request to the app, and any request to a host other than the app and the tile host.
+// error, any failed request to the app, and any request to a host other than the app and the tile host. It
+// also holds the shell and the map's worker to the exact app policy of headers.py (review of 7.0, S6), and
+// takes a page file away: gone once, the page reloads exactly once and shows the page (S7); gone for good, the
+// page reloads once and then shows our own error screen, never React Router's (S3).
 //
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
@@ -12,8 +15,9 @@
 // review S8), Django's development server on a free port. The tile host is never reached: its requests are
 // answered here (empty tiles, a 1x1 image, a TileJSON) and listed at the end. Nothing goes to the network.
 // Never the real systemctl: every Python process it starts points trailden_web.status.SYSTEMCTL nowhere.
+// A run that was killed (SIGKILL) can't clean up: the next run says so at its start (a "tdcheck" folder).
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,6 +37,10 @@ const SIZES = {
 // A 1x1 transparent PNG (the stand-in for raster tiles and the sprite sheet).
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+// The committed build's manifest: which file the probe page is (the lazy page file the check takes away).
+const MANIFEST = join(REPO, 'web/src/trailden_web/frontend/.vite/manifest.json')
+const LAZY_SOURCE = 'src/probe/ProbePage.tsx'
+const WORK_PREFIX = 'tdcheck'
 
 function option(name, fallback) {
   const at = process.argv.indexOf(`--${name}`)
@@ -51,6 +59,11 @@ const warnings = new Set() // console warnings: listed, not failures
 const tileRequests = new Map() // path -> count
 const appRequests = new Map() // "METHOD path" -> count
 let expected = [] // [{ status, path }]: answers the current step asks for on purpose (the 422 of a wrong zone)
+let expectedConsole = [] // [RegExp]: console errors the current step causes on purpose (a page file kept away)
+let appPolicy = null // headers.APP_POLICY, read once from the Python code (S6)
+const policyChecks = [] // header checks under way (the response handlers are not async)
+const policySeen = new Map() // "<where>: <what>" -> how many answers' policy was checked
+const expectedErrors = new Set() // console errors a step caused on purpose (expectedConsole)
 
 function fail(where, what) {
   failures.push(`${where}: ${what}`)
@@ -75,6 +88,35 @@ function django(args) {
       + 'from django.core.management import execute_from_command_line; '
       + `execute_from_command_line(['trailden-web', *${JSON.stringify(args)}])`,
   ]
+}
+
+/** The app policy, as the server sends it: read from headers.py by Python itself (it is an f-string there). */
+function readAppPolicy(env) {
+  const policy = run(PYTHON, ['-c', 'from trailden_web.headers import APP_POLICY; print(APP_POLICY)'], { env, cwd: REPO }).trim()
+  if (!policy.startsWith("default-src 'none';") || !policy.includes('script-src')) {
+    throw new Error(`headers.APP_POLICY doesn't look like the app policy: ${policy.slice(0, 200)}`)
+  }
+  return policy
+}
+
+/** The probe page's file in the committed build (the manifest names it). */
+async function lazyChunk() {
+  const manifest = JSON.parse(await readFile(MANIFEST, 'utf8'))
+  const entry = Object.values(manifest).find((chunk) => chunk.src === LAZY_SOURCE && chunk.isDynamicEntry)
+  if (!entry) throw new Error(`the build's manifest has no lazy chunk for ${LAZY_SOURCE}`)
+  return `/${entry.file}`
+}
+
+/** A run killed with SIGKILL leaves its folder (and its PostgreSQL may still run): say so, never touch it. */
+async function oldRuns(parent) {
+  const found = (await readdir(parent).catch(() => [])).filter((name) => name.startsWith(WORK_PREFIX))
+  for (const name of found) {
+    const folder = join(parent, name)
+    const text = `an earlier run left ${folder} (killed before it could clean up?): if its PostgreSQL still runs, `
+      + `stop it with "${join(PG_BIN, 'pg_ctl')} -D ${join(folder, 'db')} -m immediate stop", then delete the folder`
+    console.log(`warning: ${text}`)
+    notes.push(text)
+  }
 }
 
 async function freePort() {
@@ -145,14 +187,30 @@ const CSP_LISTENER = () => {
   })
 }
 
-async function watch(context, base, size) {
+/** S6: the shell and the map's worker run under the policy of their own answer: it must be the app policy,
+ * exactly (not missing, not looser, not the strict default that would refuse the tiles). */
+async function checkPolicy(response, where, what) {
+  let headers
+  try {
+    headers = await response.allHeaders()
+  } catch (error) {
+    fail(where, `the headers of ${what} could not be read: ${error.message.split('\n')[0]}`)
+    return
+  }
+  const key = `${where}: ${what}`
+  policySeen.set(key, (policySeen.get(key) ?? 0) + 1)
+  const found = headers['content-security-policy']
+  if (found !== appPolicy) fail(where, `${what} (${new URL(response.url()).pathname}) has the policy ${JSON.stringify(found)}, not the app policy`)
+}
+
+async function watch(context, base, where) {
   const origin = new URL(base).origin
   await context.addInitScript(CSP_LISTENER)
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url())
     if (url.origin === origin) return route.continue()
     if (url.hostname === TILE_HOST && url.protocol === 'https:') return tileRoute(route, url)
-    fail(size, `a request to another host: ${url.origin}`)
+    fail(where, `a request to another host: ${url.origin}`)
     return route.abort('blockedbyclient')
   })
   context.on('request', (request) => {
@@ -164,17 +222,25 @@ async function watch(context, base, size) {
   })
   context.on('response', (response) => {
     const url = new URL(response.url())
-    if (url.origin !== origin || response.status() < 400) return
+    if (url.origin !== origin) return
+    if (response.status() < 400) {
+      if (response.request().resourceType() === 'document') policyChecks.push(checkPolicy(response, where, 'the shell'))
+      else if (url.pathname.endsWith('.mjs')) policyChecks.push(checkPolicy(response, where, 'the map worker'))
+      return
+    }
     const ok = expected.some((e) => e.status === response.status() && e.path === url.pathname)
-    if (!ok) fail(size, `${response.status()} from the app: ${response.request().method()} ${url.pathname}`)
+    if (!ok) fail(where, `${response.status()} from the app: ${response.request().method()} ${url.pathname}`)
   })
   context.on('requestfailed', (request) => {
     const url = new URL(request.url())
-    if (url.origin === origin) fail(size, `a request to the app failed: ${url.pathname} (${request.failure()?.errorText})`)
+    if (url.origin !== origin) return
+    // A module script answered with the 404 a step asks for is also reported as aborted by Chromium.
+    if (expected.some((e) => e.status === 404 && e.path === url.pathname)) return
+    fail(where, `a request to the app failed: ${url.pathname} (${request.failure()?.errorText})`)
   })
   context.on('console', (message) => {
     if (message.type() === 'warning') {
-      warnings.add(`${size}: ${message.text().slice(0, 300)}`)
+      warnings.add(`${where}: ${message.text().slice(0, 300)}`)
       return
     }
     if (message.type() !== 'error') return
@@ -182,9 +248,13 @@ async function watch(context, base, size) {
     const text = `${message.text()}${at ? ` (${at})` : ''}`
     // Chromium logs every 4xx answer of a fetch as a console error: the 422 a step asks for is not a failure.
     if (expected.some((e) => text.includes(`status of ${e.status}`))) return
-    fail(size, `console error: ${text.slice(0, 300)}`)
+    if (expectedConsole.some((pattern) => pattern.test(text))) {
+      expectedErrors.add(`${where}: ${text.slice(0, 160)}`) // listed at the end: what was let through
+      return
+    }
+    fail(where, `console error: ${text.slice(0, 300)}`)
   })
-  context.on('weberror', (error) => fail(size, `uncaught: ${error.error().message.slice(0, 300)}`))
+  context.on('weberror', (error) => fail(where, `uncaught: ${error.error().message.slice(0, 300)}`))
 }
 
 async function violations(page) {
@@ -211,6 +281,23 @@ async function shot(page, screens, size, name) {
 
 async function settle(page) {
   await page.waitForLoadState('networkidle')
+}
+
+/** The paths of the documents the page loads (its first load and every reload), in order. */
+function documents(page) {
+  const found = []
+  page.on('request', (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) found.push(new URL(request.url()).pathname)
+  })
+  return found
+}
+
+/** A navigation inside the app (the router's, no page load): how a click on a link to a lazy page loads it. */
+async function navigateInApp(page, path) {
+  await page.evaluate((to) => {
+    window.history.pushState(null, '', to)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }, path)
 }
 
 // --- the walk -------------------------------------------------------------------------------------------------
@@ -247,12 +334,15 @@ async function walk(browser, base, size, screens) {
     await input.fill('America/New_York')
     await page.getByRole('button', { name: 'Save' }).click()
     await page.locator('[data-saved="America/New_York"]').waitFor()
-    expected = [{ status: 422, path: '/api/v1/me/home-zone' }]
-    await input.fill('Mars/Olympus_Mons')
-    await page.getByRole('button', { name: 'Save' }).click()
-    await page.locator('[data-error-code="zone_refused"]').waitFor()
-    await shot(page, screens, size, 'settings-refused')
-    expected = []
+    try {
+      expected = [{ status: 422, path: '/api/v1/me/home-zone' }]
+      await input.fill('Mars/Olympus_Mons')
+      await page.getByRole('button', { name: 'Save' }).click()
+      await page.locator('[data-error-code="zone_refused"]').waitFor()
+      await shot(page, screens, size, 'settings-refused')
+    } finally {
+      expected = []
+    }
     await input.fill('Europe/Budapest')
     await page.getByRole('button', { name: 'Save' }).click()
     await page.locator('[data-saved="Europe/Budapest"]').waitFor()
@@ -292,6 +382,84 @@ async function walk(browser, base, size, screens) {
     await page.waitForTimeout(500) // the tooltip
     await shot(page, screens, size, 'probe')
   })
+  await Promise.all(policyChecks.splice(0)) // before the close: the headers are read from the browser
+  await context.close()
+  for (const what of ['the shell', 'the map worker']) {
+    if (!policySeen.get(`${size}: ${what}`)) fail(size, `no answer of ${what} was seen: its policy was never checked`)
+  }
+}
+
+/** S7 and S3: the probe's page file is taken away (a 404, as the server answers for a file an update removed),
+ * once or for good, while the app is open on the home page; then the app's own navigation goes to the probe.
+ * Gone once: the page reloads exactly once (vite:preloadError, the reload guard of api/client.ts) and shows
+ * the probe, with no error screen in between. Gone for good: one reload, then the reload guard holds back a
+ * second one and our error screen shows, with its two plain links (never React Router's screen). */
+async function pageFileGone(browser, base, chunk, { forGood }, screens) {
+  const where = forGood ? 'a page file gone for good' : 'a page file gone once'
+  const context = await browser.newContext({ ...SIZES.desktop, baseURL: base, serviceWorkers: 'block' })
+  await watch(context, base, where)
+  let refused = 0
+  // Registered after watch()'s "**/*": Playwright asks the routes added last first.
+  await context.route(`**${chunk}`, (route) => {
+    if (forGood || refused === 0) {
+      refused += 1
+      return route.fulfill({ status: 404, contentType: 'text/plain; charset=utf-8', body: 'Not found.' })
+    }
+    return route.continue()
+  })
+  // Every error screen that shows, in every document of the page (before and after a reload): ours
+  // (data-route-error) or React Router's own. The binding outlives a reload; the observer is put into each
+  // document before its scripts run.
+  const screensSeen = new Set()
+  await context.exposeBinding('__errorScreenSeen', (_source, kind) => { screensSeen.add(kind) })
+  await context.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('[data-route-error="shown"]')) globalThis.__errorScreenSeen('ours')
+      if ((document.body?.textContent ?? '').includes('Unexpected Application Error')) {
+        globalThis.__errorScreenSeen('React Router\'s')
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true })
+  })
+  const page = await context.newPage()
+  await workersListen(page)
+  const loads = documents(page)
+  try {
+    expected = [{ status: 404, path: chunk }]
+    // Gone for good, the error screen shows the error: the browser and React Router log it.
+    expectedConsole = forGood ? [/dynamically imported module/i, /React Router caught the following error/i] : []
+    await page.goto('/')
+    await page.getByText('Signed in as').waitFor()
+    await navigateInApp(page, '/probe')
+    if (forGood) {
+      await page.locator('[data-route-error="shown"]').waitFor({ timeout: 30_000 })
+      const reload = await page.locator('[data-reload-link]').getAttribute('href')
+      const status = await page.getByRole('link', { name: 'Status' }).getAttribute('href')
+      if (reload !== '/probe' || status !== '/status') fail(where, `the error screen's links are ${reload} and ${status}`)
+      await shot(page, screens, 'desktop', 'page-file-gone')
+    } else {
+      await page.locator('[data-probe-map="ready"]').waitFor({ timeout: 60_000 })
+      await page.locator('[data-probe-chart="ready"]').waitFor({ timeout: 60_000 })
+    }
+    await page.waitForTimeout(1500) // a second reload would have started by now
+  } catch (error) {
+    fail(where, error.message.split('\n')[0])
+  } finally {
+    expected = []
+    expectedConsole = []
+  }
+  for (const v of await violations(page).catch(() => [])) fail(where, `policy violation: ${v}`)
+  const reloads = loads.length - 1
+  if (reloads !== 1 || loads[0] !== '/' || loads[1] !== '/probe') {
+    fail(where, `the page loaded ${JSON.stringify(loads)}: expected "/" and then exactly one reload of "/probe"`)
+  }
+  if (refused !== (forGood ? 2 : 1)) fail(where, `the page file was refused ${refused} times`)
+  const expectedScreens = forGood ? ['ours'] : []
+  if (JSON.stringify([...screensSeen].sort()) !== JSON.stringify(expectedScreens)) {
+    fail(where, `error screens seen: ${JSON.stringify([...screensSeen])}, expected ${JSON.stringify(expectedScreens)}`)
+  }
+  notes.push(`${where}: documents ${loads.join(' -> ')}, the page file refused ${refused} time(s), `
+    + `error screens seen: ${[...screensSeen].join(', ') || 'none'}`)
+  await Promise.all(policyChecks.splice(0))
   await context.close()
 }
 
@@ -354,12 +522,15 @@ async function main() {
   const screens = option('screens', null)
   if (screens) await mkdir(screens, { recursive: true })
   // A short folder: a unix socket's path may be 107 bytes at most.
-  const work = await mkdtemp(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'tdcheck'))
+  const parent = process.env.XDG_RUNTIME_DIR || tmpdir()
+  await oldRuns(parent)
+  const work = await mkdtemp(join(parent, WORK_PREFIX))
   started.work = work
   const db = join(work, 'db')
   started.db = db
   const socket = join(work, 's')
   try {
+    const chunk = await lazyChunk()
     await mkdir(socket)
     await mkdir(join(work, 'data'), { mode: 0o700 })
     await mkdir(join(work, 'results'))
@@ -378,6 +549,7 @@ async function main() {
       TRAILDEN_DATA_DIR: join(work, 'data'), TRAILDEN_RESULT_DIR: join(work, 'results'),
       TRAILDEN_STATE_DIR: join(work, 'state'), TRAILDEN_DEV_LOGIN_EMAIL: ATHLETE, TRAILDEN_DEV_ORIGINS: base,
     }
+    appPolicy = readAppPolicy(env)
     run(PYTHON, django(['migrate', '--noinput', '-v', '0']), { env, cwd: REPO })
     const today = todayInBudapest()
     const made = run(PYTHON, django(['made_up_athlete', '--start', daysBefore(today, DAYS - 1), '--days', String(DAYS)]), { env, cwd: REPO })
@@ -396,6 +568,9 @@ async function main() {
     })
     started.browser = browser
     for (const size of Object.keys(SIZES)) await walk(browser, base, size, screens)
+    await pageFileGone(browser, base, chunk, { forGood: false }, screens)
+    await pageFileGone(browser, base, chunk, { forGood: true }, screens)
+    notes.push(`the app policy (headers.py) checked on ${[...policySeen].map(([key, n]) => `${key} x${n}`).join(', ')}`)
     const html = await htmlTooltip(browser, base)
     notes.push(html.length === 0
       ? 'the HTML tooltip (renderMode "html") caused no policy violation'
@@ -417,6 +592,8 @@ for (const [key, count] of [...appRequests].sort()) console.log(`${String(count)
 console.log(`\n== requests to ${TILE_HOST} (${REAL_TILES ? 'sent to the real host' : 'answered here, never sent'}) ==`)
 for (const [key, count] of [...tileRequests].sort()) console.log(`${String(count).padStart(4)}  ${key}`)
 for (const note of notes) console.log(`\nnote: ${note}`)
+console.log(`\n== console errors a step caused on purpose (not failures) ==${expectedErrors.size === 0 ? '\n  none' : ''}`)
+for (const error of [...expectedErrors].sort()) console.log(`  ${error}`)
 console.log(`\n== console warnings (not failures) ==${warnings.size === 0 ? '\n  none' : ''}`)
 for (const warning of [...warnings].sort()) console.log(`  ${warning}`)
 if (crashed) {
@@ -427,5 +604,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen')
 }

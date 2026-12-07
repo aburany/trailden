@@ -9,7 +9,7 @@ import { Problem } from './Problem'
 export default function Home() {
   const me = useMe()
   if (me.isPending) return <Text>Loading…</Text>
-  if (me.isError) return <Problem error={me.error} />
+  if (me.isError) return <Problem error={me.error} retry={() => void me.refetch()} />
   const { email, home_zone, today, counts, first_workout_day, last_workout_day, release } = me.data
   return (
     <>

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from access_helpers import OWNER
+from api_helpers import SHELL_HTML, plant_build
 from django.core.management import call_command
 from django.db import OperationalError, connection
 from django.test import Client
@@ -23,6 +24,7 @@ from status_helpers import assert_shapes, parse_report, plant_state
 
 from trailden_web import status as status_module
 from trailden_web.core.models import Athlete
+from trailden_web.status import read_build as real_read_build  # conftest replaces it for every test
 
 MARKERS = (
     "leak-marker-athlete@example.invalid",
@@ -170,3 +172,24 @@ def test_a_tunnel_reading_that_fails_leaves_no_text_in_the_report_or_the_log(
     assert_shapes(values)
     assert values["tunnel"] == "unknown"
     assert "tunnel_not_running" not in values["problems"]
+
+
+@pytest.mark.django_db
+def test_a_broken_build_is_said_by_its_code_never_by_its_file_names(
+        monkeypatch: pytest.MonkeyPatch, planted: list[str], tmp_path: Path, settings: Settings,
+        client: Client, signed_in: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
+    """The system check names the missing file; the page, the report and the log say ``build_incomplete``."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(status_module, "read_build", real_read_build)
+    missing = '<script src="/assets/MARKER-build-file-Ab3_Cd9z.js"></script></head>'
+    settings.TRAILDEN_FRONTEND_ROOT = plant_build(tmp_path / "MARKER-build-folder",
+                                                  shell=SHELL_HTML.replace("</head>", missing))
+    page = client.get("/status", headers=signed_in).content.decode()
+    out = StringIO()
+    call_command("status_report", stdout=out)
+    logged = "\n".join(f"{r.getMessage()} {r.exc_text} {r.args}" for r in caplog.records)
+    for text in (page, out.getvalue(), logged):
+        assert_clean(text, [*planted, "MARKER-build"])
+    values = parse_report(out.getvalue())
+    assert_shapes(values)
+    assert "build_incomplete" in values["problems"].split(", ")

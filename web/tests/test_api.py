@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -13,12 +15,15 @@ import pytest
 from access_helpers import OWNER
 from api_helpers import API, UNSAFE, ApiClient, History
 from api_probe_urls import MARKER, PROBE
+from api_probe_urls import probe as probe_api
 from django.http import HttpResponse
 from django.test import Client
+from ninja import NinjaAPI
 from pytest_django.fixtures import Settings
 
 from trailden_web.api import PREFIX
 from trailden_web.api import api as real_api
+from trailden_web.api.core import operation_id_of
 from trailden_web.core.models import Athlete
 from trailden_web.training import days
 from trailden_web.training.models import AthleteProfile, FitnessRecomputeMark
@@ -26,14 +31,70 @@ from trailden_web.training.models import AthleteProfile, FitnessRecomputeMark
 METHODS = ["get", "head", "post", "put", "patch", "delete", "options"]
 FOREIGN = "https://evil.example"
 
+# A sample value for every path parameter (by its name), so the walk calls an operation's real URL: the
+# schema's path ("/workouts/{workout_id}") is no URL, and asked as it is, the catch-all answers (a JSON 404,
+# or Django's own CSRF refusal), never the operation (review of 7.0, M2). A parameter with no value here fails
+# the walk.
+SAMPLE_PATH_VALUES = {
+    "item_id": "4242",  # the probe API's items/{int:item_id} (api_probe_urls.py)
+}
+_PARAMETER = re.compile(r"\{([^{}]+)\}")
 
-def operations() -> list[tuple[str, str, str]]:
-    """The API's own list of operations: (path, method, operation id), from its schema."""
+
+@dataclass(frozen=True)
+class Operation:
+    path: str  # as the schema says it: "/api/v1/workouts/{workout_id}"
+    method: str  # lower case
+    operation_id: str
+    url: str  # the path with a sample value for each parameter: what the walk asks
+
+
+def fill(path: str, samples: dict[str, str]) -> str:
+    """The schema's path with every ``{parameter}`` replaced by its sample value. Raises ``LookupError`` when
+    one has none."""
+    missing = [name for name in _PARAMETER.findall(path) if name not in samples]
+    if missing:
+        raise LookupError(f"no sample value for the path parameter(s) {missing} of {path}: add one to "
+                          "SAMPLE_PATH_VALUES (web/tests/test_api.py)")
+    return _PARAMETER.sub(lambda match: samples[match.group(1)], path)
+
+
+def operations_of(api: NinjaAPI, prefix: str) -> list[Operation]:
+    """An API's own list of operations, from its schema, each with the URL the walk asks."""
     found = []
-    for path, entry in real_api.get_openapi_schema(path_prefix=PREFIX)["paths"].items():
-        for method, operation in entry.items():
-            found.append((path, method, operation["operationId"]))
+    for path, entry in api.get_openapi_schema(path_prefix=prefix)["paths"].items():
+        try:
+            url = fill(path, SAMPLE_PATH_VALUES)
+        except LookupError as error:
+            pytest.fail(str(error))
+        found.extend(Operation(path, method, operation["operationId"], url)
+                     for method, operation in entry.items())
     return found
+
+
+def operations() -> list[Operation]:
+    """The real API's operations."""
+    return operations_of(real_api, PREFIX)
+
+
+# The walk runs over the real API and over the probe API (api_probe_urls.py): the probe's paths have a
+# parameter ("items/{int:item_id}") and two operations on one path, so the walk's filling is always tested.
+WALKS = [
+    pytest.param("real", id="the-api"),
+    pytest.param("probe", id="the-probe-api", marks=pytest.mark.urls("api_probe_urls")),
+]
+
+
+def walk(which: str) -> list[Operation]:
+    return operations() if which == "real" else operations_of(probe_api, PROBE)
+
+
+def reached(response: HttpResponse, operation: Operation) -> bool:
+    """Whether this answer came from the operation itself (its sign-in included), not from the catch-all or a
+    refusal before the API: the operation puts its id on the request first thing
+    (``core._names_the_operation``). A status code can't tell: the catch-all says ``not_found`` too, and so
+    will ``GET /workouts/{id}`` for an id that isn't there."""
+    return operation_id_of(response.wsgi_request) == operation.operation_id  # type: ignore[attr-defined]
 
 
 def is_json(response: HttpResponse) -> Any:
@@ -42,58 +103,78 @@ def is_json(response: HttpResponse) -> Any:
 
 
 def test_the_walk_finds_the_operations_of_this_step() -> None:
-    assert {(p, m) for p, m, _ in operations()} == {(API + "me", "get"), (API + "me/home-zone", "put")}
+    found = {(op.path, op.method) for op in operations()}
+    assert found == {(API + "me", "get"), (API + "me/home-zone", "put")}
+
+
+def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> None:
+    assert fill(API + "workouts/{workout_id}/laps/{lap}", {"workout_id": "7", "lap": "2"}) == (
+        API + "workouts/7/laps/2")
+    assert fill(API + "me", {}) == API + "me"
+    with pytest.raises(LookupError, match=r"\['workout_id'\]"):
+        fill(API + "workouts/{workout_id}", {"lap": "2"})
+    probe = {(op.method, op.url) for op in operations_of(probe_api, PROBE)}
+    assert {("get", PROBE + "items/4242"), ("patch", PROBE + "items/4242")} <= probe
 
 
 def test_every_operation_has_an_explicit_id() -> None:
     """The ids are the front end's method names (the default would be <module>_<function>, renamed by moving a
     function)."""
     found = operations()
-    assert all(op_id and "trailden" not in op_id for _, _, op_id in found)
-    assert len({op_id for _, _, op_id in found}) == len(found)
+    assert all(op.operation_id and "trailden" not in op.operation_id for op in found)
+    assert len({op.operation_id for op in found}) == len(found)
 
 
 # --- the door: sign-in, the origin and the CSRF token -------------------------------------------------------
 
 
+@pytest.mark.parametrize("which", WALKS)
 @pytest.mark.parametrize("method", METHODS)
-def test_no_login_is_403_on_every_operation(client: Client, method: str) -> None:
+def test_no_login_is_403_on_every_operation(client: Client, method: str, which: str) -> None:
     """The login check answers first, in plain text, as on every other route."""
-    for path, _, _ in operations():
-        response = getattr(client, method)(path)
-        assert response.status_code == 403, (method, path)
+    for op in walk(which):
+        response = getattr(client, method)(op.url)
+        assert response.status_code == 403, (method, op.url)
         assert response["Content-Type"].startswith("text/plain")
         assert response.content == (b"" if method == "head" else b"Forbidden\n")
 
 
 @pytest.mark.django_db
-def test_an_unsafe_call_without_an_origin_or_from_another_site_is_403(api: ApiClient) -> None:
+@pytest.mark.parametrize("which", WALKS)
+def test_an_unsafe_call_without_an_origin_or_from_another_site_is_403(api: ApiClient, which: str) -> None:
     """The origin check answers before the API (plain text, like the status page's buttons)."""
-    for path, method, _ in operations():
-        if method not in UNSAFE:
+    for op in walk(which):
+        if op.method not in UNSAFE:
             continue
         no_origin = {k: v for k, v in api.headers.items() if k != "Origin"}
         api.client.cookies.clear()
         for headers in (no_origin, {**api.headers, "Origin": FOREIGN}):
-            response = getattr(api.client, method)(path, "{}", content_type="application/json", headers={
+            response = getattr(api.client, op.method)(op.url, "{}", content_type="application/json", headers={
                 **headers, "X-CSRFToken": api.token()})
-            assert response.status_code == 403, (path, headers.get("Origin"))
+            assert response.status_code == 403, (op.url, headers.get("Origin"))
             assert response.content == b"Forbidden\n"
+            assert not reached(response, op)
 
 
 @pytest.mark.django_db
-def test_an_unsafe_call_without_the_csrf_token_is_403_and_with_it_gets_through(api: ApiClient) -> None:
-    for path, method, _ in operations():
-        if method not in UNSAFE:
+@pytest.mark.parametrize("which", WALKS)
+def test_an_unsafe_call_without_the_csrf_token_is_403_and_with_it_gets_through(api: ApiClient,
+                                                                               which: str) -> None:
+    """The refusal comes from the operation's own sign-in (``SignedIn``), never from Django's check on the
+    catch-all: an operation that turned its sign-in off would get through here."""
+    for op in walk(which):
+        if op.method not in UNSAFE:
             continue
-        refused = api.call(method, path, {}, token=False)
-        assert refused.status_code == 403, path
-        assert is_json(refused) == {"code": "csrf_failed"}
-        wrong = api.call(method, path, {}, token=False, headers={"X-CSRFToken": "x" * 32})
+        refused = api.call(op.method, op.url, {}, token=False)
+        assert (refused.status_code, is_json(refused)) == (403, {"code": "csrf_failed"}), op.url
+        assert reached(refused, op), op.operation_id
+        wrong = api.call(op.method, op.url, {}, token=False, headers={"X-CSRFToken": "x" * 32})
         assert (wrong.status_code, is_json(wrong)) == (403, {"code": "csrf_failed"})
-        # The positive control: the same call with the token passes the door (an empty body is a 422).
-        passed = api.call(method, path, {})
-        assert passed.status_code == 422, path
+        assert reached(wrong, op)
+        # The positive control: the same call with the token passes the door.
+        passed = api.call(op.method, op.url, {})
+        assert reached(passed, op), op.operation_id
+        assert passed.status_code != 403, (op.url, passed.content)
 
 
 @pytest.mark.django_db
@@ -125,17 +206,29 @@ def test_without_the_cookie_the_token_alone_is_refused(api: ApiClient) -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("which", WALKS)
 @pytest.mark.parametrize("method", METHODS)
-def test_every_signed_in_answer_is_json_with_no_store(api: ApiClient, method: str) -> None:
-    """Every operation's path, with every method: the right one, and the wrong ones (405)."""
-    for path, _, _ in operations():
-        response = api.call(method, path, {})
+def test_every_signed_in_answer_is_json_with_no_store(api: ApiClient, method: str, which: str) -> None:
+    """Every operation's path, with every method: the right one reaches the operation (never the catch-all),
+    and a wrong one is the API's JSON 405."""
+    found = walk(which)
+    for url in dict.fromkeys(op.url for op in found):
+        here = {op.method: op for op in found if op.url == url}
+        response = api.call(method, url, {})
+        if method in here:
+            assert reached(response, here[method]), (method, url, response.status_code, response.content)
+        else:
+            assert response.status_code == 405, (method, url)
+            assert not any(reached(response, op) for op in here.values())
+            assert sorted(response["Allow"].lower().split(", ")) == sorted(here), (method, url)
         if method == "head":  # a HEAD answer has no body
-            assert response.status_code == 405
             assert response["Content-Type"].startswith("application/json")
         else:
-            assert isinstance(is_json(response), dict), (method, path)
-        assert response["Cache-Control"] == "no-store", (method, path)
+            body = is_json(response)
+            assert isinstance(body, dict), (method, url)
+            if method not in here:
+                assert body == {"code": "method_not_allowed"}
+        assert response["Cache-Control"] == "no-store", (method, url)
 
 
 @pytest.mark.django_db
@@ -192,8 +285,10 @@ def test_an_exception_is_logged_by_its_class_and_operation_only(
 @pytest.mark.urls("api_probe_urls")
 def test_two_operations_on_one_path_each_log_their_own_name_and_the_route_pattern(
         api: ApiClient, caplog: pytest.LogCaptureFixture) -> None:
-    """GET and PATCH on one path: the log names the operation that ran, its method and the route with its
-    placeholder, never the id in the real path."""
+    """GET and PATCH on one path: our log line names the operation that ran, its method and the route with its
+    placeholder, never the id in the real path. This reads our own logger only: Django's request logger still
+    writes the real path of every 4xx and 5xx ("Internal Server Error: /api/probe/items/4242"), which is why
+    no personal value may be in a path (web/README.md, "The API's rules")."""
     caplog.set_level(logging.DEBUG)
     for method, op_id, kind in (("get", "probe_item_get", "RuntimeError"),
                                 ("patch", "probe_item_patch", "LookupError")):
@@ -238,6 +333,78 @@ def test_a_422_says_where_and_which_rule_never_the_value(api: ApiClient) -> None
 def test_a_body_must_be_strict_json(api: ApiClient, raw: str, content_type: str) -> None:
     response = api.call("post", PROBE + "echo", raw=raw, content_type=content_type)
     assert (response.status_code, is_json(response)) == (400, {"code": "bad_request"})
+
+
+FINITE_ONLY = {"code": "invalid_request", "detail": [{"loc": ["body", "value_m"], "type": "finite_number"}]}
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("api_probe_urls")
+@pytest.mark.parametrize("raw", [
+    '{"value_m": 1e999}',  # a number to the JSON parser, infinity to Python
+    '{"value_m": -1e999}',
+    '{"value_m": "nan"}', '{"value_m": "inf"}', '{"value_m": "-inf"}', '{"value_m": "Infinity"}',
+    '{"value_m": "1e999"}',  # a string pydantic would read as a float
+])
+def test_a_float_in_a_body_is_finite_or_a_422(api: ApiClient, raw: str) -> None:
+    """Review of 7.0, S4: the strict parser refuses the tokens NaN and Infinity (400), but not these."""
+    response = api.call("post", PROBE + "measure", raw=raw)
+    assert (response.status_code, is_json(response)) == (422, FINITE_ONLY), raw
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("api_probe_urls")
+@pytest.mark.parametrize("value", ["nan", "NaN", "inf", "-inf", "Infinity", "1e999", "-1e999"])
+def test_a_float_in_a_query_is_finite_or_a_422(api: ApiClient, value: str) -> None:
+    """A query is never parsed as JSON: only the schema stands between "nan" and a stored NaN."""
+    response = api.client.get(PROBE + "finite", {"value_m": value}, headers=api.headers)
+    assert (response.status_code, is_json(response)) == (422, {
+        "code": "invalid_request", "detail": [{"loc": ["query", "value_m"], "type": "finite_number"}]}), value
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("api_probe_urls")
+def test_a_finite_float_passes_in_a_body_and_in_a_query(api: ApiClient) -> None:
+    body = api.call("post", PROBE + "measure", raw='{"value_m": 12.5e3}')
+    assert (body.status_code, is_json(body)) == (200, {"value_m": 12500.0})
+    query = api.client.get(PROBE + "finite", {"value_m": "-0.25"}, headers=api.headers)
+    assert (query.status_code, is_json(query)) == (200, {"value_m": -0.25})
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("api_probe_urls")
+def test_a_422_never_says_a_key_the_client_chose(api: ApiClient) -> None:
+    """A dict's keys and an unexpected field's name are the client's text: pydantic puts them into ``loc``;
+    only the input's own field names stay (review of 7.0, "loc")."""
+    keyed = api.call("post", PROBE + "measure", {"value_m": 1.0, "counts": {"MARKER-key 47.49": "x"}})
+    assert (keyed.status_code, is_json(keyed)) == (422, {
+        "code": "invalid_request", "detail": [{"loc": ["body", "counts"], "type": "int_parsing"}]})
+    extra = api.call("post", PROBE + "measure", {"value_m": 1.0, "MARKER-extra-field": 1})
+    assert (extra.status_code, is_json(extra)) == (422, {
+        "code": "invalid_request", "detail": [{"loc": ["body"], "type": "extra_forbidden"}]})
+    for answer in (keyed, extra):
+        assert "MARKER" not in answer.content.decode()
+    ok = api.call("post", PROBE + "measure", {"value_m": 1.0, "counts": {"MARKER-key": 3}})
+    assert (ok.status_code, is_json(ok)) == (200, {"value_m": 1.0})
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("api_probe_urls")
+def test_a_body_over_the_size_limit_is_a_413_not_a_500(api: ApiClient, settings: Settings,
+                                                         caplog: pytest.LogCaptureFixture) -> None:
+    """Django refuses to read a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE`` (2.5 MB; small here): the client's
+    doing, so a fixed code, and no error in the log."""
+    api.token()  # asked before the limit shrinks
+    settings.DATA_UPLOAD_MAX_MEMORY_SIZE = 1_000
+    caplog.set_level(logging.DEBUG)
+    big = json.dumps({"count": 1, "day": "2026-03-02", "note": "x" * 2_000})
+    for method, url in (("post", PROBE + "echo"), ("put", API + "me/home-zone")):
+        response = api.call(method, url, raw=big)
+        assert (response.status_code, is_json(response)) == (413, {"code": "too_large"}), url
+        assert response["Cache-Control"] == "no-store"
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+    small = api.call("post", PROBE + "echo", {"count": 1, "day": "2026-03-02"})
+    assert small.status_code == 200
 
 
 @pytest.mark.django_db

@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from api_helpers import SCRIPT, STYLE, plant_build
 from django.core.management import call_command
 from django.db import OperationalError, connection
 from django.test import Client
@@ -23,6 +24,7 @@ from trailden_web import status as status_module
 from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
 from trailden_web.report import Check, Problem, Tunnel, problems
 from trailden_web.status import collect_status, package_version, read_tunnel, tunnel_from_properties
+from trailden_web.status import read_build as real_read_build  # conftest replaces it for every test
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
 
@@ -214,6 +216,51 @@ def test_a_probe_that_raises_anything_is_noted_by_name_only(monkeypatch: pytest.
     assert "migrations" in logged
     assert "ValueError" in logged
     assert "MARKER-probe-error-text" not in logged
+
+
+def test_the_build_reading_says_whole_only_for_a_whole_build(monkeypatch: pytest.MonkeyPatch,
+                                                              settings: Settings, tmp_path: Path) -> None:
+    """The reading behind "build_incomplete" (review of 7.0, S1): the system check's own, as a yes/no."""
+    monkeypatch.setattr(status_module, "read_build", real_read_build)
+    builds = {
+        "whole": plant_build(tmp_path / "whole"),
+        "a file missing": plant_build(tmp_path / "broken", files=(SCRIPT, STYLE)),
+        "no shell": plant_build(tmp_path / "no-shell", shell=None),
+        "no build": tmp_path / "none",
+    }
+    found = {}
+    for name, root in builds.items():
+        settings.TRAILDEN_FRONTEND_ROOT = root
+        found[name] = status_module.read_build()
+    assert found == {"whole": True, "a file missing": False, "no shell": False, "no build": False}
+
+
+def test_a_build_that_cant_be_read_counts_as_incomplete_and_logs_the_class_only(
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    def boom(root: Path) -> list[str]:
+        raise PermissionError("MARKER-build-folder")
+
+    monkeypatch.setattr(status_module, "read_build", real_read_build)
+    monkeypatch.setattr(status_module.serving, "frontend_problems", boom)
+    assert status_module.read_build() is False
+    logged = "\n".join(f"{r.getMessage()} {r.args}" for r in caplog.records)
+    assert "could not read the built pages (PermissionError)" in logged
+    assert "MARKER" not in logged
+
+
+@pytest.mark.django_db
+def test_a_broken_build_is_a_problem_of_the_page_and_the_report(
+        monkeypatch: pytest.MonkeyPatch, settings: Settings, folders: Path, client: Client,
+        signed_in: dict[str, str]) -> None:
+    monkeypatch.setattr(status_module, "read_build", real_read_build)
+    WorkerHeartbeat.objects.create(name=WORKER_HEARTBEAT, seen_at=datetime.now(UTC))
+    settings.TRAILDEN_FRONTEND_ROOT = plant_build(folders / "frontend")
+    assert problems(collect_status()) == ()
+    settings.TRAILDEN_FRONTEND_ROOT = plant_build(folders / "broken", files=(SCRIPT, STYLE))
+    assert problems(collect_status()) == (Problem.BUILD_INCOMPLETE,)
+    page = client.get("/status", headers=signed_in).content.decode()
+    assert "problems: build_incomplete" in page
+    assert "Everything looks fine." not in page
 
 
 def test_package_version_is_the_installed_version() -> None:

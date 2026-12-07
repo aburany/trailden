@@ -14,8 +14,10 @@ nothing here is left to them:
 - **Strict JSON** both ways: an answer with NaN or infinity in it is a 500 (and so a failing test), never a
   body the browser can't parse; a request body must be ``application/json`` and may not hold NaN or infinity.
 - **Every error is JSON of one shape**: ``{"code": "<fixed code>"}``, plus ``"detail"`` for a 422 (a list of
-  ``{"loc": [...], "type": "<pydantic's code>"}``, never a sentence and never the value sent). Codes, not
-  sentences: nothing typed by the client and no exception text ever comes back.
+  ``{"loc": [...], "type": "<pydantic's code>"}``, never a sentence, never the value sent, and in ``loc`` only
+  the source and the input's own field names: never a key the client chose). Codes, not sentences: nothing
+  typed by the client and no exception text ever comes back. A body over Django's size limit is a 413
+  (``too_large``), not a 500.
 - **Logs**: an unexpected exception is logged as its class name, the operation's id and its method and route
   pattern (placeholders, never the values in the path), never its text.
 - An unknown path under ``api/`` answers a JSON 404 (``views.app_shell`` for paths no route matches,
@@ -27,9 +29,11 @@ from __future__ import annotations
 import functools
 import json
 import logging
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
+from django.core.exceptions import RequestDataTooBig
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase
 from django.urls import URLPattern, URLResolver
 from ninja import NinjaAPI, Router
@@ -52,6 +56,7 @@ FORBIDDEN = "forbidden"
 CSRF_FAILED = "csrf_failed"
 INVALID_REQUEST = "invalid_request"
 BAD_REQUEST = "bad_request"
+TOO_LARGE = "too_large"
 INTERNAL_ERROR = "internal_error"
 _HTTP_CODES = {400: BAD_REQUEST, 401: FORBIDDEN, 403: FORBIDDEN, 404: NOT_FOUND, 405: METHOD_NOT_ALLOWED}
 
@@ -129,42 +134,107 @@ class StrictJSONParser(Parser):
 # --- errors ----------------------------------------------------------------------------------------------
 
 
-_OPERATION = "trailden_operation_id"
+_OPERATION = "trailden_operation"
+# Where a value can come from, as Ninja names it: the first part of an error's ``loc``.
+_SOURCES = frozenset({"body", "query", "path", "header", "cookie", "form", "file"})
+
+
+@dataclass(frozen=True)
+class _Called:
+    """What ``_names_the_operation`` puts on the request: which operation runs, and the names of its input
+    fields (``_detail`` keeps only those in a 422's ``loc``)."""
+
+    operation_id: str | None
+    field_names: frozenset[str]
+
+
+def _schema_nodes(node: object) -> Iterator[dict[str, Any]]:
+    """Every dict in a pydantic core schema, nested ones included (lists of definitions, fields, items)."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _schema_nodes(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _schema_nodes(value)
+
+
+def input_field_names(models: Iterable[object]) -> frozenset[str]:
+    """The names of every field the input models (an operation's ``models``: its query, path and body) take,
+    nested schemas included, and their aliases: the only words a 422's ``loc`` may hold besides the source."""
+    names: set[str] = set()
+    for model in models:
+        fields = getattr(model, "model_fields", None)
+        if isinstance(fields, dict):
+            names.update(name for name in fields if isinstance(name, str))
+        for node in _schema_nodes(getattr(model, "__pydantic_core_schema__", None)):
+            if node.get("type") in ("model-fields", "typed-dict") and isinstance(node.get("fields"), dict):
+                for name, field in node["fields"].items():
+                    names.add(name)
+                    alias = field.get("validation_alias") if isinstance(field, dict) else None
+                    if isinstance(alias, str):
+                        names.add(alias)
+            elif node.get("type") == "dataclass-args" and isinstance(node.get("fields"), list):
+                names.update(field["name"] for field in node["fields"]
+                             if isinstance(field, dict) and isinstance(field.get("name"), str))
+    return frozenset(names)
 
 
 def _names_the_operation(run: Callable[..., Any]) -> Callable[..., Any]:
     """Ninja's "view" decorator (``api.add_decorator``): it wraps each operation's ``run``, a method of the
-    operation, so it can put the operation's id on the request before anything else runs. Several operations
-    can share a path (``GET`` and ``PATCH /workouts/{id}``), so the URL's name can't say which one ran."""
-    operation_id = getattr(getattr(run, "__self__", None), "operation_id", None)
+    operation, so it can put the operation's id (and its input fields' names) on the request before anything
+    else runs, the sign-in included. Several operations can share a path (``GET`` and ``PATCH
+    /workouts/{id}``), so the URL's name can't say which one ran."""
+    operation = getattr(run, "__self__", None)
+    operation_id = getattr(operation, "operation_id", None)
+    called = _Called(operation_id if isinstance(operation_id, str) else None,
+                     input_field_names(getattr(operation, "models", ())))
 
     @functools.wraps(run)
     def named(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
-        setattr(request, _OPERATION, operation_id)
+        setattr(request, _OPERATION, called)
         return run(request, *args, **kwargs)
 
     return named
 
 
+def _called(request: HttpRequest) -> _Called | None:
+    found = getattr(request, _OPERATION, None)
+    return found if isinstance(found, _Called) else None
+
+
+def operation_id_of(request: HttpRequest) -> str | None:
+    """The id of the operation that ran for this request (its sign-in included), or None when no operation
+    ran: a path no route has (the catch-all's 404), a method the path has no operation for (405), or a
+    refusal before the API (the login, the origin, Django's own CSRF check). The API's tests read it."""
+    called = _called(request)
+    return None if called is None else called.operation_id
+
+
 def _operation_of(request: HttpRequest) -> str:
     """For a log line: the operation's id, its method and its route pattern (``api/v1/workouts/<int:id>``:
     placeholders, never the values of a real path)."""
-    operation_id = getattr(request, _OPERATION, None)
+    operation_id = operation_id_of(request)
     route = getattr(getattr(request, "resolver_match", None), "route", None)
     return (f"{operation_id if isinstance(operation_id, str) else 'unknown'} "
             f"({request.method} {route if isinstance(route, str) else 'unknown'})")
 
 
-def _detail(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+def _detail(errors: Iterable[dict[str, Any]], field_names: frozenset[str]) -> list[dict[str, Any]]:
     """Pydantic's errors cut down to where and which rule: ``msg`` and ``ctx`` are sentences and can quote
     what was sent; ``input`` is what was sent. Only fixed names and indexes stay in ``loc``: where it came
     from (``body``, ``query``), then the field. Ninja puts the endpoint's parameter name after ``body``; that
-    is a Python name, not part of the contract, so it is left out (an endpoint takes one body schema)."""
+    is a Python name, not part of the contract, so it is left out (an endpoint takes one body schema). Any
+    other word that is not a field name of the operation's input is left out too: the key of a ``dict`` field
+    and an unexpected field's name are chosen by the client, and pydantic puts them into ``loc``."""
     out = []
     for error in errors:
         loc = [part for part in error.get("loc", ()) if isinstance(part, (str, int))]
         if loc[:1] == ["body"]:
             loc = ["body", *loc[2:]]
+        source = loc[:1] if loc[:1] and loc[0] in _SOURCES else []
+        loc = [*source, *(part for part in loc[len(source):]
+                          if isinstance(part, int) or part in field_names)]
         kind = error.get("type")
         out.append({"loc": loc, "type": kind if isinstance(kind, str) else "invalid"})
     return out
@@ -176,10 +246,17 @@ def _install_handlers(api: NinjaAPI) -> None:
         return api.create_response(request, error_body(exc.code, detail), status=exc.status)
 
     def on_validation(request: HttpRequest, exc: ValidationError) -> HttpResponse:
-        return api.create_response(request, error_body(INVALID_REQUEST, _detail(exc.errors)), status=422)
+        called = _called(request)
+        detail = _detail(exc.errors, frozenset() if called is None else called.field_names)
+        return api.create_response(request, error_body(INVALID_REQUEST, detail), status=422)
 
     def on_not_found(request: HttpRequest, exc: Exception) -> HttpResponse:
         return api.create_response(request, error_body(NOT_FOUND), status=404)
+
+    def on_too_large(request: HttpRequest, exc: RequestDataTooBig) -> HttpResponse:
+        # A body over Django's DATA_UPLOAD_MAX_MEMORY_SIZE: the client's doing, not a failure of the app
+        # (without this it fell to on_exception: a 500 and an error in the log).
+        return api.create_response(request, error_body(TOO_LARGE), status=413)
 
     def on_http_error(request: HttpRequest, exc: HttpError) -> HttpResponse:
         # Ninja's own: a body it can't parse (400), no sign-in (401; the login check makes it a 403 here).
@@ -194,7 +271,7 @@ def _install_handlers(api: NinjaAPI) -> None:
     # Ninja types a handler's exception as "an instance or a class"; it always passes an instance.
     handlers: list[tuple[type[Exception], Any]] = [
         (ApiError, on_api_error), (ValidationError, on_validation), (Http404, on_not_found),
-        (HttpError, on_http_error), (Exception, on_exception)]
+        (RequestDataTooBig, on_too_large), (HttpError, on_http_error), (Exception, on_exception)]
     for kind, handler in handlers:
         api.add_exception_handler(kind, handler)
 

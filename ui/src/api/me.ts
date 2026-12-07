@@ -8,14 +8,21 @@ export type HomeZone = components['schemas']['HomeZone']
 
 export const ME = ['me'] as const
 
+// Every page asks for `me`; within this time a page change uses the answer it has (no call). Short, because
+// `me` carries the server's `today`: at midnight the page must not go on showing yesterday for long. A tab left
+// open asks again at its next page change.
+export const ME_STALE_MS = 30_000
+
 export async function fetchMe(): Promise<Me> {
   const me = await request<Me>('GET', '/api/v1/me')
   rememberCsrfToken(me.csrf_token)
   return me
 }
 
+export const meQuery = { queryKey: ME, queryFn: fetchMe, staleTime: ME_STALE_MS }
+
 export function useMe() {
-  return useQuery({ queryKey: ME, queryFn: fetchMe })
+  return useQuery(meQuery)
 }
 
 export function useSetHomeZone() {

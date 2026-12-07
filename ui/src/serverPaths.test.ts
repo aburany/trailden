@@ -21,4 +21,10 @@ describe('server paths', () => {
     expect(isServerPath('/settings')).toBe(false)
     expect(isServerPath('/statusx')).toBe(false)
   })
+  it('leave a link to another query or place of the same page to the router (paging)', () => {
+    expect(isServerPath('?page=2')).toBe(false)
+    expect(isServerPath('?')).toBe(false)
+    expect(isServerPath('#lap-3')).toBe(false)
+    expect(isServerPath('status')).toBe(true) // relative, not a query: still never the router
+  })
 })

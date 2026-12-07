@@ -4,6 +4,9 @@
 export const SERVER_PREFIXES = ['status', 'healthz', 'api', 'assets'] as const
 
 export function isServerPath(href: string): boolean {
+  // "?page=2" and "#lap-3": the current page, with another query or at another place (a list's paging): the
+  // router's.
+  if (href.startsWith('?') || href.startsWith('#')) return false
   if (!href.startsWith('/') || href.startsWith('//')) return true // another site, mailto:, ...: never the router
   const first = href.slice(1).split(/[/?#]/, 1)[0]
   return (SERVER_PREFIXES as readonly string[]).includes(first)

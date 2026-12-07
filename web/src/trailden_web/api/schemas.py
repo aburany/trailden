@@ -7,11 +7,17 @@ server's ``day`` and ``local_start`` next to them, fixed codes instead of senten
 from __future__ import annotations
 
 from datetime import date
-from typing import Any
+from typing import Annotated, Any
 
 from ninja import Field, Schema
 
 from trailden_web.training.zones import MAX_ZONE_NAME
+
+# The one type of every float the API takes, in a body or a query: finite only. The JSON parser refuses the
+# tokens NaN and Infinity, but ``1e999`` is a number to it, which Python reads as infinity, and a query (or a
+# string in a body) can say "nan" or "inf": pydantic takes all of them as a float unless told not to. Stored,
+# one such value would make every later read fail. A test reads every input schema for a bare ``float``.
+Finite = Annotated[float, Field(allow_inf_nan=False)]
 
 
 class ErrorItem(Schema):

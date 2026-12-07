@@ -264,18 +264,22 @@ def test_the_check_is_registered() -> None:
     assert serving.check_frontend in registry.registry.get_checks()
 
 
-def _migrate(build: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    """``trailden-web migrate`` under the production settings, the built pages read from ``build`` (a settings
+def _command(build: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    """``trailden-web <args>`` under the production settings, the built pages read from ``build`` (a settings
     module of the tests: production has no variable for it), in a fresh Python."""
     code = (f"import sys; sys.path.insert(0, {str(TESTS)!r}); "
-            # Never the real systemctl (migrate doesn't ask it; this makes sure).
+            # Never the real systemctl (status-report asks it; migrate and check don't, this makes sure).
             "import django; django.setup(); "
             "import trailden_web.status as status; status.SYSTEMCTL = '/nonexistent/systemctl'; "
-            "from trailden_web.manage import main; main(['trailden-web', 'migrate', '--noinput'])")
+            f"from trailden_web.manage import main; main(['trailden-web', *{list(args)!r}])")
     full = {"PATH": os.environ["PATH"], "TRAILDEN_SECRET_KEY": "k" * 40,
             "DJANGO_SETTINGS_MODULE": "production_with_frontend", "TEST_FRONTEND_ROOT": str(build), **env}
     return subprocess.run([sys.executable, "-I", "-c", code], env=full, capture_output=True, text=True,
                           check=False, timeout=120)
+
+
+def _migrate(build: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return _command(build, env, "migrate", "--noinput")
 
 
 def test_migrate_refuses_a_broken_build_before_it_touches_the_database(tmp_path: Path) -> None:
@@ -301,6 +305,32 @@ def test_migrate_runs_with_a_whole_build(tmp_path: Path, private_postgres: Path)
     assert reply.returncode == 0, reply.stderr[-2000:]
     assert "No migrations to apply" in reply.stdout
     assert "trailden_web.E001" not in reply.stderr
+
+
+def test_status_report_runs_on_a_broken_build_and_names_it_while_check_still_stops(tmp_path: Path) -> None:
+    """A broken build reaches the NAS only after a failed rollback, an interrupted install or a hand change:
+    exactly when the report is wanted (review of 7.0, S1). ``status-report`` runs without the system checks
+    and says ``build_incomplete``, nothing more; ``check`` (like ``migrate``, above) still stops on it. No
+    database here either."""
+    broken = plant_build(tmp_path / "MARKER-broken", files=(SCRIPT, STYLE))
+    env = {"TRAILDEN_DB_HOST": str(tmp_path / "no-database-here"), "TRAILDEN_DATA_DIR": str(tmp_path),
+           "TRAILDEN_RELEASE_FILE": str(tmp_path / "release"), "TRAILDEN_STATE_DIR": str(tmp_path / "state")}
+    for build in (broken, tmp_path / "MARKER-none"):
+        report = _command(build, env, "status-report")
+        assert report.returncode == 0, report.stderr[-2000:]
+        assert "SystemCheckError" not in report.stderr
+        assert "problems: database_down, build_incomplete, login_not_configured, backup_never_ran\n" in (
+            report.stdout)
+        assert "status: not ok\n" in report.stdout
+        everything = report.stdout + report.stderr
+        assert "MARKER" not in everything  # no folder or file name, in the report or the log
+        assert WORKER not in everything
+        checked = _command(build, env, "check")
+        assert checked.returncode != 0
+        assert "trailden_web.E001" in checked.stderr
+    whole = _command(plant_build(tmp_path / "ok"), env, "status-report")
+    assert whole.returncode == 0, whole.stderr[-2000:]
+    assert "problems: database_down, login_not_configured, backup_never_ran\n" in whole.stdout
 
 
 def test_the_manifest_this_check_reads_is_vites_shape() -> None:

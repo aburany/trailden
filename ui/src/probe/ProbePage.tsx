@@ -1,12 +1,13 @@
 // The probe (step 7.0): a map and a chart drawn under the real content policy, so the browser check
 // (scripts/browser-check.mjs) settles what the policy must allow before the real pages use either. Linked from
 // nowhere. Each part says when it is drawn (data-probe-map / data-probe-chart = "ready").
-import { lazy, Suspense } from 'react'
+import { Suspense } from 'react'
 import { Heading, Subheading } from '../catalyst/heading'
 import { Text } from '../catalyst/text'
+import { lazyPage } from '../lazyPage'
 
-const MapProbe = lazy(() => import('./MapProbe'))
-const ChartProbe = lazy(() => import('./ChartProbe'))
+const MapProbe = lazyPage(() => import('./MapProbe'))
+const ChartProbe = lazyPage(() => import('./ChartProbe'))
 
 export default function ProbePage() {
   return (

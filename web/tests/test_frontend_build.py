@@ -1,10 +1,14 @@
 """The committed build of the pages (step 7.0 phase B): whole, in git, nothing stale, and served with the
-exact headers. Fast and without Node. Whether the build is what the source makes needs Node: that is a release
-gate (``npm run check:build`` in ``ui/``), not a test."""
+exact headers. And the pages' own gates, which need Node (review of 7.0, M1): the types check, vitest passes
+(the API's types are the contract's, the client's server paths are the server's), and the committed build is
+what the source builds, byte for byte. Without those here, a page step that didn't rebuild would ship the old
+pages with every Python gate green."""
 
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -18,7 +22,41 @@ from trailden_web.headers import APP_POLICY
 
 FRONTEND = Path(trailden_web.__file__).resolve().parent / "frontend"
 REPO = Path(__file__).resolve().parents[2]
+UI = REPO / "ui"
 IMMUTABLE = "private, max-age=31536000, immutable"
+# The scripts of ui/package.json this test runs, in this order (each a few seconds).
+UI_GATES = ("typecheck", "test", "check:build")
+
+
+def npm_for(ui: Path) -> str:
+    """The npm to run ``ui``'s scripts with. Fails, never skips, when the packages aren't installed: pytest
+    runs on the dev box, where they must be (the NAS never runs the tests)."""
+    if not (ui / "node_modules" / ".bin" / "vite").is_file():
+        pytest.fail(f"{ui}/node_modules is missing (no node_modules/.bin/vite): run `npm ci` in ui/ first. "
+                    "The pages' gates (typecheck, vitest, the build check) are part of the tests.")
+    npm = shutil.which("npm")
+    if npm is None:
+        pytest.fail("npm is not on the PATH: the pages' gates (ui/) need Node and npm.")
+    return npm
+
+
+def test_the_pages_gates_pass() -> None:
+    """``npm run typecheck``, ``npm test`` and ``npm run check:build`` in ``ui/``, as a person would run them
+    (``ui/package.json`` holds the commands). The build check builds into a temporary folder: the committed
+    build is never touched."""
+    npm = npm_for(UI)
+    # npm's update check would ask the registry: nothing here goes to the network.
+    env = {**os.environ, "npm_config_update_notifier": "false", "NO_UPDATE_NOTIFIER": "1"}
+    for script in UI_GATES:
+        reply = subprocess.run([npm, "run", "--silent", script], cwd=UI, env=env, capture_output=True,
+                               text=True, check=False, timeout=600)
+        output = f"{reply.stdout[-3000:]}\n{reply.stderr[-3000:]}"
+        assert reply.returncode == 0, f"npm run {script} failed in ui/ (see ui/README.md):\n{output}"
+
+
+def test_without_the_packages_the_gates_fail_never_skip(tmp_path: Path) -> None:
+    with pytest.raises(pytest.fail.Exception, match=r"run `npm ci` in ui/"):
+        npm_for(tmp_path)
 
 
 def tracked() -> set[str]:

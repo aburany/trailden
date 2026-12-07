@@ -1,42 +1,75 @@
-// The fetch wrapper (review S5): the headers it sends, the token on unsafe calls, and "reload once" for an
-// expired login, a network error and an answer that isn't JSON.
+// The fetch wrapper (review S5, and the review of 7.0: S2, S5, csrf_failed, the reload guard without
+// sessionStorage): the headers it sends, the token on unsafe calls, a 204, and "reload once" for an expired
+// login, a network error and an answer that isn't JSON, but never offline and never while the page leaves.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Call = { url: string; init: RequestInit }
+type Listener = (event: { preventDefault: () => void }) => void
 
 let calls: Call[]
 let answers: (() => Response | Promise<Response>)[]
 let reloads: number
+let replaced: string[] // location.replace: the reload of the guard without sessionStorage
+let addressNow: string[] // history.replaceState: what the address became
 let storage: Map<string, string>
+let storageWorks: boolean
+let listeners: Map<string, Listener[]>
+let href: string
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } })
 }
 
 async function client() {
-  vi.resetModules() // the token lives in the module: a fresh one per test
+  vi.resetModules() // the token and the flags live in the module: a fresh one per test
   return import('./client')
 }
+
+/** Fire one of the window events installReloadGuards listens to; true when the handler prevented its default. */
+function fire(name: string): boolean {
+  let prevented = false
+  for (const listener of listeners.get(name) ?? []) listener({ preventDefault: () => { prevented = true } })
+  return prevented
+}
+
+const networkError = () => Promise.reject(new TypeError('Failed to fetch'))
 
 beforeEach(() => {
   calls = []
   answers = []
   reloads = 0
+  replaced = []
+  addressNow = []
   storage = new Map()
+  storageWorks = true
+  listeners = new Map()
+  href = 'https://trailden.example.invalid/workouts?page=2#lap-3'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     calls.push({ url, init })
     const next = answers.shift()
     if (next === undefined) throw new Error('no answer prepared')
     return next()
   })
+  const sessionStorage = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  }
   vi.stubGlobal('window', {
-    location: { reload: () => { reloads += 1 } },
-    sessionStorage: {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
+    location: {
+      get href() { return href },
+      reload: () => { reloads += 1 },
+      replace: (to: string) => { replaced.push(to) },
     },
-    addEventListener: () => undefined,
+    history: { state: null, replaceState: (_state: unknown, _title: string, to: string) => { addressNow.push(to) } },
+    get sessionStorage() {
+      if (!storageWorks) throw new DOMException('The operation is insecure.', 'SecurityError')
+      return sessionStorage
+    },
+    addEventListener: (name: string, listener: Listener) => {
+      listeners.set(name, [...(listeners.get(name) ?? []), listener])
+    },
   })
+  vi.stubGlobal('navigator', { onLine: true })
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
 
@@ -109,5 +142,153 @@ describe('errors', () => {
     expect(reloadOnce('x', 1_030_000)).toBe(false)
     expect(reloadOnce('x', 1_061_000)).toBe(true)
     expect(reloads).toBe(2)
+  })
+})
+
+describe('a 204', () => {
+  it.each([
+    ['with the JSON type Ninja sends', { 'Content-Type': 'application/json; charset=utf-8' }],
+    ['with no type at all', {}],
+  ])('is success with no body (%s), never a reload', async (_, headers) => {
+    const { rememberCsrfToken, request } = await client()
+    rememberCsrfToken('made-up-token')
+    answers.push(() => new Response(null, { status: 204, headers }))
+    await expect(request('DELETE', '/api/v1/x')).resolves.toBeUndefined()
+    answers.push(() => new Response(null, { status: 204, headers }))
+    await expect(request('GET', '/api/v1/x')).resolves.toBeUndefined()
+    expect(reloads).toBe(0)
+  })
+})
+
+describe('offline', () => {
+  it('shows the problem with a "Try again" instead of reloading', async () => {
+    const { ServerUnreachable, request } = await client()
+    vi.stubGlobal('navigator', { onLine: false })
+    answers.push(networkError)
+    const error = await request('GET', '/api/v1/me').catch((found: unknown) => found)
+    expect(error).toBeInstanceOf(ServerUnreachable)
+    expect(error).toMatchObject({ offline: true })
+    expect(reloads).toBe(0)
+    expect(storage.size).toBe(0) // the guard isn't spent: back online, a reload can still happen
+  })
+
+  it('lets Vite\'s error about a missing page file stand (the error screen), no reload', async () => {
+    const { installReloadGuards } = await client()
+    installReloadGuards()
+    vi.stubGlobal('navigator', { onLine: false })
+    expect(fire('vite:preloadError')).toBe(false)
+    vi.stubGlobal('navigator', { onLine: true })
+    expect(fire('vite:preloadError')).toBe(true) // online: the reload, and Vite's error cancelled
+    expect(reloads).toBe(1)
+  })
+
+  it('reloads again as usual when the browser says nothing (no navigator.onLine)', async () => {
+    const { ServerUnreachable, request } = await client()
+    vi.stubGlobal('navigator', {})
+    answers.push(networkError)
+    await expect(request('GET', '/api/v1/me')).rejects.toBeInstanceOf(ServerUnreachable)
+    expect(reloads).toBe(1)
+  })
+})
+
+describe('a page that is leaving', () => {
+  it('fails a call with a plain error, never a reload; shown again, it reloads as usual', async () => {
+    const { ServerUnreachable, installReloadGuards, request } = await client()
+    installReloadGuards()
+    fire('pagehide')
+    answers.push(networkError, () => new Response('', { status: 401 }))
+    for (let i = 0; i < 2; i += 1) {
+      const error = await request('GET', '/api/v1/me').catch((found: unknown) => found)
+      expect(error).toBeInstanceOf(ServerUnreachable)
+      expect(error).toMatchObject({ offline: false })
+    }
+    expect(fire('vite:preloadError')).toBe(false)
+    expect(reloads).toBe(0)
+    fire('pageshow') // back from the back/forward cache
+    answers.push(networkError)
+    await expect(request('GET', '/api/v1/me')).rejects.toBeInstanceOf(ServerUnreachable)
+    expect(reloads).toBe(1)
+  })
+})
+
+describe('a refused CSRF token', () => {
+  it('is forgotten, asked of me again, and the call sent once more', async () => {
+    const { rememberCsrfToken, request } = await client()
+    rememberCsrfToken('old-token')
+    answers.push(
+      () => json(403, { code: 'csrf_failed' }),
+      () => json(200, { csrf_token: 'new-token' }),
+      () => json(200, { home_zone: 'Europe/Vienna' }),
+    )
+    expect(await request('PUT', '/api/v1/me/home-zone', { home_zone: 'Europe/Vienna' })).toEqual({ home_zone: 'Europe/Vienna' })
+    expect(calls.map((call) => [call.init.method, call.url, (call.init.headers as Record<string, string>)['X-CSRFToken']])).toEqual([
+      ['PUT', '/api/v1/me/home-zone', 'old-token'],
+      ['GET', '/api/v1/me', undefined],
+      ['PUT', '/api/v1/me/home-zone', 'new-token'],
+    ])
+    expect(calls[2].init.body).toBe('{"home_zone":"Europe/Vienna"}')
+  })
+
+  it('a second time is the error: no loop', async () => {
+    const { ApiError, rememberCsrfToken, request } = await client()
+    rememberCsrfToken('old-token')
+    answers.push(
+      () => json(403, { code: 'csrf_failed' }),
+      () => json(200, { csrf_token: 'new-token' }),
+      () => json(403, { code: 'csrf_failed' }),
+    )
+    const error = await request('PUT', '/api/v1/me/home-zone', {}).catch((found: unknown) => found)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 403, code: 'csrf_failed' })
+    expect(calls).toHaveLength(3)
+  })
+
+  it('only for that code: another 403 is the answer', async () => {
+    const { ApiError, rememberCsrfToken, request } = await client()
+    rememberCsrfToken('token')
+    answers.push(() => json(403, { code: 'forbidden' }))
+    await expect(request('PUT', '/api/v1/me/home-zone', {})).rejects.toBeInstanceOf(ApiError)
+    expect(calls).toHaveLength(1)
+  })
+})
+
+describe('the reload guard without sessionStorage', () => {
+  it('puts ?reloaded=1 in the address instead, keeping the query and the place', async () => {
+    const { ServerUnreachable, isReloading, request } = await client()
+    storageWorks = false
+    answers.push(networkError)
+    await expect(request('GET', '/api/v1/me')).rejects.toBeInstanceOf(ServerUnreachable)
+    expect(replaced).toEqual(['https://trailden.example.invalid/workouts?page=2&reloaded=1#lap-3'])
+    expect(reloads).toBe(0)
+    expect(isReloading()).toBe(true)
+  })
+
+  it('takes it out of the address as the page starts, and then does not reload again', async () => {
+    const { ServerUnreachable, installReloadGuards, request } = await client()
+    storageWorks = false
+    href = 'https://trailden.example.invalid/workouts?page=2&reloaded=1#lap-3'
+    installReloadGuards()
+    expect(addressNow).toEqual(['/workouts?page=2#lap-3'])
+    answers.push(networkError)
+    await expect(request('GET', '/api/v1/me')).rejects.toBeInstanceOf(ServerUnreachable)
+    expect(replaced).toEqual([]) // no reload loop
+    expect(reloads).toBe(0)
+  })
+
+  it('after a good answer, a later failure reloads again', async () => {
+    const { ServerUnreachable, installReloadGuards, request } = await client()
+    storageWorks = false
+    href = 'https://trailden.example.invalid/?reloaded=1'
+    installReloadGuards()
+    answers.push(() => json(200, {}), networkError)
+    await request('GET', '/api/v1/me')
+    await expect(request('GET', '/api/v1/me')).rejects.toBeInstanceOf(ServerUnreachable)
+    expect(replaced).toEqual(['https://trailden.example.invalid/?reloaded=1'])
+  })
+
+  it('leaves the address alone when it has no mark', async () => {
+    const { installReloadGuards } = await client()
+    installReloadGuards()
+    expect(addressNow).toEqual([])
   })
 })

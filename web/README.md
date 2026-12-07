@@ -172,7 +172,10 @@ the last update ended (in words), and two buttons. See "Update buttons" below.
 
 Under that is a **report for pasting** in a `<pre>`. The same text comes from
 `trailden-web status-report` (on the NAS: `ops/manage.sh status-report`), which still prints every field when
-the database is down, so it works when the page can't (the login check answers 503 first then).
+the database is down, so it works when the page can't (the login check answers 503 first then). It also runs
+without Django's system checks, so a missing or broken build of the pages (the check `trailden_web.E001`,
+which stops `migrate`, `check` and the worker) doesn't stop it: the report names it as the problem
+`build_incomplete`, never which file (`trailden-web check` says that).
 
 ```
 Trailden status report
@@ -205,9 +208,9 @@ What the report may contain is fixed in code (`report.py`, one pure function, `b
   way out;
 - the time to the minute, ages in whole minutes, free space in whole GB;
 - `problems`: codes from a fixed list (`database_down`, `migrations_pending`, `worker_never_seen`,
-  `worker_stale`, `jobs_failed`, `disk_low`, `login_not_configured`, `tunnel_not_running`, `backup_never_ran`,
-  `backup_failed`, `backup_stale`, `backups_none`, `restore_test_failed`, `restore_test_stale`,
-  `update_rollback_failed`, and the `..._unreadable` ones);
+  `worker_stale`, `jobs_failed`, `disk_low`, `build_incomplete`, `login_not_configured`, `tunnel_not_running`,
+  `backup_never_ran`, `backup_failed`, `backup_stale`, `backups_none`, `restore_test_failed`,
+  `restore_test_stale`, `update_rollback_failed`, and the `..._unreadable` ones);
 - the new fields' values: `update_available` is `none`, `unknown` or a release tag; `last_update` is `never`,
   `unknown` or one of the update outcome words; `last_check_age`, `last_backup` and `last_restore_test` are `never`,
   `unknown` or an age (`5 h ago`, with the outcome word in brackets for the last two).
@@ -284,9 +287,12 @@ by Django's own CSRF check before any route: under `/api/` that refusal is the s
 plain text, as for every page): `{"code": "<fixed code>"}`, and for a 422 also `"detail"`, a
 list of `{"loc": [...], "type": "<code>"}`: where (`"body"` or `"query"`, then the field's name) and which rule
 (pydantic's code, such as `missing` or `string_too_long`, or the endpoint's own, such as `zone_refused`). Never a
-sentence, never the value sent. The codes so far: `not_found` (404, also any unknown path under `/api/`),
-`method_not_allowed` (405, with `Allow`), `csrf_failed` and `forbidden` (403), `bad_request` (400),
-`invalid_request` (422, pydantic's), `zone_refused` (422) and `internal_error` (500). An unexpected exception is
+sentence, never the value sent, and in `loc` only the input schema's own field names and list indexes: the key
+of a `dict` field or the name of a field the schema doesn't have is the client's text, so it is left out. The
+codes so far: `not_found` (404, also any unknown path under `/api/`), `method_not_allowed` (405, with
+`Allow`), `csrf_failed` and `forbidden` (403), `bad_request` (400), `too_large` (413: a body over Django's
+`DATA_UPLOAD_MAX_MEMORY_SIZE`, 2.5 MB), `invalid_request` (422, pydantic's), `zone_refused` (422) and
+`internal_error` (500). An unexpected exception is
 logged as `api: <operation id> (<method> <route pattern>) failed (<class name>)`, for example
 `api: probe_item_patch (PATCH api/probe/items/<int:item_id>) failed (LookupError)`: the route's placeholders,
 never the values of the real path, and never the exception's text. Django also logs the path of every 4xx and
@@ -309,6 +315,14 @@ It lives in `web/`, outside the package: the server never needs it, and the NAS'
   (`GET` and `PATCH /workouts/{id}`).
 - Units are in the names, in SI: `distance_m`, `moving_s`, `avg_speed_mps`. The front end formats (km, min/km)
   in one place.
+- Every float an endpoint **takes** (body, query or path) is `schemas.Finite` (pydantic's `allow_inf_nan=False`):
+  `1e999` is a number to the JSON parser (infinity to Python), and a query or a string can say `nan` or
+  `inf`. They are a 422 (`finite_number`). A test reads every input schema for a bare `float`. Answers may
+  hold plain floats: the renderer refuses NaN and infinity there (a 500).
+- Every answer is JSON, or a 204 with no body: the fetch wrapper (`ui/src/api/client.ts`) reads nothing else
+  (a contract test).
+- Every operation signs in through the API's one `SignedIn`: no router or operation in `api/` passes its own
+  `auth=` (a test reads the code, another the mounted operations).
 - Times: an instant is UTC (`start`), with the offset the watch recorded (`utc_offset_min`, can be null) and,
   from the server, the local `day` and `local_start` (`training/days.py`). **The browser never works out a day**:
   it lacks the home zone rule, and its own zone is wrong on a trip. "Today" comes from the server too (`me`).
@@ -354,6 +368,9 @@ No `collectstatic` either, and nothing in `ops/`. The folder name is neither `di
   page. A method other than GET on a client route is a 405.
 - **`/status` stays a server page with no script.** It holds the Update button, so it must work when a release
   ships a broken bundle. The app links to it with a plain link.
+- **During an update the pages can be blank** until the app restarts: the old process already reads the new
+  shell, but found its files at start, so the new build's file names are a 404 until then. `/status` keeps
+  working throughout.
 - **WhiteNoise's settings** are given in code (`serving._whitenoise_config`), not as `WHITENOISE_*` settings, so
   nothing elsewhere can change what is served: only `<frontend>/assets` at `/assets/`; no `STATIC_ROOT`, no
   `WHITENOISE_ROOT` (it would serve `index.html` and the manifest), no Django finders, no
@@ -371,14 +388,17 @@ No `collectstatic` either, and nothing in `ops/`. The folder name is neither `di
 missing or incomplete: no `frontend/` folder, no shell, no manifest, a manifest that isn't Vite's, or a file the manifest or the shell's `<script>`
 and `<link>` tags name that is missing or outside `assets/`. Under the production settings it is an Error, and
 `trailden-web migrate` runs every system check first (a test runs the real command against a planted broken
-build): the setup of a release with a broken build stops there, and `ops/update.sh` rolls it back. In
-development it is a Warning (`trailden_web.W001`).
+build): the setup of a release with a broken build stops there, and `ops/update.sh` rolls it back. `trailden-web
+check` and the worker stop on it too. `status-report` doesn't: it runs without the system checks and says
+`build_incomplete` (above, "Status page and report"). In development it is a Warning (`trailden_web.W001`).
 
-**The build is in git** (`test_frontend_build.py`, fast, no Node): `index.html`, the manifest and every file
-they name are tracked by git, and the folder holds nothing else (no stale hashed file from an earlier build).
-The exact headers are pinned on a real built file read from the committed manifest. Whether the committed build
-is what the source builds needs Node, so it is a release gate, not a test: `npm run check:build` in `ui/`
-(`ui/README.md`).
+**The build is in git** (`test_frontend_build.py`): `index.html`, the manifest and every file they name are
+tracked by git, and the folder holds nothing else (no stale hashed file from an earlier build). The exact
+headers are pinned on a real built file read from the committed manifest. **The pages' own gates run in pytest
+too** (the same file, a few seconds): `npm run typecheck`, `npm test` and `npm run check:build` in `ui/`, so a
+build that isn't what the source builds, API types that aren't the contract's or a client list of server paths
+that isn't `views.RESERVED` fails the tests. That test needs `ui/node_modules` (`npm ci` in `ui/`): without it,
+it fails, it doesn't skip (the dev box runs the tests; the NAS never does).
 
 **Security headers** (`headers.py`, one middleware):
 
@@ -968,28 +988,38 @@ download function is replaced by one that fails the test. Keys and tokens are ma
 - `test_web_status.py`: the status page, `collect_status()` with a failing database, disk or probe, the
   `status-report` command (also the exact `trailden-web status-report` call in a fresh process), and the tunnel
   reading (stand-in `systemctl` scripts, one per answer; `conftest.py` gives every other test no systemctl at all, so
-  the tunnel reads `unknown` and no test depends on the machine it runs on).
+  the tunnel reads `unknown` and no test depends on the machine it runs on). The reading of the built pages
+  (`build_incomplete`): `conftest.py` makes it say "whole" for every other test (the test settings have no
+  build), and these tests put the real one back.
 - `test_status_leaks.py`: nothing planted shows up in the page, the report or the log.
 - `test_web_jobs.py`: the heartbeat task is registered and periodic, and a real worker
   (`procrastinate worker --one-shot`) runs a queued heartbeat and deletes the finished job.
-- `test_api.py` (step 7.0): walks the API's own list of operations: no login is 403; an unsafe call without
-  the Origin, from another site or without the CSRF token is 403, and with them passes; every signed-in answer is
-  JSON with `no-store`, also a wrong method; an unknown path under `/api/` is a JSON 404 and there is no docs or
-  schema route. NaN or infinity in a result is a 500; an exception logs its class and operation only; a 422 says
-  where and which rule, never the value; a body must be strict JSON. `me` and the home zone. Privacy: no value,
-  date or name sent comes back in an error or reaches a log. A probe API made by the same factory
-  (`api_probe_urls.py`) has the failing routes the real one doesn't.
-- `test_api_contract.py`: `web/openapi.json` is the API; the API's code never uses the ORM or a clock of its
-  own.
+- `test_api.py` (step 7.0): walks the API's own list of operations, and the probe API's, each at a real URL: a
+  `{parameter}` in a path is filled from `SAMPLE_PATH_VALUES` (a parameter with no sample fails the walk), and
+  every answer of the operation's own method must come from the operation itself (it puts its id on the
+  request: `core.operation_id_of`), never from the catch-all, which answers a JSON 404 too. No login is 403; an
+  unsafe call without the Origin, from another site or without the CSRF token is 403 (the last from the
+  operation's own sign-in), and with them passes; every signed-in answer is JSON with `no-store`, a wrong
+  method the API's 405; an unknown path under `/api/` is a JSON 404 and there is no docs or schema route. NaN or
+  infinity in a result is a 500; an exception logs its class and operation only; a 422 says where and which
+  rule, never the value and never a key the client chose; a body must be strict JSON, a float finite (`1e999`,
+  `nan`, `inf`: a 422 in a body and in a query), a body over the size limit is a 413. `me` and the home zone.
+  Privacy: no value, date or name sent comes back in an error or reaches a log. A probe API made by the same
+  factory (`api_probe_urls.py`) has the routes the real one doesn't.
+- `test_api_contract.py`: `web/openapi.json` is the API; every answer it declares is JSON or a 204; every
+  operation signs in through the API's one `SignedIn` and no code in `api/` passes `auth=`; no input schema
+  takes a bare `float`; the API's code never uses the ORM or a clock of its own.
 - `test_serving.py`: the built files behind the login (403 without, 200 with), their exact headers (also on a
   304), a missing file is a 404 never the shell, the shell and the not-built page, the exact `Cache-Control` of
   a hashed file, the shell and a JSON answer, the middleware order, and the system check: a planted build with a
-  missing file or without `index.html` is an Error, and `trailden-web migrate` stops on it (a real run in a
-  fresh process) and runs with a whole one.
+  missing file or without `index.html` is an Error, `trailden-web migrate` and `check` stop on it (real runs in
+  a fresh process) and `migrate` runs with a whole one; `status-report` runs on it and says `build_incomplete`.
 - `test_frontend_build.py`: the committed build of the pages is whole, every file of it is tracked by git and
   nothing else is in the folder (no stale file of an earlier build), the entry chunk holds neither MapLibre nor
   ECharts, and a real built file (from the committed manifest) and the shell are served with the exact headers.
-  It reads git's index: it fails until a new build is added (`git add web/src/trailden_web/frontend`).
+  It reads git's index: it fails until a new build is added (`git add web/src/trailden_web/frontend`). It also
+  runs the pages' gates in `ui/` (`npm run typecheck`, `npm test`, `npm run check:build`; about 5 s), and fails
+  when `ui/node_modules` is missing.
 - `training/test_training_activities_read.py` and `training/test_training_fitness_chart.py`: the readers of
   step 7.0, with their query counts.
 

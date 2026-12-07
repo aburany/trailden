@@ -106,9 +106,20 @@ def test_the_report_keys_are_fixed() -> None:
     ({"unreadable": frozenset({Check.MIGRATIONS}), "migrations_unapplied": None},
      (Problem.MIGRATIONS_UNREADABLE,)),
     ({"unreadable": frozenset({Check.DISK}), "data_free_gb": None}, (Problem.DISK_UNREADABLE,)),
+    ({"build_complete": False}, (Problem.BUILD_INCOMPLETE,)),
+    ({"build_complete": None}, (Problem.BUILD_INCOMPLETE,)),  # anything but True: garbage is not "whole"
+    ({"build_complete": False, "database_ok": False, "migrations_unapplied": None, "worker_minutes_ago": None,
+      "jobs_queued": None, "jobs_failed": None},
+     (Problem.DATABASE_DOWN, Problem.BUILD_INCOMPLETE)),  # the build is no database reading: said too
 ])
 def test_problems(changes: dict[str, Any], expected: tuple[Problem, ...]) -> None:
     assert problems(healthy(**changes)) == expected
+
+
+def test_a_broken_build_is_named_by_its_code_only() -> None:
+    values = lines(healthy(build_complete=False))
+    assert_shapes(values)
+    assert (values["status"], values["problems"]) == ("not ok", "build_incomplete")
 
 
 def test_a_problem_makes_the_overall_status_not_ok() -> None:

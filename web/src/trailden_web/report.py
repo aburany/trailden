@@ -103,6 +103,10 @@ class Problem(StrEnum):
     JOBS_FAILED = "jobs_failed"
     DISK_UNREADABLE = "disk_unreadable"
     DISK_LOW = "disk_low"
+    # The built pages (trailden_web/frontend/) are missing or incomplete: the system check's Error E001,
+    # which stops ``migrate``. The report says it with this code only, never which file (``trailden-web
+    # check`` names it).
+    BUILD_INCOMPLETE = "build_incomplete"
     LOGIN_NOT_CONFIGURED = "login_not_configured"
     TUNNEL_NOT_RUNNING = "tunnel_not_running"
     BACKUP_NEVER_RAN = "backup_never_ran"
@@ -219,6 +223,9 @@ class Status:
     last_backup: Reading = NEVER
     backups_kept: int | None = None
     last_restore_test: Reading = NEVER
+    # Whether the built pages are whole (serving.frontend_problems finds nothing). Anything but True is the
+    # problem "build_incomplete".
+    build_complete: bool = True
 
 
 def _is_count(value: object) -> bool:
@@ -263,6 +270,8 @@ def problems(status: Status) -> tuple[Problem, ...]:
         found.append(Problem.DISK_UNREADABLE)
     elif free < DISK_LOW_GB:
         found.append(Problem.DISK_LOW)
+    if status.build_complete is not True:
+        found.append(Problem.BUILD_INCOMPLETE)
     if not status.login_configured:
         found.append(Problem.LOGIN_NOT_CONFIGURED)
     # "Not set up" and "unknown" are not problems: the app also runs without the tunnel (on this machine

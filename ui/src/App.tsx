@@ -1,16 +1,17 @@
 // The app: React Router for the pages, TanStack Query for the server's answers.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { lazy } from 'react'
 import { createBrowserRouter, RouterProvider, type RouteObject } from 'react-router'
 import { ApiError, ServerUnreachable } from './api/client'
 import { Frame } from './layout/Frame'
 import { PAGES } from './layout/nav'
+import { lazyPage } from './lazyPage'
 import Home from './pages/Home'
 import { NotFound, Placeholder } from './pages/Placeholder'
+import { RouteError } from './pages/RouteError'
 import Settings from './pages/Settings'
 
 // MapLibre and ECharts load only with the page that draws them (their own chunks): the list doesn't load them.
-const Probe = lazy(() => import('./probe/ProbePage'))
+const Probe = lazyPage(() => import('./probe/ProbePage'))
 
 const queries = new QueryClient({
   defaultOptions: {
@@ -19,7 +20,15 @@ const queries = new QueryClient({
       // itself (ServerUnreachable) must not be asked again either.
       retry: (count, error) => !(error instanceof ApiError || error instanceof ServerUnreachable) && count < 2,
       refetchOnWindowFocus: false,
+      // Always ask, also when the browser says it is offline: the fetch wrapper decides what a failed call
+      // means (offline: the page's "Try again", never a reload). TanStack's default would hold the query
+      // back and show "Loading…" until the network is back.
+      networkMode: 'always',
+      // Back online, a shown query that failed (or is stale) is asked again. TanStack switches this off by
+      // itself under networkMode 'always' (query-core's defaultQueryOptions): set on purpose.
+      refetchOnReconnect: true,
     },
+    mutations: { networkMode: 'always' },
   },
 })
 
@@ -32,7 +41,9 @@ const children: RouteObject[] = [
   { path: '*', element: <NotFound /> },
 ]
 
-const router = createBrowserRouter([{ path: '/', element: <Frame />, children }])
+// The errorElement catches what a page throws while it renders, and a page file that can't be loaded: our own
+// screen (pages/RouteError.tsx), never React Router's.
+const router = createBrowserRouter([{ path: '/', element: <Frame />, errorElement: <RouteError />, children }])
 
 export function App() {
   return (

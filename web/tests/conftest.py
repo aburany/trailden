@@ -107,6 +107,15 @@ def _no_real_systemctl(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(status, "SYSTEMCTL", "/nonexistent/systemctl")
 
 
+@pytest.fixture(autouse=True)
+def _the_build_reads_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The status code asks whether the built pages are whole (problem "build_incomplete"). The test settings
+    point at no build (``web_test_settings``: the serving tests plant their own), so by default the reading
+    says "whole", and a status test isn't about the build unless it says so. Tests of the reading itself put
+    the real ``status.read_build`` back (imported at the top of their module, before this runs)."""
+    monkeypatch.setattr(status, "read_build", lambda: True)
+
+
 @pytest.fixture(scope="session")
 def key_a() -> KeyPair:
     return make_key("key-a")

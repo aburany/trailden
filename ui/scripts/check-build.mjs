@@ -1,6 +1,7 @@
-// A release gate (step 7.0): the committed build is what the source builds, byte for byte. It builds into a
-// temporary folder (the committed one is not touched) and compares every file. Needs Node, so it is not in
-// pytest; the fast Python test checks that the committed build is whole and tracked by git.
+// A gate (step 7.0): the committed build is what the source builds, byte for byte. It builds into a temporary
+// folder (the committed one is not touched) and compares every file. pytest runs it too, with `npm run
+// typecheck` and `npm test` (web/tests/test_frontend_build.py, review of 7.0, M1); the Python tests there also
+// check that the committed build is whole and tracked by git.
 //
 //   npm run check:build
 import { spawnSync } from 'node:child_process'

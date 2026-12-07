@@ -1,7 +1,8 @@
 """Measures the app's state for the status page and the status report.
 
-``collect_status()`` is the only impure part: it asks the database, the disk and the release file, and
-turns every failure into a fixed code (a ``Check`` that is "unreadable"). It never keeps an error's text.
+``collect_status()`` is the only impure part: it asks the database, the disk, the release file and the built
+pages (whole or not, nothing more), and turns every failure into a fixed code (a ``Check`` that is
+"unreadable"). It never keeps an error's text.
 What may be said about the result is decided in report.py.
 """
 
@@ -22,7 +23,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.db.models import Count
 from procrastinate.contrib.django.models import ProcrastinateJob
 
-from trailden_web import statefiles
+from trailden_web import serving, statefiles
 from trailden_web.access import config_from_settings
 from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
 from trailden_web.report import UNKNOWN, Check, Status, Tunnel, safe_release, safe_version
@@ -153,6 +154,16 @@ def _free_gb(folder: Path) -> int:
     return shutil.disk_usage(folder).free // GB
 
 
+def read_build() -> bool:
+    """Whether the built pages are whole: the system check's reading (``serving.frontend_problems``), without
+    its words (they name files). A reading that fails counts as not whole; the log gets the error's class."""
+    try:
+        return not serving.frontend_problems(serving.frontend_root())
+    except Exception as error:  # noqa: BLE001 (a failing reading must never stop the report)
+        LOGGER.warning("status: could not read the built pages (%s)", type(error).__name__)
+        return False
+
+
 def collect_status(*, now: datetime | None = None) -> Status:
     now = now or datetime.now(UTC)
     unreadable: set[Check] = set()
@@ -193,4 +204,5 @@ def collect_status(*, now: datetime | None = None) -> Status:
                                               Path(settings.TRAILDEN_BACKUP_MANIFEST)),
         last_restore_test=statefiles.read_restore_test_result(Path(settings.TRAILDEN_RESTORE_TEST_FILE),
                                                               now=now),
+        build_complete=read_build(),
     )
