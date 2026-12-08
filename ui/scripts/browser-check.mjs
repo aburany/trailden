@@ -20,6 +20,12 @@
 // under the exact app policy there, and the page file taken away is the workout page's (the probe of 7.0 is
 // gone: the real page carries the map now).
 //
+// Step 7c's form chart (phase A): the classic number with no usual line, a sport's usual level drawn (counted on
+// the chart's canvas by its colour), the range in the address, the days still building up said, a click (on the
+// phone a tap) on a day explaining it with links to its workouts, a zoom that asks the server for nothing, and
+// the page saying when the numbers may change (pending) or come from older maths (outdated: no usual level).
+// The made-up athlete has 200 days (a form settles on its history's day 126: 84 days, step 7b's span, had none).
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
@@ -67,7 +73,7 @@ function option(name, fallback) {
 
 const KEEP = process.argv.includes('--keep')
 const REAL_TILES = process.argv.includes('--real-tiles')
-const DAYS = Number(option('days', '84'))
+const DAYS = Number(option('days', '200'))
 
 // --- what the check found -------------------------------------------------------------------------------------
 
@@ -388,7 +394,7 @@ async function navigateInApp(page, path) {
 
 // --- the walk -------------------------------------------------------------------------------------------------
 
-const PLACEHOLDERS = ['fitness', 'records', 'heatmap']
+const PLACEHOLDERS = ['records', 'heatmap']
 
 /** Waits (in Node) until `test()` holds, at most `ms`. */
 async function until(test, ms, what) {
@@ -772,6 +778,153 @@ async function pendingRoute(page, size, screens) {
   }
 }
 
+// --- step 7c: the form chart -------------------------------------------------------------------------------
+
+// The usual level's colour (src/chart/colours.ts, amber-500): no other line of the chart has it, so its pixels on
+// the chart's canvas say whether the line was drawn (what ECharts rendered, not what the page gave it).
+const USUAL_RGB = [245, 158, 11]
+// Where the form plot is inside the chart (src/chart/FitnessChart.tsx: TOP_PX, the upper plot, GAP_PX, the lower
+// plot; the plots' left and right margins), at each size (the chart is "wide" from 640 px).
+const FORM_PLOT = {
+  desktop: { left: 52, right: 16, top: 32 + 170 + 52, height: 140 },
+  phone: { left: 52, right: 16, top: 32 + 130 + 52, height: 110 },
+}
+
+/** The form chart, once drawn for `scope`. */
+async function fitnessReady(page, scope) {
+  const chart = page.locator(`[data-fitness-page] [data-chart="ready"][data-scope="${scope}"]`)
+  await chart.waitFor({ timeout: 60_000 })
+  return chart
+}
+
+/** How many pixels of the chart's canvas have the usual level's colour. */
+async function usualPixels(page) {
+  return page.evaluate((rgb) => {
+    let count = 0
+    for (const canvas of document.querySelectorAll('[data-fitness-page] [data-chart] canvas')) {
+      const context = canvas.getContext('2d')
+      if (context === null || canvas.width === 0) continue
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 200 && Math.abs(data[i] - rgb[0]) < 10 && Math.abs(data[i + 1] - rgb[1]) < 10
+          && Math.abs(data[i + 2] - rgb[2]) < 10) count += 1
+      }
+    }
+    return count
+  }, USUAL_RGB)
+}
+
+/** Step 7c, phase A: the form chart with the made-up athlete. The classic number (no usual line: its usual level
+ * is the zero line) and a sport (its usual level drawn: counted on the canvas), the ranges in the address, the
+ * days still building up said, a click (a tap on the phone) on a day explains it with links to its workouts, a
+ * zoom that asks the server for nothing, and the page saying when the numbers are outdated or may change. */
+async function fitnessPage(page, size, screens) {
+  fixture('clear')
+  await go(page, '/fitness')
+  let chart = await fitnessReady(page, 'all')
+  if ((await page.locator('[data-fitness-page]').getAttribute('data-fitness-range')) !== '1y') throw new Error('the default range is not a year')
+  if (await usualPixels(page) !== 0) throw new Error('the classic number has a usual line in the usual level\'s colour')
+  await page.locator('[data-legend="zero"]').waitFor()
+  // The year holds the history's first 126 days: still building up, said with the day they settle.
+  const settles = await page.locator('[data-building-up]').getAttribute('data-building-up')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(settles ?? '')) throw new Error(`the days still building up are not said (${settles})`)
+  await noSidewaysScroll(page, 'the form chart')
+  await shot(page, screens, size, 'fitness')
+  // A sport, from the picker: the address says it, its usual level is drawn.
+  await page.locator('select[name="sport"]').selectOption('sport:run')
+  await page.waitForURL(/\/fitness\?sport=run$/)
+  chart = await fitnessReady(page, 'sport:run')
+  const pixels = await usualPixels(page)
+  if (pixels < 40) throw new Error(`the run's usual level is not drawn (${pixels} pixels of its colour)`)
+  notes.push(`${size}: the run's usual level drawn: ${pixels} pixels of its colour on the canvas, 0 for the classic number`)
+  await page.locator('[data-legend="usual"]').waitFor()
+  await shot(page, screens, size, 'fitness-run')
+  // Three months, from the range's link: the address keeps the sport.
+  await page.locator('[data-ranges] [data-choice="3m"]').click()
+  await page.waitForURL(/\/fitness\?sport=run&range=3m$/)
+  await page.locator('[data-fitness-page] [data-chart="ready"][data-scope="sport:run"][data-days="91"]').waitFor({ timeout: 60_000 })
+  // A zoom: the wheel over the chart redraws the days the page has, and asks the server for nothing.
+  const charts = () => appRequests.get('GET /api/v1/fitness') ?? 0
+  const before = charts()
+  chart = await fitnessReady(page, 'sport:run')
+  await chart.scrollIntoViewIfNeeded()
+  let box = await chart.boundingBox()
+  const plot = FORM_PLOT[size]
+  await page.mouse.move(box.x + box.width / 2, box.y + plot.top + plot.height / 2)
+  for (let i = 0; i < 3; i += 1) await page.mouse.wheel(0, -300)
+  await page.waitForTimeout(500)
+  await fitnessReady(page, 'sport:run')
+  if (charts() !== before) throw new Error('the zoom asked the server again')
+  await page.mouse.move(box.x + box.width / 2, box.y - 40) // off the chart
+  // Reset the zoom (the page again): a day near the end is clicked, wherever the zoom left it.
+  await go(page, '/fitness?sport=run&range=3m')
+  chart = await fitnessReady(page, 'sport:run')
+  // The tooltip, drawn in the canvas (an HTML tooltip would be refused by the policy, and fail the step).
+  await chart.scrollIntoViewIfNeeded()
+  box = await chart.boundingBox()
+  const x = box.x + plot.left + (box.width - plot.left - plot.right) * 0.85
+  const y = box.y + plot.top + plot.height / 2
+  await page.mouse.move(x, y)
+  await page.waitForTimeout(300)
+  if (screens) await page.screenshot({ path: join(screens, `${size}-fitness-tooltip.png`), fullPage: true })
+  // A click, or on the phone a tap, on a day: its explanation, with links to the workouts that moved it.
+  if (size === 'phone') await page.touchscreen.tap(x, y)
+  else await page.mouse.click(x, y)
+  const panel = page.locator('[data-fitness-day] [data-day-ready]')
+  await panel.waitFor({ timeout: 30_000 })
+  const chosen = await page.locator('[data-fitness-day]').getAttribute('data-fitness-day')
+  if ((await chart.getAttribute('data-chosen')) !== chosen) throw new Error(`the chart marks ${await chart.getAttribute('data-chosen')}, not ${chosen}`)
+  for (const what of ['fitness', 'fatigue']) {
+    const links = page.locator(`[data-share-list="${what}"] [data-share] a`)
+    const count = await links.count()
+    if (count === 0) throw new Error(`the ${what} of ${chosen} names no workout`)
+    for (let i = 0; i < count; i += 1) {
+      const href = await links.nth(i).getAttribute('href')
+      if (!/^\/workouts\/\d+$/.test(href ?? '')) throw new Error(`a workout of the ${what} links to ${href}`)
+    }
+  }
+  // What each workout adds is on the screen, at both sizes (on a phone the table keeps two columns).
+  const adds = await page.locator('[data-share-list="fitness"] [data-share-adds]').first().boundingBox()
+  const width = await page.evaluate(() => window.innerWidth)
+  if (adds === null || adds.x < 0 || adds.x + adds.width > width) throw new Error(`what a workout adds is off the screen (${JSON.stringify(adds)} in ${width} px)`)
+  const usual = await page.locator('[data-fitness-day] [data-usual-value]').getAttribute('data-usual-value')
+  if (!Number.isFinite(Number.parseFloat(usual ?? ''))) throw new Error(`the run's usual level of ${chosen} is not given (${usual})`)
+  notes.push(`${size}: ${size === 'phone' ? 'a tap' : 'a click'} on the chart explained ${chosen}`)
+  await noSidewaysScroll(page, 'the explanation of a day')
+  await shot(page, screens, size, 'fitness-day')
+  // The day before, from its button: the chart marks it.
+  await page.locator('[data-day-step="-1"]').click()
+  await page.waitForFunction((was) => {
+    const day = document.querySelector('[data-fitness-day]')?.getAttribute('data-fitness-day')
+    return day !== was && document.querySelector('[data-fitness-page] [data-chart]')?.getAttribute('data-chosen') === day
+  }, chosen, { timeout: 15_000 })
+  await page.locator('[data-fitness-day] [data-day-ready]').waitFor({ timeout: 30_000 })
+  // A workout of it: its page.
+  const first = page.locator('[data-share-list="fitness"] [data-share] a').first()
+  const id = (await first.getAttribute('href')).split('/').at(-1)
+  await first.click()
+  await page.locator(`[data-workout-page="${id}"]`).waitFor({ timeout: 30_000 })
+  // Pending: a fitness mark with its job waiting. The page says the numbers may change; cleared, it goes.
+  fixture('fitness-pending')
+  await go(page, '/fitness?sport=run')
+  await page.locator('[data-fitness-state="pending"]').waitFor({ timeout: 30_000 })
+  await shot(page, screens, size, 'fitness-pending')
+  fixture('clear')
+  await page.locator('[data-fitness-state="pending"]').waitFor({ state: 'detached', timeout: 30_000 })
+  // Outdated: rows of another engine version. Said on the page; no usual level from them.
+  fixture('outdated')
+  try {
+    await go(page, '/fitness?sport=run')
+    await page.locator('[data-fitness-state="outdated"]').waitFor({ timeout: 30_000 })
+    await fitnessReady(page, 'sport:run')
+    const outdated = await usualPixels(page)
+    if (outdated !== 0) throw new Error(`a usual level is drawn from outdated rows (${outdated} pixels)`)
+    await shot(page, screens, size, 'fitness-outdated')
+  } finally {
+    fixture('current')
+  }
+}
+
 async function walk(browser, base, size, screens) {
   const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
   await watch(context, base, size)
@@ -832,6 +985,7 @@ async function walk(browser, base, size, screens) {
   await step('workout edit, a poll that fails', () => pollThatFails(page, size, screens))
   await step('workout route missing', () => missingRoute(page, size, screens))
   await step('workout route pending', () => pendingRoute(page, size, screens))
+  await step('fitness', () => fitnessPage(page, size, screens))
   await step('calendar', async () => {
     const today = todayInBudapest()
     await go(page, '/calendar')
@@ -930,7 +1084,7 @@ async function walk(browser, base, size, screens) {
     } else {
       await page.getByRole('link', { name: 'Fitness' }).click()
     }
-    await page.locator('[data-placeholder="7c"]').waitFor()
+    await page.locator('[data-fitness-page]').waitFor()
     if (new URL(page.url()).pathname !== '/fitness') throw new Error('the link did not lead to /fitness')
     await page.waitForTimeout(500) // the indicator's animation
   })
@@ -1055,6 +1209,9 @@ async function noWorkouts(browser, base, screens) {
       await page.locator('[data-empty="calendar"]').waitFor()
       await page.locator('[data-month-view]').waitFor()
       await shot(page, screens, size, 'calendar-empty')
+      await go(page, '/fitness')
+      await page.locator('[data-empty="fitness"]').waitFor()
+      await shot(page, screens, size, 'fitness-empty')
     } catch (error) {
       fail(where, error.message.split('\n')[0])
     }
@@ -1202,5 +1359,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept)')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said')
 }

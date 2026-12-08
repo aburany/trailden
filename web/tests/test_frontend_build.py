@@ -90,15 +90,58 @@ def test_the_build_holds_nothing_else() -> None:
     assert tracked() == expected
 
 
+# What tells the libraries apart in the built code. "zrender" (the marker until step 7c) is in no built file:
+# ECharts' code is minified past its name, so that check could never fail. The attribute ECharts puts on a
+# chart's element is a string, kept by the minifier.
+ECHARTS_MARK = "_echarts_instance_"
+MAPLIBRE_MARK = "maplibre"
+
+
+def manifest_of() -> dict[str, dict[str, object]]:
+    return dict(json.loads((FRONTEND / serving.MANIFEST).read_text()))
+
+
+def static_closure(manifest: dict[str, dict[str, object]], key: str) -> set[str]:
+    """The files a manifest entry loads with it: its own and every one it imports, and theirs (not the dynamic
+    imports: those load only when the page asks)."""
+    found: set[str] = set()
+    todo = [key]
+    while todo:
+        entry = manifest[todo.pop()]
+        if entry["file"] in found:
+            continue
+        found.add(str(entry["file"]))
+        todo.extend(str(name) for name in entry.get("imports", []))  # type: ignore[attr-defined]
+    return found
+
+
+def holding(mark: str) -> set[str]:
+    return {path.name for path in (FRONTEND / "assets").iterdir()
+            if path.suffix in (".js", ".mjs") and mark in path.read_text().lower()}
+
+
 def test_the_list_page_loads_neither_the_map_nor_the_chart() -> None:
-    """MapLibre and ECharts are in chunks of their own, loaded only by the page that draws (review, S9)."""
-    manifest = json.loads((FRONTEND / serving.MANIFEST).read_text())
-    entry = manifest["index.html"]
-    static = {entry["file"], *(manifest[key]["file"] for key in entry.get("imports", []))}
-    for name in static:
-        code = (FRONTEND / name).read_text()
-        assert "maplibre" not in code.lower(), name
-        assert "zrender" not in code.lower(), name
+    """MapLibre and ECharts are in chunks of their own, loaded only by the page that draws (review, S9): not
+    by the entry (every page), the list or the calendar, nor by anything they import. Read on the build, with
+    a positive control: each mark is in the chunk that must hold it."""
+    manifest = manifest_of()
+    echarts, maplibre = holding(ECHARTS_MARK), holding(MAPLIBRE_MARK)
+    assert len(echarts) == 1, echarts  # the positive control: found, and in one chunk
+    assert maplibre, "MapLibre is in no built file"
+    for key in ("index.html", "src/pages/Workouts.tsx", "src/pages/Calendar.tsx", "src/pages/Fitness.tsx",
+                "src/pages/Workout.tsx"):
+        loaded = {Path(name).name for name in static_closure(manifest, key)}
+        assert not loaded & echarts, (key, loaded & echarts)
+        assert not loaded & maplibre, (key, loaded & maplibre)
+
+
+def test_echarts_is_one_chunk_the_two_charts_share() -> None:
+    """Step 7c: the workout page's charts and the form chart both import ``chart/setup.ts``; Vite puts it and
+    ECharts in one chunk of its own, which both load (the second chart page would otherwise carry a copy)."""
+    manifest = manifest_of()
+    (echarts,) = holding(ECHARTS_MARK)
+    for key in ("src/chart/WorkoutCharts.tsx", "src/chart/FitnessChart.tsx"):
+        assert echarts in {Path(name).name for name in static_closure(manifest, key)}, key
 
 
 @pytest.mark.django_db

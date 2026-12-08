@@ -1,4 +1,5 @@
-"""The usual level of a sport's form: the three candidate rules of ``trailden_engine.fitness.usual``.
+"""The usual level of a sport's form: rule C, ``slow``, of ``trailden_engine.fitness.usual`` (Ákos' pick; the
+two other candidates of step 7c part 1, ``recent`` and ``steady_mix``, were taken out with their tests).
 
 The expected numbers are in ``usual_known_answers.json``: worked out by a scratch script in plain Python that
 imports nothing from the engine (the model written out again from its definition, the slow fatigue by its
@@ -41,25 +42,16 @@ from trailden_engine.fitness import (
     run_model,
 )
 from trailden_engine.fitness.usual import (
-    REASON_NOT_ENOUGH_LOAD,
     REASON_NOT_SETTLED,
-    REASON_TOO_FEW_DAYS,
-    RULE_RECENT,
     RULE_SLOW,
-    RULE_STEADY_MIX,
     RULES,
     SportSeries,
     UsualLine,
-    days_before,
-    inputs_of_loads,
     series_of_rows,
     series_of_run,
     slow_fatigue,
-    steady_form,
     usual_level,
-    usual_recent,
     usual_slow,
-    usual_steady_mix,
 )
 
 KNOWN: dict[str, dict[str, dict[str, list[list[Any]]]]] = json.loads(
@@ -69,9 +61,7 @@ RUN, RIDE = "sport:run", "sport:ride"
 
 
 def lines_of(run: FitnessRun, scope: str) -> dict[str, UsualLine]:
-    series = series_of_run(run, scope)
-    return {RULE_RECENT: usual_recent(series), RULE_STEADY_MIX: usual_steady_mix(series),
-            RULE_SLOW: usual_slow(series)}
+    return {RULE_SLOW: usual_slow(series_of_run(run, scope))}
 
 
 def level(line: UsualLine, index: int) -> float:
@@ -120,7 +110,7 @@ def test_every_pinned_day_of_every_season_is_the_scratch_scripts_number(name: st
                     assert value == pytest.approx(want, abs=TIGHT), (scope, rule, index, reason)
 
 
-def test_steady_run_and_ride_every_rule_reads_minus_28_and_form_minus_usual_is_0() -> None:
+def test_steady_run_and_ride_the_level_reads_minus_28_and_form_minus_usual_is_0() -> None:
     run = run_of("steady_long")  # 1500 days: the start has faded out of every number
     for scope in (RUN, RIDE):
         lines = lines_of(run, scope)
@@ -133,11 +123,9 @@ def test_steady_run_and_ride_every_rule_reads_minus_28_and_form_minus_usual_is_0
     year = run_of("steady_run_ride")
     lines = lines_of(year, RUN)
     assert form_of(year, RUN, 400) == pytest.approx(-28.0083, abs=1e-4)
-    assert level(lines[RULE_RECENT], 400) == pytest.approx(-28.0244, abs=1e-4)
-    # The two levels made from the mix read -28 from the first settled day on; the form of that day does not.
+    # The level, made from the mix, reads -28 from the first settled day on; the form of that day does not.
     assert form_of(year, RUN, 126) == pytest.approx(-34.4556, abs=1e-4)
     for index in range(126, DAYS):
-        assert level(lines[RULE_STEADY_MIX], index) == pytest.approx(-28.0, abs=TIGHT)
         assert level(lines[RULE_SLOW], index) == pytest.approx(-28.0, abs=TIGHT)
 
 
@@ -145,65 +133,49 @@ def test_one_sport_alone_has_a_usual_level_of_0() -> None:
     run = run_of("run_alone")
     lines = lines_of(run, RUN)
     for index in range(126, DAYS):
-        assert level(lines[RULE_STEADY_MIX], index) == 0.0
         assert level(lines[RULE_SLOW], index) == pytest.approx(0.0, abs=TIGHT)
     assert form_of(run, RUN, 419) == pytest.approx(-0.0041, abs=1e-4)  # the start, fading
-    assert level(lines[RULE_RECENT], 419) == pytest.approx(-0.0120, abs=1e-4)
 
 
-def test_a_taper_lifts_the_form_and_leaves_the_levels_of_the_mix_where_they_are() -> None:
+def test_a_taper_lifts_the_form_and_leaves_the_level_where_it_is() -> None:
     run = run_of("taper")  # days 300 to 313 at half
     lines = lines_of(run, RUN)
     assert form_of(run, RUN, 300) == pytest.approx(-28.0929, abs=1e-4)  # made from day 299: not yet
     assert form_of(run, RUN, 314) == pytest.approx(16.6247, abs=1e-4)  # the freshest day
     assert form_of(run, RUN, 345) == pytest.approx(-36.8399, abs=1e-4)  # back at full load: below, for weeks
     for index in range(300, DAYS):  # half of both sports is the same mix
-        assert level(lines[RULE_STEADY_MIX], index) == pytest.approx(-28.0, abs=TIGHT)
         assert level(lines[RULE_SLOW], index) == pytest.approx(-28.0, abs=TIGHT)
-    # The median does not see two weeks (day 314: -28.19) but it takes in the weeks after them (day 419).
-    assert level(lines[RULE_RECENT], 314) == pytest.approx(-28.1938, abs=1e-4)
-    assert level(lines[RULE_RECENT], 419) == pytest.approx(-32.4237, abs=1e-4)
 
 
-def test_a_build_block_lowers_the_form_and_leaves_the_levels_of_the_mix_where_they_are() -> None:
+def test_a_build_block_lowers_the_form_and_leaves_the_level_where_it_is() -> None:
     run = run_of("build_block")  # days 300 to 327 at 70 + 70
     lines = lines_of(run, RUN)
     assert form_of(run, RUN, 313) == pytest.approx(-55.6375, abs=1e-4)
     assert form_of(run, RUN, 328) == pytest.approx(-49.2721, abs=1e-4)
     assert form_of(run, RUN, 345) == pytest.approx(-16.5207, abs=1e-4)  # back at 50 + 50: fresher, for weeks
     for index in range(300, DAYS):
-        assert level(lines[RULE_STEADY_MIX], index) == pytest.approx(-28.0, abs=TIGHT)
         assert level(lines[RULE_SLOW], index) == pytest.approx(-28.0, abs=TIGHT)
-    assert level(lines[RULE_RECENT], 328) == pytest.approx(-28.2718, abs=1e-4)
-    assert level(lines[RULE_RECENT], 419) == pytest.approx(-21.4956, abs=1e-4)  # led by the weeks after
 
 
-def test_a_sport_just_started_moves_each_level_at_its_own_pace() -> None:
+def test_a_sport_just_started_moves_the_level_at_the_pace_of_fitness() -> None:
     run = run_of("sport_started")  # a ride of 80; from day 260 a run of 30 as well
     lines = lines_of(run, RUN)
     # Before its first run the sport has a form already: a quarter of the rides is its fitness (20), 0.6 of
     # them its fatigue (48): 100 x (1 - 48 / 20) = -140 %.
-    assert level(lines[RULE_STEADY_MIX], 259) == pytest.approx(-140.0, abs=TIGHT)
     assert level(lines[RULE_SLOW], 259) == pytest.approx(-140.0, abs=TIGHT)
     # Where it ends: fitness 30 + 20 = 50, fatigue 30 + 48 = 78: -56 %.
     assert form_of(run, RUN, 267) == pytest.approx(-175.3448, abs=1e-4)  # fatigue first
     assert form_of(run, RUN, 302) == pytest.approx(-99.4594, abs=1e-4)
     assert form_of(run, RUN, 419) == pytest.approx(-58.0583, abs=1e-4)
-    # steady_mix: there once its 42 days are all of the new mix (day 302). slow: at the pace of fitness.
-    # recent: still at the old level after six weeks.
-    assert level(lines[RULE_STEADY_MIX], 302) == pytest.approx(-56.0, abs=TIGHT)
+    # The level moves at the pace of fitness.
     assert level(lines[RULE_SLOW], 302) == pytest.approx(-71.5938, abs=1e-4)
-    assert level(lines[RULE_RECENT], 302) == pytest.approx(-140.8065, abs=1e-4)
     assert level(lines[RULE_SLOW], 419) == pytest.approx(-56.7365, abs=1e-4)
-    assert level(lines[RULE_RECENT], 419) == pytest.approx(-62.1719, abs=1e-4)
-    # The rides' own level moves too: 0 before, 100 x (1 - 98 / 87.5) = -12 % with the runs.
+    # The rides' own level moves too: from 0 towards 100 x (1 - 98 / 87.5) = -12 % with the runs.
     of_ride = lines_of(run, RIDE)
-    assert level(of_ride[RULE_STEADY_MIX], 259) == 0.0
-    assert level(of_ride[RULE_STEADY_MIX], 302) == pytest.approx(-12.0, abs=TIGHT)
     assert level(of_ride[RULE_SLOW], 419) == pytest.approx(-11.7622, abs=1e-4)
 
 
-def test_a_sport_under_the_floor_has_no_level_and_then_too_few_days() -> None:
+def test_a_sport_under_the_floor_has_no_level() -> None:
     run = run_of("under_floor")  # a ride of 16: run fitness 4, under the floor of 5, until the runs start
     lines = lines_of(run, RUN)
     for index in (126, 200, 259, 260, 261):
@@ -213,10 +185,6 @@ def test_a_sport_under_the_floor_has_no_level_and_then_too_few_days() -> None:
             assert lines[rule].reason(day(index)) == REASON_NOT_ENOUGH_FITNESS
     assert form_of(run, RUN, 262) == pytest.approx(-244.0476, abs=1e-4)  # the first form: two runs in
     assert level(lines[RULE_SLOW], 262) == pytest.approx(-95.1491, abs=1e-4)
-    assert level(lines[RULE_STEADY_MIX], 262) == pytest.approx(-94.8387, abs=1e-4)
-    # recent needs 28 days with a settled form: days 262 to 289.
-    assert [lines[RULE_RECENT].reason(day(index)) for index in (262, 288, 289)] == [
-        REASON_TOO_FEW_DAYS, REASON_TOO_FEW_DAYS, None]
 
 
 def test_a_return_after_a_break() -> None:
@@ -228,16 +196,6 @@ def test_a_return_after_a_break() -> None:
     assert form_of(run, RUN, 419) == pytest.approx(-33.0569, abs=1e-4)
     for index in range(260, DAYS):  # the mix never changed: slow stays at -28, break or not
         assert level(lines[RULE_SLOW], index) == pytest.approx(-28.0, abs=TIGHT)
-    # steady_mix: the same, but with no value while its 42 days hold next to nothing (days 299 to 305).
-    gone = [index for index in range(260, DAYS) if lines[RULE_STEADY_MIX].value(day(index)) is None]
-    assert gone == list(range(299, 306))
-    assert {lines[RULE_STEADY_MIX].reason(day(index)) for index in gone} == {REASON_NOT_ENOUGH_LOAD}
-    for index in set(range(260, DAYS)) - set(gone):
-        assert level(lines[RULE_STEADY_MIX], index) == pytest.approx(-28.0, abs=TIGHT)
-    # recent: holds through six weeks off, then is led by the weeks of coming back.
-    assert level(lines[RULE_RECENT], 302) == pytest.approx(-28.2590, abs=1e-4)
-    assert level(lines[RULE_RECENT], 345) == pytest.approx(-22.4681, abs=1e-4)
-    assert level(lines[RULE_RECENT], 419) == pytest.approx(-43.9912, abs=1e-4)
 
 
 def test_a_changed_mix() -> None:
@@ -245,9 +203,6 @@ def test_a_changed_mix() -> None:
     lines = lines_of(run, RUN)
     assert form_of(run, RUN, 302) == pytest.approx(-8.7011, abs=1e-4)  # on its way from -28 to 0
     assert level(lines[RULE_SLOW], 302) == pytest.approx(-8.6260, abs=1e-4)  # goes with it
-    assert level(lines[RULE_STEADY_MIX], 302) == 0.0  # there already
-    assert level(lines[RULE_RECENT], 302) == pytest.approx(-28.2590, abs=1e-4)  # not yet moved
-    assert level(lines[RULE_RECENT], 350) == pytest.approx(-7.9421, abs=1e-4)
     assert form_of(run, RUN, 419) == pytest.approx(-0.4797, abs=1e-4)
     assert level(lines[RULE_SLOW], 419) == pytest.approx(-0.4755, abs=1e-4)
 
@@ -259,9 +214,7 @@ def test_strength_counts_for_every_sports_fatigue_and_for_no_other_fitness() -> 
     for scope, steady in ((RUN, -47.2), (RIDE, -47.2), ("sport:strength", -300.0)):
         lines = lines_of(run, scope)
         for index in range(126, DAYS):
-            assert level(lines[RULE_STEADY_MIX], index) == pytest.approx(steady, abs=TIGHT)
             assert level(lines[RULE_SLOW], index) == pytest.approx(steady, abs=TIGHT)
-        assert level(lines[RULE_RECENT], 419) == pytest.approx(steady, abs=0.05)
 
 
 # ================================================================ no value, and its order
@@ -275,10 +228,7 @@ def test_the_codes_of_no_value_come_in_a_fixed_order() -> None:
         assert all(lines[rule].value(day(index)) is None for index in range(126))
         assert (lines[rule].scope, lines[rule].rule, lines[rule].first_day, lines[rule].days) == (
             RUN, rule, day(0), DAYS)
-    # recent: the first value on the 28th settled day.
-    assert [lines[RULE_RECENT].reason(day(index)) for index in (126, 152, 153)] == [
-        REASON_TOO_FEW_DAYS, REASON_TOO_FEW_DAYS, None]
-    assert [lines[rule].reason(day(126)) for rule in (RULE_STEADY_MIX, RULE_SLOW)] == [None, None]
+    assert lines[RULE_SLOW].reason(day(126)) is None  # a value from the first settled day on
     # A day of one line is asked for by its date; a day outside it is refused.
     with pytest.raises(EngineError) as refused:
         lines[RULE_SLOW].value(day(DAYS))
@@ -292,10 +242,6 @@ def test_the_classic_number_has_no_usual_level_to_work_out() -> None:
     assert refused.value.code is ErrorCode.INVALID_INPUT
     with pytest.raises(EngineError):
         series_of_rows(rows_of(run), SCOPE_ALL)
-    # Every sport counts fully for both of its averages, so the level of its mix is 0 whatever the mix.
-    assert [steady_form(100.0, 100.0), steady_form(7.5, 7.5)] == [0.0, 0.0]
-    assert steady_form(62.5, 80.0) == pytest.approx(-28.0, abs=TIGHT)
-    assert steady_form(4.99, 3.0) is None
 
 
 # ================================================================ the slow fatigue
@@ -392,36 +338,24 @@ def test_stored_rows_give_the_same_series_as_the_run_bit_for_bit(settings: Fitne
         series_of_rows([row for row in strong if row.scope != "sport:strength"], RUN)
 
 
-def test_a_rule_reads_only_its_window_before_the_first_day_asked_for() -> None:
-    assert [days_before(rule) for rule in RULES] == [89, 42, 0]
-    assert days_before(RULE_STEADY_MIX, FitnessSettings(form_day=FORM_TODAY)) == 41
+def test_the_level_of_a_day_reads_nothing_before_it() -> None:
     run = run_of("return_after_break")
     rows = rows_of(run)
     whole = {rule: usual_level(series_of_run(run, RUN), rule) for rule in RULES}
     for rule in RULES:
         for first in (150, 262, 300, 330):
-            cut = day(first - days_before(rule))
-            late = [row for row in rows if row.date >= cut]
+            late = [row for row in rows if row.date >= day(first)]
             part = usual_level(series_of_rows(late, RUN), rule, since=day(first))
             assert part.first_day == day(first)
             assert part.values == whole[rule].values[first:]  # the very same numbers
             assert part.reasons == whole[rule].reasons[first:]
-        if days_before(rule):  # a day whose window is not all there is refused, not guessed
-            short = series_of_rows([row for row in rows if row.date >= day(200)], RUN)
-            assert usual_level(short, rule).first_day == day(200 + days_before(rule))
-            with pytest.raises(EngineError) as refused:
-                usual_level(short, rule, since=day(200 + days_before(rule) - 1))
-            assert refused.value.code is ErrorCode.INVALID_INPUT
     with pytest.raises(EngineError):
         usual_level(series_of_run(run, RUN), "median")
-    with pytest.raises(EngineError):
-        usual_recent(series_of_run(run, RUN), min_days=0)
 
 
 def test_rest_days_worked_out_from_the_last_stored_day_give_the_full_runs_levels() -> None:
     """What the web reader does: the stored rows end on the last workout's day, and the days after it are the
-    stored state continued with no load. ``slow`` needs those days' rows only; the two others the stored rows
-    of their window as well."""
+    stored state continued with no load. ``slow`` needs those days' rows only."""
     loads = season("steady_run_ride")
     records = records_of(loads)
     stored = run_model(daily_load(records, UTC, day(DAYS - 1)))
@@ -433,29 +367,10 @@ def test_rest_days_worked_out_from_the_last_stored_day_give_the_full_runs_levels
         alone = usual_slow(series_of_rows(rest_rows, scope))
         assert (alone.first_day, alone.values) == (day(DAYS), whole[RULE_SLOW].values[DAYS:])
         assert alone == usual_slow(series_of_run(rest, scope))
-        for rule in (RULE_RECENT, RULE_STEADY_MIX):
-            cut = day(DAYS - days_before(rule))
-            both = [*(row for row in rows_of(stored) if row.date >= cut), *rest_rows]
-            line = usual_level(series_of_rows(both, scope), rule, since=day(DAYS))
-            assert (line.values, line.reasons) == (whole[rule].values[DAYS:], whole[rule].reasons[DAYS:])
-    # What the days of rest read: the form climbs, slow stays, steady_mix stays until its window is empty.
+    # What the days of rest read: the form climbs, the level stays.
     lines = {rule: usual_level(series_of_run(full, RUN), rule) for rule in RULES}
     assert form_of(full, RUN, DAYS + 20) == pytest.approx(90.5027, abs=1e-4)
     assert level(lines[RULE_SLOW], DAYS + 59) == pytest.approx(-28.0, abs=TIGHT)
-    assert level(lines[RULE_STEADY_MIX], DAYS + 38) == pytest.approx(-28.0, abs=TIGHT)
-    assert lines[RULE_STEADY_MIX].reason(day(DAYS + 39)) == REASON_NOT_ENOUGH_LOAD
-    assert level(lines[RULE_RECENT], DAYS + 20) == pytest.approx(-28.0093, abs=1e-4)
-
-
-def test_a_days_inputs_follow_from_every_familys_own_load() -> None:
-    run = run_model(daily_load(ten_years(days=60), UTC, day(59)))
-    own = {scope.removeprefix("sport:"): run.load[:, run.column(scope)].copy() for scope in run.scopes[1:]}
-    for scope in run.scopes[1:]:
-        fitness_input, fatigue_input = inputs_of_loads(scope.removeprefix("sport:"), own)
-        assert fitness_input == pytest.approx(run.fitness_input[:, run.column(scope)], rel=1e-12)
-        assert fatigue_input == pytest.approx(run.fatigue_input[:, run.column(scope)], rel=1e-12)
-    with pytest.raises(EngineError):
-        inputs_of_loads("ski", own)
 
 
 # ================================================================ nothing else moves, no word of risk
@@ -477,6 +392,6 @@ def test_the_rules_change_no_row_and_no_version() -> None:
 def test_no_name_or_code_of_the_usual_level_is_a_word_of_risk() -> None:
     import trailden_engine.fitness.usual as module
 
-    texts = [*dir(module), *RULES, REASON_NOT_SETTLED, REASON_TOO_FEW_DAYS, REASON_NOT_ENOUGH_LOAD]
+    texts = [*dir(module), *RULES, REASON_NOT_SETTLED]
     for text in texts:
         assert not [word for word in FORBIDDEN if word in text.lower()], text

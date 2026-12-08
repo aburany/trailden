@@ -206,3 +206,56 @@ def stored_route(athlete: Athlete, activity_id: int) -> EngineRoute:
     """The stored route of an activity, read back by the engine. It holds positions: name it in no assert."""
     row = ActivityRoute.objects.of(athlete).get(activity_id=activity_id)
     return EngineRoute.from_dict(routes.route_dict(row))
+
+
+# The families' hours of a planted day (UTC), so two workouts of a day never share a start.
+_PLANT_HOURS = {"ride": 6, "run": 7, "swim": 8, "walk_hike": 9, "ski": 10, "row": 11, "other": 12,
+                "multisport": 13, "strength": 14}
+
+
+def plant_loads(athlete: Athlete, first: date,
+                loads: list[tuple[int, str, float]]) -> dict[int, tuple[str, float]]:
+    """Workouts with a load row and nothing else, written straight into the tables (no files, no engine), and
+    the athlete's fitness rows worked out by the real recompute (``fitness.recompute_from``, under the lock):
+    a season of hundreds of days in a second. ``loads``: (the day after ``first``, family, points); each
+    starts at its family's hour UTC with Budapest's winter offset recorded (its local day is that day).
+    Returns each activity's id with its family and points. Every value is made up."""
+    from django.db import transaction
+
+    from trailden_engine.version import ENGINE_VERSION
+    from trailden_web.training import locks
+    from trailden_web.training.models import Activity
+
+    planted: dict[int, tuple[str, float]] = {}
+    for n, family, points in loads:
+        start = datetime.combine(first + timedelta(days=n), datetime.min.time(), UTC).replace(
+            hour=_PLANT_HOURS[family])
+        activity = Activity.objects.create(
+            athlete=athlete, start_time=start, utc_offset_min=60, sport=family, sub_sport=None, family=family,
+            indoor=False, elapsed_s=3_600.0, timer_s=3_600.0, distance_m=None, distance_source="none",
+            ascent_m=None, descent_m=None, avg_speed_mps=None, avg_heart_rate=None, max_heart_rate=None,
+            avg_power=None, max_power=None, avg_cadence=None, has_gps=False, sample_count=3_600,
+            streams_path=f"made/up/{n}-{family}.npz", engine_version=ENGINE_VERSION)
+        ActivityLoad.objects.create(
+            athlete=athlete, activity=activity, family=family, picked_method="heart_rate",
+            picked_points=points, picked_confidence="medium", data={}, engine_version=ENGINE_VERSION)
+        planted[activity.pk] = (family, points)
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        fitness.recompute_from(athlete.pk, None)
+    return planted
+
+
+# The usual level's season (step 7c), planted with ``plant_loads``: a run of 50 and a ride of 50 every day for
+# 160 days (0 to 159), strength of 10 on Mondays from day 30 (strength's fitness counts no other sport: under
+# the floor of 5, so no form and no usual level; it still counts for every sport's fatigue), one swim of 15 on
+# day 100 (a sport done once: its fitness is mostly the other endurance sports', at 0.25). Day 0 is a Monday.
+FITNESS_SEASON_START = date(2026, 1, 5)
+FITNESS_SEASON_LAST = 159
+
+
+def fitness_season() -> list[tuple[int, str, float]]:
+    loads = [(n, family, 50.0) for n in range(FITNESS_SEASON_LAST + 1) for family in ("run", "ride")]
+    loads += [(n, "strength", 10.0) for n in range(30, FITNESS_SEASON_LAST + 1) if n % 7 == 0]
+    loads.append((100, "swim", 15.0))
+    return loads

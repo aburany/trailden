@@ -961,7 +961,11 @@ first day of the history on:
   for every sport's fatigue and for no other sport's fitness. So a sport's form is read against its own
   usual level, not against zero; only the classic number is 0 in steady training. Both weights being
   guesses, this is the first thing to look at with real data.
-- **The usual level** (step 7c; three candidate rules, one to be picked): `fitness/usual.py`, `tests/test_fitness_usual.py`.
+- **The usual level** (step 7c): rule C, `slow` (Ákos, 7 Dec, from pictures): the form the sport would have
+  if its fatigue were counted as slowly as its fitness, from three fitness values of the day the form is made
+  from (the sport's, `all`'s and strength's). The classic number has none: its usual level is always 0.
+  `fitness/usual.py`, `tests/test_fitness_usual.py`. Part 1's two other candidates (`recent`, `steady_mix`)
+  were taken out with their tests and known answers; `slow`'s numbers did not move (the same to the bit).
 - **No injury-risk score** (named in the plan): there is no acute:chronic workload ratio, under any name.
   Nothing here divides fatigue by fitness for its own sake, sets a band or a warning, or uses a word of
   risk. A sport's form in percent is the plan's own definition; it does carry the same two numbers, so it

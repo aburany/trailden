@@ -82,6 +82,26 @@ export function addDays(day: Day, n: number): Day {
   return new Date(dayToUtcMs(day) + n * 86_400_000).toISOString().slice(0, 10)
 }
 
+/** How many days from `first` to `last`, both counted ("2026-03-01" to "2026-03-01" is 1). */
+export function daysFromTo(first: Day, last: Day): number {
+  return Math.round((dayToUtcMs(last) - dayToUtcMs(first)) / 86_400_000) + 1
+}
+
+/** The day nearest to a chart's time axis value (milliseconds, UTC midnights): "2026-03-02". */
+export function utcMsToDay(ms: number): Day {
+  return new Date(Math.round(ms / 86_400_000) * 86_400_000).toISOString().slice(0, 10)
+}
+
+/** A number of fitness, fatigue or load points, one decimal: "62.5", "-3.0". */
+export function pointsOne(value: number | null | undefined): string {
+  return usable(value) ? fixed(value, 1) : NONE
+}
+
+/** A percentage, one decimal: "-28.0 %". */
+export function percent(value: number | null | undefined): string {
+  return usable(value) ? `${fixed(value, 1)} %` : NONE
+}
+
 /** A day for reading: "Mon 2 Mar 2026" (put together from its parts: the punctuation between them differs
  * between ICU versions, so between the browser and Node). */
 export function formatDay(day: Day | null | undefined): string {

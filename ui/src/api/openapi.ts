@@ -172,6 +172,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fitness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fitness Chart
+         * @description The scope's numbers for the local days ``first`` to ``last`` ("YYYY-MM-DD", both included; at most
+         *     ``RANGE_DAYS_MAX`` days). A day that isn't one: ``422 day_refused``; ``last`` before ``first`` or a range
+         *     too long: ``422 range_refused`` (on ``last``, on ``first``).
+         */
+        get: operations["fitness_chart"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fitness/day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fitness Day
+         * @description The local ``day`` of the scope explained: its numbers, and what makes each one (the workouts of its
+         *     fitness and its fatigue, at most ``limit`` each, largest first; the rest summed). A day without numbers
+         *     (before the first workout, after today) answers with none. A day that isn't one: ``422 day_refused``.
+         */
+        get: operations["fitness_day"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -591,6 +635,218 @@ export interface components {
          * @enum {string}
          */
         StalledReason: "worker_silent" | "no_job" | "job_failed";
+        /**
+         * FitnessScope
+         * @description A fixed set: the classic number (``all``, every sport together) and each sport family (``Sport``, with
+         *     ``sport:`` in front; a test holds the two equal).
+         * @enum {string}
+         */
+        FitnessScope: "all" | "sport:ride" | "sport:run" | "sport:swim" | "sport:walk_hike" | "sport:ski" | "sport:row" | "sport:other" | "sport:multisport" | "sport:strength";
+        /**
+         * FitnessChart
+         * @description One scope's fitness, fatigue and form for a range of local days, lean, one value a day
+         *     (``fitness_read.chart``); with a sport's usual level of form. The lists are as long as ``days``.
+         */
+        FitnessChart: {
+            scope: components["schemas"]["FitnessScope"];
+            form_unit: components["schemas"]["FormUnit"];
+            /**
+             * First
+             * Format: date
+             */
+            first: string;
+            /**
+             * Last
+             * Format: date
+             */
+            last: string;
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            /** Days */
+            days: string[];
+            /** Load */
+            load: (number | null)[];
+            /** Fitness */
+            fitness: (number | null)[];
+            /** Fatigue */
+            fatigue: (number | null)[];
+            /** Form */
+            form: (number | null)[];
+            /** Form Reason */
+            form_reason: (components["schemas"]["FormReason"] | null)[];
+            settled_from: components["schemas"]["SettledFrom"];
+            /** Usual */
+            usual: (number | null)[] | null;
+            /** Usual Reason */
+            usual_reason: (components["schemas"]["UsualReason"] | null)[] | null;
+            /** Scopes */
+            scopes: components["schemas"]["FitnessScope"][];
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /**
+         * FormReason
+         * @enum {string}
+         */
+        FormReason: "not_enough_fitness";
+        /**
+         * FormUnit
+         * @enum {string}
+         */
+        FormUnit: "points" | "percent";
+        /**
+         * SettledFrom
+         * @description The first day of the answer from which every number of the key is settled (the history behind it is
+         *     long enough to trust it); None: not settled on the last day that has one. Before it: still building up.
+         */
+        SettledFrom: {
+            /** Fitness */
+            fitness: string | null;
+            /** Fatigue */
+            fatigue: string | null;
+            /** Form */
+            form: string | null;
+        };
+        /**
+         * UsualReason
+         * @description Why a day of a sport has no usual level (``training/fitness_read.py``, ``USUAL_REASONS``).
+         * @enum {string}
+         */
+        UsualReason: "not_settled" | "not_enough_fitness" | "outdated" | "no_rows" | "refused";
+        /**
+         * Contributions
+         * @description A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share.
+         */
+        Contributions: {
+            /** Value */
+            value: number;
+            /** Carried */
+            carried: number;
+            /** Workouts */
+            workouts: components["schemas"]["WorkoutShare"][];
+            /** Others */
+            others: number;
+            /** Others Share */
+            others_share: number;
+        };
+        /**
+         * DayAverage
+         * @description The day's fitness or fatigue: an average of the daily load, recent days counting more.
+         */
+        DayAverage: {
+            /** Value */
+            value: number;
+            /** Settled */
+            settled: boolean;
+            /** Previous */
+            previous: number | null;
+            /** Input */
+            input: number | null;
+            /** Time Constant Days */
+            time_constant_days: number | null;
+            /** Explain En */
+            explain_en: string | null;
+            by: components["schemas"]["Contributions"] | null;
+        };
+        /** DayForm */
+        DayForm: {
+            /** Value */
+            value: number | null;
+            /** Settled */
+            settled: boolean | null;
+            reason: components["schemas"]["FormReason"] | null;
+            /** Made From Day */
+            made_from_day: string | null;
+            /** Fitness */
+            fitness: number | null;
+            /** Fatigue */
+            fatigue: number | null;
+            /** Explain En */
+            explain_en: string | null;
+        };
+        /** DayLoad */
+        DayLoad: {
+            /** Value */
+            value: number;
+            /** Workouts */
+            workouts: number;
+            /** Fitness Input */
+            fitness_input: number | null;
+            /** Fatigue Input */
+            fatigue_input: number | null;
+            /** Explain En */
+            explain_en: string | null;
+        };
+        /**
+         * DayUsual
+         * @description A sport's usual level of form that day: 100 x (fitness - slow_fatigue) / fitness, the fitness being the
+         *     one its form is made from; slow_fatigue is its fatigue input averaged as slowly as its fitness.
+         */
+        DayUsual: {
+            /** Value */
+            value: number | null;
+            reason: components["schemas"]["UsualReason"] | null;
+            /** Fitness */
+            fitness: number | null;
+            /** Slow Fatigue */
+            slow_fatigue: number | null;
+        };
+        /**
+         * FitnessDay
+         * @description One day of one scope, explained (``fitness_read.explain_day``): every number with what makes it.
+         */
+        FitnessDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            scope: components["schemas"]["FitnessScope"];
+            form_unit: components["schemas"]["FormUnit"];
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            /** Stored */
+            stored: boolean | null;
+            load: components["schemas"]["DayLoad"] | null;
+            fitness: components["schemas"]["DayAverage"] | null;
+            fatigue: components["schemas"]["DayAverage"] | null;
+            form: components["schemas"]["DayForm"] | null;
+            usual: components["schemas"]["DayUsual"] | null;
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /**
+         * WorkoutShare
+         * @description One workout's part of a day's fitness or fatigue.
+         */
+        WorkoutShare: {
+            /** Workout Id */
+            workout_id: number;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Days Ago */
+            days_ago: number;
+            sport: components["schemas"]["Sport"];
+            /** Load Points */
+            load_points: number;
+            /** Weight */
+            weight: number;
+            /** Share */
+            share: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -1057,6 +1313,108 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    fitness_chart: {
+        parameters: {
+            query: {
+                first: string;
+                last: string;
+                scope?: "all" | "sport:ride" | "sport:run" | "sport:swim" | "sport:walk_hike" | "sport:ski" | "sport:row" | "sport:other" | "sport:multisport" | "sport:strength";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FitnessChart"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    fitness_day: {
+        parameters: {
+            query: {
+                day: string;
+                scope?: "all" | "sport:ride" | "sport:run" | "sport:swim" | "sport:walk_hike" | "sport:ski" | "sport:row" | "sport:other" | "sport:multisport" | "sport:strength";
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FitnessDay"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

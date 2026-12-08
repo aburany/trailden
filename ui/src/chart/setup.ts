@@ -1,30 +1,45 @@
 // The one chart setup of the app (step 7b; 7c's fitness and records charts use it too). Every chart is made here,
 // so nothing about ECharts is decided per page:
 // - **piece by piece**: only what the charts use is imported (`echarts/core`, the line chart, the grid, the
-//   tooltip, the axis pointer, the zoom, the canvas renderer), so the chunk stays as small as ECharts allows;
+//   tooltip, the axis pointer, the zoom, the mark line, the canvas renderer), so the chunk stays as small as
+//   ECharts allows (the mark line, step 7c: the form chart's chosen day and its zero line);
 // - **the tooltip is drawn in the canvas** (`renderMode: 'richText'`): the default HTML tooltip writes style
 //   attributes, which the app policy (`style-src 'self'`) refuses (ui/README.md, "The content policy");
 // - **days are UTC** (`useUTC`): a chart's dates are calendar days (format/units.ts, `dayToUtcMs`), never the
 //   browser's own zone;
 // - no animation (the charts redraw on a zoom and a hover; and a browser check can read a chart at once).
 // This module is loaded only by a page part that draws a chart (through lazyPage): the entry chunk never holds
-// ECharts (a Python test reads the build).
+// ECharts (a Python test reads the build). The workout page's charts and the form chart both import it, so Vite
+// puts it and ECharts into one chunk of their own that both load (a Python test reads that too).
 import { LineChart } from 'echarts/charts'
-import { AxisPointerComponent, DataZoomComponent, GridComponent, TooltipComponent } from 'echarts/components'
+import {
+  AxisPointerComponent,
+  DataZoomComponent,
+  GridComponent,
+  MarkLineComponent,
+  TooltipComponent,
+} from 'echarts/components'
 import { init, use, type ComposeOption, type ECharts } from 'echarts/core'
 import type { LineSeriesOption } from 'echarts/charts'
 import type {
   AxisPointerComponentOption,
   DataZoomComponentOption,
   GridComponentOption,
+  MarkLineComponentOption,
   TooltipComponentOption,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([LineChart, GridComponent, TooltipComponent, AxisPointerComponent, DataZoomComponent, CanvasRenderer])
+use([LineChart, GridComponent, TooltipComponent, AxisPointerComponent, DataZoomComponent, MarkLineComponent,
+  CanvasRenderer])
 
 export type ChartOption = ComposeOption<
-  LineSeriesOption | GridComponentOption | TooltipComponentOption | AxisPointerComponentOption | DataZoomComponentOption
+  | LineSeriesOption
+  | GridComponentOption
+  | TooltipComponentOption
+  | AxisPointerComponentOption
+  | DataZoomComponentOption
+  | MarkLineComponentOption
 >
 
 /** What every chart starts from. */

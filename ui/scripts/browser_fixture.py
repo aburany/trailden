@@ -20,6 +20,11 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``unroute EMAIL ID``: the workout's route row taken away, a recompute of the athlete waiting and a worker
   that answers: the route is pending, the pages say "updating" (step 7b).
 - ``work EMAIL``: a worker runs the jobs that wait (an edit's records and fitness jobs), then ``clear``.
+- ``fitness-pending EMAIL``: a fitness mark with its job waiting, and a worker that answers: the form chart
+  says its numbers may still change (step 7c).
+- ``outdated EMAIL``: the fitness rows said to be of another engine version (their ``model_version``): the
+  form chart says they come from older maths, and shows no usual level (step 7c). ``current EMAIL`` puts the
+  version back (the rows are otherwise as made), then ``clear``.
 - ``reroute EMAIL ID``: the waiting recompute's work for that workout: its file read again through the same
   call the recompute makes (``processing.process_raw_file``, which makes the line), the jobs that left run by
   a worker, then ``clear``. Only that workout: the recompute would also work out the pending workout again.
@@ -41,7 +46,17 @@ from django.utils import timezone
 
 from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
-from trailden_web.training import activities_read, batches, days, jobs, madeup, processing, records, store
+from trailden_web.training import (
+    activities_read,
+    batches,
+    days,
+    fitness,
+    jobs,
+    madeup,
+    processing,
+    records,
+    store,
+)
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.madeup import ORIGIN
 from trailden_web.training.models import (
@@ -52,8 +67,12 @@ from trailden_web.training.models import (
     BestEffort,
     FitnessRecomputeMark,
     LoadRecomputeMark,
+    MetricSnapshot,
     RecordsRecomputeMark,
 )
+
+# The version the "outdated" mode writes on the fitness rows: another engine's, made up.
+OLDER_VERSION = "0.0.0+made-up-older"
 
 # The first strings a user typed that reach a page: markup must show as text, a long name must not break a row
 # or a grid cell. The handler would set a flag the check looks for.
@@ -185,6 +204,25 @@ def work(athlete: Athlete) -> None:
     clear(athlete)
 
 
+def fitness_pending(athlete: Athlete) -> None:
+    """A fitness mark with its job waiting (a change came in), and a worker that answers."""
+    clear(athlete)
+    with transaction.atomic():
+        fitness.mark_from(athlete.pk, None)
+
+
+def outdated(athlete: Athlete) -> None:
+    """The fitness rows of another engine version: what a release with new maths leaves until its update."""
+    clear(athlete)
+    MetricSnapshot.objects.of(athlete).update(model_version=OLDER_VERSION)
+
+
+def current(athlete: Athlete) -> None:
+    MetricSnapshot.objects.of(athlete).filter(model_version=OLDER_VERSION).update(
+        model_version=fitness.FITNESS_SETTINGS.model_version())
+    clear(athlete)
+
+
 def reroute(athlete: Athlete, activity_id: int) -> None:
     """The waiting recompute's work for one workout (its file read again: the line is made), then nothing
     waits."""
@@ -214,6 +252,12 @@ def main(mode: str, email: str, *rest: str) -> None:
         stalled(athlete)
     elif mode == "clear":
         clear(athlete)
+    elif mode == "fitness-pending":
+        fitness_pending(athlete)
+    elif mode == "outdated":
+        outdated(athlete)
+    elif mode == "current":
+        current(athlete)
     else:
         raise SystemExit(f"unknown mode {mode}")
 

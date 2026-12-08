@@ -376,3 +376,158 @@ class ChartData(Schema):
 class WorkoutChart(Schema):
     chart: ChartData | None  # None when the streams can't be read: see problem
     problem: str | None  # a fixed code, such as "streams_missing"
+
+
+# --- fitness, fatigue and form (step 7c) -------------------------------------------------------------------
+
+
+class FitnessScope(StrEnum):
+    """A fixed set: the classic number (``all``, every sport together) and each sport family (``Sport``, with
+    ``sport:`` in front; a test holds the two equal)."""
+
+    ALL = "all"
+    RIDE = "sport:ride"
+    RUN = "sport:run"
+    SWIM = "sport:swim"
+    WALK_HIKE = "sport:walk_hike"
+    SKI = "sport:ski"
+    ROW = "sport:row"
+    OTHER = "sport:other"
+    MULTISPORT = "sport:multisport"
+    STRENGTH = "sport:strength"
+
+
+class FormUnit(StrEnum):
+    POINTS = "points"  # the classic number's form: fitness minus fatigue
+    PERCENT = "percent"  # a sport's form: as a percentage of its fitness
+
+
+class FormReason(StrEnum):
+    NOT_ENOUGH_FITNESS = "not_enough_fitness"  # a sport's fitness is under the floor: no form that day
+
+
+class UsualReason(StrEnum):
+    """Why a day of a sport has no usual level (``training/fitness_read.py``, ``USUAL_REASONS``)."""
+
+    NOT_SETTLED = "not_settled"  # the day's form is not settled: the history is still building up
+    NOT_ENOUGH_FITNESS = "not_enough_fitness"  # the day's form has no value
+    OUTDATED = "outdated"  # the rows are of other settings or another engine version: the next update
+    NO_ROWS = "no_rows"  # a number it is made from isn't there
+    REFUSED = "refused"  # the engine refused the numbers (logged by its code)
+
+
+DAY_PATTERN = r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"  # "2026-11-05"
+
+
+class SettledFrom(Schema):
+    """The first day of the answer from which every number of the key is settled (the history behind it is
+    long enough to trust it); None: not settled on the last day that has one. Before it: still building up."""
+
+    fitness: date | None
+    fatigue: date | None
+    form: date | None
+
+
+class FitnessChart(Schema):
+    """One scope's fitness, fatigue and form for a range of local days, lean, one value a day
+    (``fitness_read.chart``); with a sport's usual level of form. The lists are as long as ``days``."""
+
+    scope: FitnessScope
+    form_unit: FormUnit
+    first: date  # the range asked for
+    last: date
+    today: date  # the athlete's: days after it have no numbers
+    days: list[date]  # every day of the range with a number: from the first workout's day to today
+    load: list[float | None]  # points
+    fitness: list[float | None]  # points
+    fatigue: list[float | None]  # points
+    form: list[float | None]  # in form_unit; None: no form that day (form_reason says why)
+    form_reason: list[FormReason | None]
+    settled_from: SettledFrom
+    # A sport's usual level of form (rule C, "slow": the form it would have if its fatigue were counted as
+    # slowly as its fitness), in percent like its form; None: why in usual_reason. For "all": both None (its
+    # usual level is always 0, the zero line).
+    usual: list[float | None] | None
+    usual_reason: list[UsualReason | None] | None
+    scopes: list[FitnessScope]  # every scope the athlete has numbers of (a page's choices)
+    pending: bool  # something that will change these numbers waits for the worker
+    outdated: bool  # rows of other settings or another engine version: the next update works them out again
+
+
+class WorkoutShare(Schema):
+    """One workout's part of a day's fitness or fatigue."""
+
+    workout_id: int  # its page: /workouts/<id>
+    day: date  # the local day it counts on
+    days_ago: int  # 0: the day explained
+    sport: Sport  # the family its load was worked out for (an override counts)
+    load_points: float  # its load
+    weight: float  # 1 for the sport itself and for "all"; the cross weight for another sport
+    share: float  # what it adds to the number, in points
+
+
+class Contributions(Schema):
+    """A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share."""
+
+    value: float
+    carried: float  # what is left of the state the series started from (0: a whole history)
+    workouts: list[WorkoutShare]  # largest first, at most ``limit``
+    others: int  # the workouts not listed: each adds less than the last one listed
+    others_share: float  # what they add together
+
+
+class DayLoad(Schema):
+    value: float  # the day's load, points
+    workouts: int  # how many workouts it is from
+    fitness_input: float | None  # a sport: what the day counts as for its fitness (others at their weight)
+    fatigue_input: float | None  # a sport: ... and for its fatigue
+    explain_en: str | None  # the engine's sentence (an extra: the numbers are the answer)
+
+
+class DayAverage(Schema):
+    """The day's fitness or fatigue: an average of the daily load, recent days counting more."""
+
+    value: float
+    settled: bool
+    previous: float | None  # the day before's
+    input: float | None  # what the day counts as (a sport: its own load plus the others at their weight)
+    time_constant_days: float | None
+    explain_en: str | None
+    by: Contributions | None  # which workouts make it, and by how much
+
+
+class DayForm(Schema):
+    value: float | None  # in the answer's form_unit; None: reason says why
+    settled: bool | None  # None: no form that day
+    reason: FormReason | None
+    made_from_day: date | None  # the day whose fitness and fatigue make it (the day before, by default)
+    fitness: float | None  # that day's fitness and fatigue
+    fatigue: float | None
+    explain_en: str | None
+
+
+class DayUsual(Schema):
+    """A sport's usual level of form that day: 100 x (fitness - slow_fatigue) / fitness, the fitness being the
+    one its form is made from; slow_fatigue is its fatigue input averaged as slowly as its fitness."""
+
+    value: float | None
+    reason: UsualReason | None
+    fitness: float | None
+    slow_fatigue: float | None
+
+
+class FitnessDay(Schema):
+    """One day of one scope, explained (``fitness_read.explain_day``): every number with what makes it."""
+
+    day: date
+    scope: FitnessScope
+    form_unit: FormUnit
+    today: date
+    stored: bool | None  # False: a rest day after the last workout, worked out when read; None: no numbers
+    load: DayLoad | None  # None: no numbers that day (before the first workout, or after today)
+    fitness: DayAverage | None
+    fatigue: DayAverage | None
+    form: DayForm | None
+    usual: DayUsual | None  # None for "all" (always 0) and without numbers
+    pending: bool
+    outdated: bool

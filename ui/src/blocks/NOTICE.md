@@ -12,7 +12,7 @@ stay under the [Tailwind Plus licence](https://tailwindcss.com/plus/license), bo
   under the AGPL.
 - Only the blocks the pages use belong in the repo: never the ZIP or the other blocks.
 
-Which block each file comes from (steps 7a and 7b):
+Which block each file comes from (steps 7a, 7b and 7c):
 
 | File | Block |
 |---|---|
@@ -20,6 +20,7 @@ Which block each file comes from (steps 7a and 7b):
 | `stacked-list.tsx` | Lists, Stacked lists, "With links": a list of rows, each a link over its whole width |
 | `empty-state.tsx` | Feedback, Empty states, "With dashed border" (a box, not a button), with a Heroicon |
 | `stats.tsx` | Data display, Stats, "Simple" (step 7b): a grid of numbers with their names, in a ringed box; two a row on a phone, four on a large screen |
+| `button-group.tsx` | Elements, Button groups, "Basic" (step 7c): joined choices in one row. Adapted: each a link (the form chart's range is in the address), the chosen one filled and `aria-current` |
 
 Where Catalyst has the piece (headings, badges, buttons, pagination, text), the pages use Catalyst's, so the app
 has one look.

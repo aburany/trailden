@@ -25,7 +25,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
 ## How it is put together
 
 - `src/App.tsx`: the routes. `src/layout/Frame.tsx`: Catalyst's sidebar layout; `src/layout/nav.ts`: the pages
-  and the step that brings each one not built yet (7c: fitness, records, heatmap).
+  and the step that brings each one not built yet (7c: records, heatmap).
 - **The pages of step 7a** (each a lazy route: its own chunk, so the entry chunk stays small):
   - `src/pages/Workouts.tsx` (`/workouts`): the list, newest first, 25 a page; the page is in the address with
     absolute links (`/workouts?page=2`; anything that isn't a page number is page 1). Each row: the athlete's name
@@ -65,10 +65,15 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   (a car drive is in it). An address that isn't a workout's id asks nothing (`api/workout.ts`, `workoutId`); a
   404 says "No such workout".
 - **The charts: one shared module, `src/chart/`** (7c's fitness and records charts use it too). `setup.ts`
-  imports ECharts piece by piece (`echarts/core`, the line chart, grid, tooltip, axis pointer, zoom, canvas
-  renderer), and every chart starts from it: `useUTC`, no animation, and **the tooltip drawn in the canvas**
-  (`renderMode: 'richText'`, `tooltip()`). `WorkoutCharts.tsx` (loaded through `lazyPage`, only with the
-  workout's numbers: ECharts is in its own chunk, `WorkoutCharts-*.js`, about 540 kB, 182 kB gzipped) draws one
+  imports ECharts piece by piece (`echarts/core`, the line chart, grid, tooltip, axis pointer, zoom, the mark
+  line (step 7c), canvas renderer), and every chart starts from it: `useUTC`, no animation, and **the tooltip
+  drawn in the canvas** (`renderMode: 'richText'`, `tooltip()`). **ECharts is one chunk both charts load**
+  (step 7c): with a second chart page importing `setup.ts`, Vite puts it and ECharts into a chunk of their own,
+  `setup-*.js` (547 kB, 184 kB gzipped), which the workout page's charts (`WorkoutCharts-*.js`, 8.5 kB) and the
+  form chart (`FitnessChart-*.js`, 4 kB) both import; no page and nothing the entry loads holds it (a Python test
+  reads the build for ECharts' `_echarts_instance_`; its old mark, "zrender", is in no built file, so that half
+  of the test could never fail). `WorkoutCharts.tsx` (loaded through `lazyPage`, only with the workout's
+  numbers) draws one
   chart per channel, stacked on one x axis: **speed or pace by sport** (`series.ts`: pace is the distance per km,
   500 m or 100 m over the bucket's mean speed, never a mean of paces; its band is that over the highest and the
   lowest speed; a bucket too slow to read as a pace is a gap; the pace axis is capped at 1.6 times the median, so
@@ -101,6 +106,30 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   and the freshness answer are asked again, also after a save that failed but may have stored the edit (a 500,
   no answer): the page shows what is stored. Not after a refusal (a 4xx: nothing stored). The name is shown as
   text everywhere (React makes no markup of it). No delete button (design review, S12).
+- **The form chart** (step 7c, phase A; a lazy route), `src/pages/Fitness.tsx` (`/fitness`): fitness and
+  fatigue above form, for the classic number or one sport at a time (a Catalyst `Select`: the classic number and
+  the sports the server says the athlete has numbers of), over 3 months, a year (the default) or everything
+  (`blocks/button-group.tsx`, links). The address says both (`/fitness?sport=run&range=3m`, absolute links; a
+  sport the sport module doesn't name, or a range that isn't one, reads as the default). The range's days are
+  the server's today and first workout day (`me`) with calendar arithmetic (`api/fitness.ts`, `rangeOf`; at
+  most the server's 7320 days: "everything" over a longer history says it shows the last 20 years).
+  `src/chart/FitnessChart.tsx` (ECharts' chunk, through `lazyPage`) draws the two plots on one time axis: a
+  sport's form in percent with its **usual level** dashed (amber), the classic number's form in points with a
+  dashed zero line (its usual level is always 0). **Days before the numbers settle** (the history's first 126
+  days) are drawn faint and dashed and said "still building up" with the day they settle (`chart/fitnessSeries.ts`,
+  tested): not hidden, not numbers to trust. No shaded zone, no band, no word of risk (Ákos, 7c; a vitest test
+  reads the chart's files, their code and text, for the words). Zoom with the wheel, a pinch or the slider: on the
+  days loaded, no call. **A click or a tap on a day** (zrender's click and `convertFromPixel`; `utcMsToDay` in
+  `format/units.ts`) marks it on both plots and explains it below (`src/pages/FitnessDayPanel.tsx`, `GET
+  fitness/day`): its numbers (Catalyst-palette stats), each of fitness and fatigue with the workouts that make
+  it (a Catalyst table: each a link to its page by its sport and day, its load, the weight it counts at, what it
+  adds; the rest "earlier or smaller workouts, together"), form with the day before's fitness and fatigue it is
+  made from, and the usual level with what it is made from. Buttons step to the day before and after; "Explain
+  <the last day>" without a click. The page says when the numbers may change (`pending`: new workouts being
+  worked out) and when they come from older maths (`outdated`: "being worked out again" while the worker runs,
+  and no usual level until then). The colours are in `chart/colours.ts`, apart, so the page's legend doesn't load
+  ECharts. On a phone the picker takes the width, the range links wrap, the plots are lower, and the table
+  scrolls in its own box.
 - **The map: one shared module, `src/map/`** (7c's heatmap uses it too). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
   `newMap` (cooperative gestures: a page scrolls past the map; no full-screen button). `RouteMap.tsx` draws a
@@ -252,8 +281,30 @@ at both sizes); a map that ignores the pointer (the hover step failed at both si
 for nothing (failed at both sizes); ECharts' own HTML tooltip (1184 policy violations). The zoom is driven with the
 mouse wheel; the chart's place is read again before each move (a screenshot scrolls the page to the top).
 
+Step 7c's form chart (phase A), at both sizes (screenshots `fitness`, `fitness-run`, `fitness-tooltip`,
+`fitness-day`, `fitness-pending`, `fitness-outdated`, and `fitness-empty` for the athlete without workouts). **The
+made-up athlete has 200 days** (was 84): a form settles on its history's day 126, so on 84 days every day was
+still building up and no usual level could be drawn (a run on 84 days failed at "the days still building up are
+not said": the whole chart was). It fails when:
+
+- the classic number isn't the default, a year isn't the default range, the classic number has a line in the
+  usual level's colour, or the days still building up aren't said with the day they settle;
+- the picker's sport isn't in the address, or the run's usual level isn't drawn: **read on the chart's canvas**
+  (its pixels in the usual level's colour, amber-500, which no other line has: at least 40; measured 257 on the
+  desktop and 439 on the phone, a year of the run; 0 for the classic number and for outdated rows), not from what
+  the page gave the chart;
+- the 3-month link doesn't keep the sport in the address or draw 91 days; the wheel over the chart asks the
+  server again;
+- a click (desktop) or a tap (phone) on a day near the end doesn't explain it: the chart marks another day, its
+  fitness or its fatigue names no workout or links anywhere but `/workouts/<id>`, its usual level isn't given;
+  the "day before" button doesn't move the mark; a workout of the list doesn't lead to its page;
+- with a fitness mark and its job waiting (`fitness-pending`) the page doesn't say the numbers may change, or
+  doesn't stop saying it once nothing waits; with rows of another engine version (`outdated`; `current` puts
+  the version back) the page doesn't say they come from older maths, or draws a usual level from them;
+- any policy violation, also while the canvas tooltip shows, or any request but the app.
+
 A second Django server on the same database signs in an athlete without workouts (another made-up email) for the
-two empty states. A page is loaded only once the current page's calls are done (`go`): a load cancels the calls
+empty states (the list, the calendar, the form chart). A page is loaded only once the current page's calls are done (`go`): a load cancels the calls
 under way, which the check would count as failed requests (Playwright's `networkidle` is reached once per
 document, and the pages poll). Planted to check the check: a name rendered as HTML and cells that show eight
 workouts made it fail (15 failures: the markup shown as markup, the policy refusing its handler, `GET /x`, cells

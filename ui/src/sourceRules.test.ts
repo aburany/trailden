@@ -40,7 +40,26 @@ describe('the pages\' code', () => {
   it('loads a page file only through lazyPage.ts', async () => {
     const files = await sources()
     expect(using(files, /\blazy\s*\(/)).toEqual(['lazyPage.ts'])
-    // The app's pages, and the workout page's map (MapLibre in a chunk of its own).
-    expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/)).toEqual(['App.tsx', 'pages/Workout.tsx'])
+    // The app's pages, the workout page's map and charts, and the form chart (MapLibre and ECharts in chunks of
+    // their own).
+    expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/)).toEqual(['App.tsx', 'pages/Fitness.tsx', 'pages/Workout.tsx'])
+  })
+
+  // Ákos (7c): form is shown as it is stored, next to its usual level: no shaded zone, no band, no word of risk
+  // (the engine's list, tests/test_fitness_rows.py, and step 7c's "optimal" and "overreaching"). Read from what
+  // the form chart's files say and show (their code and their text), not from their comments.
+  it('says no word of risk on the form chart', async () => {
+    const files = await sources()
+    const chart = ['api/fitness.ts', 'chart/FitnessChart.tsx', 'chart/colours.ts', 'chart/fitnessSeries.ts',
+      'pages/Fitness.tsx', 'pages/FitnessDayPanel.tsx']
+    const words = ['acwr', 'acute', 'chronic', 'ratio', 'risk', 'injur', 'danger', 'overtrain', 'overreach', 'optimal',
+      'zone', 'band']
+    for (const name of chart) {
+      const text = files.get(name)
+      expect(text, name).toBeDefined()
+      const said = (text ?? '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').toLowerCase()
+      // At the start of a word: "decoration" holds "ratio".
+      expect(words.filter((word) => new RegExp(`\\b${word}`).test(said)), name).toEqual([])
+    }
   })
 })

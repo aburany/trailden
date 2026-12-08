@@ -1,8 +1,8 @@
 // The tests run with TZ=Pacific/Kiritimati (UTC+14, package.json): a day read through a local Date would move.
 import { describe, expect, it } from 'vitest'
 import {
-  NONE, addDays, dayOfMonth, dayToUtcMs, duration, formatDay, formatMonth, isMonth, km, metres, pace, parseDay, points,
-  speed, wallClock,
+  NONE, addDays, dayOfMonth, dayToUtcMs, daysFromTo, duration, formatDay, formatMonth, isMonth, km, metres, pace, parseDay,
+  percent, points, pointsOne, speed, utcMsToDay, wallClock,
 } from './units'
 
 describe('distances', () => {
@@ -92,5 +92,28 @@ describe('step 7a', () => {
       expect(isMonth(bad)).toBe(false)
     }
     expect(() => formatMonth('2026-13')).toThrow()
+  })
+})
+
+describe('the form chart\'s days and numbers (step 7c)', () => {
+  it('counts the days of a range, both ends included', () => {
+    expect(daysFromTo('2026-03-01', '2026-03-01')).toBe(1)
+    expect(daysFromTo('2026-02-28', '2026-03-01')).toBe(2)
+    expect(daysFromTo('2024-02-28', '2024-03-01')).toBe(3) // a leap year
+    expect(daysFromTo('2026-03-29', '2026-03-30')).toBe(2) // no zone's summer time in a calendar day
+  })
+  it('reads the nearest day of a chart\'s time axis, in UTC whatever the browser\'s zone', () => {
+    expect(utcMsToDay(dayToUtcMs('2026-03-02'))).toBe('2026-03-02')
+    expect(utcMsToDay(dayToUtcMs('2026-03-02') + 43_199_000)).toBe('2026-03-02')
+    expect(utcMsToDay(dayToUtcMs('2026-03-02') - 43_199_000)).toBe('2026-03-02')
+    expect(utcMsToDay(dayToUtcMs('2026-03-02') + 43_201_000)).toBe('2026-03-03')
+  })
+  it('formats points and percentages with one decimal', () => {
+    expect(pointsOne(62.5)).toBe('62.5')
+    expect(pointsOne(-3)).toBe('-3.0')
+    expect(pointsOne(1234.56)).toBe('1,234.6')
+    expect(percent(-28.0004)).toBe('-28.0 %')
+    expect(percent(null)).toBe(NONE)
+    expect(pointsOne(Number.NaN)).toBe(NONE)
   })
 })

@@ -659,6 +659,210 @@
           "freshness"
         ]
       }
+    },
+    "/api/v1/fitness": {
+      "get": {
+        "operationId": "fitness_chart",
+        "summary": "Fitness Chart",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "first",
+            "schema": {
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+              "title": "First",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "last",
+            "schema": {
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+              "title": "Last",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "allOf": [
+                {
+                  "description": "A fixed set: the classic number (``all``, every sport together) and each sport family (``Sport``, with\n``sport:`` in front; a test holds the two equal).",
+                  "enum": [
+                    "all",
+                    "sport:ride",
+                    "sport:run",
+                    "sport:swim",
+                    "sport:walk_hike",
+                    "sport:ski",
+                    "sport:row",
+                    "sport:other",
+                    "sport:multisport",
+                    "sport:strength"
+                  ],
+                  "title": "FitnessScope",
+                  "type": "string"
+                }
+              ],
+              "default": "all"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FitnessChart"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The scope's numbers for the local days ``first`` to ``last`` (\"YYYY-MM-DD\", both included; at most\n``RANGE_DAYS_MAX`` days). A day that isn't one: ``422 day_refused``; ``last`` before ``first`` or a range\ntoo long: ``422 range_refused`` (on ``last``, on ``first``).",
+        "tags": [
+          "fitness"
+        ]
+      }
+    },
+    "/api/v1/fitness/day": {
+      "get": {
+        "operationId": "fitness_day",
+        "summary": "Fitness Day",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "day",
+            "schema": {
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+              "title": "Day",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "allOf": [
+                {
+                  "description": "A fixed set: the classic number (``all``, every sport together) and each sport family (``Sport``, with\n``sport:`` in front; a test holds the two equal).",
+                  "enum": [
+                    "all",
+                    "sport:ride",
+                    "sport:run",
+                    "sport:swim",
+                    "sport:walk_hike",
+                    "sport:ski",
+                    "sport:row",
+                    "sport:other",
+                    "sport:multisport",
+                    "sport:strength"
+                  ],
+                  "title": "FitnessScope",
+                  "type": "string"
+                }
+              ],
+              "default": "all"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FitnessDay"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The local ``day`` of the scope explained: its numbers, and what makes each one (the workouts of its\nfitness and its fatigue, at most ``limit`` each, largest first; the rest summed). A day without numbers\n(before the first workout, after today) answers with none. A day that isn't one: ``422 day_refused``.",
+        "tags": [
+          "fitness"
+        ]
+      }
     }
   },
   "components": {
@@ -1944,6 +2148,750 @@
         ],
         "title": "StalledReason",
         "type": "string"
+      },
+      "FitnessScope": {
+        "description": "A fixed set: the classic number (``all``, every sport together) and each sport family (``Sport``, with\n``sport:`` in front; a test holds the two equal).",
+        "enum": [
+          "all",
+          "sport:ride",
+          "sport:run",
+          "sport:swim",
+          "sport:walk_hike",
+          "sport:ski",
+          "sport:row",
+          "sport:other",
+          "sport:multisport",
+          "sport:strength"
+        ],
+        "title": "FitnessScope",
+        "type": "string"
+      },
+      "FitnessChart": {
+        "description": "One scope's fitness, fatigue and form for a range of local days, lean, one value a day\n(``fitness_read.chart``); with a sport's usual level of form. The lists are as long as ``days``.",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/FitnessScope"
+          },
+          "form_unit": {
+            "$ref": "#/components/schemas/FormUnit"
+          },
+          "first": {
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "last": {
+            "format": "date",
+            "title": "Last",
+            "type": "string"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "days": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "load": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Load",
+            "type": "array"
+          },
+          "fitness": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Fitness",
+            "type": "array"
+          },
+          "fatigue": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Fatigue",
+            "type": "array"
+          },
+          "form": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Form",
+            "type": "array"
+          },
+          "form_reason": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FormReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Form Reason",
+            "type": "array"
+          },
+          "settled_from": {
+            "$ref": "#/components/schemas/SettledFrom"
+          },
+          "usual": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usual"
+          },
+          "usual_reason": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/UsualReason"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usual Reason"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/FitnessScope"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scope",
+          "form_unit",
+          "first",
+          "last",
+          "today",
+          "days",
+          "load",
+          "fitness",
+          "fatigue",
+          "form",
+          "form_reason",
+          "settled_from",
+          "usual",
+          "usual_reason",
+          "scopes",
+          "pending",
+          "outdated"
+        ],
+        "title": "FitnessChart",
+        "type": "object"
+      },
+      "FormReason": {
+        "enum": [
+          "not_enough_fitness"
+        ],
+        "title": "FormReason",
+        "type": "string"
+      },
+      "FormUnit": {
+        "enum": [
+          "points",
+          "percent"
+        ],
+        "title": "FormUnit",
+        "type": "string"
+      },
+      "SettledFrom": {
+        "description": "The first day of the answer from which every number of the key is settled (the history behind it is\nlong enough to trust it); None: not settled on the last day that has one. Before it: still building up.",
+        "properties": {
+          "fitness": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fitness"
+          },
+          "fatigue": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fatigue"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form"
+          }
+        },
+        "required": [
+          "fitness",
+          "fatigue",
+          "form"
+        ],
+        "title": "SettledFrom",
+        "type": "object"
+      },
+      "UsualReason": {
+        "description": "Why a day of a sport has no usual level (``training/fitness_read.py``, ``USUAL_REASONS``).",
+        "enum": [
+          "not_settled",
+          "not_enough_fitness",
+          "outdated",
+          "no_rows",
+          "refused"
+        ],
+        "title": "UsualReason",
+        "type": "string"
+      },
+      "Contributions": {
+        "description": "A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share.",
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "carried": {
+            "title": "Carried",
+            "type": "number"
+          },
+          "workouts": {
+            "items": {
+              "$ref": "#/components/schemas/WorkoutShare"
+            },
+            "title": "Workouts",
+            "type": "array"
+          },
+          "others": {
+            "title": "Others",
+            "type": "integer"
+          },
+          "others_share": {
+            "title": "Others Share",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "carried",
+          "workouts",
+          "others",
+          "others_share"
+        ],
+        "title": "Contributions",
+        "type": "object"
+      },
+      "DayAverage": {
+        "description": "The day's fitness or fatigue: an average of the daily load, recent days counting more.",
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "settled": {
+            "title": "Settled",
+            "type": "boolean"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input"
+          },
+          "time_constant_days": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Constant Days"
+          },
+          "explain_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explain En"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Contributions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "value",
+          "settled",
+          "previous",
+          "input",
+          "time_constant_days",
+          "explain_en",
+          "by"
+        ],
+        "title": "DayAverage",
+        "type": "object"
+      },
+      "DayForm": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "settled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FormReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "made_from_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Made From Day"
+          },
+          "fitness": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fitness"
+          },
+          "fatigue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fatigue"
+          },
+          "explain_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explain En"
+          }
+        },
+        "required": [
+          "value",
+          "settled",
+          "reason",
+          "made_from_day",
+          "fitness",
+          "fatigue",
+          "explain_en"
+        ],
+        "title": "DayForm",
+        "type": "object"
+      },
+      "DayLoad": {
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "fitness_input": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fitness Input"
+          },
+          "fatigue_input": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fatigue Input"
+          },
+          "explain_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explain En"
+          }
+        },
+        "required": [
+          "value",
+          "workouts",
+          "fitness_input",
+          "fatigue_input",
+          "explain_en"
+        ],
+        "title": "DayLoad",
+        "type": "object"
+      },
+      "DayUsual": {
+        "description": "A sport's usual level of form that day: 100 x (fitness - slow_fatigue) / fitness, the fitness being the\none its form is made from; slow_fatigue is its fatigue input averaged as slowly as its fitness.",
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsualReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fitness": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fitness"
+          },
+          "slow_fatigue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slow Fatigue"
+          }
+        },
+        "required": [
+          "value",
+          "reason",
+          "fitness",
+          "slow_fatigue"
+        ],
+        "title": "DayUsual",
+        "type": "object"
+      },
+      "FitnessDay": {
+        "description": "One day of one scope, explained (``fitness_read.explain_day``): every number with what makes it.",
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/FitnessScope"
+          },
+          "form_unit": {
+            "$ref": "#/components/schemas/FormUnit"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "stored": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored"
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DayLoad"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fitness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DayAverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fatigue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DayAverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DayForm"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DayUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "day",
+          "scope",
+          "form_unit",
+          "today",
+          "stored",
+          "load",
+          "fitness",
+          "fatigue",
+          "form",
+          "usual",
+          "pending",
+          "outdated"
+        ],
+        "title": "FitnessDay",
+        "type": "object"
+      },
+      "WorkoutShare": {
+        "description": "One workout's part of a day's fitness or fatigue.",
+        "properties": {
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "days_ago": {
+            "title": "Days Ago",
+            "type": "integer"
+          },
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "load_points": {
+            "title": "Load Points",
+            "type": "number"
+          },
+          "weight": {
+            "title": "Weight",
+            "type": "number"
+          },
+          "share": {
+            "title": "Share",
+            "type": "number"
+          }
+        },
+        "required": [
+          "workout_id",
+          "day",
+          "days_ago",
+          "sport",
+          "load_points",
+          "weight",
+          "share"
+        ],
+        "title": "WorkoutShare",
+        "type": "object"
       }
     }
   },

@@ -1,19 +1,9 @@
-"""A sport's usual level of form: three candidate rules (step 7c, part 1; one of them will be picked).
+"""A sport's usual level of form (step 7c): rule C, ``slow``, the one Ákos picked (7 Dec, from pictures).
 
 A sport's fitness counts the other endurance sports at ``cross_fitness`` and its fatigue all other load at
 ``cross_fatigue``, so in steady training in several sports its form sits below zero for good (a run of 50 and
-a ride of 50 every day: -28 %). A page therefore shows a sport's form next to **the level it usually has**.
-Each rule here gives that level per day, as a percentage like the form itself:
+a ride of 50 every day: -28 %). A page therefore shows a sport's form next to **the level it usually has**:
 
-- ``usual_recent`` (rule ``recent``): the middle value (median) of the sport's own form over the
-  ``window_days`` (90) local days that end with the day. Only settled days with a value count, and there
-  must be ``min_days`` (28) of them: four whole weeks, so every weekday is in it four times and one week's
-  pattern does not lead it.
-- ``usual_steady_mix`` (rule ``steady_mix``): the form the sport would settle at if the mean daily load of
-  the ``window_days`` (42) days behind the day's form went on for ever. Under a constant load fitness ends
-  at the mean of what a day counts as for fitness and fatigue at the mean of what it counts as for fatigue,
-  whatever the gain, so the level is ``100 x (1 - mean fatigue input / mean fitness input)``. Days before
-  the history count as 0. No value while that mean fitness input is under ``min_fitness_for_form``.
 - ``usual_slow`` (rule ``slow``): the form the sport would have if its fatigue were as slow as its fitness:
   the same daily fatigue input, averaged with the fitness time constant ("slow fatigue"), against the same
   fitness. It is the steady level of the mix as fitness itself remembers it. The slow fatigue needs no
@@ -22,26 +12,25 @@ Each rule here gives that level per day, as a percentage like the form itself:
   fitness``.
 
 **No value** (``UsualLine.reasons``, fixed codes), in this order: ``not_settled`` (the day's form is not
-settled), ``not_enough_fitness`` (the day's form has no value), then the rule's own: ``too_few_days``
-(``recent``) or ``not_enough_load`` (``steady_mix``). ``slow`` has a value on every settled day with a form.
+settled), ``not_enough_fitness`` (the day's form has no value). Otherwise every day has a value.
 
-**What a rule needs before the first day asked for** (``days_before``): ``recent`` 89 days of the scope's
-form, ``steady_mix`` 42 days of its inputs (41 with ``form_day="today"``), ``slow`` nothing. A series that
-starts on the history's first day needs nothing before it: nothing happened there. Asking for a day whose
-window reaches before the series, when the history goes back further, is refused (``invalid_input``).
+**Nothing before the first day asked for** is read: the level of a day comes from that day's own numbers.
 
 The classic number (scope ``all``) has no usual level to work out: every sport counts fully on both sides, so
-``steady_mix`` and ``slow`` are exactly 0 for it. Only sport scopes are taken here.
+its level is exactly 0 (the zero line). Only sport scopes are taken here.
 
-The rules read a ``SportSeries``: plain arrays per day, made from a run (``series_of_run``) or from stored
+The rule reads a ``SportSeries``: plain arrays per day, made from a run (``series_of_run``) or from stored
 rows (``series_of_rows``); both give the same arrays, bit for bit. Nothing here changes a row, a setting or
 ``model_version``, and no level is a target or a zone: it says where the sport's form usually is.
+
+(Part 1 of step 7c built two other rules next to it, ``recent`` and ``steady_mix``; they were taken out once
+``slow`` was picked.)
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -61,31 +50,21 @@ from trailden_engine.fitness.model import (
     FitnessRun,
     FitnessSettings,
     family_of,
-    fatigue_weight,
-    fitness_weight,
     sport_scope,
 )
 from trailden_engine.fitness.rows import MetricRow
-from trailden_engine.load.serial import expect, guard, invalid, is_float_array, is_number, is_whole
+from trailden_engine.load.serial import expect, guard, invalid, is_float_array
 from trailden_engine.model import FloatArray
 
-RULE_RECENT = "recent"
-RULE_STEADY_MIX = "steady_mix"
 RULE_SLOW = "slow"
-RULES: tuple[str, ...] = (RULE_RECENT, RULE_STEADY_MIX, RULE_SLOW)
+RULES: tuple[str, ...] = (RULE_SLOW,)
 
 REASON_NOT_SETTLED = "not_settled"  # the day's form is not settled: the history behind it is too short
-REASON_TOO_FEW_DAYS = "too_few_days"  # recent: fewer than ``min_days`` settled days with a form in the window
-REASON_NOT_ENOUGH_LOAD = "not_enough_load"  # steady_mix: the window's mean fitness input is under the floor
-
-RECENT_WINDOW_DAYS = 90
-RECENT_MIN_DAYS = 28
-MIX_WINDOW_DAYS = 42
 
 
 @dataclass(frozen=True, eq=False)  # holds arrays: compare its numbers, not the object
 class SportSeries:
-    """What the rules read of one sport scope: one entry per day from ``first_day`` on.
+    """What the rule reads of one sport scope: one entry per day from ``first_day`` on.
 
     ``form`` is NaN where it has no value. ``form_fitness`` is the scope's fitness each day's form is made
     from (the day before's, or that day's, by ``form_day``); ``form_all_fitness`` and
@@ -160,19 +139,6 @@ class UsualLine:
         return self.reasons[self._index(day)]
 
 
-def days_before(rule: str, settings: FitnessSettings | None = None, *,
-                window_days: int | None = None) -> int:
-    """How many days of the series a rule reads before a day it gives a level for (0: none)."""
-    s = settings or FitnessSettings()
-    expect(rule in RULES and isinstance(s, FitnessSettings)
-           and (window_days is None or (is_whole(window_days) and window_days >= 1)), Stage.FITNESS)
-    if rule == RULE_RECENT:
-        return (window_days or RECENT_WINDOW_DAYS) - 1
-    if rule == RULE_STEADY_MIX:
-        return (window_days or MIX_WINDOW_DAYS) - (0 if s.form_day == FORM_YESTERDAY else 1)
-    return 0
-
-
 def slow_fatigue(family: str, fitness: Any, all_fitness: Any, strength_fitness: Any,
                  settings: FitnessSettings | None = None) -> Any:
     """A sport's fatigue input averaged with the fitness time constant, from three fitness values of one day
@@ -188,18 +154,6 @@ def slow_fatigue(family: str, fitness: Any, all_fitness: Any, strength_fitness: 
     own = fitness if family == STRENGTH \
         else (fitness - s.cross_fitness * (all_fitness - strength_fitness)) / (1.0 - s.cross_fitness)
     return (1.0 - s.cross_fatigue) * own + s.cross_fatigue * all_fitness
-
-
-def steady_form(fitness_input: float, fatigue_input: float,
-                settings: FitnessSettings | None = None) -> float | None:
-    """The form a sport settles at when every day counts as ``fitness_input`` for its fitness and as
-    ``fatigue_input`` for its fatigue, in percent. None while that fitness is under the floor."""
-    s = settings or FitnessSettings()
-    expect(isinstance(s, FitnessSettings) and is_number(fitness_input) and is_number(fatigue_input)
-           and fitness_input >= 0 and fatigue_input >= 0, Stage.FITNESS)
-    if fitness_input < s.min_fitness_for_form:
-        return None
-    return (fitness_input - fatigue_input) / fitness_input * 100.0
 
 
 # ------------------------------------------------------------------ the series, from a run or from rows
@@ -288,27 +242,7 @@ def series_of_rows(rows: Iterable[MetricRow], scope: str,
         fitness_input, fatigue_input)
 
 
-def inputs_of_loads(family: str, loads: Mapping[str, FloatArray],
-                    settings: FitnessSettings | None = None) -> tuple[FloatArray, FloatArray]:
-    """What each day counts as for a sport's fitness and for its fatigue, from every family's own daily load
-    (``loads``: by family, arrays of one length; a sport scope's ``load`` rows are its family's own load).
-    For a reader that holds the values but not the explanations."""
-    s = settings or FitnessSettings()
-    expect(isinstance(s, FitnessSettings) and isinstance(family, str) and isinstance(loads, Mapping)
-           and family in loads and all(family_of(sport_scope(f)) and is_float_array(series)
-                                       and series.shape == loads[family].shape
-                                       for f, series in loads.items()), Stage.FITNESS)
-    scope = sport_scope(family)
-    fitness_input: FloatArray = loads[family].astype(np.float64)
-    fatigue_input: FloatArray = loads[family].astype(np.float64)
-    for other, series in loads.items():
-        if other != family:
-            fitness_input = fitness_input + fitness_weight(scope, other, s) * series
-            fatigue_input = fatigue_input + fatigue_weight(scope, other, s) * series
-    return fitness_input, fatigue_input
-
-
-# ------------------------------------------------------------------ the three rules
+# ------------------------------------------------------------------ the rule
 
 
 def _start(series: SportSeries, since: date | None, before: int) -> int:
@@ -339,59 +273,6 @@ def _no_form(series: SportSeries, index: int) -> str | None:
 
 
 @guard(Stage.FITNESS)
-def usual_recent(series: SportSeries, *, since: date | None = None, window_days: int = RECENT_WINDOW_DAYS,
-                 min_days: int = RECENT_MIN_DAYS) -> UsualLine:
-    """Rule ``recent``: the median of the scope's form over the ``window_days`` days that end with the day
-    (settled days with a value; at least ``min_days`` of them). From ``since`` on (default: the first day the
-    series covers the window of)."""
-    expect(is_whole(window_days) and is_whole(min_days) and 1 <= min_days <= window_days, Stage.FITNESS)
-    start = _start(series, since, window_days - 1)
-    settled = np.array([series.settled(i) for i in range(series.days)], dtype=np.bool_)
-    counts = settled & ~np.isnan(series.form)
-    found: list[tuple[float | None, str | None]] = []
-    for i in range(start, series.days):
-        reason = _no_form(series, i)
-        if reason is None:
-            low = max(i - window_days + 1, 0)
-            window = series.form[low:i + 1][counts[low:i + 1]]
-            if window.shape[0] < min_days:
-                reason = REASON_TOO_FEW_DAYS
-            else:
-                found.append((float(np.median(window)), None))
-                continue
-        found.append((None, reason))
-    return _line(series, RULE_RECENT, start, found)
-
-
-@guard(Stage.FITNESS)
-def usual_steady_mix(series: SportSeries, *, since: date | None = None,
-                     window_days: int = MIX_WINDOW_DAYS) -> UsualLine:
-    """Rule ``steady_mix``: the form the scope would settle at if the mean daily inputs of the
-    ``window_days`` days behind the day's form went on for ever (``steady_form``). The window ends on the day
-    before with ``form_day="yesterday"`` (the form is made from that day's numbers), else on the day itself.
-    From ``since`` on (default: the first day the series covers the window of)."""
-    expect(is_whole(window_days) and window_days >= 1, Stage.FITNESS)
-    start = _start(series, since, days_before(RULE_STEADY_MIX, series.settings, window_days=window_days))
-    shift = 1 if series.settings.form_day == FORM_YESTERDAY else 0
-    fitness_input, fatigue_input = series.fitness_input.tolist(), series.fatigue_input.tolist()
-    found: list[tuple[float | None, str | None]] = []
-    for i in range(start, series.days):
-        reason = _no_form(series, i)
-        if reason is None:
-            high = i - shift + 1  # the window is [high - window_days, high); days before the history are 0
-            low = max(high - window_days, 0)
-            level = steady_form(math.fsum(fitness_input[low:high]) / window_days,
-                                math.fsum(fatigue_input[low:high]) / window_days, series.settings)
-            if level is None:
-                reason = REASON_NOT_ENOUGH_LOAD
-            else:
-                found.append((level, None))
-                continue
-        found.append((None, reason))
-    return _line(series, RULE_STEADY_MIX, start, found)
-
-
-@guard(Stage.FITNESS)
 def usual_slow(series: SportSeries, *, since: date | None = None) -> UsualLine:
     """Rule ``slow``: the form the scope would have if its fatigue were as slow as its fitness
     (``slow_fatigue`` against the fitness the day's form is made from). Needs no day before the day."""
@@ -413,16 +294,10 @@ def usual_slow(series: SportSeries, *, since: date | None = None) -> UsualLine:
 def usual_level(series: SportSeries, rule: str, *, since: date | None = None) -> UsualLine:
     """The usual level by one of ``RULES``, with the rule's own numbers."""
     expect(rule in RULES, Stage.FITNESS)
-    if rule == RULE_RECENT:
-        return usual_recent(series, since=since)
-    if rule == RULE_STEADY_MIX:
-        return usual_steady_mix(series, since=since)
     return usual_slow(series, since=since)
 
 
 __all__ = [
-    "MIX_WINDOW_DAYS", "REASON_NOT_ENOUGH_LOAD", "REASON_NOT_SETTLED", "REASON_TOO_FEW_DAYS",
-    "RECENT_MIN_DAYS", "RECENT_WINDOW_DAYS", "RULES", "RULE_RECENT", "RULE_SLOW", "RULE_STEADY_MIX",
-    "SportSeries", "UsualLine", "days_before", "inputs_of_loads", "series_of_rows", "series_of_run",
-    "slow_fatigue", "steady_form", "usual_level", "usual_recent", "usual_slow", "usual_steady_mix",
+    "REASON_NOT_SETTLED", "RULES", "RULE_SLOW", "SportSeries", "UsualLine", "series_of_rows", "series_of_run",
+    "slow_fatigue", "usual_level", "usual_slow",
 ]

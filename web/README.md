@@ -350,6 +350,8 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `as_recorded` (the file's own summary), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
 | `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`, `missing`: below), `outdated`, `indoor` (null without a row), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
 | `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does (worked out again when the sport or the RPE changed). `name` at most 300 characters, one line: no control character (Cc), line or paragraph separator (Zl, Zp) or bidi control, anywhere (`string_pattern_mismatch`); stored without white space at its ends, `""` when nothing in it shows; `sport_override` from `Sport`; `rpe` a JSON number (strict: not `true`, not `"7"`, `float_type`) above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; the athlete's lock not free within a few seconds: 409 `busy`; streams gone or broken: 409 `streams_missing` or `streams_unreadable`; its file's row gone: 409 `no_source`; any other storage failure: 500 (logged with its code) |
+| `GET /api/v1/fitness?first=&last=&scope=` (`fitness_chart`) | the form chart (step 7c, below): one scope's numbers for the local days `first` to `last` (`YYYY-MM-DD`, both included), one value a day: `scope`, `form_unit` (`points` for `all`, `percent` for a sport), `first`, `last`, `today`, `days`, `load`, `fitness`, `fatigue`, `form`, `form_reason`, `settled_from` (`fitness`, `fatigue`, `form`), `usual` and `usual_reason` (a sport's usual level of form; null for `all`), `scopes` (every scope the athlete has numbers of), `pending`, `outdated`. `scope` one of `all` and `sport:<family>` (default `all`; anything else a 422 `enum`); a day that isn't one, or outside 1900 to 9998: 422 `day_refused`; `last` before `first`: 422 `range_refused` on `last`; more than 7320 days: 422 `range_refused` on `first` |
+| `GET /api/v1/fitness/day?day=&scope=&limit=` (`fitness_day`) | one day of a scope explained (step 7c, below): `day`, `scope`, `form_unit`, `today`, `stored` (false: a rest day worked out on read; null: no numbers), `load` (`value`, `workouts`, `fitness_input`, `fatigue_input`), `fitness` and `fatigue` (`value`, `settled`, `previous`, `input`, `time_constant_days`, and `by`: `value`, `carried`, `workouts` (each `workout_id`, `day`, `days_ago`, `sport`, `load_points`, `weight`, `share`; largest first, at most `limit`), `others`, `others_share`), `form` (`value`, `settled`, `reason`, `made_from_day`, `fitness`, `fatigue`), `usual` (`value`, `reason`, `fitness`, `slow_fatigue`; null for `all`), each number with the engine's sentence as `explain_en`, `pending`, `outdated`. `limit` 1 to 200 (default 20); a day that isn't one: 422 `day_refused`; a day without numbers (before the first workout, after today) answers with none |
 | `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second of the workout: 422 `window_refused` on the bound at fault (`last_s` not after `first_s` or after the workout's end; `first_s` at or after its end) |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
@@ -411,6 +413,35 @@ Queries: the page 6 with the login's (the workout and the home zone, its records
 reader's activity, plus the streams file), the route 2, the chart 2 (and the file). The edit takes the lock,
 reads the workout and its edit, and works the rows out again only when the sport or the RPE changed; then it
 answers the page.
+
+**The form chart** (step 7c, `api/fitness.py`; tests in `tests/training/test_api_fitness.py`, on planted
+loads worked out by the real fitness recompute). Through `fitness_read` only; "today" is the athlete's, from
+the one clock.
+
+- **The chart** (`fitness_chart`): one scope a call, from a fixed set (`FitnessScope`: `all` and
+  `sport:<family>` for every family of `Sport`, a test holds the two equal), lean as `fitness_read.chart` is:
+  one value a day for `load`, `fitness`, `fatigue`, `form` (points for `all`, percent for a sport:
+  `form_unit`), with `form_reason`, `settled_from` (before it: still building up) and a sport's usual level
+  (`usual`, `usual_reason`). `scopes` lists what the athlete has numbers of (a page's picker). The days are
+  query parameters (`first`, `last`, "YYYY-MM-DD"; years 1900 to 9998, as the calendar's).
+- **The range is capped at 7320 days** (20 years and a few days). Measured on ten made-up years (3,392
+  workouts, 3,653 days, a sport's chart with its usual level; a scratch run on the tests' own PostgreSQL, the
+  dev box): 406 KB and 90 ms for a sport, 311 KB and 49 ms for `all`; 10 queries with the login's. A chart is
+  one value a day, so 20 years is about 0.8 MB and 0.2 s: what "everything" may cost on a long history; a page
+  over a longer one shows its last 20 years. The cost is the history's days, not the range's: days before the
+  first workout and after today have no numbers and cost nothing.
+- **One day explained** (`fitness_day`): the day's rows of the scope (`series`) with the numbers they are made
+  of (`previous`, `input`; a form's `made_from_day`, `fitness`, `fatigue`), the engine's sentence for each as
+  `explain_en` (an extra: the numbers are the answer), what each workout adds to its fitness and its fatigue
+  (`contributions_of`: each with its `workout_id`, a page links to it, its `sport`, its `load_points`, the
+  `weight` it counts at and its `share`), and a sport's usual level with what it is made from (`fitness`,
+  `slow_fatigue`: value = 100 x (fitness - slow_fatigue) / fitness). **The list of workouts is cut** (our
+  choice, instead of paging it): a fitness counts every workout of the history a little (ten made-up years:
+  3,392 for the classic number), so it lists the `limit` largest (default 20, at most 200) and sums the rest
+  (`others`, `others_share`): `carried` + the listed shares + `others_share` is the number (a test). Measured on
+  the ten years: 80 ms and 7 KB (limit 20), 88 to 118 ms and 59 KB (limit 200); 18 queries with the login's.
+- Both say `pending` and `outdated` (`fitness_read`'s state). A day sent is never in an error or a log (a
+  test sends days of every refused shape).
 
 **A workout** (`Workout`, in the list and the calendar; `training/activities_read.py` decides it): `id`, `start`
 (UTC), `utc_offset_min`, `day` and `local_start` (the server's, `days.py`), `sport` (an enum of the engine's sport
@@ -869,7 +900,41 @@ today in the athlete's home zone.
   day). The stored values are read in one query, as bare columns plus the two flags read from the explanation
   in the database; the rest days up to today as `series` works them out. `series` stays the reader of the day
   a user clicks (the review measured it at 15 times the cost for ten years). A test holds the two equal, day by
-  day, for every scope. **A sport's "usual level" is not defined here** (Ákos decides it at step 7c).
+  day, for every scope. Each sport line also carries its **usual level of form** (step 7c, below):
+  `usual` and `usual_reason` per day (None for `all`), and the chart says `stored_scopes` (every scope of the
+  athlete's last stored day: a page's choices).
+- `explain_day(athlete, day, scope, today=None)` (step 7c): one day of one scope explained: its rows
+  (`series` of that day), `contributions_of` its fitness and its fatigue (the loads read once for both), and
+  its usual level with what it is made from (`UsualDay`: `value`, `reason`, `fitness`, `slow_fatigue`).
+
+**A sport's usual level of form** (step 7c; Ákos, 7 Dec, from pictures: rule C, `slow`, for every sport). A
+sport's form counts the other sports in part (fitness at 0.25, fatigue at 0.6), so in steady training in
+several sports it sits below zero for good; it is shown next to the level it usually has: the form the sport
+would have if its fatigue were counted as slowly as its fitness (`trailden_engine.fitness.usual`, the engine's
+README). The classic number (`all`) gets none: every sport counts in full on both sides, so its usual level
+is always 0 (the page draws the zero line). Our choices:
+
+- **Worked out in the reader** (`fitness_read.chart`), not in a page and not stored: from the rows the chart
+  reads anyway, through the engine's own `slow_fatigue` (no second formula in `web/`). A day's level needs the
+  fitness its form is made from (the day before's, by default) of the scope, of `all` and of
+  `sport:strength` (0 in a history without strength): the chart's one query also reads those two scopes and
+  **the day before its range** (a rest day worked out when it is one), and shows neither. Rest days have a
+  level as stored days do. Whether a day's form is settled comes from the classic number's form row of the
+  day (every day has one, and "settled" depends on the day only), so a day with no form still says
+  `not_settled` before `not_enough_fitness`, the engine's order.
+- **Exactly the engine's.** A test (`test_training_fitness_usual.py`) holds the chart's levels to the engine's
+  `usual_slow` over the rows `series` reads, `==`, every code too, for every sport scope of a season with
+  stored and rest days, strength and a sport under the floor, with charts starting on the history's first
+  day, a settled stored day, the first rest day and a later rest day (negative controls: the same day's
+  fitness instead of the day before's fails 9 tests, 8 of the reader's and 1 of the API's; not reading the day
+  before fails 5).
+- **No value: a fixed code, never a guess** (`USUAL_REASONS`): the engine's `not_settled` and
+  `not_enough_fitness`, and the reader's `outdated` (rows of other settings or another engine version:
+  today's weights on them would be a guess; the next update works them out again), `no_rows` (a number it is
+  made from isn't there: never in a whole history; also a sport the athlete has no rows of) and `refused`
+  (the engine refused the numbers: logged with its code, and the chart still answers, without the level).
+- Nothing here is a target, a band or a zone: no code or name says one (a test reads them).
+- One query more for the chart as a whole: none; the last stored day and its scopes are now one query.
 
 **Privacy:** no day, offset, zone or number goes into a log line, a job's arguments or an error text; the leak
 test plants them (a second home zone that moves days, the mark's day, the stored numbers, a failing job with a
@@ -1183,6 +1248,15 @@ contributions add up to the stored value and name the activities. Eleven wrong c
 mark, the UTC date instead of the local day, always a full run, no check of a sport's last load ...) each fail
 them, except one guard that a second one covers. The leak test plants a second home zone, the mark's day and
 the stored numbers.
+
+A sport's usual level and the form chart's API (step 7c: `test_training_fitness_usual.py`,
+`test_api_fitness.py`, about 12 s, on a season planted by `training_helpers.plant_loads`: workouts with a load
+row only, the rows worked out by the real `fitness.recompute_from`): the chart's levels equal the engine's
+`usual_slow` over the rows `series` reads, `==`, every code too, for every sport, from four kinds of first day;
+a range past today or before the history; outdated rows, a missing fitness, an engine refusal (the level goes,
+the chart stays); the same few queries; a day explained adds up (the listed shares, the others and what is
+carried are the number) and names its workouts; the API is the reader's, every parameter bounded, today from
+the clock, pending and outdated said, another athlete's rows never shown, no day in a log or an error.
 
 The records (`test_training_records.py`, `test_training_records_read.py`, about 17 s): after every kind of
 change (an import, older history, a deleted activity and its re-import, a best-efforts row removed, a sport
