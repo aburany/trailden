@@ -377,8 +377,9 @@ def _render_json(text: _Text, inventory: Inventory) -> None:
             text.add("a file had more paths than are followed (400), or more values than are read "
                      "(2,000,000)", indent=4)
         if group.maps_collapsed:
-            text.add(f"{_n(group.maps_collapsed)} objects had mostly keys that are not generic words: all "
-                     "their keys are shown as <key>", indent=4)
+            text.add(f"{_n(group.maps_collapsed)} objects looked keyed by data (a key that is not a generic "
+                     "word, with values of one type, or mostly such keys): all their keys are shown as <key>",
+                     indent=4)
         if group.merged_over_group_cap:
             text.add("files that did not fit the group limit of this name were merged into this group",
                      indent=4)

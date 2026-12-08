@@ -84,19 +84,25 @@ class _MessageCounter:
             raise _TooManyMessages
 
 
-def decode_fit(data: bytes, max_messages: int | None = None) -> dict[str, list[dict[str, Any]]]:
+def decode_fit(data: bytes, max_messages: int | None = None, *,
+               expand_sub_fields: bool = True) -> dict[str, list[dict[str, Any]]]:
     """Decode a FIT file into Garmin's message dictionary, after the header and CRC checks.
 
     ``max_messages`` (off by default) stops the decode as soon as a file holds more messages than that and
     raises ``FIT_TOO_MANY_MESSAGES``: the decoder keeps every message as a Python dict, so a huge file would
-    otherwise fill the memory. The inventory uses it; an ordinary read of one workout does not."""
+    otherwise fill the memory. The inventory uses it; an ordinary read of one workout does not.
+
+    ``expand_sub_fields`` (on by default, as in Garmin's SDK) adds a field's second name when another field
+    holds a certain value (``garmin_product`` by the manufacturer, ``total_strides`` by the sport). The
+    inventory and ``structure`` turn it off: such a name tells a value."""
     counter = _MessageCounter(max_messages) if max_messages is not None else None
     try:
         if not _decoder(data).is_fit():
             raise EngineError(ErrorCode.FIT_HEADER_INVALID, Stage.FIT)
         if not integrity_ok(data):
             raise EngineError(ErrorCode.FIT_INTEGRITY_FAILED, Stage.FIT)
-        messages, errors = _decoder(data).read(enable_crc_check=False, mesg_listener=counter)  # CRC: above
+        messages, errors = _decoder(data).read(enable_crc_check=False, mesg_listener=counter,  # CRC: above
+                                               expand_sub_fields=expand_sub_fields)
     except EngineError:
         raise
     except Exception as exc:

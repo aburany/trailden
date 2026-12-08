@@ -217,7 +217,10 @@ class _Collector:
             return None
         digest = bytes.fromhex(loaded.sha256)
         try:
-            messages = decode_fit(loaded.data, max_messages=FIT_MAX_MESSAGES)
+            # Sub-fields off: their names are chosen by a value (``garmin_product``, ``total_strides``). The
+            # reader below takes only one thing from a sub-field, the device's product text, which the
+            # inventory does not use (tests/test_inventory_fit_fields.py checks that the read is the same).
+            messages = decode_fit(loaded.data, max_messages=FIT_MAX_MESSAGES, expand_sub_fields=False)
         except EngineError as error:
             _bump(fit.not_readable, _load_code(error))
             return digest

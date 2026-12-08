@@ -7,26 +7,42 @@ A key is shown only when every word in it is in a fixed list of generic field wo
 (``vocabulary.is_generic_key``: ``distance``, ``avgHr``, ``summarizedActivitiesExport``) and holds no digit;
 every other key (names, dates, ids, text, e-mail addresses, ``hr_219``) is ``<key>``. A key that is a person's
 value (a gear item, a city, a name) cannot be told from a field name by its shape, so there is no shape rule
-any more: a word that is not in the list is masked. Besides, an object whose keys are mostly not generic words
-(more than half) is treated as a map keyed by data, and ALL its keys are ``<key>``, whatever the values are:
-that is how a list of gear or places keyed by name would look, with a missing entry, an optional field or
-values of different types. What can still show: a key made only of generic words that is a value anyway (a
-gear item called ``Bike``), in an object whose other keys are generic words as well.
+any more: a word that is not in the list is masked.
+
+Besides, the keys of an object can be data as a whole (gear, places or days keyed by name). Such an object is
+a "map keyed by data", and ALL its keys are ``<key>``, the generic ones too, when either
+
+- it has a key that is not made of list words (``vocabulary.is_list_key``: a word in no list, a digit,
+  another alphabet; a lone weak word such as ``id`` is a list word), and all its values that are not null
+  have one type (all numbers, all objects...): ``{"Carbon": .., "Zyphox": ..}``, ``{"HR": 3, "HU": 9}``; or
+- more than half of its keys would not be shown (lone weak words too), whatever the values are (a missing
+  entry, an optional field, values of different types). This is the rule from before review 1-4.
+
+The objects of one list are judged together, as if they were one object, and each one alone as well; an object
+is masked when either says data. So a list of one-key objects (``[{"Carbon": ..}, {"Zyphox": ..}]``) is a map
+like any other. A record keeps its field names: an unknown key among values of several types masks only itself
+(but a record of numbers only with one unknown key looks like a map, and shows no key; in a list of such
+records, one unknown key masks the keys of all of them). Nothing that was masked before review 1-4 is shown
+now. What can still show: a key made only of list words that is a value anyway (a gear item called
+``Commute``), in an object or list whose other keys are list words as well, or alone in an object that is not
+in a list.
 
 The walk is bounded: depth 12, 400 distinct paths per file, 2,000,000 values per file (a larger file is read
-up to there and marked as truncated), and a file over ``MAX_JSON_BYTES`` is counted, not read.
+up to there and marked as truncated), and a file over ``MAX_JSON_BYTES`` is counted, not read. Judging an
+object's keys looks at each key once (a list's objects before the list is walked); that look has the same
+budget of 2,000,000 keys, and past it the keys are masked and the file is marked as truncated.
 """
 
 from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import BinaryIO
 
 from trailden_engine.inventory.skip import ScanSkip
-from trailden_engine.inventory.vocabulary import is_generic_key
+from trailden_engine.inventory.vocabulary import is_generic_key, is_list_key
 
 MAX_JSON_BYTES = 48 * 1024 * 1024  # parsing takes up to 36 times the size: see engine/README.md
 MAX_DEPTH = 12
@@ -70,6 +86,7 @@ class _State:
     nodes_capped: bool = False
     maps: int = 0
     nodes: int = 0
+    looked: int = 0  # keys looked at to judge whether an object's keys are data (same budget as nodes)
 
 
 def shown_key(key: str) -> str:
@@ -88,26 +105,69 @@ def _type_name(value: object) -> str:
     return "array" if isinstance(value, list) else "object"
 
 
-def _is_data_keyed(value: dict[str, object]) -> bool:
-    """More than half of the keys are not generic field words: the keys are data, so all are masked."""
-    if len(value) < MAP_MIN_KEYS:
-        return False
-    unknown = sum(not is_generic_key(str(key)) for key in value)
-    return unknown * 2 > len(value)
+@dataclass
+class _Keys:
+    """What the keys of one object, or of all the objects of one list taken together, look like."""
+
+    count: int = 0
+    not_listed: int = 0  # not made of list words (vocabulary.is_list_key): the one-type rule needs one
+    not_shown: int = 0  # would not be shown (vocabulary.is_generic_key): what the half rule counts
+    types: set[str] = field(default_factory=set)  # of the values that are not null
+
+    def add(self, shown: bool, listed: bool, value: object) -> None:
+        self.count += 1
+        self.not_shown += not shown
+        self.not_listed += not listed
+        if value is not None:
+            self.types.add(_type_name(value))
+
+    def keyed_by_data(self) -> bool:
+        if self.count < MAP_MIN_KEYS:
+            return False
+        return (self.not_listed > 0 and len(self.types) <= 1) or self.not_shown * 2 > self.count
 
 
-def _children(path: str, value: dict[str, object] | list[object],
-              state: _State) -> Iterator[tuple[str, object]]:
+def _judge(objects: Iterable[dict[str, object]], state: _State) -> tuple[bool, list[bool]]:
+    """Whether the keys of these objects are data (see the module docstring): for all of them taken together,
+    and for each one alone. Each key is looked at once. Past the look budget: data, and the file is
+    truncated."""
+    together = _Keys()
+    each: list[bool] = []
+    for item in objects:
+        alone = _Keys()
+        for key, value in item.items():
+            state.looked += 1
+            if state.looked > MAX_NODES:
+                state.nodes_capped = state.truncated = True
+                return True, []
+            text = str(key)
+            shown, listed = is_generic_key(text), is_list_key(text)
+            together.add(shown, listed, value)
+            alone.add(shown, listed, value)
+        each.append(alone.keyed_by_data())
+    return together.keyed_by_data(), each
+
+
+def _children(path: str, value: dict[str, object] | list[object], state: _State,
+              judged: bool | None) -> Iterator[tuple[str, object, bool | None]]:
+    """The children of an object or a list, with their paths. ``judged`` is the verdict for an object in a
+    list (its list's, or its own when that says data); None for an object that is not in a list."""
     if isinstance(value, list):
         item_path = f"{path}[]"
+        together, each = _judge((item for item in value if isinstance(item, dict)), state)
+        position = 0
         for item in value:
-            yield item_path, item
+            verdict: bool | None = None
+            if isinstance(item, dict):
+                verdict = together or (each[position] if position < len(each) else True)
+                position += 1
+            yield item_path, item, verdict
         return
-    collapsed = _is_data_keyed(value)
+    collapsed = _judge((value,), state)[0] if judged is None else judged
     if collapsed:
         state.maps += 1
     for key, item in value.items():
-        yield f"{path}.{'<key>' if collapsed else shown_key(str(key))}", item
+        yield f"{path}.{'<key>' if collapsed else shown_key(str(key))}", item, None
 
 
 def shape_of(document: object) -> JsonShape:
@@ -126,9 +186,9 @@ def shape_of(document: object) -> JsonShape:
         return stat
 
     # An explicit stack of iterators (no recursion, and the children of a long list are never built at once).
-    stack: list[tuple[int, Iterator[tuple[str, object]]]] = []
+    stack: list[tuple[int, Iterator[tuple[str, object, bool | None]]]] = []
 
-    def descend(path: str, value: object, depth: int, stat: PathStat | None) -> None:
+    def descend(path: str, value: object, depth: int, stat: PathStat | None, judged: bool | None) -> None:
         if stat is None or not isinstance(value, dict | list):
             return
         if depth >= MAX_DEPTH:
@@ -136,20 +196,20 @@ def shape_of(document: object) -> JsonShape:
             return
         if isinstance(value, list):
             stat.add_array(len(value))
-        stack.append((depth, _children(path, value, state)))
+        stack.append((depth, _children(path, value, state, judged)))
 
-    descend("$", document, 0, record("$", document))
+    descend("$", document, 0, record("$", document), None)
     while stack:
         depth, children = stack[-1]
         if state.nodes >= MAX_NODES:
             state.nodes_capped = state.truncated = True
             break
         try:
-            path, item = next(children)
+            path, item, judged = next(children)
         except StopIteration:
             stack.pop()
             continue
-        descend(path, item, depth + 1, record(path, item))
+        descend(path, item, depth + 1, record(path, item), judged)
     return JsonShape(paths, state.truncated, state.depth_capped, state.maps, state.nodes_capped)
 
 

@@ -29,6 +29,7 @@ from trailden_engine.inventory.vocabulary import (
     _is_generic_short_key,
     is_generic_cell,
     is_generic_key,
+    is_list_key,
 )
 
 # First names, surnames, places, brands, devices: made-up and common ones. None of them may be a generic word.
@@ -135,8 +136,8 @@ def test_the_lists_are_plain_lowercase_ascii_words_and_nested() -> None:
 
 def test_the_sizes_are_what_the_readme_says() -> None:
     """Pinned: a word added or taken out changes these numbers, and the README's table with them."""
-    assert (len(VOCABULARY), len(COLUMN_STRONG), len(COLUMN_WEAK)) == (296, 411, 29)
-    assert (len(KEY_STRONG), len(KEY_WEAK), len(WEAK_PAIRS)) == (469, 33, 11)
+    assert (len(VOCABULARY), len(COLUMN_STRONG), len(COLUMN_WEAK)) == (281, 384, 54)
+    assert (len(KEY_STRONG), len(KEY_WEAK), len(WEAK_PAIRS)) == (438, 62, 21)
 
 
 def _joined(words: list[str], size: int) -> set[str]:
@@ -256,8 +257,130 @@ Awake,Resting Heart Rate,Steps,Floors,Intensity Minutes,Stress,Body Battery
 
 
 def test_the_columns_of_the_two_exports_that_we_know_of_are_not_masked() -> None:
+    """All but three: a weak word alone is masked, also where it is a real column name (review 1-4, A2: Time
+    is a bike brand, Media a place, Pulse a brand). Pinned, so that no other real name goes dark unnoticed."""
     masked = sorted({cell for cell in RECALLED_COLUMNS if not is_generic_cell(cell)})
-    assert masked == []
+    assert masked == ["Media", "Pulse", "Time"]
+
+
+def test_a_real_header_of_those_columns_over_numbers_is_confirmed_and_shown() -> None:
+    names = list(dict.fromkeys(RECALLED_COLUMNS))
+    rows = "\n".join(",".join(str(row * 10 + column) for column in range(len(names))) for row in range(5))
+    shape = csvscan.scan_csv(opener((",".join(names) + "\n" + rows + "\n").encode()))
+    assert shape.header_confirmed
+    shown = [cell for cell in shape.header if not cell.startswith("<")]
+    assert shown == [name for name in names if name not in {"Media", "Pulse", "Time"}]
+
+
+# ------------------------------------------------------------------ the reviewer's names (review 1-4, A2)
+
+# Words of the lists that are, on their own, a brand, a device, a place, a country or state code, or a name
+# (the reviewer's vocab_probe.py). None may be shown alone, in any case, as a cell, a key or a file name.
+REVIEWED_WORDS = """
+On Time Total Pulse Surface Ozone Carbon
+Index Descent Swim Sensor
+Media Sunrise Sunset Battery
+HR ID IN ON KG KM PK UV
+In Speed Body Daily Start Doc Sum Deco
+""".split()  # noqa: SIM905 - a readable block of words, not code
+
+# Names made of two or three list words that must not be shown either (brands, devices, the reviewer's
+# names built from "in" and "on").
+REVIEWED_PHRASES = ["On Running", "On Cloud", "Speed Sensor", "Cadence Sensor", "Bike Speed Sensor",
+                    "Part On", "Set On", "The On", "All In", "Min In", "Max In", "Sub In", "Sum In",
+                    "Long In", "Max Speed In", "Min Sub"]
+
+# What still passes, and is said so in the README: a brand, gear or free text made of a weak word next to a
+# strong one, or of strong words only. Pinned, so the README stays true.
+STILL_SHOWN = ["Time Sport", "Time Bike", "Carbon Bike", "Dirt Bike", "Fat Bike", "Track Bike", "Commute",
+               "Long Run", "Recovery Run", "Weight Loss", "Private Note", "Heart Rate Sensor",
+               "Upload All Private User Data"]
+
+# Real column and key names that must stay readable: weak words next to strong ones, and the fixed pairs.
+STILL_READABLE_CELLS = ["Max Speed", "Wind Speed", "Start Time", "Sunrise Time", "Sunset Time", "UV Index",
+                        "Max HR", "Avg HR", "Total Descent", "Total Ascent", "Body Battery",
+                        "Body Battery Drain", "Activity ID", "Distance (km)", "Weight (kg)", "Elapsed Time",
+                        "Average Speed", "Weather Ozone", "Surface Interval", "Total Steps", "Number of Runs",
+                        "Avg Stroke Rate"]
+STILL_READABLE_KEYS = ["heart_rate_id", "avgSpeed", "maxSpeed", "maxHr", "minHr", "avgHr", "startTimeGmt",
+                       "startTimeLocal", "deviceId", "activityId", "userProfilePK", "differenceBodyBattery",
+                       "sumDistance", "decoDive", "totalSteps", "summarizedActivitiesExport", "subSport",
+                       "sub_sport"]
+
+
+def _forms(word: str) -> list[str]:
+    return [word, word.lower(), word.upper(), word.capitalize()]
+
+
+def _key(text: str) -> str:
+    words = text.split()
+    return words[0].lower() + "".join(word.capitalize() for word in words[1:])
+
+
+@pytest.mark.parametrize("word", REVIEWED_WORDS)
+def test_a_reviewed_word_is_never_shown_alone(word: str) -> None:
+    for form in _forms(word):
+        assert not is_generic_cell(form), form
+        assert not is_generic_key(form), form
+        assert mask_component(f"{form}.csv") == "<word>.csv", form
+
+
+@pytest.mark.parametrize("phrase", REVIEWED_PHRASES)
+def test_a_reviewed_name_made_of_list_words_is_not_shown(phrase: str) -> None:
+    for form in (phrase, phrase.replace(" ", "-"), phrase.replace(" ", "_"), phrase.replace(" ", "")):
+        assert not is_generic_cell(form), form
+        assert not is_generic_key(form.replace("-", "_")), form
+    assert not is_generic_key(_key(phrase))
+    name = phrase.replace(" ", "_") + ".csv"
+    assert mask_component(name) != name
+
+
+def test_in_and_on_are_in_no_list() -> None:
+    """They spell names with the words next to them (Part_On, All-In, SumIn), and no column name needs
+    them."""
+    for words in (VOCABULARY, COLUMN_STRONG, COLUMN_WEAK, KEY_STRONG, KEY_WEAK):
+        assert not {"in", "on"} & words
+
+
+def test_no_reviewed_word_is_a_strong_word() -> None:
+    reviewed = {word.lower() for word in REVIEWED_WORDS} - {"in", "on"}
+    for which, words in STRONG_SETS.items():
+        assert not reviewed & words, (which, sorted(reviewed & words))
+    assert reviewed <= COLUMN_WEAK | KEY_WEAK
+    assert all(len(word) != 2 for word in KEY_STRONG)  # a two-letter word can be a code or initials
+
+
+@pytest.mark.parametrize("text", STILL_SHOWN)
+def test_what_the_readme_says_still_passes_does(text: str) -> None:
+    assert is_generic_cell(text)
+    assert is_generic_key(_key(text))
+
+
+def test_real_names_with_weak_words_stay_readable() -> None:
+    assert [cell for cell in STILL_READABLE_CELLS if not is_generic_cell(cell)] == []
+    assert [key for key in STILL_READABLE_KEYS if not is_generic_key(key)] == []
+
+
+def test_a_lone_weak_key_is_a_list_word_and_does_not_mask_its_record() -> None:
+    """``id`` alone is masked, but it is not a sign that the keys are data: the record keeps its field
+    names."""
+    assert is_list_key("id")
+    assert not is_generic_key("id")
+    shape = jsonscan.scan_json(opener(json.dumps({"id": 1, "distance": 2, "duration": 3}).encode()))
+    assert set(shape.paths) == {"$", "$.<key>", "$.distance", "$.duration"}
+    assert shape.maps_collapsed == 0
+    codes = jsonscan.scan_json(opener(json.dumps({"countries": {"HR": 3, "ID": 9}}).encode()))
+    assert not any("HR" in path or "ID" in path for path in codes.paths)
+
+
+def test_a_first_row_mostly_of_lone_weak_words_is_not_a_header() -> None:
+    """As before review 1-4, a first row needs 60 % of cells that would be shown: lone weak words do not
+    count, so a row like this one shows nothing (on main, "Max,Pace,Best Pool,Distance" was not a header
+    either)."""
+    shape = csvscan.scan_csv(opener(b"Time,Pulse,Media,Index,Distance\n1,2,3,4,5\n6,7,8,9,10\n1,2,3,4,5\n"))
+    assert not shape.header_confirmed
+    assert shape.header_failed == ("few_generic_words",)
+    assert not any(cell == "Distance" for cell in shape.header)
 
 
 def test_what_passes_is_what_a_second_reader_finds_generic_in_thousands_of_random_texts() -> None:

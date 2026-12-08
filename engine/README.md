@@ -189,31 +189,48 @@ hold everything.
 **Three word lists decide what a report may show of a name.** Anything in an export can be a person's value that merely
 looks like a name of something: a file name, a first CSV row, a JSON key. So there is no shape rule that lets a word
 through ("it looks like an identifier"): a word is shown only if it is in a fixed list of generic words, and everything
-else is masked. The lists are English, ASCII, lower case, and hold no first name, no surname, no place and no brand:
-`tests/test_vocabulary.py` checks every list against a list of several hundred such names (also the reviewer's: `best`,
-`pool`, `post`, `day`, `star`, `race`, `mass`, `bone`, `walk`, `fat`, `new`, `old`, `split`, `list`, `ride`, `meta`, device
-and bike brands), **and against every two words written together and every three short words** (`to` + `by` is Toby,
-which is why `to` and `by` are not in the path list). Each list contains the one before it:
+else is masked. The lists are English, ASCII and lower case. **They do not hold "no name at all"**: many everyday words
+are somebody's name, a place or a brand somewhere (`Health`, `Track`, `Commute`, `Recovery`), and no list can know every
+name. What they do promise: `tests/test_vocabulary.py` checks that no **strong** word (below) is one of several hundred
+first names, surnames, places, brands and devices (also the reviewers': `best`, `pool`, `post`, `day`, `star`, `race`,
+`mass`, `bone`, `walk`, `fat`, `new`, `old`, `split`, `list`, `ride`, `meta`, device and bike brands), that no such name is
+**two words written together or three short words** of the lists (`to` + `by` is Toby, which is why `to` and `by` are in
+no list), and that none of the brands, devices, places, codes and names of review 1-4 (`On`, `Time`, `Total`, `Pulse`,
+`Index`, `Descent`, `Media`, `Sunrise`, `HR`, `ID`, `KG`, `PK`, `Speed`, `Body`, `Daily`, `Doc`, `Sum`, `Deco`...) is
+shown on its own, as a file name, a cell or a key. What can still show is listed below ("What still passes"). Each list
+contains the one before it:
 
 | List | Words | Used for |
 |---|---|---|
-| path words (`masking.VOCABULARY`) | 296 | file and folder names |
-| column words (`vocabulary.COLUMN_STRONG` + `COLUMN_WEAK`) | 411 + 29 | CSV header cells |
-| key words (`KEY_STRONG` + `KEY_WEAK`) | 469 + 33 | JSON keys |
+| path words (`masking.VOCABULARY`) | 281 | file and folder names |
+| column words (`vocabulary.COLUMN_STRONG` + `COLUMN_WEAK`) | 384 + 54 | CSV header cells |
+| key words (`KEY_STRONG` + `KEY_WEAK`) | 438 + 62 | JSON keys |
 
-A **weak** word is generic but also somebody's name or a place: `max`, `min`, `pace`, `power`, `watts`, `cadence`, `low`, `high`,
-`pool`, `long`, `wind`, `cloud`, `best`, `day`, `sessions`, `fat`, `mass`, `rem` (and for JSON keys `key`, `parent`,
-`rule`, `list`)... It is shown only when a strong word stands right beside it in
-the same cell or key (`Max Heart Rate`, `Pool Length`, `Elevation Low`), or as one of eleven fixed pairs (`Max Watts`,
-`Fat mass`, `Max Cadence`). Alone, or next to another weak word (`Best Pool`, `Day Post`, `bestPool`), it is masked; the path list has no
-weak words at all. Everything is compared **in ASCII only**: a piece with any other character is never a word (the Kelvin
-sign lower-cases to a plain `k`, and must not turn into the word it spells), and a cell or key with a digit, `@` or any
-non-ASCII character is masked whole. **The words are English.** A column or key in another language shows as `<cell ...>` or
-`<key>`; column and key names are not personal, so Ákos can tell Claude what they are, and the lists can be extended.
+A **weak** word is generic, but on its own it is also somebody's name, a place, a country or state code, a brand or a
+device: `max`, `min`, `pace`, `power`, `watts`, `cadence`, `low`, `high`, `pool`, `long`, `wind`, `cloud`, `best`, `day`,
+`sessions`, `fat`, `mass`, `rem`; since review 1-4 also `time`, `total`, `pulse`, `surface`, `ozone`, `carbon` (brands),
+`index`, `descent`, `swim`, `sensor` (Garmin devices), `media`, `sunrise`, `sunset`, `battery` (places), `speed`, `body`,
+`daily`, `start`, `doc` (names), and **every word of two letters** (`hr`, `id`, `kg`, `km`, `uv`, `of`: a code or
+initials); for JSON keys also `key`, `parent`, `rule`, `list`, `sum`, `deco`, `pk`, `sub`. **The rule: a weak word is
+shown only inside a longer name, with a strong word right beside it in the same cell or key** (`Elapsed Time`,
+`avgSpeed`, `heart_rate_id`, `Max Heart Rate`, `Pool Length`), or as one of 21 fixed pairs of real column names (`Max
+Watts`, `Fat mass`, `Max Speed`, `Wind Speed`, `Start Time`, `UV Index`, `Max HR`, `Total Descent`, `Body Battery`; never a
+pair that names a device, such as `Speed Sensor`). Alone, or next to weak words only (`Time`, `On Cloud`, `Speed Sensor`,
+`Best Pool`), it is masked: **so a real column or key that is one weak word is masked too** (Strava's `Media`, Garmin's
+`Time`, Withings' `Pulse`, a JSON key `id`). Such a key is still made of list words: alone it does not make the JSON
+one-type rule below take an object for a map, but it counts as "not shown" for the half rule, as it always did; and a
+CSV first row needs 60 % of cells that would be shown, so lone weak words do not help it become a header. `in` and
+`on` are in no list at all: they spell names with the word beside them (`Part_On`, `All-In`, `SumIn`) and no column
+name needs them. The path list has no weak words: a weak word is
+not a path word, so Strava's `media/` folder shows as `<word>/`. Everything is compared **in ASCII only**: a piece with
+any other character is never a word (the Kelvin sign lower-cases to a plain `k`, and must not turn into the word it
+spells), and a cell or key with a digit, `@` or any non-ASCII character is masked whole. **The words are English.** A
+column or key in another language shows as `<cell ...>` or `<key>`; column and key names are not personal, so Ákos can
+tell Claude what they are, and the lists can be extended (a weak word that should be strong, too).
 
 **Name patterns.** Every part of a path is read left to right and replaced piece by piece: an e-mail address is
 `<email>`, a UUID `<uuid>`, a run of 8 or more hex characters that is not only digits `<hex>`, a run of digits `<n>`,
-and a run of letters stays only if it is made of words from the path list (`activities`, `media`, `uploaded`, `files`,
+and a run of letters stays only if it is made of words from the path list (`activities`, `uploaded`, `files`,
 `part`, `summarized`, `fitness`, `connect`, ...), else it is `<word>`. A run is split on case changes and lower-cased
 before the look-up, so `summarizedActivities` stays readable. `max`, `di` and `met` are only kept as the exact adjacent
 pairs `MaxMet` and `DI_CONNECT` (both second readings, `pattern_is_safe` and the test's own checker, hold a phrase word to
@@ -225,41 +242,55 @@ a third reading on thousands of random names. When in doubt a piece is masked.
 **CSV.** Per file pattern and shape: rows, columns, delimiter (comma, semicolon, tab, pipe), an encoding guess
 (ascii, utf-8, utf-8 with BOM, utf-16, "not utf-8", read as windows-1252). The first row can be a person's data that only
 looks like a header (a list of names, gear, a pivot table), so two things must hold before a cell is shown. First, the
-first row is **confirmed as a header**, by structure:
+first row is **confirmed as a header**, by structure (`csvscan.judge_header`). All four must hold:
 
-1. there are at least two data rows, and the first two rows have the same number of cells;
-2. at least 60 % of the filled cells of the first row are generic column words (see above), and at least one is;
-3. at least 80 % of the data rows (of the first 200) have that many cells;
-4. the data below looks like data, column by column: among the columns that have any value, at least half have
-   digits in at least 60 % of their cells (also fractions and circled digits). A first row of words over columns of words
-   fails this; so does a list of names with a number in only one column.
+1. there are at least two data rows below it (blank lines do not count);
+2. the first data row has as many cells as the first row, and so do at least 80 % of the data rows (of the first 200);
+3. of the filled cells of the first row (of its first 400 cells), at least 60 % are generic, so that they would be
+   shown (a weak word alone, such as `Time`, does not count), and at least one is;
+4. the data below looks like data, column by column: among the columns (of the first 400) that hold anything in those
+   data rows, at least one, and at least half, have digits in at least 60 % of their filled cells (also fractions,
+   circled digits and digits of other scripts). A first row of words over columns of words fails this; so does a list
+   of names with a number in only one column.
 
-Second, **each cell** of a confirmed header is shown only if every word in it is a generic column word (or a weak word
-with a strong one beside it). Every other cell, and every cell of a row that is not confirmed, is `<cell 4-8 chars>`: a
-length *range* (1-3, 4-8, 9-16, 17-32, 33+), never the exact length. Repeated column names are shown as repeated
-(Strava's `activities.csv` repeats `Elapsed Time` and `Distance`). A masked first row says which rules it did not meet, in
-fixed words: `too_few_rows`, `row_widths_differ`, `few_generic_words` (with "3 of 91 cells") and `data_not_numeric`.
-**Changed from the first version:** the row-wide veto "every cell is name-shaped" and the `--lenient-headers` flag are
-gone. They protected nothing once each cell is checked against the list, and they hid a whole real header for one odd
-cell (a digit, a long cell). **Not caught:** a table with no header at all whose first row is made only of generic column
-words and whose other rows hold digits (`Distance,Elapsed Time` over numbers): it is shown, and it holds nothing personal
-(`test_known_gap_...`). A line over 1 MiB makes the file unreadable (`csv_unreadable`); of each sampled row only the first
-400 cells are kept (its real width is still counted).
+Second, **each cell** of a confirmed header is shown only if it is generic itself: every word in it is a column word, every
+weak word has a strong one beside it or is in a fixed pair, and it is ASCII, has no digit, starts with a letter and is at
+most 48 characters long. Every other cell, and every cell of a row that is not confirmed, is `<cell 4-8 chars>`: a
+length *range* (1-3, 4-8, 9-16, 17-32, 33+), never the exact length; an empty cell is `<empty>`. The first 200 cells of
+the first row are listed. Repeated column names are shown as repeated (Strava's `activities.csv` repeats `Elapsed Time`
+and `Distance`). A masked first row says which rules it did not meet, in fixed words: `too_few_rows`,
+`row_widths_differ`, `few_generic_words` (with "3 of 91 cells": the cells that would not be shown) and
+`data_not_numeric`. **Changed from the first version:** the row-wide veto "every cell is name-shaped" and the
+`--lenient-headers` flag are gone. They protected nothing once each cell is checked against the list, and they hid a
+whole real header for one odd cell (a digit, a long cell). A first row made of list words over numbers is taken for a
+header even when it is data: see "What still passes" (`test_known_gap_...`). A line over 1 MiB makes the file
+unreadable (`csv_unreadable`); of each sampled row only the first 400 cells are kept (its real width is still counted).
 
 **JSON.** Key paths (`$.items[].distance`) with the types found (`string`, `number`, `boolean`, `null`, `object`,
 `array`) and counts, arrays as the range of their lengths, and for a group of files how many of them have each path. A key
 is shown only if every word in it (split on `_` and case changes) is a key word and it has no digit and is at most 40
 characters long; every other key is `<key>` (`hr_219`, `Anna2`, `_15_07_31`, `vO2Max`, names, dates, e-mail addresses:
-**keys with a digit are masked, also real ones such as `vO2MaxValue`**). An object whose keys are **mostly (more than
-half) not key words** is taken for a map keyed by data, and ALL its keys are `<key>`, whatever the values are (a gear map
-with a missing entry, an optional field, values of different types, two keys); a list of one-key objects with unknown
-keys comes out as `[].<key>`. Files of one name pattern are one group when their key paths overlap by 80 % or more: files
+**keys with a digit are masked, also real ones such as `vO2MaxValue`**). An object can be **a map keyed by data** (gear,
+places or days keyed by name), and then ALL its keys are `<key>`, the generic ones too. It is taken for one when
+either **it has a key that is not made of list words** (a word in no list, a digit, another alphabet; a weak word alone
+such as `id` is a list word) **and all its values that are not null have one type** (all numbers, all objects...:
+`{"Carbon": .., "Zyphox": ..}`, `{"HR": 3, "HU": 9}`; new in review 1-4), or **more than half of its keys would not be
+shown** (lone weak words too), whatever the values are (a missing entry, an optional field, mixed types; the rule from
+before). **The objects of one list are judged together**, as one object, and each one alone as well; an object is
+masked when either says so. So a list of one-key objects (`[{"Carbon": ..}, {"Zyphox": ..}]`) is a map like any other.
+A record keeps its field names: an unknown key among values of several types (`{"distance": 1, "name": "x", "Zorbald":
+[1]}`) masks only itself, **but a record whose values are all numbers (nulls aside) and that has one such key looks like
+a map, and none of its keys is shown**; in a list of such records, one such key masks the keys of all of them (the price
+of the rule; a record with strings or objects among its values keeps them). To judge a list, its objects are looked at
+before it is walked, each key once; that look has the same budget as the walk (2,000,000 keys per file), and past it
+the keys are masked and the file is marked as read only in part. **Nothing that was masked before review 1-4 is shown
+now**: a differential run over 60,000 cells, keys and file names, 6,000 tables and 6,000 JSON documents against main's
+code found none. Files of one name pattern are one group when their key paths overlap by 80 % or more: files
 with exactly the same paths are found by a hash of the paths, the rest are compared with the (at most 16) groups of the
 same name pattern, and past 16 a file joins the closest one and the group says so; at most 1,000 JSON groups and 2,000 CSV
 groups are listed, the files beyond are counted. Depth is capped at 12, paths at 400 per file, **values at 2,000,000 per
 file** (the walk stops there and the report says so), size at 48 MiB (a larger file is counted as `json_too_large`, not
-read). **Not caught:** a key made only of generic words that is a value anyway (a gear item called `Bike`), in an object
-whose other keys are generic words as well. Values are never read into the report.
+read). What can still show is in "What still passes". Values are never read into the report.
 
 **FIT.** Every FIT file (plain or `.gz`) is decoded once; its `file_id.type` is the class (`activity`, `monitoring_b`,
 `settings`, ...). A type Garmin's profile does not name is shown as its number (`type 49`): that number is the thing to
@@ -269,6 +300,42 @@ counted). Activity files are also run through the engine's real reader: how many
 Never times, serials, positions or values. **A file over 32 MiB (decompressed), or with more than 500,000 messages (the
 decode is stopped at the 500,001st), is not decoded: it is counted as `too_large`** next to the error codes. A GPX or TCX
 over 64 MiB (decompressed) is counted the same way.
+
+**FIT field names are never chosen by a value.** Garmin's profile has "sub-fields": the SDK's decoder gives a field a
+second name when another field holds a certain value, so the name tells that value. `product` becomes `garmin_product` or
+`favero_product` by the manufacturer, `total_cycles` becomes `total_strides`, `total_strokes` or `total_pushes` by the
+sport, `cycles` becomes `steps` or `strokes` by the activity type, `device_type` becomes `antplus_device_type` by the
+source, `event.data` becomes `radar_threat_alert`, `gear_change_data` or `hr_high_alert` by the event, and some of them
+expand into more fields (`radar_threat_count`, `rear_gear_num`). So the inventory (and `trailden-engine structure`)
+decode with sub-fields off (`decode_fit(..., expand_sub_fields=False)`): the field is counted under its own name
+(`product`, `total_cycles`, `data`). The workout reader still decodes with them on, and is not changed. The inventory
+hands the same messages to the reader to count what it can read; the reader takes one thing from a sub-field, the
+device's product text (`garmin_product`), which the count does not use, and
+`tests/test_inventory_fit_fields.py` checks that every read gives the same result both ways (made-up files and the
+public samples). How many sessions were on foot, on the bike or in the water is therefore not in the report; showing it
+would be a decision of its own.
+
+**What still passes** (said plainly; review 1-4, A2). The lists cannot know every name, so a value spelled only with list
+words can still be shown:
+
+- **A CSV first row made of list words over numbers** is taken for a header and its generic cells are shown, even when
+  it is data: a pivot table `Month,Commute,Dirt Bike` over numbers shows `Month | Commute | Dirt Bike`; a table with no
+  header whose first row is `Long Run,,,,` shows `Long Run`. The weak words close a part of this: `Carbon`, `Time` or
+  `Speed` alone now show as `<cell ...>`, so the reviewer's pivot `Month,Carbon,Commute,Dirt Bike,Zyphox` now shows
+  `Month | <cell 4-8 chars> | Commute | Dirt Bike | <cell 4-8 chars>`.
+- **A file or folder name made of path words** is shown as it is: `routes/Recovery_Run.gpx`, a folder `Run Club`. Closed
+  by the list changes: `On Running` is `<word> Running`, `Time.txt` is `<word>.txt`,
+  `SwimBikeRun_0_summarizedActivities.json` is `<word>BikeRun_<n>_summarizedActivities.json`, `Part_On` is
+  `Part_<word>`.
+- **A sentence made of list words** passes as a cell, a key and a file name: `Upload All Private User Data`.
+- **A brand, gear or free text made of a weak word next to a strong one, or of strong words only**: `Time Sport`,
+  `Time Bike`, `Carbon Bike`, `Dirt Bike`, `Track Bike`, `Commute`, `Long Run`, `Recovery Run`, `Weight Loss`,
+  `Private Note`, `Heart Rate Sensor` (pinned in `tests/test_vocabulary.py`, `STILL_SHOWN`, so this list stays true).
+- **A JSON key made only of list words that is a value anyway** (`Commute`), in an object or list whose other keys are
+  list words too, or alone in an object that is not in a list (`{"shoes": {"Commute": ..}}`).
+
+Strava's and Garmin's own files have real headers and fixed keys, so the likelier place for such a value is a file name
+(the account name is in Garmin's file names). Read the report before pasting it.
 
 **Time and memory.** Measured on the dev box (Python 3.12, one core used), each in a fresh process:
 

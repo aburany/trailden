@@ -10,20 +10,23 @@ shape alone never decides what is shown. Two things have to hold, and the second
 1. The first row is confirmed as a header, by structure. All of this must hold:
    - there are at least two data rows below it, and the first two rows have the same number of cells;
    - at least 80 % of the data rows (of the first 200) have that many cells;
-   - at least 60 % of the filled cells of the first row are generic column words (so a row of names is not a
-     header, however it is shaped), and at least one is;
+   - at least 60 % of the filled cells of the first row are generic column words, shown as they are (so a row
+     of names is not a header, however it is shaped; nor is a row of weak words alone, such as ``Time``), and
+     at least one is;
    - the data below looks like data, column by column: among the columns that have any value, at least half
      have digits in at least 60 % of their cells (dates, ids, numbers). A first row of words over columns of
      words fails this; so does a list of names with a number in only one column.
-2. Each cell of a confirmed header is shown only if every word in it is in the fixed list of generic column
-   words. Every other cell, and every cell of a row that is not confirmed, shows as ``<cell 4-8 chars>``: a
-   length bucket (1-3, 4-8, 9-16, 17-32, 33+), never the exact length.
+2. Each cell of a confirmed header is shown only if it is generic itself (``vocabulary.is_generic_cell``:
+   every word is a column word, and every weak word has a strong one beside it). Every other cell, and every
+   cell of a row that is not confirmed, shows as ``<cell 4-8 chars>``: a length bucket (1-3, 4-8, 9-16, 17-32,
+   33+), never the exact length.
 
 A first row that fails the structure says which rules it did not meet, in fixed words: ``too_few_rows``,
 ``row_widths_differ``, ``few_generic_words`` (with how many of how many cells are not generic) and
-``data_not_numeric``. What can still be shown: a table with no header at all whose first row is made only of
-generic column words and whose other rows hold digits (``Ride,Run,Swim`` over numbers): nothing personal.
-The words are English: a column in another language shows as ``<cell ...>``.
+``data_not_numeric``. What can still be shown: a first row made only of generic column words over rows that
+hold digits, also when it is data (a pivot table of gear made of list words, ``Month,Commute,Dirt Bike``; a
+table with no header whose first row is ``Long Run``): see "What still passes" in engine/README.md. The words
+are English: a column in another language shows as ``<cell ...>``.
 
 Reading is bounded: a line longer than ``MAX_LINE_CHARS`` makes the file unreadable (``csv_unreadable``), and
 only the first ``MAX_CELLS`` cells of each of the first ``SAMPLE_ROWS`` rows are kept.

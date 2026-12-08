@@ -701,7 +701,7 @@ limit, under the unit name `trailden-inventory`. When systemd stops the unit (th
 limit) the program turns the SIGTERM into a normal exit, so a half-made `.partial-*` folder is removed; only a kill by force
 (or the memory limit) leaves one, and the next run removes it. It never prints the ZIP's name after the list. The rules of the unpacking and of the report are in
 `engine/README.md`, "Archives and the inventory". Even so, read the report before you paste it: it shows CSV column names
-and JSON keys that are generic English words from a fixed list (see the "not caught" notes there).
+and JSON keys that are generic English words from a fixed list (see "What still passes" there).
 
 What only the NAS can prove: that every sandbox property is accepted inside the Incus container (the web and worker units
 already use most of them; `ReadOnlyPaths` and `PrivateNetwork` are new here, and the tests only check that the script asks for

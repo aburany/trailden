@@ -52,7 +52,8 @@ from trailden_engine.testing.archives import PERSONA
     ("Zorbald Quixley.gpx", "<word> <word>.gpx"),
     ("ZorbaldQuixley_activities.csv", "<word>_activities.csv"),
     ("ZorbaldActivities.csv", "<word>Activities.csv"),
-    ("run_in_Pfeffernussville.tcx.gz", "run_in_<word>.tcx.gz"),
+    # "in" and "on" are in no list (review 1-4: Part_On, All-In spell names).
+    ("run_in_Pfeffernussville.tcx.gz", "run_<word>_<word>.tcx.gz"),
     # A name that is also a first name is not generic: "max" and "di" only count in the known pairs.
     ("Max_Mustermann.json", "<word>_<word>.json"),
     ("di.json", "<word>.json"),
@@ -285,7 +286,8 @@ def json_shape(document: object) -> jsonscan.JsonShape:
 
 def test_key_paths_types_and_array_lengths_without_values() -> None:
     shape = json_shape({"items": [{"id": 1, "name": "x", "values": ["a", "b"]}, {"id": 2, "name": None}]})
-    assert set(shape.paths) == {"$", "$.items", "$.items[]", "$.items[].id", "$.items[].name",
+    # A lone "id" is a weak word (a country or state code; review 1-4): masked, and the record keeps the rest.
+    assert set(shape.paths) == {"$", "$.items", "$.items[]", "$.items[].<key>", "$.items[].name",
                                 "$.items[].values", "$.items[].values[]"}
     assert dict(shape.paths["$.items[].name"].types) == {"string": 1, "null": 1}
     assert (shape.paths["$.items"].array_min, shape.paths["$.items"].array_max) == (2, 2)
@@ -304,11 +306,11 @@ def test_a_key_is_shown_only_if_every_word_in_it_is_a_generic_word(key: str, sho
     assert shown or jsonscan.shown_key(key) == "<key>"
 
 
-def test_an_object_whose_keys_are_mostly_not_generic_words_has_all_keys_masked() -> None:
+def test_an_object_whose_keys_look_like_data_has_all_keys_masked() -> None:
     gear = {name: {"type": "bike", "km": n} for n, name in enumerate(
         ["Gravelhawk", "Zyphox", "Quokkarider", "Blinkwheel", "akos_b"])}
     shape = json_shape({"gear": gear})
-    assert "$.gear.<key>.km" in shape.paths
+    assert "$.gear.<key>.type" in shape.paths  # "km" alone is a weak word (review 1-4): masked by itself
     assert not any(name in path for path in shape.paths for name in gear)
     assert shape.maps_collapsed == 1
     # Whatever the values are: a missing entry, an optional field, mixed types, a small map.
@@ -324,10 +326,15 @@ def test_an_object_whose_keys_are_mostly_not_generic_words_has_all_keys_masked()
     mixed = json_shape({"gear": {"name": 1, "Zorbald": 2, "Quixley": 3}})
     assert "$.gear.name" not in mixed.paths
     assert "$.gear.<key>" in mixed.paths
-    # One unknown key among generic ones is masked on its own.
+    # One unknown key among values of one type: the keys are data, all are masked (review 1-4, A2: this used
+    # to show "name" and "type", which is how a gear map of list words next to one real name came out).
     single = json_shape({"gear": {"name": 1, "type": 2, "Zorbald": 3}})
-    assert {"$.gear.name", "$.gear.type", "$.gear.<key>"} <= set(single.paths)
-    assert single.maps_collapsed == 0
+    assert set(single.paths) == {"$", "$.gear", "$.gear.<key>"}
+    assert single.maps_collapsed == 1
+    # One unknown key among values of several types (a record) is masked on its own.
+    record_with_one = json_shape({"gear": {"name": 1, "type": "x", "Zorbald": 3}})
+    assert {"$.gear.name", "$.gear.type", "$.gear.<key>"} <= set(record_with_one.paths)
+    assert record_with_one.maps_collapsed == 0
 
 
 def test_deep_and_wide_documents_are_capped_not_refused() -> None:
@@ -377,8 +384,9 @@ def test_strava_patterns_and_counts(strava: Described) -> None:
     assert patterns["activities/<n>.fit"] == 1
     assert patterns["activities/<n>.gpx"] == 1
     assert patterns["activities/<n>.tcx.gz"] == 1
-    assert patterns["media/<uuid>.jpg"] == 2
-    assert patterns["media/<word>_<word>.jpg"] == 1
+    # "media" is a place (review 1-4): not a path word, so Strava's media folder is masked.
+    assert patterns["<word>/<uuid>.jpg"] == 2
+    assert patterns["<word>/<word>_<word>.jpg"] == 1
     assert patterns["<word>_<word>_contacts.csv"] == 1
     assert sum(patterns.values()) == strava.built.files == strava.inventory.archive.files
     assert strava.inventory.archive.number == 1
@@ -458,7 +466,8 @@ def test_garmin_json_structure(garmin: Described) -> None:
     assert paths["$[].summarizedActivitiesExport"].array_max == 6
     assert paths["$[].summarizedActivitiesExport[].avgHr"].types == {"number": 6}
     assert paths["$[].summarizedActivitiesExport[].note"].types == {"null": 6}
-    by_date = groups["DI_CONNECT/DI-Connect-Wellness/<n>-<n>-<n>_<n>-<n>-<n>_<n>_dailyData.json"]
+    # "daily" is a name (review 1-4): not a path word.
+    by_date = groups["DI_CONNECT/DI-Connect-Wellness/<n>-<n>-<n>_<n>-<n>-<n>_<n>_<word>Data.json"]
     assert {row.path for row in by_date.paths} == {
         "$", "$.entries", "$.entries.<key>", "$.entries.<key>.owner", "$.entries.<key>.steps"}
     preferences = groups["DI_CONNECT/DI-Connect-User/preferences.json"]

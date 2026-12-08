@@ -59,6 +59,9 @@ CSV_CASES: list[tuple[str, str, str, tuple[str, ...]]] = [
      ("Best Pool", "Day Post", "Max")),
     ("a_name_made_of_words_in_one_cell", "Anna Best,Mark Pool\n1,2\n3,4\n5,6\n", "utf-8",
      ("Anna", "Best", "Mark", "Pool")),
+    # A row of lone weak words is not a header: its one strong cell stays masked, as before review 1-4.
+    ("a_first_row_of_lone_weak_words", "Max,Pace,Best Pool,Commute\n1,2,3,4\n5,6,7,8\n9,1,2,3\n", "utf-8",
+     ("Max", "Pace", "Best Pool", "Commute")),
 ]
 
 
@@ -123,6 +126,31 @@ JSON_CASES: list[tuple[str, object, tuple[str, ...]]] = [
      ("Zorbald", "Quixley", "Anna")),
     ("a_name_made_of_common_words", {"bestPool": 1, "day_post": 2, "units": "x"}, ("bestPool", "day_post")),
     ("a_key_with_a_non_ascii_letter", {"Z\u00f6rbald": 1, "units\u212a": 2}, ("rbald", "units\u212a")),
+    # Review 1-4, A2: values spelled with list words, next to one key that is not a list word. The values of
+    # each map have one type, so ONE such key is enough to mask them all (no longer "more than half").
+    ("a_gear_map_with_one_unknown_name", {"gear": {"Carbon": {"odometer": 1}, "Zyphox": {"odometer": 2}}},
+     ("Carbon", "Zyphox")),
+    ("a_map_of_country_codes", {"countries": {"HR": 3, "HU": 9}}, ("HR", "HU")),
+    ("four_bikes_one_unknown", {"bikes": {"TimeBike": 1, "DirtBike": 2, "Quokkarider": 3, "TrackBike": 4}},
+     ("TimeBike", "DirtBike", "Quokkarider", "TrackBike")),
+    ("a_map_of_list_words_with_a_null", {"gear": {"Commute": 1, "Training": None, "Zyphox": 2}},
+     ("Commute", "Training", "Zyphox")),
+    # One-key objects in a list are judged with their siblings, as one map.
+    ("one_key_objects_in_a_list", [{"Commute": {"odometer": 1}}, {"Zyphox": {"odometer": 2}}],
+     ("Commute", "Zyphox")),
+    ("objects_in_a_list_judged_together", [{"Commute": 1, "Training": 2}, {"Zyphox": 3, "Running": 4}],
+     ("Commute", "Training", "Zyphox", "Running")),
+    # Closed by the word lists, not by the map rule (one key, or keys that are all list words).
+    ("a_lone_one_key_object_named_by_a_brand", {"shoes": {"OnCloud": {"odometer": 3}}}, ("OnCloud", "Cloud")),
+    ("a_map_of_names_made_of_list_words", {"names": {"Speed": 1, "Daily": 2, "Body": 3, "In": 4}},
+     ("Speed", "Daily", "Body", "In")),
+    ("a_map_of_devices_made_of_list_words", {"devices": {"Index": 1, "Descent": 2, "SpeedSensor": 4}},
+     ("Index", "Descent", "SpeedSensor")),
+    # Nothing that was masked before review 1-4 may show now: an object in a list is still judged alone too,
+    # and keys that are not shown (also lone weak words) still count for the half rule.
+    ("an_odd_object_in_a_list_of_records", [{"distance": 1, "name": "x"},
+                                            {"Zorbald": 1, "Quixley": "y", "Commute": [1]}], ("Commute",)),
+    ("lone_weak_keys_count_for_the_half_rule", {"Commute": 1, "Max": "x", "Best": [1]}, ("Commute",)),
 ]
 
 
@@ -130,6 +158,28 @@ JSON_CASES: list[tuple[str, object, tuple[str, ...]]] = [
                          ids=[case[0] for case in JSON_CASES])
 def test_a_planted_value_is_never_shown_as_a_json_key(document: object, markers: tuple[str, ...]) -> None:
     assert_paths_clean(json_paths(document), markers)
+
+
+def test_a_record_with_values_of_several_types_keeps_its_field_names() -> None:
+    """The other side of the rule: an unknown key in a record (values of several types) masks only itself."""
+    paths = json_paths({"distance": 1, "name": "x", "Zorbald": [1], "note": None})
+    assert {"$.distance", "$.name", "$.note", "$.<key>"} <= paths
+    listed = json_paths([{"distance": 1, "name": "x"}, {"distance": 2, "name": "y", "Zorbald": 3}])
+    assert {"$[].distance", "$[].name", "$[].<key>"} <= listed
+    single = json_paths([{"summarizedActivitiesExport": [{"distance": 1}]}])
+    assert "$[].summarizedActivitiesExport[].distance" in single
+
+
+def test_a_list_too_long_to_look_at_first_shows_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Objects in a list are judged together, so the list is looked at before it is walked. That look is
+    bounded like the walk: past the budget, every key of the list's objects is masked, and the file says
+    so."""
+    monkeypatch.setattr(jsonscan, "MAX_NODES", 50)
+    document = [{"distance": n, "name": "x"} for n in range(100)]
+    shape = jsonscan.scan_json(opener(json.dumps(document).encode()))
+    assert not any("distance" in path or "name" in path for path in shape.paths), sorted(shape.paths)
+    assert shape.truncated
+    assert shape.nodes_capped
 
 
 def test_a_keys_with_digits_hide_the_digits() -> None:

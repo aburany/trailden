@@ -10,18 +10,29 @@ There are three lists, each a superset of the one before, and the one for file a
 
 - ``COLUMN_STRONG``: the path words, plus the words of the columns Strava and Garmin write (``elapsed``,
   ``heart``, ``elevation``...);
-- ``COLUMN_WEAK``: generic words that are also somebody's name or a place (``max``, ``min``, ``pace``,
-  ``power``, ``low``, ``high``, ``pool``, ``long``...). A weak word is shown only when a strong word stands
-  right next to it in the same cell or key (``Max Heart Rate``, ``Pool Length``). Alone, or next to another
-  weak word (``Best Pool``, ``Day Post``), it is masked;
+- ``COLUMN_WEAK``: generic words that are, on their own, also somebody's name, a place, a country or state
+  code, a brand or a device (``max``, ``pace``, ``pool``, ``time``, ``speed``, ``media``, ``index``, ``id``,
+  ``hr``...; every two-letter word is weak). A weak word is shown only when a strong word stands right next to
+  it in the same cell or key (``Max Heart Rate``, ``Elapsed Time``, ``avgSpeed``, ``heart_rate_id``), or in
+  one of the fixed pairs of real names (``Max Speed``, ``Start Time``, ``UV Index``). Alone, or next to
+  another weak word (``Time``, ``Best Pool``, ``Speed Sensor``), it is masked;
 - ``KEY_STRONG``: the column words plus the words JSON field names use (``gmt``, ``dto``, ``uuid``...).
 
-No first name, no surname, no place and no brand is in any list; ``tests/test_vocabulary.py`` checks the lists
-against a list of such names, also for every two (and short three) words written together. The lists are
-English: a column in another language is masked, and its name can be told by the user, because a column
-name is not personal. Words are compared in lower case and in ASCII only: a cell or key with any other
-character is masked whole (a look-alike letter such as the Kelvin sign must not turn into the word it spells),
-and so is any cell or key with a digit (``hr_219``, ``Anna2``, ``_15_07_31``).
+``in`` and ``on`` are in no list: they spell names with the words next to them (``Part_On``, ``All-In``) and
+no column name needs them. ``tests/test_vocabulary.py`` checks that no strong word is a first name, a surname,
+a place or a brand of its list of several hundred, also for every two (and short three) words written
+together, and that none of the reviewer's brands, devices, places, codes and names is shown alone. A weak word
+is still in the lists, so a brand or a gear name made of a weak word next to a strong one (``Time Sport``,
+``Dirt Bike``) or of strong words only (``Commute``, ``Recovery Run``) is shown: the lists cannot know every
+name.
+
+``is_list_key`` tells apart a key made of list words (masked when a weak word has no strong one beside it)
+from one with a word in no list: ``jsonscan`` takes only the second kind as a sign, for its one-type rule,
+that an object's keys are data. The lists are English: a column in another language is masked, and its name
+can be told by the user, because a column name is not personal. Words are compared in lower case and in ASCII
+only: a cell or key with any other character is masked whole (a look-alike letter such as the Kelvin sign must
+not turn into the word it spells), and so is any cell or key with a digit (``hr_219``, ``Anna2``,
+``_15_07_31``).
 """
 
 from __future__ import annotations
@@ -35,52 +46,59 @@ from trailden_engine.inventory.masking import split_camel
 
 _COLUMN_EXTRA = """
 active actual adjusted aerobic anaerobic apparent ascent athlete average avg awake
-balance battery bearing body bpm
-carbon category commute competition condition count cycles
-decompression descent description dewpoint diastolic difficulty distance downhill drain duration
+balance bearing bpm
+category commute competition condition count cycles
+decompression description dewpoint diastolic difficulty distance downhill drain duration
 effect effort elapsed elevation estimated exertion explored
 favorite filename flagged floors
 gain gps grade gradient grit ground gust
-hour hours hr humidity
-id
+hour hours humidity
 jump
-kcal kg km kph
+kcal kph
 lat latitude length lifted lng longitude loss
 maximum minute moving mph
 name negative newly normalized number
-observation odometer oscillation ozone
+observation odometer oscillation
 percent perceived phase positive precipitation prefer pressure probability
 relative resting rpm
-second seconds speed stamina stopped stride stroke strokes sunrise sunset surface swolf systolic
+second seconds stamina stopped stride stroke strokes swolf systolic
 temp timer timezone title tss
-uphill utc uv
+uphill utc
 value vertical visibility
 weather weighted work
 """.split()  # noqa: SIM905 - a readable block of words, not code
 
 _KEY_EXTRA = """
-account active address auto begin birth calc calendar city code count country created data deco
+account active address auto begin birth calc calendar city code count country created data
 difference display dive dto email enabled event export first gender gmt has heat hours images label
 language last locale location manual manufacturer map message modified moderate msb lsb owner
-phone pk polyline product profile purposeful region serial source sport sub sum summarized text
+phone polyline product profile purposeful region serial source sport summarized text
 timestamp unit units updated uuid valid values version vigorous visible
 """.split()  # noqa: SIM905
 
-# Words that are also somebody's name or a place: shown only next to a strong word.
+# Words that are, on their own, also somebody's name, a place, a country or state code, a brand or a device:
+# shown only next to a strong word. Every word of two letters is weak (a code, or initials). Review 1-4 added
+# time, total, pulse, surface, ozone, carbon (brands), index, descent, swim, sensor (devices), media, sunrise,
+# sunset, battery (places), hr, id, kg, km, uv, of (two letters), speed, body, daily, start, doc (names).
 _COLUMN_WEAK = """
-best bone cadence cloud cover day days deep dirt end fat flow high left light long low mass max min moon
-pace pool power rem right sessions watts wind
+battery best body bone cadence carbon cloud cover daily day days deep descent dirt doc end fat flow high hr
+id index kg km left light long low mass max media min moon of ozone pace pool power pulse rem right sensor
+sessions speed start sunrise sunset surface swim time total uv watts wind
 """.split()  # noqa: SIM905
 
-# More weak words for JSON keys only.
+# More weak words for JSON keys only (review 1-4 added deco, sum: names; pk: a code; sub: "MinSub").
 _KEY_WEAK_EXTRA = """
-key list parent rule
+deco key list parent pk rule sub sum
 """.split()  # noqa: SIM905
 
-# Two weak words that may stand together, because the pair is a column of its own (Strava's "Max Watts").
+# Two weak words that may stand together, because the pair is a column of its own (Strava's "Max Watts"). Only
+# real column and key names, never a name that is a device or a product ("Speed Sensor").
 WEAK_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("max", "watts"), ("max", "power"), ("min", "power"), ("max", "pace"), ("min", "pace"), ("best", "pace"),
     ("fat", "mass"), ("bone", "mass"), ("max", "cadence"), ("min", "cadence"), ("cloud", "cover"),
+    # review 1-4: real names made of two words that became weak
+    ("max", "speed"), ("wind", "speed"), ("max", "hr"), ("min", "hr"), ("start", "time"), ("sunrise", "time"),
+    ("sunset", "time"), ("uv", "index"), ("total", "descent"), ("body", "battery"),
 })
 
 COLUMN_STRONG: frozenset[str] = frozenset(PATH_WORDS) | frozenset(_COLUMN_EXTRA)
@@ -148,3 +166,19 @@ def _is_generic_short_key(key: str) -> bool:
     if not key.isascii() or _KEY_TEXT.fullmatch(key) is None:
         return False
     return _all_generic(_pieces(key), KEY_STRONG, KEY_WEAK)
+
+
+def is_list_key(key: str) -> bool:
+    """True when every word of a JSON key is in the key lists, strong or weak, also when a weak word has no
+    strong word beside it (such a key is masked itself: see ``is_generic_key``). Only a key that is not made
+    of list words (a word in no list, a digit, another alphabet) lets ``jsonscan``'s one-type rule take the
+    keys of an object for data."""
+    return len(key) <= MAX_KEY_CHARS and _is_list_short_key(key)
+
+
+@lru_cache(maxsize=65536)
+def _is_list_short_key(key: str) -> bool:
+    if not key.isascii() or _KEY_TEXT.fullmatch(key) is None:
+        return False
+    pieces = _pieces(key)
+    return bool(pieces) and all(piece in KEY_STRONG or piece in KEY_WEAK for piece in pieces)

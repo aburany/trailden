@@ -5,6 +5,12 @@ For GPX/TCX: each element path with its count, and the attribute names used.
 Names come from Garmin's profile or the XML schema; anything that doesn't look like a plain name is
 replaced, so a value can't hide in a name. Message and field numbers Garmin's profile doesn't know are
 kept as numbers: they are ids, not values, and the import inventories need them.
+
+FIT files are decoded here with Garmin's "sub-fields" off. A sub-field is a second name the decoder gives a
+field when another field holds a certain value (``product`` is ``garmin_product`` or ``favero_product`` by the
+manufacturer, ``total_cycles`` is ``total_strides`` or ``total_pushes`` by the sport, ``event.data`` is
+``radar_threat_alert`` by the event), and some expand into more fields (``radar_threat_count``). Each such
+name tells a value, so the field is counted under its own name only. The workout reader is not changed.
 """
 
 from __future__ import annotations
@@ -71,7 +77,7 @@ def fit_message_structure(messages: Mapping[str, list[dict[str, Any]]]) -> dict[
 
 
 def _describe_fit(data: bytes) -> dict[str, object]:
-    messages = decode_fit(data)
+    messages = decode_fit(data, expand_sub_fields=False)  # see the module docstring
     fit_type = fit_file_type(messages)
     return {"fit_type": fit_type if fit_type in _KNOWN_TYPES else "(other)",
             "messages": fit_message_structure(messages)}
