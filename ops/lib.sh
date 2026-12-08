@@ -70,6 +70,14 @@ readonly TUNNEL_UNIT=trailden-tunnel.service
 readonly TUNNEL_TOKEN_FILE=$CONF_DIR/tunnel-token
 # The sha256 of the token file the tunnel was last started with (never printed; root only).
 readonly TUNNEL_MARKER=$CONF_DIR/tunnel-token.sha256
+# The tunnel runs as a system user of its own, and reads a copy of the token that only root and that user can read
+# (the token file itself stays root's alone). Not systemd's credentials: on the NAS (an Incus container, systemd 255)
+# they did not reach a service that isn't root, with a dynamic user or a fixed one (v0.2.1, "permission denied").
+readonly TUNNEL_USER=trailden-tunnel
+# The copy's folder: root:trailden-tunnel 750. The unit file names the copy. Tests point TRAINING_TUNNEL_DIR at a
+# temporary folder; on the NAS it is always /etc/trailden-tunnel.
+readonly TUNNEL_DIR=${TRAINING_TUNNEL_DIR:-/etc/trailden-tunnel}
+readonly TUNNEL_COPY=$TUNNEL_DIR/token  # root:trailden-tunnel 640, exactly the bytes of the token file
 # The path the package puts the program at, and the path the unit file runs. Bootstrap refuses any other (a
 # link that leads here is fine). Tests point this at a path that does not exist, so the real program is never run.
 readonly CLOUDFLARED_BIN=${TRAINING_CLOUDFLARED_BIN:-/usr/bin/cloudflared}

@@ -445,11 +445,75 @@ step_tunnel_package() {
     ok "tunnel package (cloudflared $have)"
 }
 
-# The tunnel service. Started when the token is there; changed token or unit file means a restart. "Running"
+# The tunnel's own user and group (TUNNEL_USER): made when missing, like the hand-made one on the NAS (a system
+# user, no home, no login shell). One that is there is used as it is, whatever its home and shell. Prints the step's
+# line itself when it fails.
+ensure_tunnel_user() {
+    if ! getent group "$TUNNEL_USER" >/dev/null; then
+        groupadd --system "$TUNNEL_USER" </dev/null >>"$LOG" 2>&1 ||
+            { failed "tunnel" "can't make the group $TUNNEL_USER (groupadd), see $LOG"; return 1; }
+        log "made the group $TUNNEL_USER"
+    fi
+    if ! getent passwd "$TUNNEL_USER" >/dev/null; then
+        useradd --system --gid "$TUNNEL_USER" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+            "$TUNNEL_USER" </dev/null >>"$LOG" 2>&1 ||
+            { failed "tunnel" "can't make the user $TUNNEL_USER (useradd), see $LOG"; return 1; }
+        log "made the user $TUNNEL_USER"
+    fi
+}
+
+# ensure_tunnel_dir GID: the copy's folder is there, root's own, group GID (the tunnel's), mode 750. Like the status
+# page's folder it is looked at first: a link, something that isn't a folder, or a folder that isn't root's own or that
+# anybody else could write (it may hold what they put there) is refused as it is, never followed or put right. Only a
+# folder that is root's own gets its group and mode put right. Prints the step's line itself when it fails.
+ensure_tunnel_dir() {
+    local gid=$1 group mode
+    local refused="$TUNNEL_DIR is a link, isn't a folder, or isn't root's own (only root may write it). It is left as it is: look at it, then remove it and run ops/bootstrap.sh again."
+    if [[ -L $TUNNEL_DIR ]]; then failed "tunnel" "$refused"; return 1; fi
+    if [[ ! -e $TUNNEL_DIR ]]; then
+        make_if_missing "$TUNNEL_DIR" 750 || { failed "tunnel" "can't make $TUNNEL_DIR"; return 1; }
+        log "made $TUNNEL_DIR"
+    fi
+    if ! own_folder "$TUNNEL_DIR"; then failed "tunnel" "$refused"; return 1; fi
+    read -r group mode < <(stat -c '%g %a' -- "$TUNNEL_DIR" 2>/dev/null) || { failed "tunnel" "can't read $TUNNEL_DIR"; return 1; }
+    if [[ $group != "$gid" ]]; then
+        chown -- "root:$TUNNEL_USER" "$TUNNEL_DIR" || { failed "tunnel" "can't give $TUNNEL_DIR the group $TUNNEL_USER"; return 1; }
+        log "gave $TUNNEL_DIR the group $TUNNEL_USER"
+    fi
+    if [[ $mode != 750 ]]; then
+        chmod 750 "$TUNNEL_DIR" || { failed "tunnel" "can't set the mode of $TUNNEL_DIR"; return 1; }
+        log "set the mode of $TUNNEL_DIR to 750"
+    fi
+}
+
+# write_tunnel_copy GID: the copy holds exactly the bytes of the token file, is root's own, group GID, mode 640, and
+# is a plain file. If it isn't all that (missing, changed, a link, another owner, group or mode), it is written
+# again: to a temporary name in the same folder, given its owner, group and mode, then renamed into place, so the
+# tunnel never reads half a copy. The bytes go from file to file (cat), never through a command line or a variable.
+# Sets CHANGED (1: written). Returns 1 if it can't be written.
+write_tunnel_copy() {
+    local gid=$1 temporary
+    CHANGED=0
+    if [[ -f $TUNNEL_COPY && ! -L $TUNNEL_COPY ]] && cmp -s -- "$TUNNEL_TOKEN_FILE" "$TUNNEL_COPY" &&
+        [[ $(stat -c '%u %g %a' -- "$TUNNEL_COPY" 2>/dev/null) == "$EUID $gid 640" ]]; then
+        return 0
+    fi
+    temporary=$(mktemp "$TUNNEL_DIR/.token.XXXXXX") || return 1
+    # The group first, then the mode: the copy is never readable by the group root's files have.
+    if cat -- "$TUNNEL_TOKEN_FILE" >"$temporary" && chown -- "root:$TUNNEL_USER" "$temporary" &&
+        chmod 640 "$temporary" && mv -f -T -- "$temporary" "$TUNNEL_COPY"; then
+        CHANGED=1
+        return 0
+    fi
+    rm -f -- "$temporary"
+    return 1
+}
+
+# The tunnel service. Started when the token is there; a changed token, copy or unit file means a restart. "Running"
 # here means the process is up and steady for a few seconds: whether Cloudflare accepted the token is for the
 # Cloudflare dashboard (Networking > Tunnels) and the page itself to say.
 step_tunnel() {
-    local hash recorded="" restart=0 before after settled=1
+    local hash recorded="" restart=0 before after settled=1 gid=""
     if [[ ! -f $TUNNEL_TOKEN_FILE ]]; then
         printf 'tunnel: waiting for the token (ops/set-secret.sh tunnel)\n'
         return 0
@@ -457,6 +521,16 @@ step_tunnel() {
     [[ $(stat -c %a "$TUNNEL_TOKEN_FILE") == 600 ]] || chmod 600 "$TUNNEL_TOKEN_FILE" || { failed "tunnel" "can't set the mode of $TUNNEL_TOKEN_FILE"; return 1; }
     if ! valid_secret "$(<"$TUNNEL_TOKEN_FILE")"; then
         failed "tunnel" "$TUNNEL_TOKEN_FILE has unexpected characters or length. Run ops/set-secret.sh tunnel again."; return 1
+    fi
+    # The service reads its own copy of the token, as its own user (see the unit file for why).
+    ensure_tunnel_user || return 1
+    gid=$(getent group "$TUNNEL_USER" | cut -d: -f3) || gid=""
+    [[ $gid =~ ^[0-9]+$ ]] || { failed "tunnel" "can't find the group $TUNNEL_USER"; return 1; }
+    ensure_tunnel_dir "$gid" || return 1
+    write_tunnel_copy "$gid" || { failed "tunnel" "can't write the token's copy $TUNNEL_COPY"; return 1; }
+    if ((CHANGED)); then
+        restart=1
+        log "wrote the token's copy $TUNNEL_COPY"
     fi
     install_if_changed "$here/systemd/$TUNNEL_UNIT" "$UNIT_DIR/$TUNNEL_UNIT" 644 || { failed "tunnel" "can't install $TUNNEL_UNIT"; return 1; }
     if ((CHANGED)); then

@@ -2,8 +2,10 @@
 
 What needs the real container (apt, systemd, cloudflared itself, Cloudflare) can only run on the NAS and is
 listed in ops/README.md. What can run here is: the pure helpers, the scripts end to end with the secrets in
-a temporary folder, and the bootstrap steps with stand-ins for systemctl, curl and apt-get on the path.
-Nothing here runs, installs or fakes cloudflared, and nothing contacts Cloudflare.
+a temporary folder, and the bootstrap steps with stand-ins for systemctl, curl, apt-get, getent, groupadd,
+useradd and chown on the path. The tests never run as root: the real useradd, groupadd and chown are never
+run, and the stand-in for chown only records what it was asked. Nothing here runs, installs or fakes
+cloudflared, and nothing contacts Cloudflare.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
@@ -280,15 +283,29 @@ def parse_unit(path: Path) -> dict[str, dict[str, list[str]]]:
     return sections
 
 
-def test_the_tunnel_unit_gets_the_token_as_a_credential() -> None:
+def unit_code(path: Path) -> str:
+    """The unit file without its comments (the comments name what is no longer used, in words)."""
+    lines = path.read_text().splitlines()
+    return "\n".join(line for line in lines if not line.lstrip().startswith(("#", ";")))
+
+
+def test_the_tunnel_unit_reads_the_token_copy_as_a_user_of_its_own() -> None:
     unit = parse_unit(UNIT)
     service = unit["Service"]
-    assert service["DynamicUser"] == ["yes"]
-    assert service["LoadCredential"] == ["token:/etc/training/tunnel-token"]
+    # A fixed system user, and the copy of the token that only root and that user can read. systemd's
+    # credentials did not reach a service that isn't root in the NAS's Incus container (v0.2.1, with a dynamic
+    # and a fixed user alike).
+    assert service["User"] == ["trailden-tunnel"]
+    assert service["Group"] == ["trailden-tunnel"]
     assert service["ExecStart"] == [
-        "/usr/bin/cloudflared --no-autoupdate tunnel run --token-file %d/token"]
-    # Not ${CREDENTIALS_DIRECTORY}: systemd leaves it empty on a command line (it was /token on the NAS).
-    assert "CREDENTIALS_DIRECTORY" not in service["ExecStart"][0]
+        "/usr/bin/cloudflared --no-autoupdate tunnel run --token-file /etc/trailden-tunnel/token"]
+    assert "DynamicUser" not in service
+    assert "LoadCredential" not in service
+    assert "LoadCredentialEncrypted" not in service
+    assert "SetCredential" not in service
+    code = unit_code(UNIT)
+    assert "CREDENTIALS_DIRECTORY" not in code
+    assert "%d" not in code
     assert service["Type"] == ["simple"]
     assert service["Restart"] == ["on-failure"]
     assert unit["Unit"]["After"] == ["network-online.target"]
@@ -308,9 +325,11 @@ def test_the_tunnel_unit_has_no_token_and_no_settings_of_the_app() -> None:
     assert "secrets.env" not in code  # (the comments say so, in words)
     assert "app.env" not in code
     assert not re.search(r"[A-Za-z0-9_+/=-]{40,}", text), "a long random-looking value"
-    # DynamicUser: no fixed user, and nothing to write to.
-    assert "User" not in service
-    assert "Group" not in service
+    # Not the token file itself: that stays root's alone. The unit only names the copy.
+    assert "/etc/training" not in code
+    # A user of its own (not the app's), and nothing to write to.
+    assert service["User"] != ["training"]
+    assert "SupplementaryGroups" not in service
     assert "ReadWritePaths" not in service
 
 
@@ -329,15 +348,23 @@ def test_the_tunnel_unit_is_hardened() -> None:
         assert service[key] == [value], key
 
 
-def test_the_unit_agrees_with_lib_sh(tmp_path: Path) -> None:
-    result = lib('echo "$CLOUDFLARED_BIN $TUNNEL_UNIT $TUNNEL_TOKEN_FILE $SECRETS $CLOUDFLARED_MIN_VERSION"',
-                 Path("/etc/training"), TRAINING_UNIT_DIR="/etc/systemd/system")
-    binary, name, token_file, secrets, minimum = result.stdout.split()
+def test_the_unit_agrees_with_lib_sh() -> None:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TRAINING_")}
+    names = ("CLOUDFLARED_BIN", "TUNNEL_UNIT", "TUNNEL_TOKEN_FILE", "SECRETS", "CLOUDFLARED_MIN_VERSION",
+             "TUNNEL_USER", "TUNNEL_DIR", "TUNNEL_COPY")
+    script = f"source {OPS / 'lib.sh'}; " + "; ".join(f'echo "${name}"' for name in names)
+    result = subprocess.run(["bash", "-c", script], env=env,  # noqa: S603, S607
+                            capture_output=True, text=True, check=False)
+    binary, name, token_file, secrets, minimum, user, folder, copy = result.stdout.splitlines()
     service = parse_unit(UNIT)["Service"]
     assert service["ExecStart"][0].split()[0] == binary == "/usr/bin/cloudflared"
-    assert service["LoadCredential"] == [f"token:{token_file}"]
+    assert service["ExecStart"][0].endswith(f" --token-file {copy}")
+    assert service["User"] == service["Group"] == [user] == ["trailden-tunnel"]
+    assert (folder, copy) == ("/etc/trailden-tunnel", "/etc/trailden-tunnel/token")
     assert name == UNIT.name == "trailden-tunnel.service"
+    assert token_file == "/etc/training/tunnel-token"  # noqa: S105 (a path, not a secret)
     assert token_file != secrets  # a file of its own
+    assert copy != token_file  # the unit reads the copy; the token file stays root's alone
     assert minimum == "2025.4.0"  # --token-file needs this or later (Cloudflare's run-parameters page)
 
 
@@ -345,8 +372,10 @@ def test_the_unit_agrees_with_lib_sh(tmp_path: Path) -> None:
 def test_the_app_units_never_read_the_tunnel_token(name: str) -> None:
     text = (OPS / "systemd" / name).read_text()
     assert "tunnel-token" not in text
+    assert "/etc/trailden-tunnel" not in text  # not the copy either
     assert "LoadCredential" not in text
     service = parse_unit(OPS / "systemd" / name)["Service"]
+    assert "SupplementaryGroups" not in service  # never in the tunnel's group
     assert service["EnvironmentFile"] == ["/etc/training/secrets.env", "-/etc/training/app.env"]
 
 
@@ -387,6 +416,37 @@ echo "apt-get $* [DEBIAN_FRONTEND=$DEBIAN_FRONTEND]" >>"$FAKE_STATE/calls"
 [[ -e $FAKE_STATE/apt-fails ]] && exit 100
 exit 0
 """
+# The tunnel's user and group live in two made-up files, $FAKE_STATE/passwd and $FAKE_STATE/group: the
+# stand-in for getent answers from them (for that one name; any other name goes to the real getent), and the
+# stand-ins for groupadd and useradd add to them. A new group gets the id in $FAKE_STATE/gid, or the test
+# user's own group id (then the files a test makes already have "the tunnel's group"). Nothing here touches
+# the real user database.
+GETENT = r"""#!/bin/bash
+if [[ ${2:-} == trailden-tunnel ]]; then
+    grep -m1 "^trailden-tunnel:" "$FAKE_STATE/$1" 2>/dev/null || exit 2
+    exit 0
+fi
+exec /usr/bin/getent "$@"
+"""
+GROUPADD = r"""#!/bin/bash
+echo "groupadd $*" >>"$FAKE_STATE/calls"
+[[ -e $FAKE_STATE/groupadd-fails ]] && exit 9
+gid=$(cat "$FAKE_STATE/gid" 2>/dev/null || id -g)
+echo "${!#}:x:$gid:" >>"$FAKE_STATE/group"
+"""
+USERADD = r"""#!/bin/bash
+echo "useradd $*" >>"$FAKE_STATE/calls"
+[[ -e $FAKE_STATE/useradd-fails ]] && exit 9
+echo "${!#}:x:$(id -u):$(id -g)::/nonexistent:/usr/sbin/nologin" >>"$FAKE_STATE/passwd"
+"""
+# A test never runs as root: this only records what it was asked, and changes nothing.
+CHOWN = """#!/bin/bash
+echo "chown $*" >>"$FAKE_STATE/calls"
+[[ -e $FAKE_STATE/chown-fails ]] && exit 1
+exit 0
+"""
+STAND_INS = (("systemctl", SYSTEMCTL), ("curl", CURL), ("apt-get", APT_GET), ("getent", GETENT),
+             ("groupadd", GROUPADD), ("useradd", USERADD), ("chown", CHOWN))
 
 
 @dataclass
@@ -399,12 +459,14 @@ class Box:
     apt_list: Path
     os_release: Path
     log: Path
+    tunnel_dir: Path  # stands in for /etc/trailden-tunnel; not made by the fixture
 
     def env(self, **extra: str) -> dict[str, str]:
         return {**os.environ, "TRAINING_CONF_DIR": str(self.conf), "TRAINING_LOG": str(self.log),
                 "TRAINING_RELEASE_FILE": str(self.root / "release"), "TRAINING_UNIT_DIR": str(self.units),
                 "TRAINING_KEYRING": str(self.keyring), "TRAINING_APT_LIST": str(self.apt_list),
                 "TRAINING_OS_RELEASE": str(self.os_release), "TRAINING_TUNNEL_SETTLE": "0",
+                "TRAINING_TUNNEL_DIR": str(self.tunnel_dir),
                 "TRAINING_CLOUDFLARED_BIN": str(self.root / "no-cloudflared-here"),
                 "TRAINING_HEALTH_WAIT": "1", "FAKE_STATE": str(self.state),
                 "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", **extra}
@@ -431,8 +493,30 @@ class Box:
         return self.log.read_text() if self.log.exists() else ""
 
     def calls(self) -> list[str]:
+        """Every recorded call; the random part of a temporary file's name reads XXXXXX."""
         path = self.state / "calls"
-        return path.read_text().splitlines() if path.exists() else []
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [re.sub(r"/\.token\.[A-Za-z0-9]{6}$", "/.token.XXXXXX", line) for line in lines]
+
+    def systemctl_calls(self) -> list[str]:
+        """Only the stand-in for systemctl records a call without its program's name in front."""
+        return [call for call in self.calls()
+                if call.split()[0] not in ("groupadd", "useradd", "chown", "apt-get", "curl")]
+
+    def has_tunnel_user(self, *, group: bool = True, user: bool = True, gid: int | None = None,
+                        home: str = "/nonexistent", shell: str = "/usr/sbin/nologin") -> None:
+        """A user and a group made earlier (by hand on the NAS, say)."""
+        gid = os.getgid() if gid is None else gid
+        if group:
+            with (self.state / "group").open("a") as file:
+                file.write(f"trailden-tunnel:x:{gid}:\n")
+        if user:
+            with (self.state / "passwd").open("a") as file:
+                file.write(f"trailden-tunnel:x:{os.getuid()}:{gid}::{home}:{shell}\n")
+
+    @property
+    def copy(self) -> Path:
+        return self.tunnel_dir / "token"
 
     def clear_calls(self) -> None:
         (self.state / "calls").unlink(missing_ok=True)
@@ -452,7 +536,7 @@ def box(tmp_path: Path) -> Box:
     root = tmp_path
     for folder in ("bin", "state", "units", "conf"):
         (root / folder).mkdir()
-    for name, text in (("systemctl", SYSTEMCTL), ("curl", CURL), ("apt-get", APT_GET)):
+    for name, text in STAND_INS:
         script = root / "bin" / name
         script.write_text(text)
         script.chmod(0o755)
@@ -460,7 +544,7 @@ def box(tmp_path: Path) -> Box:
     os_release.write_text('NAME="Ubuntu"\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\nID=ubuntu\n')
     return Box(root=root, conf=root / "conf", state=root / "state", units=root / "units",
                keyring=root / "cloudflare-main.gpg", apt_list=root / "cloudflared.list",
-               os_release=os_release, log=root / "log")
+               os_release=os_release, log=root / "log", tunnel_dir=root / "trailden-tunnel")
 
 
 TOKEN = realistic_token(180, seed=11)
@@ -639,9 +723,35 @@ def test_without_a_token_the_tunnel_step_waits_and_touches_nothing(box: Box) -> 
     result = box.step("step_tunnel")
     assert result.returncode == 0
     assert result.stdout == "tunnel: waiting for the token (ops/set-secret.sh tunnel)\n"
-    assert box.calls() == []  # no systemctl at all
+    assert box.calls() == []  # no systemctl at all, and no user made
     assert list(box.units.iterdir()) == []
     assert not (box.conf / "tunnel-token.sha256").exists()
+    assert not box.tunnel_dir.exists()
+
+
+MAKE_GROUP = "groupadd --system trailden-tunnel"
+MAKE_USER = ("useradd --system --gid trailden-tunnel --no-create-home --home-dir /nonexistent "
+             "--shell /usr/sbin/nologin trailden-tunnel")
+STARTED = [
+    "daemon-reload", "enable trailden-tunnel.service", "is-active --quiet trailden-tunnel.service",
+    "restart trailden-tunnel.service", "show -p MainPID --value trailden-tunnel.service",
+    "show -p MainPID --value trailden-tunnel.service", "is-active --quiet trailden-tunnel.service",
+]
+
+
+def chown_copy(box: Box) -> str:
+    """The temporary copy is given the tunnel's group before it is made readable and renamed into place."""
+    return f"chown -- root:trailden-tunnel {box.tunnel_dir}/.token.XXXXXX"
+
+
+def assert_copy_is_right(box: Box, token: bytes) -> None:
+    assert box.copy.read_bytes() == token  # exactly the bytes of the token file
+    assert not box.copy.is_symlink()
+    assert stat.S_IMODE(box.copy.stat().st_mode) == 0o640
+    assert box.copy.stat().st_uid == os.getuid()  # root, on the NAS: whoever runs the step
+    assert stat.S_IMODE(box.tunnel_dir.stat().st_mode) == 0o750
+    assert not box.tunnel_dir.is_symlink()
+    assert sorted(path.name for path in box.tunnel_dir.iterdir()) == ["token"]  # no temporary file left
 
 
 def test_the_tunnel_step_installs_enables_and_starts_it(box: Box) -> None:
@@ -652,15 +762,14 @@ def test_the_tunnel_step_installs_enables_and_starts_it(box: Box) -> None:
     installed = box.units / "trailden-tunnel.service"
     assert installed.read_bytes() == UNIT.read_bytes()
     assert stat.S_IMODE(installed.stat().st_mode) == 0o644
-    assert box.calls() == [
-        "daemon-reload", "enable trailden-tunnel.service", "is-active --quiet trailden-tunnel.service",
-        "restart trailden-tunnel.service", "show -p MainPID --value trailden-tunnel.service",
-        "show -p MainPID --value trailden-tunnel.service", "is-active --quiet trailden-tunnel.service",
-    ]
+    # The user, the folder and the copy first, then the unit.
+    assert box.calls() == [MAKE_GROUP, MAKE_USER, chown_copy(box), *STARTED]
+    assert_copy_is_right(box, TOKEN.encode())
     # The marker is the token file's hash. It is root-only, and nothing prints it or the token.
     marker = box.conf / "tunnel-token.sha256"
     assert marker.read_text() == hash_of(box.token_file) + "\n"
     assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+    assert stat.S_IMODE(box.token_file.stat().st_mode) == 0o600  # the token file itself stays root's alone
     everything = result.stdout + result.stderr + box.log_text() + "\n".join(box.calls())
     assert TOKEN not in everything
     assert hash_of(box.token_file) not in everything
@@ -670,20 +779,208 @@ def test_a_second_run_changes_nothing(box: Box) -> None:
     box.write_token(TOKEN)
     box.step("step_tunnel")
     box.clear_calls()
+    before = (box.copy.stat().st_ino, box.copy.stat().st_mtime_ns)
     result = box.step("step_tunnel")
     assert re.fullmatch(r"tunnel \(running\):\s+ok\n", result.stdout), result.stdout
-    assert not [call for call in box.calls() if call.startswith(("restart", "daemon-reload"))]
+    # No user made, nothing chowned or rewritten, no restart.
+    assert box.calls() == ["enable trailden-tunnel.service", "is-active --quiet trailden-tunnel.service"]
+    assert (box.copy.stat().st_ino, box.copy.stat().st_mtime_ns) == before
 
 
-def test_a_new_token_restarts_the_tunnel(box: Box) -> None:
+@pytest.mark.parametrize(("there", "expected"), [
+    ({"group": False, "user": False}, [MAKE_GROUP, MAKE_USER]),
+    ({"group": True, "user": False}, [MAKE_USER]),  # a run that stopped half-way: the group alone
+    ({"group": False, "user": True}, [MAKE_GROUP]),
+    ({"group": True, "user": True}, []),
+    # Made by hand with a login shell and a home: still fine, just used.
+    ({"group": True, "user": True, "home": "/home/trailden-tunnel", "shell": "/bin/bash"}, []),
+])
+def test_the_tunnels_user_and_group_are_made_only_when_missing(
+        box: Box, there: dict[str, Any], expected: list[str]) -> None:
+    box.has_tunnel_user(**there)
+    box.write_token(TOKEN)
+    result = box.step("step_tunnel")
+    assert result.returncode == 0, result.stdout
+    made = [call for call in box.calls() if call.startswith(("groupadd", "useradd"))]
+    assert made == expected
+
+
+def test_a_user_folder_and_copy_made_by_hand_are_used_as_they_are(box: Box) -> None:
+    # What Ákos made on the NAS on 8 December: the user, the folder (root:trailden-tunnel 750) and the copy
+    # (root:trailden-tunnel 640). Nothing of it is made again, given another owner or rewritten.
+    box.has_tunnel_user()
+    box.write_token(TOKEN)
+    box.tunnel_dir.mkdir(mode=0o750)
+    box.copy.write_bytes(TOKEN.encode())
+    box.copy.chmod(0o640)
+    before = (box.copy.stat().st_ino, box.copy.stat().st_mtime_ns)
+    result = box.step("step_tunnel")
+    assert result.returncode == 0, result.stdout
+    assert box.calls() == STARTED  # the new unit file is what restarts it here
+    assert (box.copy.stat().st_ino, box.copy.stat().st_mtime_ns) == before
+    assert_copy_is_right(box, TOKEN.encode())
+
+
+def test_a_folder_with_another_group_or_mode_is_given_the_tunnels(box: Box) -> None:
+    box.has_tunnel_user(gid=4242)  # not the group the test's files have
+    box.write_token(TOKEN)
+    box.tunnel_dir.mkdir(mode=0o700)
+    result = box.step("step_tunnel")
+    assert result.returncode == 0, result.stdout
+    calls = box.calls()
+    folder = f"chown -- root:trailden-tunnel {box.tunnel_dir}"
+    assert calls[:2] == [folder, chown_copy(box)]
+    assert stat.S_IMODE(box.tunnel_dir.stat().st_mode) == 0o750
+
+
+def test_a_first_install_on_the_nas_makes_the_group_user_folder_and_copy_in_that_order(box: Box) -> None:
+    # As on the NAS: a new group gets an id root's new folder doesn't have, so the folder is given it too.
+    (box.state / "gid").write_text("4242\n")
+    box.write_token(TOKEN)
+    result = box.step("step_tunnel")
+    assert result.returncode == 0, result.stdout
+    folder = f"chown -- root:trailden-tunnel {box.tunnel_dir}"
+    assert box.calls() == [MAKE_GROUP, MAKE_USER, folder, chown_copy(box), *STARTED]
+    assert box.copy.read_bytes() == TOKEN.encode()
+    assert stat.S_IMODE(box.tunnel_dir.stat().st_mode) == 0o750
+    assert stat.S_IMODE(box.copy.stat().st_mode) == 0o640
+
+
+def test_a_new_token_rewrites_the_copy_and_restarts_the_tunnel(box: Box) -> None:
     box.write_token(TOKEN)
     box.step("step_tunnel")
     box.clear_calls()
-    box.write_token(realistic_token(190, seed=12))
+    second = realistic_token(190, seed=12)
+    box.write_token(second)
     result = box.step("step_tunnel")
     assert re.fullmatch(r"tunnel \(running, started\):\s+ok\n", result.stdout), result.stdout
+    assert box.calls()[0] == chown_copy(box)
     assert "restart trailden-tunnel.service" in box.calls()
     assert (box.conf / "tunnel-token.sha256").read_text() == hash_of(box.token_file) + "\n"
+    assert_copy_is_right(box, second.encode())
+    everything = result.stdout + result.stderr + box.log_text() + "\n".join(box.calls())
+    assert second not in everything
+    assert TOKEN not in everything
+
+
+def spoil_copy(box: Box, how: str) -> Path | None:
+    elsewhere = box.root / "elsewhere"
+    if how == "deleted":
+        box.copy.unlink()
+    elif how == "changed":
+        box.copy.write_bytes(b"something else entirely")
+    elif how == "cut short":
+        box.copy.write_bytes(TOKEN.encode()[:100])
+    elif how == "mode":
+        box.copy.chmod(0o644)
+    elif how == "link":
+        elsewhere.write_text("not the tunnel's\n")
+        box.copy.unlink()
+        box.copy.symlink_to(elsewhere)
+        return elsewhere
+    return None
+
+
+@pytest.mark.parametrize("how", ["deleted", "changed", "cut short", "mode", "link"])
+def test_a_copy_that_is_not_right_is_written_again_and_restarts_the_tunnel(box: Box, how: str) -> None:
+    # The marker (the token file's hash) has not changed, and the tunnel runs: only the copy says to restart.
+    box.write_token(TOKEN)
+    box.step("step_tunnel")
+    box.clear_calls()
+    elsewhere = spoil_copy(box, how)
+    result = box.step("step_tunnel")
+    assert re.fullmatch(r"tunnel \(running, started\):\s+ok\n", result.stdout), result.stdout
+    assert box.calls() == [chown_copy(box), "enable trailden-tunnel.service",
+                           "is-active --quiet trailden-tunnel.service", *STARTED[3:]]
+    assert_copy_is_right(box, TOKEN.encode())
+    if elsewhere is not None:  # the link was replaced, never followed
+        assert elsewhere.read_text() == "not the tunnel's\n"
+    assert TOKEN not in result.stdout + result.stderr + box.log_text() + "\n".join(box.calls())
+
+
+FOLDER_REFUSED = (r"tunnel:\s+FAILED: {folder} is a link, isn't a folder, or isn't root's own "
+                  r"\(only root may write it\)\. It is left as it is: look at it, then remove it and run "
+                  r"ops/bootstrap\.sh again\.\n")
+
+
+def assert_folder_refused(box: Box, result: subprocess.CompletedProcess[str]) -> None:
+    assert result.returncode == 1
+    expected = FOLDER_REFUSED.format(folder=re.escape(str(box.tunnel_dir)))
+    assert re.fullmatch(expected, result.stdout), result.stdout
+    assert box.systemctl_calls() == []  # no unit installed, nothing started
+    assert not [call for call in box.calls() if call.startswith("chown")]
+    assert list(box.units.iterdir()) == []
+    assert TOKEN not in result.stdout + result.stderr + box.log_text()
+
+
+def test_a_link_at_the_tunnel_folder_is_refused_and_never_followed(box: Box) -> None:
+    elsewhere = box.root / "elsewhere"
+    elsewhere.mkdir(mode=0o750)
+    box.tunnel_dir.symlink_to(elsewhere)
+    box.write_token(TOKEN)
+    result = box.step("step_tunnel")
+    assert_folder_refused(box, result)
+    assert box.tunnel_dir.is_symlink()
+    assert list(elsewhere.iterdir()) == []
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o750
+
+
+def test_a_tunnel_folder_that_others_can_write_is_refused_as_it_is(box: Box) -> None:
+    box.tunnel_dir.mkdir()
+    box.tunnel_dir.chmod(0o770)
+    box.write_token(TOKEN)
+    result = box.step("step_tunnel")
+    assert_folder_refused(box, result)
+    assert stat.S_IMODE(box.tunnel_dir.stat().st_mode) == 0o770  # looked at, never put right
+    assert list(box.tunnel_dir.iterdir()) == []
+
+
+def test_a_tunnel_folder_somebody_else_owns_is_refused(box: Box) -> None:
+    box.tunnel_dir.mkdir(mode=0o750)
+    # What a folder owned by another user looks like to the check (a real chown needs root).
+    (box.root / "bin" / "stat").write_text(
+        f"#!/bin/bash\nif [[ \"$*\" == *\"%u %a\"* && \"$*\" == *'{box.tunnel_dir}'* ]]; then "
+        "echo '4242 750'; exit 0; fi\nexec /usr/bin/stat \"$@\"\n")
+    (box.root / "bin" / "stat").chmod(0o755)
+    box.write_token(TOKEN)
+    result = box.step("step_tunnel")
+    assert_folder_refused(box, result)
+    assert list(box.tunnel_dir.iterdir()) == []
+
+
+def test_a_file_where_the_tunnel_folder_belongs_is_refused(box: Box) -> None:
+    box.tunnel_dir.write_text("a file\n")
+    box.write_token(TOKEN)
+    result = box.step("step_tunnel")
+    assert_folder_refused(box, result)
+    assert box.tunnel_dir.read_text() == "a file\n"
+
+
+@pytest.mark.parametrize(("switch", "message"), [
+    ("groupadd-fails", "can't make the group trailden-tunnel (groupadd), see "),
+    ("useradd-fails", "can't make the user trailden-tunnel (useradd), see "),
+])
+def test_a_user_that_cannot_be_made_stops_the_step_before_anything_else(
+        box: Box, switch: str, message: str) -> None:
+    box.switch(switch)
+    box.write_token(TOKEN)
+    result = box.step("step_tunnel")
+    assert result.returncode == 1
+    assert re.match(r"tunnel:\s+FAILED: " + re.escape(message), result.stdout), result.stdout
+    assert box.systemctl_calls() == []
+    assert not box.tunnel_dir.exists()
+
+
+def test_a_copy_that_cannot_be_given_its_group_is_not_left_behind(box: Box) -> None:
+    box.switch("chown-fails")
+    box.write_token(TOKEN)
+    result = box.step("step_tunnel")
+    assert result.returncode == 1
+    assert re.fullmatch(r"tunnel:\s+FAILED: can't write the token's copy " + re.escape(str(box.copy)) + r"\n",
+                        result.stdout), result.stdout
+    assert list(box.tunnel_dir.iterdir()) == []  # neither the copy nor the temporary file
+    assert box.systemctl_calls() == []
+    assert TOKEN not in result.stdout + result.stderr + box.log_text()
 
 
 def test_a_changed_unit_file_is_installed_and_restarts_the_tunnel(box: Box) -> None:
@@ -750,6 +1047,7 @@ def test_a_token_file_with_odd_characters_is_refused_without_showing_it(box: Box
                     r"Run ops/set-secret\.sh tunnel again", result.stdout)
     assert "MARKER" not in result.stdout + result.stderr + box.log_text()
     assert box.calls() == []
+    assert not box.tunnel_dir.exists()  # no copy of a refused token
 
 
 def test_a_token_file_with_the_wrong_mode_is_put_right(box: Box) -> None:
@@ -763,6 +1061,7 @@ def test_a_token_file_with_a_line_end_is_accepted(box: Box) -> None:
     # A hand-made file: the check reads it as the shell does. (set-secret.sh never writes the line end.)
     box.write_token(TOKEN + "\n")
     assert box.step("step_tunnel").returncode == 0
+    assert_copy_is_right(box, (TOKEN + "\n").encode())  # the copy holds the very same bytes
 
 
 # --- set-config.sh access -------------------------------------------------------------------------------
@@ -1077,5 +1376,10 @@ def test_the_readme_lists_the_new_scripts_and_files() -> None:
     text = (OPS / "README.md").read_text()
     for part in ("set-secret.sh tunnel", "set-config.sh access", "/etc/training/tunnel-token",
                  "trailden-tunnel.service", "ops/keys/cloudflare-main.gpg", KEY_SHA256, KEY_FINGERPRINT,
-                 "## Web address", "7844"):
+                 "## Web address", "7844", "/etc/trailden-tunnel/token", "root:trailden-tunnel",
+                 "rm -r /etc/systemd/system/trailden-tunnel.service.d && systemctl daemon-reload"):
         assert part in text, part
+    # The credentials way is gone from the README's account of how the token travels.
+    travels = text[text.index("## How a secret travels"):text.index("## Downloads during setup")]
+    assert "LoadCredential" not in travels
+    assert "%d/token" not in travels

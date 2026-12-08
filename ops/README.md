@@ -33,6 +33,8 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/etc/training/app.env` | settings that are not secret, as `NAME='value'` lines (the allowed host names; the three Cloudflare Access values, written by `set-config.sh access`) | root, 600 |
 | `/etc/training/tunnel-token` | the Cloudflare tunnel token and nothing else: no `NAME=`, no quotes, no line end. Not in `secrets.env`, so the web app never sees it | root, 600 |
 | `/etc/training/tunnel-token.sha256` | the sha256 of the token file the tunnel was last started with, so a changed token restarts it. Never printed | root, 600 |
+| `/etc/trailden-tunnel` | the tunnel's own folder: only root writes it, and the tunnel's user can only read it. Made by `bootstrap.sh` (step `tunnel`) when it is missing. A link there, or a folder that isn't root's own (or that anybody else could write), is refused as it is: never followed, never put right | root:trailden-tunnel, 750 |
+| `/etc/trailden-tunnel/token` | the tunnel's copy of `/etc/training/tunnel-token`, byte for byte, which the tunnel's own user can read. `bootstrap.sh` writes it again whenever it isn't exactly that (and then restarts the tunnel). Never printed | root:trailden-tunnel, 640 |
 | `/etc/systemd/system/trailden-web.service`, `trailden-worker.service`, `trailden-tunnel.service` | copies of `ops/systemd/` | root, 644 |
 | `/usr/share/keyrings/cloudflare-main.gpg`, `/etc/apt/sources.list.d/cloudflared.list` | Cloudflare's signing key (copied from `ops/keys/`) and its package line | root, 644 |
 | `/usr/bin/cloudflared` | the program, from Cloudflare's package | root |
@@ -64,6 +66,10 @@ the container (`uid_map` row `568 568 1`), so it owns `data` on both sides. Post
 database on the container's own disk; the app connects as `training` over the local socket (peer login,
 no password).
 
+The tunnel runs as a system user of its own, `trailden-tunnel` (and a group of the same name; no home, no login
+shell). `bootstrap.sh` makes them when they are missing; a user of that name that is already there (made by hand, say)
+is used as it is. It can read the token's copy in `/etc/trailden-tunnel` and nothing of the app's.
+
 ## What bootstrap does
 
 `bootstrap.sh` runs the checks (`--preflight` stops there), then these steps in order. Each prints one line
@@ -83,7 +89,7 @@ and a re-run changes only what is missing or different.
 | health | polls `http://127.0.0.1:8000/healthz` for up to 30 seconds and expects exactly `ok`; then checks both units are running. On failure it prints each unit's `ActiveState`, `SubState`, `Result` and `ExecMainStatus` (codes only, no journal text), which tells a sandbox failure from the app refusing to start |
 | recompute (optional) | `ops/manage.sh recompute --defer`: saves one job per athlete for the worker and comes back at once. The worker then works out again the numbers of every workout an older engine version worked out (a release with a new engine version), and does nothing for any other release. If the job can't be saved within 2 minutes, the step fails and the app runs on the numbers it has; the step's line says to run that command by hand later. The time limit ends only the waiting: the command may still save its jobs a moment later, which does no harm. A recompute is never a reason to roll an update back |
 | tunnel package (optional) | refuses if the container isn't Ubuntu noble. Copies `ops/keys/cloudflare-main.gpg` to `/usr/share/keyrings/` (only if its sha256 is the pinned one, and only if it differs), writes `cloudflared.list`, and asks apt for `cloudflared` if the program is missing, or says a version older than 2025.4.0 (apt then installs the newest). A program that is there and whose version line can't be read is **left as it is**: apt is not asked (it would upgrade it), the step passes, and its line and the log say so. The program must be `/usr/bin/cloudflared` (a link to it is fine): the unit file runs that path. Prints `tunnel package (cloudflared N.N.N)` |
-| tunnel (optional) | no token file yet: prints `tunnel: waiting for the token (ops/set-secret.sh tunnel)` and goes on (not a failure; nothing is installed). With a token: installs the unit, reloads systemd, enables it, and (re)starts it when the unit file changed, the token changed (its sha256 against the one in the marker) or it isn't running. Then it waits a few seconds and checks the unit is active and still the same process. The marker is written only after that works, so a bad token is tried again on the next run. A token file with odd characters is refused and never shown |
+| tunnel (optional) | no token file yet: prints `tunnel: waiting for the token (ops/set-secret.sh tunnel)` and goes on (not a failure; nothing is installed or made). With a token: makes the user and group `trailden-tunnel` if they are missing, the folder `/etc/trailden-tunnel` (root:trailden-tunnel 750; a link, or a folder that isn't root's own, is refused as it is) and in it the token's copy `token` (root:trailden-tunnel 640, exactly the bytes of the token file; written again only when it isn't exactly that, to a temporary name that is then renamed into place). Then it installs the unit, reloads systemd, enables it, and (re)starts it when the unit file changed, the token changed (its sha256 against the one in the marker), the copy was written again, or it isn't running. Then it waits a few seconds and checks the unit is active and still the same process. The marker is written only after that works, so a bad token is tried again on the next run. A token file with odd characters is refused and never shown |
 | secrets | the Garmin key prompt, always last |
 
 If an optional step (`recompute`, `tunnel package`, `tunnel`) fails, the run goes on with the rest, says so, and ends with exit code **3**
@@ -156,10 +162,12 @@ whole app against a private PostgreSQL. These need the real container and are tr
   `RestrictNamespaces`, then the three `Protect…` lines.
 
 For the web address (step 2) the tests run the scripts and the bootstrap steps with stand-ins for `systemctl`,
-`curl` and `apt-get`, check the unit files (parsed; `systemd-analyze verify` finds no unknown directive), and
-check the pinned key (checksum, and the primary key's fingerprint with `gpg` in a throwaway home). The real
-`cloudflared` is never run and nothing contacts Cloudflare (for the version check a three-line script that prints a
-version line stands in for the program). Only the NAS can show:
+`curl`, `apt-get`, `getent`, `groupadd`, `useradd` and `chown`, check the unit files (parsed; `systemd-analyze verify`
+finds no unknown directive), and check the pinned key (checksum, and the primary key's fingerprint with `gpg` in a
+throwaway home). The tests never run as root: the real `groupadd`, `useradd` and `chown` only ever run on the NAS, and
+the stand-in for `chown` only records what it was asked. The real `cloudflared` is never run and nothing contacts
+Cloudflare (for the version check a three-line script that prints a version line stands in for the program). Only the
+NAS can show:
 
 - that Cloudflare's repository accepts the shipped key and the line `... noble main`. (The dev machine's own
   `cloudflared.list` uses the suite `any` instead of `noble`: if apt says the `noble` suite isn't there, that is the
@@ -172,10 +180,15 @@ version line stands in for the program). Only the NAS can show:
 - the words `cloudflared --version` prints. The check takes the first `N.N.N` in them (the dev machine's package is
   version 2026.10.4, so the shape is `year.month.number`). If the step says it found no `N.N.N` (it then leaves the
   program as it is and goes on), paste the line it printed.
-- `DynamicUser=yes` and `LoadCredential=` inside the Incus container (a dynamic user needs a range of free user ids
-  there). The command line names the token's copy as `%d/token` (`%d` is systemd's own name for the credentials
-  folder). v0.2.0 used `${CREDENTIALS_DIRECTORY}/token`, which a stand-in in a user systemd 255 had seemed to take,
-  but the NAS's systemd left the variable empty on the command line and cloudflared looked for `/token`.
+- that the tunnel's own user can read its copy of the token inside the unit's sandbox. Tried by hand on the NAS on
+  8 December 2026 with exactly this setup (the user, the folder and the copy made by hand, the unit as
+  `User=trailden-tunnel` with every hardening line): active, four connections to Cloudflare. systemd's credentials
+  (`LoadCredential=`) were tried first: v0.2.0 named the copy `${CREDENTIALS_DIRECTORY}/token`, which systemd leaves
+  empty on a command line; v0.2.1 named it `%d/token`, and cloudflared got `permission denied` on the credentials
+  folder, with `DynamicUser=yes` and with a fixed user alike. In this container they don't reach a service that isn't
+  root. The tests can't show that `groupadd`, `useradd` and `chown` really do what the stand-ins record: after the
+  first `bootstrap.sh`, `stat -c '%U:%G %a %n' /etc/trailden-tunnel /etc/trailden-tunnel/token` should print
+  `root:trailden-tunnel 750 /etc/trailden-tunnel` and `root:trailden-tunnel 640 /etc/trailden-tunnel/token`.
 - that cloudflared accepts these lines of the unit: `--no-autoupdate` before `tunnel`, `MemoryDenyWriteExecute=yes`,
   `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `CapabilityBoundingSet=` (empty). They are marked
   "check on the NAS" in the unit. If the unit fails at once, `bootstrap.sh` prints its codes: remove those lines one
@@ -279,12 +292,14 @@ shows up in a process list. A program that needs it is started by systemd (`syst
 `EnvironmentFile=`): systemd reads the file as root and hands the value to the program, which runs as
 the app user. The value is never on a command line, in this shell or in a log.
 
-The tunnel token travels differently, so that it is never in the environment or on a command line: it sits in
-its own root-only file, and `trailden-tunnel.service` has `LoadCredential=token:/etc/training/tunnel-token`.
-systemd gives that one service a private copy of the file, and the program is started with
-`--token-file %d/token` (`%d` is that copy's folder; systemd fills it in on the command line). Cloudflare's own example puts the token on the command line, where
-`systemctl status` shows it: this does not. The file holds the token without a line end because Cloudflare's page
-doesn't say whether a line end is trimmed.
+The tunnel token travels differently, so that it is never in the environment or on a command line. It sits in its own
+root-only file, `/etc/training/tunnel-token`. `bootstrap.sh` copies it, byte for byte, to `/etc/trailden-tunnel/token`
+(root:trailden-tunnel 640, in a folder only root can write), and `trailden-tunnel.service` runs as the user
+`trailden-tunnel`, which can read that copy and nothing else of ours. The program is started with
+`--token-file /etc/trailden-tunnel/token`. systemd's own way of handing one service a file (its credentials) was tried
+first, in v0.2.0 and v0.2.1: in the NAS's Incus container a service that isn't root could not read it ("permission
+denied"). Cloudflare's own example puts the token on the command line, where `systemctl status` shows it: this does
+not. The file holds the token without a line end because Cloudflare's page doesn't say whether a line end is trimmed.
 
 ## Downloads during setup
 
@@ -361,8 +376,15 @@ The steps, once:
 
 Later:
 
-- **A new token:** `ops/set-secret.sh tunnel`, then `ops/bootstrap.sh` (it restarts the tunnel because the file changed).
+- **A new token:** `ops/set-secret.sh tunnel`, then `ops/bootstrap.sh` (it writes the tunnel's copy again and restarts
+  the tunnel, because the file changed).
 - **Switch the tunnel off:** `systemctl disable --now trailden-tunnel`. Deleting the token file alone does not stop it.
+  To take the token off the container as well, delete both `/etc/training/tunnel-token` and its copy
+  `/etc/trailden-tunnel/token`.
+- **The test drop-in made by hand on 8 December** (the fixed user, before this release) is no longer needed: the unit
+  file now does the same. Once `ops/bootstrap.sh` has installed this release's unit file, remove it with
+  `rm -r /etc/systemd/system/trailden-tunnel.service.d && systemctl daemon-reload` (only that folder: the setup never
+  writes drop-ins). The running tunnel goes on; the next restart uses the unit file alone.
 - **A newer cloudflared:** `apt-get update && apt-get install --only-upgrade cloudflared`, then
   `systemctl restart trailden-tunnel`. Bootstrap installs the program when it is missing or older than 2025.4.0 and
   leaves it alone otherwise, also when it can't read its version (the `tunnel package` line then says so).

@@ -8,21 +8,20 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# A user that exists only while the service runs, and owns nothing.
-DynamicUser=yes
-# The token file is root-only. systemd gives this service its own copy, in its credentials folder, so the
-# token is never on a command line or in the environment (the program takes the file: --token-file needs
-# cloudflared 2025.4.0 or later). The folder is %d: systemd fills that in on the command line (man 5
-# systemd.unit, "%d"). ${CREDENTIALS_DIRECTORY} is NOT filled in there: the NAS's systemd 255 left it empty
-# and cloudflared looked for /token (v0.2.0). The path /usr/bin/cloudflared is the package's; ops/bootstrap.sh
-# refuses to go on if the program is anywhere else.
-LoadCredential=token:/etc/training/tunnel-token
-ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file %d/token
+# A system user of its own, made by ops/bootstrap.sh. It reads a copy of the token that only root and this user
+# can read (root:trailden-tunnel 640), so the token is never on a command line or in the environment (the program
+# takes the file: --token-file needs cloudflared 2025.4.0 or later). Not systemd's credentials: on the NAS (Incus
+# container, systemd 255) they did not reach a service that isn't root, with a dynamic user or a fixed one
+# ("permission denied" on the credentials folder, v0.2.1). The path /usr/bin/cloudflared is the package's;
+# ops/bootstrap.sh refuses to go on if the program is anywhere else.
+User=trailden-tunnel
+Group=trailden-tunnel
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file /etc/trailden-tunnel/token
 Restart=on-failure
 RestartSec=10
 
-# Hardening. It has not been tried with the real cloudflared (it is never run on the dev machine). If the unit
-# fails at once, ops/bootstrap.sh prints its codes: question the lines marked "check on the NAS" first.
+# Hardening. On the NAS (8 December 2026) the tunnel ran with all of it, as this user, and connected to Cloudflare.
+# If the unit fails at once, ops/bootstrap.sh prints its codes: question the lines marked "check on the NAS" first.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
