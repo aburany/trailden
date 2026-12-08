@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -348,45 +349,80 @@ def test_anything_else_is_refused_and_nothing_is_written(tmp_path: Path, text: s
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_new_request_replaces_the_old_one_whole(tmp_path: Path) -> None:
+def test_a_request_while_one_waits_is_refused_and_the_waiting_one_is_kept(tmp_path: Path) -> None:
+    # Review 3, A5: the check before and the write were two steps, and the write replaced what was there.
     target = tmp_path / "update-request"
     statefiles.write_update_request(target, "update v0.2.0")
-    statefiles.write_update_request(target, "check")
-    assert (
-        target.read_bytes() == b"check\n"
-    )  # not "check\n.2.0\n": the file is replaced, not overwritten in place
+    with pytest.raises(FileExistsError):
+        statefiles.write_update_request(target, "check")
+    assert target.read_bytes() == b"update v0.2.0\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["update-request"]  # no temporary file left behind
+
+
+def test_a_link_where_the_request_goes_is_never_replaced_or_followed(tmp_path: Path) -> None:
+    target = tmp_path / "update-request"
+    target.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(FileExistsError):
+        statefiles.write_update_request(target, "check")
+    assert target.is_symlink()
+    assert not (tmp_path / "elsewhere").exists()
+
+
+def test_of_two_requests_written_at_the_same_moment_exactly_one_is_kept(tmp_path: Path) -> None:
+    target = tmp_path / "update-request"
+    def write(text: str, start: threading.Barrier, results: dict[str, str]) -> None:
+        start.wait()
+        try:
+            statefiles.write_update_request(target, text)
+            results[text] = "written"
+        except FileExistsError:
+            results[text] = "refused"
+
+    for _ in range(40):
+        results: dict[str, str] = {}
+        start = threading.Barrier(2)
+        threads = [threading.Thread(target=write, args=(text, start, results))
+                   for text in ("update v0.2.0", "check")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(results.values()) == ["refused", "written"]
+        winner = next(text for text, what in results.items() if what == "written")
+        assert target.read_bytes() == winner.encode() + b"\n"  # the one told "written" is the one there
+        target.unlink()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_request_appears_all_at_once_or_not_at_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = tmp_path / "update-request"
     seen: list[bool] = []
-    real_replace = os.replace
+    real_link = os.link
 
     def watch(source: str | Path, destination: str | Path) -> None:
-        seen.append(target.exists())  # before the rename the real name is not there yet ...
-        assert Path(source).read_bytes() == b"check\n"  # ... and the file that is renamed is already complete
-        real_replace(source, destination)
+        seen.append(target.exists())  # before the link the real name is not there yet ...
+        assert Path(source).read_bytes() == b"check\n"  # ... and the file that is linked is already complete
+        real_link(source, destination)
 
-    monkeypatch.setattr(os, "replace", watch)
+    monkeypatch.setattr(os, "link", watch)
     statefiles.write_update_request(target, "check")
     assert seen == [False]
     assert target.read_bytes() == b"check\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
 
 def test_a_failed_write_leaves_neither_a_temporary_file_nor_a_half_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = tmp_path / "update-request"
-    statefiles.write_update_request(target, "check")
 
     def fail(source: str | Path, destination: str | Path) -> None:
         raise OSError("MARKER-disk-error")
 
-    monkeypatch.setattr(os, "replace", fail)
+    monkeypatch.setattr(os, "link", fail)
     with pytest.raises(OSError, match="MARKER"):
         statefiles.write_update_request(target, "update v0.2.0")
-    assert target.read_bytes() == b"check\n"  # the old request is whole
-    assert [p.name for p in tmp_path.iterdir()] == ["update-request"]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_folder_that_is_not_there_is_an_error_not_a_crash_in_the_page(tmp_path: Path) -> None:

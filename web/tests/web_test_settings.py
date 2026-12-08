@@ -43,3 +43,8 @@ TRAILDEN_BACKUP_MANIFEST = TRAILDEN_RESULT_DIR / "backups"
 TRAILDEN_STATE_DIR = Path("/nonexistent/trailden-state")
 TRAILDEN_UPDATE_REQUEST_FILE = TRAILDEN_STATE_DIR / "update-request"
 TRAILDEN_BACKUP_DIR = Path("/nonexistent/trailden-data/backups")
+# The gap between two presses of the update buttons is off here: many tests press twice in a row (check, then
+# update), among them ops/tests/test_web_boundary.py, which runs the real update.sh in between. The tests of
+# the gap set the real number (test_update_buttons.py); test_web_settings.py pins it in production and
+# development.
+TRAILDEN_UPDATE_PRESS_GAP_SECONDS = 0

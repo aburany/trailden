@@ -331,6 +331,73 @@ def test_the_card_when_a_request_waits_or_an_update_runs() -> None:
     assert (crashed.update_to, crashed.can_check) == ("v0.2.0", True)
 
 
+@pytest.mark.parametrize("step", ["restore", "rollback", "none"])
+def test_the_card_offers_no_update_while_a_failed_rollback_is_on_record(step: str) -> None:
+    card = update_card(healthy(update_newest="v0.2.0", update_result=result("rollback_failed", step=step)))
+    assert (card.update_to, card.can_check, card.good) == (None, True, False)
+    assert card.repair == ("The last update needs fixing on the NAS first (see \"If an update fails\" in "
+                           "ops/README.md). Until then the NAS refuses an update from this page; \"Check for "
+                           "updates\" still works.")
+    assert update_card(healthy(update_newest="v0.2.0", update_result=result("rolled_back"))).repair == ""
+
+
+@pytest.mark.parametrize(
+    ("to_tag", "words"),
+    [
+        ("v0.2.0",
+         "The update to v0.2.0 was cut off before it ended (5 minutes ago), and nothing was rolled back."),
+        ("none", "An update was cut off before it ended (5 minutes ago), and nothing was rolled back."),
+    ],
+)
+def test_an_update_that_was_cut_off_has_a_sentence_of_its_own(to_tag: str, words: str) -> None:
+    cut_off = result("rollback_failed", step="none", to_tag=to_tag)
+    said = update_card(healthy(update_result=cut_off)).last_update
+    assert said.startswith(words)
+    assert 'see "If an update fails" in ops/README.md, part "If an update was cut off".' in said
+    assert "while  (" not in said
+
+
+def test_the_card_right_after_a_press_shows_no_button() -> None:
+    paced = update_card(healthy(update_newest="v0.2.0", update_pressed_just_now=True))
+    assert (paced.update_to, paced.can_check) == (None, False)
+    assert paced.note == "A button was pressed a moment ago. Reload this page in a few seconds."
+    # Not a problem: it ends by itself.
+    assert problems(healthy(update_pressed_just_now=True)) == ()
+
+
+@pytest.mark.parametrize(
+    ("changes", "stuck"),
+    [
+        ({"update_request_waiting": True, "update_request_minutes_ago": 4}, False),
+        ({"update_request_waiting": True, "update_request_minutes_ago": 5}, True),
+        ({"update_request_waiting": True, "update_request_minutes_ago": 500}, True),
+        ({"update_request_waiting": True, "update_request_minutes_ago": None}, False),  # age not readable
+        ({"update_request_waiting": False, "update_request_minutes_ago": 500}, False),
+        # A request waits for the update that runs (the service runs one at a time): not stuck.
+        ({"update_request_waiting": True, "update_request_minutes_ago": 30,
+          "update_result": result("running")}, False),
+        ({"update_request_waiting": True, "update_request_minutes_ago": 30,
+          "update_result": result("running", minutes_ago=500)}, True),  # a crashed update: nothing runs
+        ({"update_request_waiting": True, "update_request_minutes_ago": -3}, False),
+        ({"update_request_waiting": True, "update_request_minutes_ago": True}, False),  # not a number
+    ],
+)
+def test_a_request_nobody_picks_up_is_a_problem_after_five_minutes(changes: dict[str, Any],
+                                                                    stuck: bool) -> None:
+    status = healthy(**changes)
+    assert (Problem.UPDATE_REQUEST_STUCK in problems(status)) is stuck
+    assert ("update_request_stuck" in lines(status)["problems"]) is stuck
+    note = update_card(status).note
+    assert ("The NAS has not picked it up" in note) is stuck
+
+
+def test_the_stuck_request_comes_last_in_the_problems() -> None:
+    status = healthy(update_request_waiting=True, update_request_minutes_ago=9,
+                     update_result=result("rollback_failed"), last_backup=NEVER)
+    assert problems(status) == (Problem.BACKUP_NEVER_RAN, Problem.UPDATE_ROLLBACK_FAILED,
+                                Problem.UPDATE_REQUEST_STUCK)
+
+
 @pytest.mark.parametrize(
     ("check", "words"),
     [

@@ -4,8 +4,10 @@ but one exact line is ever written. Also what the box says."""
 from __future__ import annotations
 
 import logging
+import os
 import re
 import stat
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -366,6 +368,161 @@ def test_a_failed_rollback_is_marked_and_is_a_problem(
     assert "Something needs a look" in page
 
 
+# --- the gap between two presses (review 3, A1 / B2) -------------------------------------------------------
+#
+# ops/update.sh deletes the request first thing, so "a request is waiting" was over a moment after each press,
+# and nothing spaced the presses: 12 in 0.1 s (a6_button_pacing.py). The path unit stops watching when it is
+# started too often (systemd.path(5)). web_test_settings.py switches the gap off for every other test; these
+# use the real one (test_web_settings.py pins it in the production and development settings).
+
+GAP = 15
+
+
+@pytest.fixture
+def paced(settings: Settings) -> int:
+    settings.TRAILDEN_UPDATE_PRESS_GAP_SECONDS = GAP
+    return GAP
+
+
+def sent_ago(state: Path, seconds: float) -> None:
+    """Make the page's record of its last request ``seconds`` old (the time of ``update-request-sent``)."""
+    then = time.time() - seconds
+    os.utime(state / "update-request-sent", (then, then))
+
+
+@pytest.mark.django_db
+def test_twelve_quick_presses_make_one_request_although_root_takes_each_at_once(
+    signed_in: dict[str, str], state: Path, paced: int
+) -> None:
+    strict = Client(enforce_csrf_checks=True)
+    token = token_of(strict, signed_in)
+    accepted = 0
+    for _ in range(12):
+        reply = strict.post("/status/check-update", {"csrfmiddlewaretoken": token}, headers=signed_in)
+        if reply.status_code == 303:
+            accepted += 1
+        else:
+            assert reply.status_code == 409
+        (state / "update-request").unlink(missing_ok=True)  # root takes the request first thing
+    assert accepted == 1
+
+
+def press(client: Client, path: str, token: str, headers: dict[str, str], **data: str) -> int:
+    """A press with a token the page gave earlier (during the gap the page shows no form to take one from)."""
+    return int(client.post(path, {"csrfmiddlewaretoken": token, **data}, headers=headers).status_code)
+
+
+@pytest.mark.django_db
+def test_the_gap_counts_for_both_buttons_and_ends_after_the_gap(
+    signed_in: dict[str, str], state: Path, paced: int
+) -> None:
+    announce(state)
+    strict = Client(enforce_csrf_checks=True)
+    token = token_of(strict, signed_in)
+    assert press(strict, "/status/check-update", token, signed_in) == 303
+    (state / "update-request").unlink()  # root took it
+    sent_ago(state, GAP - 2)
+    assert press(strict, "/status/update", token, signed_in, tag="v0.2.0") == 409
+    assert press(strict, "/status/check-update", token, signed_in) == 409
+    assert not (state / "update-request").exists()
+    sent_ago(state, GAP + 1)
+    assert press(strict, "/status/update", token, signed_in, tag="v0.2.0") == 303
+    assert (state / "update-request").read_bytes() == b"update v0.2.0\n"
+
+
+@pytest.mark.django_db
+def test_a_refused_press_does_not_start_the_gap_again(
+    signed_in: dict[str, str], state: Path, paced: int
+) -> None:
+    strict = Client(enforce_csrf_checks=True)
+    token = token_of(strict, signed_in)
+    assert press(strict, "/status/check-update", token, signed_in) == 303
+    (state / "update-request").unlink()
+    sent_ago(state, GAP - 1)
+    before = (state / "update-request-sent").stat().st_mtime_ns
+    assert press(strict, "/status/check-update", token, signed_in) == 409
+    assert (state / "update-request-sent").stat().st_mtime_ns == before  # counted from the press taken
+
+
+@pytest.mark.django_db
+def test_during_the_gap_the_page_shows_no_button_and_says_why(
+    client: Client, signed_in: dict[str, str], state: Path, paced: int
+) -> None:
+    announce(state)
+    assert post(Client(enforce_csrf_checks=True), "/status/check-update", signed_in).status_code == 303  # type: ignore[attr-defined]
+    (state / "update-request").unlink()
+    page = page_of(client, signed_in)
+    assert "<form" not in page
+    assert "A button was pressed a moment ago" in page
+    sent_ago(state, GAP + 1)
+    page = page_of(client, signed_in)
+    assert "<form" in page
+    assert "pressed a moment ago" not in page
+
+
+@pytest.mark.django_db
+def test_a_record_of_the_last_press_that_is_not_a_plain_file_does_not_block_the_buttons(
+    signed_in: dict[str, str], state: Path, paced: int
+) -> None:
+    (state / "update-request-sent").mkdir()  # nothing the app writes, but it must never lock the buttons
+    assert post(Client(enforce_csrf_checks=True), "/status/check-update", signed_in).status_code == 303  # type: ignore[attr-defined]
+    assert (state / "update-request").read_bytes() == b"check\n"
+
+
+@pytest.mark.django_db
+def test_a_request_that_appears_between_the_check_and_the_write_is_kept_and_the_press_is_409(
+    signed_in: dict[str, str], state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 3, A5: two presses at the same moment both passed the check, and the second replaced the first
+    (an update request lost while its browser was told "Requested"). The write itself now refuses."""
+    from trailden_web import views
+
+    strict = Client(enforce_csrf_checks=True)
+    token = token_of(strict, signed_in)
+    monkeypatch.setattr(views, "_busy", lambda: False)  # the other press got in after this one's check
+    (state / "update-request").write_text("update v0.2.0\n")
+    reply = strict.post("/status/check-update", {"csrfmiddlewaretoken": token}, headers=signed_in)
+    assert reply.status_code == 409
+    assert (state / "update-request").read_bytes() == b"update v0.2.0\n"
+    assert not (state / "update-request-sent").exists()  # a refused press is not a press
+
+
+def waiting_since(state: Path, minutes: float) -> None:
+    request = state / "update-request"
+    request.write_text("check\n")
+    then = time.time() - minutes * 60
+    os.utime(request, (then, then))
+
+
+@pytest.mark.django_db
+def test_a_request_nobody_picks_up_for_five_minutes_is_a_problem(
+    client: Client, signed_in: dict[str, str], state: Path
+) -> None:
+    waiting_since(state, 4)
+    page = page_of(client, signed_in)
+    assert "update_request_stuck" not in page
+    assert "A request is waiting for the NAS to pick it up" in page
+    waiting_since(state, 6)
+    page = page_of(client, signed_in)
+    assert re.search(r"problems: [a-z_, ]*update_request_stuck", page)
+    assert "The NAS has not picked it up" in page
+    assert "Something needs a look" in page
+    assert "<form" not in page
+
+
+@pytest.mark.django_db
+def test_a_request_that_waits_for_a_running_update_is_not_a_problem(
+    client: Client, signed_in: dict[str, str], state: Path
+) -> None:
+    write_result(state, "running", minutes_ago=30)  # the service runs one request at a time
+    waiting_since(state, 20)
+    page = page_of(client, signed_in)
+    assert "update_request_stuck" not in page
+    write_result(state, "running", minutes_ago=300)  # a crashed update: nothing runs, the request is stuck
+    page = page_of(client, signed_in)
+    assert "update_request_stuck" in page
+
+
 @pytest.mark.django_db
 def test_hostile_state_files_show_as_unknown_and_nothing_of_them_comes_out(
     client: Client, signed_in: dict[str, str], state: Path
@@ -382,3 +539,61 @@ def test_hostile_state_files_show_as_unknown_and_nothing_of_them_comes_out(
     assert "last_restore_test: unknown" in page
     assert "unknown (the file could not be read)" in page
     assert "backup_unreadable" in page
+
+
+# --- while a failed rollback is on record (ops-2: update.sh refuses an update request then) ----------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("step", ["restore", "rollback", "none"])  # "none": an update that was cut off
+def test_while_a_failed_rollback_is_on_record_the_update_button_is_gone_and_check_stays(
+    client: Client, signed_in: dict[str, str], state: Path, step: str
+) -> None:
+    announce(state, "v0.2.0")
+    write_result(state, "rollback_failed", step=step)
+    page = page_of(client, signed_in)
+    assert "Update to" not in page
+    assert "Check for updates</button>" in page
+    assert ("The last update needs fixing on the NAS first (see &quot;If an update fails&quot; in "
+            "ops/README.md).") in page
+    assert page.count('method="post"') == 1
+
+
+@pytest.mark.django_db
+def test_while_a_failed_rollback_is_on_record_an_update_press_is_refused_and_a_check_is_taken(
+    signed_in: dict[str, str], state: Path
+) -> None:
+    announce(state, "v0.2.0")
+    strict = Client(enforce_csrf_checks=True)
+    token = token_of(strict, signed_in)
+    write_result(state, "rollback_failed", step="restore")
+    reply = strict.post("/status/update", {"csrfmiddlewaretoken": token, "tag": "v0.2.0"}, headers=signed_in)
+    assert reply.status_code == 409
+    assert b"needs fixing on the NAS first" in reply.content
+    assert not (state / "update-request").exists()
+    reply = strict.post("/status/check-update", {"csrfmiddlewaretoken": token}, headers=signed_in)
+    assert reply.status_code == 303
+    assert (state / "update-request").read_bytes() == b"check\n"
+
+
+@pytest.mark.django_db
+def test_after_a_plain_rollback_the_update_button_stays(
+    client: Client, signed_in: dict[str, str], state: Path
+) -> None:
+    announce(state, "v0.2.0")
+    write_result(state, "rolled_back", step="bootstrap")
+    page = page_of(client, signed_in)
+    assert "Update to v0.2.0</button>" in page
+    assert "needs fixing on the NAS first" not in page
+
+
+@pytest.mark.django_db
+def test_an_update_that_was_cut_off_is_told_as_such(client: Client, signed_in: dict[str, str],
+                                                    state: Path) -> None:
+    write_result(state, "rollback_failed", step="none")
+    page = page_of(client, signed_in)
+    assert ("The update to v0.2.0 was cut off before it ended (5 minutes ago), and nothing was rolled back. "
+            "It may have stopped half way: see &quot;If an update fails&quot; in ops/README.md, part "
+            "&quot;If an update was cut off&quot;.") in page
+    assert "while  (" not in page
+    assert "update_rollback_failed" in page

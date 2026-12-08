@@ -17,11 +17,13 @@ must carry a valid Access token, and the app checks it itself.
 ## Login check
 
 Code: `src/trailden_web/access.py`. Reasons for a refusal are fixed codes (below); a token, an email or a
-library's error text is never logged or shown.
+library's error text is never logged or shown. A keys download that fails adds one line that says what kind of
+failure it was (see "How it works").
 
 | Situation                                        | Answer                          | Logged reason               |
 |--------------------------------------------------|---------------------------------|-----------------------------|
 | `GET /healthz`                                   | open (see Health check)         | -                           |
+| `GET /healthz` with a `Host` that isn't allowed  | 400 "Bad Request"               | `access_bad_host`           |
 | Team, audience or allowed emails not set         | 503 "Login not configured yet"  | `access_not_configured`     |
 | Cloudflare's keys can't be had                   | 503 "Login check unavailable"   | `access_keys_unavailable`   |
 | Database can't make the athlete row              | 503 "Login check unavailable"   | `access_database_unavailable` |
@@ -50,9 +52,32 @@ How it works:
   helper (`trailden_connectors.http`: https only, 5 s timeout, 256 KiB cap, no redirects). Only the `keys`
   list is read, never `public_cert` or `public_certs`. A token is checked against the one key its `kid`
   names. Keys must be RSA, `use` `sig`, `alg` `RS256`, at least 2048 bits, and public.
-- The keys are cached for 1 hour per process. A `kid` we don't have causes a new download, at most one per
-  60 seconds. Every download counts toward that limit, a failed one too. After an hour the keys are
-  downloaded again, and if that fails the app answers 503: old keys are not used past their hour.
+- **The whole download has one deadline: 10 seconds** (`KEYS_DEADLINE_S`). The helper's 5 s timeout counts
+  for each step (connecting, each read), so a reply that trickles in, a piece every few seconds, could go on
+  until gunicorn kills the worker at 60 s (`--timeout 60`), and the browser got gunicorn's 500 page instead of
+  the 503 below (review 3, A2). Now the download runs in a helper thread and the request waits for it at most
+  10 seconds; DNS, connecting and TLS count too. A download cut off that way is left to end by itself and what
+  it brings is thrown away; while it still runs, no second download is started (so cut-off downloads can't
+  pile up), and the answer is 503 at once. 10 s is far under gunicorn's 60, and the real reply (a few
+  kilobytes) takes well under a second.
+- The keys are cached for **10 minutes** per process (`KEY_TTL_S`; it was an hour). A `kid` we don't have
+  causes a new download, at most one per 60 seconds. Every download counts toward that limit, a failed one
+  too. After the 10 minutes the keys are downloaded again, and if that fails the app answers 503: old keys are
+  not used past their time. About six downloads an hour per worker.
+- **A key Cloudflare withdraws still passes for up to 10 minutes**: as long as a worker has it cached. Keys
+  can be rotated by hand at any time (Cloudflare's docs warn about "an outdated cache" without naming a time);
+  with an hour's cache a withdrawn key passed for up to an hour (review 3, A4). A new key is picked up at once
+  (an unknown `kid` downloads again).
+- Within the minute after a download, an unknown `kid` is 403 if that download worked (it said the key isn't
+  published), and **503 if it failed**: nobody knows whether the key is published, and right after Cloudflare
+  rotates its key the honest answer for the owner is "the check can't be made", not "your token is bad"
+  (review 3, A3). A key that is cached keeps working meanwhile.
+- A failed download logs one line, at most one a minute per worker: `access: the keys download failed (<kind>)`.
+  The kind is the error's class (`KeysTooSlow` for the deadline, `JSONDecodeError`, ...), for the transport's
+  own error its code and its cause's class (`ConnectorError: network_error, cause TimeoutError`), `status <n>`
+  for a refused download, or `no usable key`. Never the error's text: it may quote the address. So a bug in
+  reading the keys and a network failure can be told apart (review 3, B1). Each refused request logs its
+  reason code as before.
 - On success the request gets `request.athlete` (the `Athlete` row for the lower-cased email, created on
   first sight). Emails are compared in lower case. Only plain ASCII addresses count: some other letters
   lower-case to ASCII ones (the Kelvin sign becomes "k").
@@ -84,7 +109,10 @@ The facts the code is built on:
 `GET /healthz` is the only request that needs no login. It answers `200` with the body `ok` when the
 database answers `SELECT 1`, and `503` with `not ok` when it doesn't. Nothing else is ever in the body.
 Only that exact path and only GET: `HEAD /healthz`, `/healthz/` and every other path need a token. The
-`Host` header must still be an allowed host (`127.0.0.1` and `localhost` are by default).
+`Host` header must still be an allowed host (`127.0.0.1` and `localhost` are by default). The login check
+checks it itself, with Django's own rule, and answers a bad one with a plain `400 Bad Request` and the reason
+code `access_bad_host`. Left to Django, a bad `Host` there was an ERROR with a 12-line traceback that quoted
+the header twice (review 3, A6); the other paths answer 403 before any `Host` check.
 
 ## Settings
 
@@ -135,15 +163,32 @@ Other things the settings do:
   https, and refuses one set by a sibling host. (It needs `Secure`, so the development settings keep the
   plain name.)
 - The update buttons answer 409 while a request is waiting for the NAS or an update is running (a "running"
-  result older than two hours counts as a crashed update).
+  result older than two hours counts as a crashed update), and for 15 seconds after a request the page sent
+  (`TRAILDEN_UPDATE_PRESS_GAP_SECONDS`, in `settings_common.py`; the test settings set it to 0). See "Update
+  buttons".
 - If Cloudflare's keys can't be fetched or read for any reason (the network, an unexpected reply, a bug in the
-  transport), the answer is 503 "Login check unavailable", never an error page.
+  transport, a download that takes longer than 10 seconds), the answer is 503 "Login check unavailable", never
+  an error page.
 - A release tag has at most nine digits in each number (`v1.2.3`): a longer one is not a release anywhere
   (the buttons, the files the scripts leave).
 - `CSRF_COOKIE_SECURE` and `SESSION_COOKIE_SECURE` are on. There is no `SECURE_SSL_REDIRECT`, and the
   app does not trust `X-Forwarded-Proto`: nothing the client sends decides what the app thinks of TLS.
 - The production settings refuse to load when `TRAILDEN_DEV_LOGIN_EMAIL` is in the environment at all, even
-  empty.
+  empty. The development settings refuse to load where `/etc/training` exists (the NAS's config folder; a link
+  counts too). So a stray `DJANGO_SETTINGS_MODULE=trailden_web.settings_dev` in an env file of the NAS can't
+  switch on DEBUG and the dev login there (review 3, N1). The path is fixed on purpose: a variable to move it
+  would sit in the same env files.
+- **What reaches the log before the login** (review 3, A6). A refusal by the login check logs its reason code
+  and nothing else: Django's own line for the answer (`Forbidden: /<path>`, with whatever path the caller chose,
+  up to 4 KiB) is dropped by a filter on the `django.request` logger (`access.RefusedRequestLogFilter`, in
+  `LOGGING`). A bad `Host` is logged by Django as `Invalid HTTP_HOST header (the value is not logged)`, without
+  the header and without the traceback (`access.DisallowedHostLogFilter`); before the login that can't happen
+  any more (see "Health check"). After the login Django still logs the path of every 4xx and 5xx (see "The
+  API"). **What the app can't stop:** gunicorn's own lines come before the app sees a request. A request line or
+  a header line it can't parse is logged as it came (`Invalid request from ip=127.0.0.1: Invalid HTTP request
+  line: 'GET /x\x00 HTTP/1.1'`, the query string included), and a HEAD answer gets `WSGI app sent body bytes on
+  a no-body response`. Through Cloudflare only a signed-in person reaches gunicorn; on the NAS anybody who can
+  reach 127.0.0.1:8000 can write such lines.
 
 ## Status page and report
 
@@ -210,7 +255,7 @@ What the report may contain is fixed in code (`report.py`, one pure function, `b
 - `problems`: codes from a fixed list (`database_down`, `migrations_pending`, `worker_never_seen`,
   `worker_stale`, `jobs_failed`, `disk_low`, `build_incomplete`, `login_not_configured`, `tunnel_not_running`,
   `backup_never_ran`, `backup_failed`, `backup_stale`, `backups_none`, `restore_test_failed`,
-  `restore_test_stale`, `update_rollback_failed`, and the `..._unreadable` ones);
+  `restore_test_stale`, `update_rollback_failed`, `update_request_stuck`, and the `..._unreadable` ones);
 - the new fields' values: `update_available` is `none`, `unknown` or a release tag; `last_update` is `never`,
   `unknown` or one of the update outcome words; `last_check_age`, `last_backup` and `last_restore_test` are `never`,
   `unknown` or an age (`5 h ago`, with the outcome word in brackets for the last two).
@@ -227,9 +272,46 @@ line of the report has the fixed shape.
 `POST /status/check-update` ("Check for updates") and `POST /status/update` ("Update to vN.N.N") are the only routes
 that act. Both are behind the login like every route, take POST only (GET is 405), and need Django's CSRF token (the
 page's forms carry it; `test_update_buttons.py` runs with `enforce_csrf_checks`, because Django's test client skips
-the check otherwise). All they do is leave one line in `update-request` (`statefiles.write_update_request`: a
-temporary name in the same folder, mode 640, renamed into place, so root sees all of the line or none) and redirect
-back to `/status?requested=check|update`. Only one of those two words is ever shown on the page.
+the check otherwise). All they do is leave one line in `update-request` (`statefiles.write_update_request`: written
+whole to a temporary name in the same folder, mode 640, then linked into place, so root sees all of the line or none)
+and redirect back to `/status?requested=check|update`. Only one of those two words is ever shown on the page.
+
+**Never over a request that is there.** The line is put in place with `os.link`, which fails when the name exists,
+and the answer is then 409. It used to be a rename, which replaces: two presses at the same moment both passed the
+check before it, both were told "Requested", and the second replaced the first, so an update request could be lost
+while its browser said "Requested" (review 3, A5: 15 times in 40). A link (or anything else) where the request goes
+is never replaced or followed either.
+
+**15 seconds between two presses.** `ops/update.sh` deletes the request first thing, so "a request is waiting" is over
+a moment after each press, and nothing spaced the presses: 12 presses in 0.1 s were all taken (review 3, A1). The
+path unit stops watching when the service is started too often (`systemd.path(5)`; see `ops/README.md`, "Updates",
+point 5). So both buttons refuse a press (409) for `TRAILDEN_UPDATE_PRESS_GAP_SECONDS` = 15 seconds after the last
+request the page sent, also when root has taken it already. 15 seconds: at most 5 requests in any minute from the page,
+so the page alone never starts `trailden-update.service` more often than the old limit of the path unit (5 in 60 s)
+or systemd's default start limit (5 in 10 s), and the path unit's present limit (100 a minute) is far away; a check (a
+git fetch of a second or two) is long done by then. The time is the page's own record, the empty file
+`update-request-sent` next to the request (its time is when the last request was sent; root never reads it). Root's
+files can't be the record: root writes nothing for some answers (`busy` and refused updates while a failed rollback is
+on record), and `update-check` gets its time only when a check ends. A refused press does not start the gap again.
+A record that is not a plain file never blocks the buttons; a time ahead of the clock counts only while it is less
+than 15 seconds ahead. During the gap the page shows no button and says "A button was pressed a moment ago. Reload
+this page in a few seconds." The test settings set the gap to 0, because many tests press twice in a row (among them
+`ops/tests/test_web_boundary.py`); the tests of the gap use 15, and a test pins 15 in production and development.
+
+**A request nobody picks up is a problem.** A request that has waited 5 minutes or more while no update runs is the
+problem `update_request_stuck` (the report's `problems` line; the page says "The NAS has not picked it up" and points
+to `ops/README.md`, "Updates", point 5). Root takes a request within a second; the longest a request waits outside an
+update is behind a check that is still fetching, which `update.sh` cuts at 2 minutes. While an update runs (a
+"running" result less than two hours old) a waiting request is not stuck: the service runs one request at a time. The
+time is that of the request file.
+
+**While a failed rollback is on record** (`update-result` says `rollback_failed`, also the record of an update that was
+cut off, step `none`), `ops/update.sh` refuses an update request and changes nothing (`ops/README.md`, "What the status
+page reads"). So the page offers no "Update to" button then and says, in one line, "The last update needs fixing on the
+NAS first (see "If an update fails" in ops/README.md). Until then the NAS refuses an update from this page; "Check for
+updates" still works." A press of "Update to" from an older page is answered 409 and nothing is written. An update
+that was cut off has a sentence of its own: "The update to vB was cut off before it ended (when), and nothing was
+rolled back. It may have stopped half way: see "If an update fails" in ops/README.md, part "If an update was cut off"."
 
 The update form carries the release it is for, but the view **doesn't trust it**: the tag must be exactly a `vN.N.N`,
 equal the one the view reads itself from `update-available` (the strict reader below), and be newer than the release
@@ -647,7 +729,7 @@ own dev server is not behind it.
 `localhost` and `127.0.0.1` only, and it starts with no environment variables. With
 `TRAILDEN_DEV_LOGIN_EMAIL` set, every request counts as that address, with no token. That works only
 when the dev settings are loaded (they alone define the setting) and DEBUG is on. Never use these settings
-on the NAS.
+on the NAS: they refuse to load where `/etc/training` exists (see "Settings").
 
 ```
 # a database of your choice: a folder with its unix socket (or a host), a database name and a role

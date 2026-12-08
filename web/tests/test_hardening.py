@@ -4,6 +4,7 @@ while something is running, the origin check and the cookie name, and the one-li
 from __future__ import annotations
 
 import http.client
+import logging
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -77,6 +78,49 @@ def test_the_page_answers_503_not_an_error_page_when_the_download_fails(
     monkeypatch.setattr(access, "urllib_transport", FakeCloudflare(raises=failure))
     reply = client.get("/", headers={"Cf-Access-Jwt-Assertion": token_for(key_a)})
     assert (reply.status_code, reply.content) == (503, b"Login check unavailable\n")
+
+
+@pytest.mark.parametrize("failure", FAILURES, ids=lambda failure: type(failure).__name__)
+def test_a_failed_download_logs_what_kind_of_failure_it_was_and_never_its_words(
+    failure: Exception, key_a: KeyPair, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review 3, B1: the log said only access_keys_unavailable, so a bug in reading the keys and a network
+    failure looked the same for ever. One line per failed download now names the error's class (for the
+    transport's own error: its code and its cause's class), as status.py does; never the error's text."""
+    caplog.set_level(logging.DEBUG, logger="trailden_web.access")
+    fake = FakeCloudflare(body=keys_reply(key_a), raises=failure)
+    store = KeyStore(TEAM, transport=fake)
+    with pytest.raises(LoginUnavailable):
+        store.key_for(key_a.kid)
+    lines = [record.getMessage() for record in caplog.records if record.name == "trailden_web.access"]
+    if isinstance(failure, ConnectorError):
+        expected = "access: the keys download failed (ConnectorError: network_error)"
+    else:
+        expected = f"access: the keys download failed ({type(failure).__name__})"
+    assert lines == [expected]
+    assert "MARKER" not in repr([vars(record) for record in caplog.records])
+
+
+@pytest.mark.parametrize(
+    ("fake", "words"),
+    [
+        (FakeCloudflare(status=404), "status 404"),
+        (FakeCloudflare(body=b"not json"), "JSONDecodeError"),
+        (FakeCloudflare(body=b'{"keys": []}'), "no usable key"),
+        (FakeCloudflare(raises=ConnectorError(ErrorCode.NETWORK, stage="access_keys",
+                                              cause=TimeoutError("MARKER"))),
+         "ConnectorError: network_error, cause TimeoutError"),
+    ],
+)
+def test_the_other_ways_a_download_fails_are_logged_by_kind(
+    fake: FakeCloudflare, words: str, key_a: KeyPair, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="trailden_web.access")
+    with pytest.raises(LoginUnavailable):
+        KeyStore(TEAM, transport=fake).key_for(key_a.kid)
+    lines = [record.getMessage() for record in caplog.records if record.name == "trailden_web.access"]
+    assert lines == [f"access: the keys download failed ({words})"]
+    assert "MARKER" not in repr([vars(record) for record in caplog.records])
 
 
 def test_a_reply_that_breaks_the_reading_of_the_keys_is_login_unavailable(

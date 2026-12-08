@@ -8,9 +8,11 @@ a plain file (never through a link, never a pipe or a device: it is opened witho
 with exactly the expected keys in order and every value of exactly the expected shape. A file that isn't
 there reads as "never"; anything else that is wrong reads as "unknown". No error text is kept.
 
-The one file the app writes is ``update-request``: one line, ``check`` or ``update vN.N.N``, written to a
-temporary name and renamed into place, so root never sees half a line. Root treats it as input from a less
-privileged user and checks it again (ops/update.sh).
+The one file the app writes for root is ``update-request``: one line, ``check`` or ``update vN.N.N``, written
+to a temporary name and linked into place (never over one that is there), so root never sees half a line. Root
+treats it as input from a less privileged user and checks it again (ops/update.sh). Next to it the app keeps
+``update-request-sent``, an empty file whose time says when the page last sent a request (for the gap between
+two presses); root never reads it.
 """
 
 from __future__ import annotations
@@ -222,13 +224,56 @@ def request_waiting(path: Path) -> bool:
     return os.path.lexists(path)
 
 
+def request_minutes_waiting(path: Path, *, now: datetime) -> int | None:
+    """How long the request has been lying there, in whole minutes (the time it was written). None when there
+    is none, or its time can't be read."""
+    try:
+        written = os.lstat(path).st_mtime
+    except OSError:
+        return None
+    return max(0, int((now.timestamp() - written) // 60))
+
+
+def sent_record(request: Path) -> Path:
+    """The page's own record of its last request: ``update-request-sent`` next to the request. Only its time
+    counts. Root deletes the request at once, so the request itself can't say when the last one was sent."""
+    return request.with_name(request.name + "-sent")
+
+
+def note_request_sent(request: Path) -> None:
+    """Set the record's time to now (made if missing; never through a link). Raises OSError."""
+    descriptor = os.open(sent_record(request), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o640)
+    try:
+        os.utime(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def request_sent_within(request: Path, seconds: float, *, now: float) -> bool:
+    """Whether the page sent a request less than ``seconds`` ago. A record that is missing, can't be read or
+    is not a plain file says no: it may never lock the buttons. A time ahead of the clock counts only while it
+    is less than ``seconds`` ahead (a clock set back a little), never for longer."""
+    try:
+        info = os.lstat(sent_record(request))
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    return abs(now - info.st_mtime) < seconds
+
+
 def valid_request(text: str) -> bool:
     return text == "check" or _UPDATE_REQUEST.fullmatch(text) is not None
 
 
 def write_update_request(path: Path, text: str) -> None:
-    """Write the request (one line) so that root sees all of it or none. Raises ValueError for any other text,
-    and OSError when the file can't be written."""
+    """Write the request (one line) so that root sees all of it or none, and only where none is waiting.
+    Raises ValueError for any other text, FileExistsError when something is already there (a request, or
+    anything else of that name: it is never replaced), and OSError when the file can't be written.
+
+    The whole line is written to a temporary name first; ``os.link`` then puts it in place in one step that
+    fails when the name exists. (``os.replace`` would replace a request that came in a moment earlier: two
+    presses at the same moment were both told "Requested", and one was lost. Review 3, A5.)"""
     if not valid_request(text):
         raise ValueError("not a request")
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".update-request.")
@@ -238,7 +283,6 @@ def write_update_request(path: Path, text: str) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(temporary, 0o640)  # the owner and root (the group is the app's own)
-        os.replace(temporary, path)
-    except BaseException:
+        os.link(temporary, path)
+    finally:
         Path(temporary).unlink(missing_ok=True)
-        raise

@@ -88,6 +88,12 @@ TRAILDEN_BACKUP_MANIFEST = TRAILDEN_RESULT_DIR / "backups"
 TRAILDEN_STATE_DIR = Path(os.environ.get("TRAILDEN_STATE_DIR") or "/var/lib/training")
 TRAILDEN_UPDATE_REQUEST_FILE = TRAILDEN_STATE_DIR / "update-request"
 TRAILDEN_BACKUP_DIR = TRAILDEN_DATA_DIR / "backups"
+# After a request the page has sent, both update buttons refuse a press (409) for this long (views._busy),
+# also when root has already taken the request. 15 s: at most 5 requests in any minute, so the page alone
+# never starts trailden-update.service more often than its old limit (5 a minute) or systemd's default start
+# limit (5 in 10 seconds), and the path unit's limit (100 a minute) is far away. A check (a git fetch of a
+# second or two) is long done by then.
+TRAILDEN_UPDATE_PRESS_GAP_SECONDS = 15
 
 # Cloudflare Access. All three must be set, or every request except /healthz gets a 503.
 TRAILDEN_ACCESS_TEAM_DOMAIN = parse_team_domain(os.environ.get("TRAILDEN_ACCESS_TEAM_DOMAIN", ""))
@@ -103,10 +109,22 @@ X_FRAME_OPTIONS = "DENY"
 # No SECURE_SSL_REDIRECT and no SECURE_PROXY_SSL_HEADER: Cloudflare ends TLS and the app never trusts
 # a forwarded "https" claim.
 
+# Two of Django's loggers are made quieter (access.py, review 3, A6): Django's line about an answer the login
+# check gave ("Forbidden: /<path>", with whatever path the caller chose) is dropped, as the refusal's reason
+# code is logged already; and a bad Host header is logged without its text and without the traceback. After
+# the login Django still logs the path of every 4xx and 5xx (web/README.md, "The API").
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
+    "filters": {
+        "refusals_once": {"()": "trailden_web.access.RefusedRequestLogFilter"},
+        "host_without_its_text": {"()": "trailden_web.access.DisallowedHostLogFilter"},
+    },
     "formatters": {"plain": {"format": "%(levelname)s %(name)s %(message)s"}},
     "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "plain"}},
+    "loggers": {
+        "django.request": {"filters": ["refusals_once"]},
+        "django.security.DisallowedHost": {"filters": ["host_without_its_text"]},
+    },
     "root": {"handlers": ["console"], "level": "WARNING"},
 }

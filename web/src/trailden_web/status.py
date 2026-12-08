@@ -181,6 +181,8 @@ def collect_status(*, now: datetime | None = None) -> Status:
     free = _probe(Check.DISK, unreadable, lambda: _free_gb(Path(settings.TRAILDEN_DATA_DIR)),
                   in_database=False)
     update_check = statefiles.read_update_check(Path(settings.TRAILDEN_UPDATE_CHECK_FILE), now=now)
+    request = Path(settings.TRAILDEN_UPDATE_REQUEST_FILE)
+    waiting = statefiles.request_waiting(request)
     return Status(
         version=package_version(),
         release=read_release(Path(settings.TRAILDEN_RELEASE_FILE)),
@@ -198,7 +200,10 @@ def collect_status(*, now: datetime | None = None) -> Status:
             statefiles.read_update_available(Path(settings.TRAILDEN_UPDATE_AVAILABLE_FILE)), update_check),
         update_check=update_check,
         update_result=statefiles.read_update_result(Path(settings.TRAILDEN_UPDATE_RESULT_FILE), now=now),
-        update_request_waiting=statefiles.request_waiting(Path(settings.TRAILDEN_UPDATE_REQUEST_FILE)),
+        update_request_waiting=waiting,
+        update_request_minutes_ago=statefiles.request_minutes_waiting(request, now=now) if waiting else None,
+        update_pressed_just_now=statefiles.request_sent_within(
+            request, settings.TRAILDEN_UPDATE_PRESS_GAP_SECONDS, now=now.timestamp()),
         last_backup=statefiles.read_backup_result(Path(settings.TRAILDEN_BACKUP_RESULT_FILE), now=now),
         backups_kept=statefiles.count_backups(Path(settings.TRAILDEN_BACKUP_DIR),
                                               Path(settings.TRAILDEN_BACKUP_MANIFEST)),

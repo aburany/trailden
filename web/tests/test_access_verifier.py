@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
+import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import jwt
@@ -22,6 +25,7 @@ from access_helpers import (
     token_for,
 )
 
+from trailden_web import access
 from trailden_web.access import (
     AccessConfig,
     AccessDenied,
@@ -205,17 +209,34 @@ def test_things_that_are_not_tokens(verifier: AccessVerifier, token: str) -> Non
 def test_keys_are_downloaded_once_and_kept(verifier: AccessVerifier, cloud: FakeCloudflare, clock: Clock,
                                            key_a: KeyPair) -> None:
     verifier.verify(token_for(key_a))
-    clock.now += 3000
+    clock.now += access.KEY_TTL_S - 1
     verifier.verify(token_for(key_a))
     assert len(cloud.calls) == 1
 
 
-def test_keys_are_downloaded_again_after_an_hour(verifier: AccessVerifier, cloud: FakeCloudflare,
-                                                 clock: Clock,
-                                                 key_a: KeyPair) -> None:
+def test_keys_are_downloaded_again_when_the_cache_time_is_up(verifier: AccessVerifier, cloud: FakeCloudflare,
+                                                             clock: Clock,
+                                                             key_a: KeyPair) -> None:
     verifier.verify(token_for(key_a))
-    clock.now += 3601
+    clock.now += access.KEY_TTL_S + 1
     verifier.verify(token_for(key_a))
+    assert len(cloud.calls) == 2
+
+
+def test_a_key_cloudflare_withdrew_passes_for_ten_minutes_at_most(clock: Clock, key_a: KeyPair,
+                                                                  key_b: KeyPair) -> None:
+    """Review 3, A4: keys can be rotated by hand at any time (Cloudflare's docs), and a withdrawn key was
+    trusted until the cache was an hour old. Ten minutes now: about six downloads an hour per worker."""
+    cloud = FakeCloudflare(body=keys_reply(key_a))
+    config = AccessConfig(team_domain=TEAM, audience=AUD, allowed_emails=frozenset({OWNER}))
+    verifier = AccessVerifier(config, KeyStore(TEAM, transport=cloud, clock=clock))
+    assert verifier.verify(token_for(key_a)) == OWNER
+    cloud.body = keys_reply(key_b)  # key a is withdrawn
+    clock.now += 599
+    assert verifier.verify(token_for(key_a)) == OWNER  # still cached
+    clock.now += 2  # 601 s
+    assert refused(verifier, token_for(key_a)) is Reason.UNKNOWN_KID
+    assert verifier.verify(token_for(key_b)) == OWNER
     assert len(cloud.calls) == 2
 
 
@@ -268,7 +289,7 @@ def test_old_keys_are_not_used_when_the_new_download_fails(
         verifier: AccessVerifier, cloud: FakeCloudflare, clock: Clock, key_a: KeyPair) -> None:
     verifier.verify(token_for(key_a))
     cloud.fail = True
-    clock.now += 3601
+    clock.now += access.KEY_TTL_S + 1
     with pytest.raises(LoginUnavailable):
         verifier.verify(token_for(key_a))
 
@@ -280,6 +301,35 @@ def test_a_failed_download_for_an_unknown_kid_is_503(
     clock.now += 61
     with pytest.raises(LoginUnavailable):
         verifier.verify(token_for(key_a, kid="rotated-in"))
+
+
+def test_after_a_failed_download_the_rest_of_the_minute_is_503_not_403(
+        cloud: FakeCloudflare, clock: Clock, key_a: KeyPair) -> None:
+    """Review 3, A3: Cloudflare rotates its key, and the first download of the new one fails. Until the next
+    download is allowed (a minute), the honest answer is "the check can't be made" (503), not "your token is
+    bad" (403)."""
+    new_key = make_key("key-new")
+    cloud.body = keys_reply(key_a)
+    config = AccessConfig(team_domain=TEAM, audience=AUD, allowed_emails=frozenset({OWNER}))
+    verifier = AccessVerifier(config, KeyStore(TEAM, transport=cloud, clock=clock))
+    assert verifier.verify(token_for(key_a)) == OWNER  # t=0: the keys are cached
+    cloud.body, cloud.fail = keys_reply(key_a, new_key), True
+    clock.now += 300
+    with pytest.raises(LoginUnavailable):
+        verifier.verify(token_for(new_key))
+    cloud.fail = False
+    for step in (1, 29, 29):  # 1, 30 and 59 s after the failed download
+        clock.now += step
+        with pytest.raises(LoginUnavailable):
+            verifier.verify(token_for(new_key))
+        assert verifier.verify(token_for(key_a)) == OWNER  # a key in the cache still works meanwhile
+    assert len(cloud.calls) == 2
+    clock.now += 2  # 61 s: the next download is allowed, and works
+    assert verifier.verify(token_for(new_key)) == OWNER
+    assert len(cloud.calls) == 3
+    # It worked, so an unknown kid in the next minute is 403 again (the download said it isn't published).
+    clock.now += 5
+    assert refused(verifier, token_for(new_key, kid="nobody-published-this")) is Reason.UNKNOWN_KID
 
 
 def _weak_key_reply() -> bytes:
@@ -349,3 +399,87 @@ def test_one_broken_entry_does_not_hide_the_good_keys(cloud: FakeCloudflare, clo
     config = AccessConfig(team_domain=TEAM, audience=AUD, allowed_emails=frozenset({OWNER}))
     verifier = AccessVerifier(config, KeyStore(TEAM, transport=cloud, clock=clock))
     assert verifier.verify(token_for(key_a)) == OWNER
+
+
+# --- the whole download has one deadline (review 3, A2) ---------------------------------------------------
+#
+# The transport's timeout counts per read: a reply that trickles in kept the worker until gunicorn killed it
+# at 60 s, and the browser got gunicorn's 500 page instead of the promised 503 (a2_slow_keys_worker.py).
+
+
+class SlowCloudflare(FakeCloudflare):
+    """A keys address that answers only when ``release`` is set (or after ``hold`` seconds)."""
+
+    def __init__(self, body: bytes, hold: float = 5.0) -> None:
+        super().__init__(body=body)
+        self.release = threading.Event()
+        self.hold = hold
+
+    def __call__(self, method: str, url: str, headers: Any, *, stage: str, max_bytes: int,  # type: ignore[override]
+                 timeout: float) -> Any:
+        reply = super().__call__(method, url, headers, stage=stage, max_bytes=max_bytes, timeout=timeout)
+        self.release.wait(self.hold)
+        return reply
+
+
+@pytest.fixture
+def short_deadline(monkeypatch: pytest.MonkeyPatch) -> float:
+    monkeypatch.setattr(access, "KEYS_DEADLINE_S", 0.3, raising=False)
+    return 0.3
+
+
+def test_a_download_that_does_not_end_in_time_is_503_at_the_deadline(
+        clock: Clock, key_a: KeyPair, short_deadline: float) -> None:
+    slow = SlowCloudflare(keys_reply(key_a))
+    config = AccessConfig(team_domain=TEAM, audience=AUD, allowed_emails=frozenset({OWNER}))
+    verifier = AccessVerifier(config, KeyStore(TEAM, transport=slow, clock=clock))
+    started = time.monotonic()
+    try:
+        with pytest.raises(LoginUnavailable):
+            verifier.verify(token_for(key_a))
+        assert time.monotonic() - started < 2.0  # the deadline, not the slow reply (5 s)
+    finally:
+        slow.release.set()
+
+
+def test_while_a_cut_off_download_still_runs_no_second_one_is_started(
+        clock: Clock, key_a: KeyPair, short_deadline: float) -> None:
+    slow = SlowCloudflare(keys_reply(key_a))
+    config = AccessConfig(team_domain=TEAM, audience=AUD, allowed_emails=frozenset({OWNER}))
+    store = KeyStore(TEAM, transport=slow, clock=clock)
+    verifier = AccessVerifier(config, store)
+    try:
+        with pytest.raises(LoginUnavailable):
+            verifier.verify(token_for(key_a))
+        clock.now += 61  # past the minute between two downloads
+        with pytest.raises(LoginUnavailable):
+            verifier.verify(token_for(key_a))
+        assert len(slow.calls) == 1  # at most one download in flight, so cut-off ones can't pile up
+    finally:
+        slow.release.set()
+    helper = store._fetching  # the first download ends now; what it brought is not used (it came too late)
+    assert helper is not None
+    helper.join(5)
+    assert not helper.is_alive()
+    clock.now += 61
+    slow.hold = 0
+    assert verifier.verify(token_for(key_a)) == OWNER
+    assert len(slow.calls) == 2
+
+
+def test_a_download_in_time_is_used_as_before(clock: Clock, key_a: KeyPair, short_deadline: float) -> None:
+    slow = SlowCloudflare(keys_reply(key_a), hold=0.05)
+    config = AccessConfig(team_domain=TEAM, audience=AUD, allowed_emails=frozenset({OWNER}))
+    verifier = AccessVerifier(config, KeyStore(TEAM, transport=slow, clock=clock))
+    assert verifier.verify(token_for(key_a)) == OWNER
+
+
+def test_the_deadline_is_well_under_gunicorns_own_limit() -> None:
+    """The web unit's ``--timeout`` kills a worker that answers nothing for that long (gunicorn's 500 page).
+    The whole download must end well before: there is a database query after it, and the per-read timeout of
+    the transport can't add to it any more."""
+    unit = (Path(__file__).resolve().parents[2] / "ops" / "systemd" / "trailden-web.service").read_text()
+    limit = int(re.search(r"--timeout (\d+)", unit).group(1))  # type: ignore[union-attr]
+    deadline, per_step = access.KEYS_DEADLINE_S, access.KEYS_TIMEOUT_S
+    assert deadline <= limit / 4
+    assert per_step < deadline

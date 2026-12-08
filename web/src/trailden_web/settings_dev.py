@@ -13,6 +13,15 @@ from django.core.exceptions import ImproperlyConfigured
 from trailden_web.envconf import DEV_ORIGINS, THROWAWAY_SECRET_KEY, normalize_email, parse_dev_origins
 from trailden_web.settings_common import *  # noqa: F403 (the shared settings are meant to be re-exported)
 
+# The NAS keeps its configuration in this folder (ops/bootstrap.sh makes it). These settings switch DEBUG and
+# the developer's login on, so they refuse to load where it is: a stray
+# DJANGO_SETTINGS_MODULE=trailden_web.settings_dev in an env file of the NAS must not open the app (review 3,
+# N1). A link counts too. Fixed on purpose: a variable to move it would sit in the same env files.
+NAS_CONFIG_DIR = "/etc/training"
+if os.path.lexists(NAS_CONFIG_DIR):
+    raise ImproperlyConfigured(
+        f"{NAS_CONFIG_DIR} exists, so this is the NAS: the development settings refuse to load")
+
 DEBUG = True
 SECRET_KEY = THROWAWAY_SECRET_KEY
 ALLOWED_HOSTS = ["localhost", "127.0.0.1"]

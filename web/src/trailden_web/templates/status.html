@@ -42,6 +42,7 @@
   </table>
   {% if requested %}<p class="note">Requested. The NAS picks it up within a minute: reload this page after that.</p>{% endif %}
   {% if card.note %}<p class="note">{{ card.note }}</p>{% endif %}
+  {% if card.repair %}<p class="note">{{ card.repair }}</p>{% endif %}
   {% if card.can_check %}
   <form method="post" action="{% url 'update_check' %}">{% csrf_token %}<button type="submit">Check for updates</button></form>
   {% endif %}

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 from access_helpers import OWNER, FakeCloudflare, KeyPair, claims, keys_reply, token_for
 from django.db import OperationalError
@@ -150,3 +153,27 @@ def test_a_real_token_is_still_checked_when_dev_login_is_off(client: Client, clo
                                                              key_a: KeyPair) -> None:
     token = token_for(key_a, claims(email="someone-else@example.invalid"))
     assert client.get("/", headers={"Cf-Access-Jwt-Assertion": token}).status_code == 403
+
+
+# --- a keys download that never ends (review 3, A2) ---------------------------------------------------------
+
+
+def test_a_keys_download_that_trickles_on_is_the_promised_503_not_gunicorns_500(
+        client: Client, monkeypatch: pytest.MonkeyPatch, key_a: KeyPair) -> None:
+    release = threading.Event()
+
+    def trickling(method: str, url: str, headers: object, *, stage: str, max_bytes: int,
+                  timeout: float) -> object:
+        release.wait(5)  # in the real case: a piece every few seconds, each read well inside its own timeout
+        return FakeCloudflare(body=keys_reply(key_a))(method, url, {}, stage=stage, max_bytes=max_bytes,
+                                                      timeout=timeout)
+
+    monkeypatch.setattr(access, "urllib_transport", trickling)
+    monkeypatch.setattr(access, "KEYS_DEADLINE_S", 0.3, raising=False)
+    started = time.monotonic()
+    try:
+        response = client.get("/", headers={"Cf-Access-Jwt-Assertion": token_for(key_a)})
+    finally:
+        release.set()
+    assert time.monotonic() - started < 2.0
+    assert (response.status_code, response.content) == (503, b"Login check unavailable\n")

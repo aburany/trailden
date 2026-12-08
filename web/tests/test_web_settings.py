@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
@@ -18,7 +19,8 @@ import importlib, json, sys
 m = importlib.import_module(sys.argv[1])
 names = ["DEBUG", "ALLOWED_HOSTS", "CSRF_TRUSTED_ORIGINS", "CSRF_COOKIE_SECURE", "SESSION_COOKIE_SECURE",
          "SECURE_SSL_REDIRECT", "SECURE_PROXY_SSL_HEADER", "TRAILDEN_ACCESS_TEAM_DOMAIN",
-         "TRAILDEN_ACCESS_AUD", "TRAILDEN_ALLOWED_EMAILS", "TRAILDEN_DEV_LOGIN_EMAIL", "MIDDLEWARE"]
+         "TRAILDEN_ACCESS_AUD", "TRAILDEN_ALLOWED_EMAILS", "TRAILDEN_DEV_LOGIN_EMAIL", "MIDDLEWARE",
+         "TRAILDEN_UPDATE_PRESS_GAP_SECONDS"]
 out = {n: getattr(m, n, "<undefined>") for n in names}
 out["DATABASE"] = {k: v for k, v in m.DATABASES["default"].items() if k != "OPTIONS"}
 out["DATA_DIR"] = str(m.TRAILDEN_DATA_DIR)
@@ -98,6 +100,13 @@ def test_the_state_files_can_be_moved_by_the_environment() -> None:
 def test_the_csrf_cookie_name_is_host_bound_in_production_only() -> None:
     assert values("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY)["COOKIE"] == "__Host-csrftoken"
     assert values("trailden_web.settings_dev")["COOKIE"] is None
+
+
+def test_the_update_buttons_wait_fifteen_seconds_after_a_press_in_production_and_development() -> None:
+    """The test settings switch the gap off (web_test_settings.py): the real number is pinned here."""
+    production = values("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY)
+    assert production["TRAILDEN_UPDATE_PRESS_GAP_SECONDS"] == 15
+    assert values("trailden_web.settings_dev")["TRAILDEN_UPDATE_PRESS_GAP_SECONDS"] == 15
 
 
 def test_production_reads_its_environment() -> None:
@@ -182,6 +191,56 @@ def test_dev_settings_start_with_an_empty_environment() -> None:
         "http://localhost:5173", "http://127.0.0.1:5173"]
     assert got["TRAILDEN_DEV_LOGIN_EMAIL"] is None
     assert got["MIDDLEWARE"][0] == "trailden_web.access.AccessMiddleware"
+
+
+# A stand-in for /etc/training (the NAS's config folder): the dev settings ask the system whether that path is
+# there, and this shim answers from a folder of the test's own. /etc/training itself is never made.
+STAND_IN = """
+import importlib, os.path, sys
+real = os.path.lexists
+os.path.lexists = lambda path: real(sys.argv[2]) if os.fspath(path) == "/etc/training" else real(path)
+importlib.import_module(sys.argv[1])
+print("loaded")
+"""
+
+
+def load_with_stand_in(module: str, stand_in: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    full = {"PATH": os.environ["PATH"], **env}
+    command = [sys.executable, "-I", "-c", STAND_IN, module, str(stand_in)]
+    return subprocess.run(command, env=full, capture_output=True, text=True, check=False)
+
+
+def test_dev_settings_refuse_to_load_on_the_nas(tmp_path: Path) -> None:
+    """Review 3, N1: a stray DJANGO_SETTINGS_MODULE=trailden_web.settings_dev in an env file of the NAS, with
+    the dev login's variable, would open the app to everybody Cloudflare lets through. The NAS has
+    /etc/training."""
+    nas = tmp_path / "etc-training"
+    nas.mkdir()
+    reply = load_with_stand_in("trailden_web.settings_dev", nas,
+                               TRAILDEN_DEV_LOGIN_EMAIL="dev@example.invalid")
+    assert reply.returncode != 0
+    assert "ImproperlyConfigured" in reply.stderr
+    assert "/etc/training" in reply.stderr
+    assert "loaded" not in reply.stdout
+
+
+def test_dev_settings_load_where_there_is_no_nas_folder(tmp_path: Path) -> None:
+    reply = load_with_stand_in("trailden_web.settings_dev", tmp_path / "not-there")
+    assert reply.returncode == 0, reply.stderr
+    assert reply.stdout == "loaded\n"
+
+
+def test_a_link_where_the_nas_folder_would_be_counts_as_the_nas(tmp_path: Path) -> None:
+    link = tmp_path / "etc-training"
+    link.symlink_to(tmp_path / "gone")  # a dangling link: still not a developer's machine
+    assert load_with_stand_in("trailden_web.settings_dev", link).returncode != 0
+
+
+def test_production_settings_do_not_mind_the_nas_folder(tmp_path: Path) -> None:
+    nas = tmp_path / "etc-training"
+    nas.mkdir()
+    reply = load_with_stand_in("trailden_web.settings", nas, TRAILDEN_SECRET_KEY=GOOD_KEY)
+    assert reply.returncode == 0, reply.stderr
 
 
 def test_dev_settings_take_their_origins_from_one_variable() -> None:

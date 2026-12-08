@@ -4,6 +4,7 @@ every one except /healthz."""
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -122,27 +123,51 @@ def status(request: HttpRequest) -> HttpResponse:
 
 
 def _busy() -> bool:
-    """Whether a request is already waiting for the NAS, or an update is running. A result that says
-    "running" counts for two hours, like on the status page: after that it is a crashed update, and the
-    buttons come back."""
-    if statefiles.request_waiting(Path(settings.TRAILDEN_UPDATE_REQUEST_FILE)):
+    """Whether a request is already waiting for the NAS, an update is running, or the page sent a request less
+    than ``TRAILDEN_UPDATE_PRESS_GAP_SECONDS`` ago. A result that says "running" counts for two hours, like on
+    the status page: after that it is a crashed update, and the buttons come back.
+
+    The gap is needed because root deletes a request first thing (ops/update.sh), so "a request is waiting" is
+    over a moment after each press; without it nothing would space the presses, and trailden-update.path stops
+    watching when the service is started too often (review 3, A1). It is counted from the page's own record
+    (``statefiles.sent_record``), because root writes nothing for some answers."""
+    request = Path(settings.TRAILDEN_UPDATE_REQUEST_FILE)
+    if statefiles.request_waiting(request):
+        return True
+    if statefiles.request_sent_within(request, settings.TRAILDEN_UPDATE_PRESS_GAP_SECONDS, now=time.time()):
         return True
     result = statefiles.read_update_result(Path(settings.TRAILDEN_UPDATE_RESULT_FILE), now=datetime.now(UTC))
     return (isinstance(result, UpdateResult) and result.outcome == "running"
             and result.minutes_ago <= UPDATE_RUNNING_MAX_MINUTES)
 
 
+def _rollback_failed() -> bool:
+    """Whether update-result says rollback_failed (also the record of an update that was cut off)."""
+    result = statefiles.read_update_result(Path(settings.TRAILDEN_UPDATE_RESULT_FILE), now=datetime.now(UTC))
+    return isinstance(result, UpdateResult) and result.outcome == "rollback_failed"
+
+
 def _busy_reply() -> HttpResponse:
-    return _plain("A request is already waiting, or an update is running. Reload the page.", 409)
+    return _plain("A request is already waiting, an update is running, or a button was pressed a moment ago. "
+                  "Reload the page in a few seconds.", 409)
 
 
 def _queue(text: str, word: str) -> HttpResponse:
     """Leave the request for the NAS (ops/update.sh does the rest) and go back to the status page."""
+    request = Path(settings.TRAILDEN_UPDATE_REQUEST_FILE)
     try:
-        statefiles.write_update_request(settings.TRAILDEN_UPDATE_REQUEST_FILE, text)
+        statefiles.write_update_request(request, text)
+    except FileExistsError:
+        # Another press got its request in after this one's check (review 3, A5): that one is kept.
+        return _busy_reply()
     except (OSError, ValueError) as error:
         LOGGER.error("update request: could not be saved (%s)", type(error).__name__)  # the class only
         return _plain("The request could not be saved.", 503)
+    try:
+        statefiles.note_request_sent(request)
+    except OSError as error:
+        # The request is out and root will take it; only the gap before the next press is lost this once.
+        LOGGER.warning("update request: the time of the press could not be noted (%s)", type(error).__name__)
     return HttpResponseRedirect(f"{reverse('status')}?requested={word}", status=303)
 
 
@@ -163,6 +188,11 @@ def update_run(request: HttpRequest) -> HttpResponse:
     the one running."""
     if _busy():
         return _busy_reply()
+    if _rollback_failed():
+        # ops/update.sh refuses an update request then, and writes nothing: say so here instead of
+        # "Requested".
+        return _plain("The last update needs fixing on the NAS first (see \"If an update fails\" in "
+                      "ops/README.md). Reload the page.", 409)
     tag = request.POST.get("tag", "")
     found = statefiles.read_update_available(settings.TRAILDEN_UPDATE_AVAILABLE_FILE)
     running = read_release(settings.TRAILDEN_RELEASE_FILE)

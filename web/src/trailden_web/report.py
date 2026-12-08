@@ -31,6 +31,10 @@ RESTORE_TEST_STALE_DAYS = 45
 # A result that still says "running" after this long is a crashed update, not a running one: the buttons
 # come back.
 UPDATE_RUNNING_MAX_MINUTES = 120
+# A request from the buttons that has waited this long is a problem: nothing picks it up (the path unit has
+# stopped watching, or the service can't start). Root takes a request within a second; the longest it waits
+# outside an update is behind a check that is still fetching (update.sh cuts the fetch at 2 minutes).
+UPDATE_REQUEST_STUCK_MINUTES = 5
 
 # The outcome words ops/ writes (ops/update.sh, backup.sh, restore-test.sh). Anything else reads as "unknown".
 # "updated_with_warning": the update worked, but an optional step (the recompute, the tunnel's package or the
@@ -118,6 +122,8 @@ class Problem(StrEnum):
     RESTORE_TEST_FAILED = "restore_test_failed"
     RESTORE_TEST_STALE = "restore_test_stale"
     UPDATE_ROLLBACK_FAILED = "update_rollback_failed"
+    # A request from the buttons has waited UPDATE_REQUEST_STUCK_MINUTES or more while no update runs.
+    UPDATE_REQUEST_STUCK = "update_request_stuck"
 
 
 class Tunnel(StrEnum):
@@ -219,6 +225,11 @@ class Status:
     update_check: Reading = NEVER
     update_result: UpdateResult | str = NEVER
     update_request_waiting: bool = False
+    # How long the waiting request has been there, in whole minutes (None: none, or not readable), and whether
+    # the page sent a request less than the gap ago (settings.TRAILDEN_UPDATE_PRESS_GAP_SECONDS: no button
+    # then).
+    update_request_minutes_ago: int | None = None
+    update_pressed_just_now: bool = False
     # Backups (ops/backup.sh, ops/restore-test.sh): the last results, and how many dumps are in the folder.
     last_backup: Reading = NEVER
     backups_kept: int | None = None
@@ -282,7 +293,24 @@ def problems(status: Status) -> tuple[Problem, ...]:
     result = safe_update_result(status.update_result)
     if isinstance(result, UpdateResult) and result.outcome == "rollback_failed":
         found.append(Problem.UPDATE_ROLLBACK_FAILED)
+    if _request_stuck(status):
+        found.append(Problem.UPDATE_REQUEST_STUCK)
     return tuple(found)
+
+
+def _update_running(result: object) -> bool:
+    """A result that says "running" and is less than two hours old (an older one is a crashed update)."""
+    return (isinstance(result, UpdateResult) and result.outcome == "running"
+            and result.minutes_ago <= UPDATE_RUNNING_MAX_MINUTES)
+
+
+def _request_stuck(status: Status) -> bool:
+    """A request has waited UPDATE_REQUEST_STUCK_MINUTES or more, and no update runs (the service runs one
+    request at a time: one that waits for a running update is not stuck)."""
+    minutes = _count(status.update_request_minutes_ago)
+    return (status.update_request_waiting is True and minutes is not None
+            and minutes >= UPDATE_REQUEST_STUCK_MINUTES
+            and not _update_running(safe_update_result(status.update_result)))
 
 
 def _backup_problems(status: Status) -> list[Problem]:
@@ -479,8 +507,17 @@ class UpdateCard:
     last_update: str
     update_to: str | None  # the release the "Update to" button names; None: no such button
     can_check: bool  # whether the "Check for updates" button is shown
-    note: str  # "", or a line about a request that is waiting or an update that is running
+    note: str  # "", or a line about an update that is running, a request that is waiting, or a press just now
     good: bool  # False when the last update could not be rolled back
+    # "", or the line that says the last update needs fixing by hand first: while update-result says
+    # rollback_failed, update.sh refuses an update request (also a cut-off update), so no "Update to" is
+    # offered.
+    repair: str = ""
+
+
+REPAIR_FIRST = ("The last update needs fixing on the NAS first (see \"If an update fails\" in "
+                "ops/README.md). Until then the NAS refuses an update from this page; \"Check for updates\" "
+                "still works.")
 
 
 def _update_sentence(result: UpdateResult) -> str:
@@ -501,6 +538,12 @@ def _update_sentence(result: UpdateResult) -> str:
         database = "restored from the backup" if result.restored else "left as it was"
         return (f"The update to {to} failed while {step}. Rolled back to {frm}; "
                 f"the database was {database} ({when}).")
+    if result.outcome == "rollback_failed" and result.step == "none":
+        # update.sh's record of an update that was cut off (a restart, a kill): nothing was rolled back.
+        update = f"The update to {to}" if to != NONE else "An update"
+        return (f"{update} was cut off before it ended ({when}), and nothing was rolled back. It may have "
+                "stopped half way: see \"If an update fails\" in ops/README.md, part \"If an update was cut "
+                "off\".")
     if result.outcome == "rollback_failed":
         return (f"The update to {to} failed, and putting {frm} back failed too, while {step} ({when}). "
                 "The app may be stopped: see \"If an update fails\" in ops/README.md.")
@@ -535,17 +578,22 @@ def update_card(status: Status) -> UpdateCard:
         last_update = _update_sentence(result)
     else:
         last_update = "none yet" if result == NEVER else "unknown (the result file could not be read)"
-    running_now = (isinstance(result, UpdateResult) and result.outcome == "running"
-                   and result.minutes_ago <= UPDATE_RUNNING_MAX_MINUTES)
+    running_now = _update_running(result)
     waiting = status.update_request_waiting is True
+    pressed = status.update_pressed_just_now is True
     note = ""
     if running_now:
         note = "An update is running. This page may be unreachable for a moment while the app restarts."
+    elif _request_stuck(status):
+        note = (f"A request has waited {_count(status.update_request_minutes_ago)} minutes. The NAS has not "
+                "picked it up: see \"Updates\", point 5, in ops/README.md.")
     elif waiting:
         note = "A request is waiting for the NAS to pick it up. Reload this page in a minute."
-    busy = running_now or waiting
+    elif pressed:
+        note = "A button was pressed a moment ago. Reload this page in a few seconds."
+    busy = running_now or waiting or pressed
+    failed = isinstance(result, UpdateResult) and result.outcome == "rollback_failed"
     return UpdateCard(
         running=release, newest=newest_text, last_check=last_check, last_update=last_update,
-        update_to=available if release_key(available) is not None and not busy else None,
-        can_check=not busy, note=note,
-        good=not (isinstance(result, UpdateResult) and result.outcome == "rollback_failed"))
+        update_to=available if release_key(available) is not None and not busy and not failed else None,
+        can_check=not busy, note=note, good=not failed, repair=REPAIR_FIRST if failed else "")
