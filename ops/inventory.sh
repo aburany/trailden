@@ -217,7 +217,7 @@ main() {
         --property=InaccessiblePaths=-"$APP_HOME" \
         --property=InaccessiblePaths=-"$BACKUP_DIR" \
         --property=PrivateNetwork=yes \
-        --property=RestrictAddressFamilies=none \
+        --property="RestrictAddressFamilies=~AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET" \
         --property=PrivateTmp=yes \
         --property=PrivateDevices=yes \
         --property=ProtectHome=yes \

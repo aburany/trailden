@@ -703,8 +703,9 @@ under the unit name `trailden-inventory` with the fixed description "Trailden in
   sight (`InaccessiblePaths`, each with `-` so a path that is not there is skipped) the database socket
   `/run/postgresql`, the app's home `/var/lib/training` (the Garmin token cache) and the backups
   `/srv/training/data/backups`; working folder `/`; `PrivateTmp`, `PrivateDevices`, `ProtectHome`;
-- network: `PrivateNetwork=yes` and `RestrictAddressFamilies=none` (no socket of any kind, so no peer login to the
-  database either);
+- network: `PrivateNetwork=yes` and `RestrictAddressFamilies=~AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET` (no local, network,
+  netlink or raw socket, so no peer login to the database either). Not `RestrictAddressFamilies=none`: the NAS's
+  systemd 255 refuses `none` for a unit started on the fly ("Failed to set unit properties: Invalid argument", 8 Dec);
 - the web unit's other hardening lines: `NoNewPrivileges`, `SystemCallFilter=@system-service`,
   `SystemCallArchitectures=native`, `MemoryDenyWriteExecute`, `ProtectKernelTunables`, `ProtectKernelModules`,
   `ProtectControlGroups`, `RestrictNamespaces`, `RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality`, `UMask=0027`;
@@ -725,7 +726,7 @@ still passes" there).
 
 What only the NAS can prove: that every sandbox property is accepted inside the Incus container and that Python, numpy and
 the FIT SDK still run under them (the web and worker units already use most of the hardening lines on the NAS;
-`InaccessiblePaths`, `RestrictAddressFamilies=none`, `MemorySwapMax` and `LimitCORE` are new here, and the tests only check
+`InaccessiblePaths`, `RestrictAddressFamilies`, `MemorySwapMax` and `LimitCORE` are new here, and the tests only check
 that the script asks for them: if systemd refuses one, the script says `inventory (#N): FAILED` and the exit code, and that
 property is the first suspect); that `MemoryMax`, `MemorySwapMax` and `TasksMax` are enforced inside the Incus container
 (cgroup v2 limits can need the container's delegation; if not, the script still runs, without the limit, and says nothing);
@@ -741,7 +742,7 @@ export** (each says what it should print):
    ```
 2. No sockets. Should print `OSError: [Errno 97] Address family not supported by protocol`:
    ```
-   systemd-run -q -P --wait --collect --uid=568 --gid=568 -p PrivateNetwork=yes -p RestrictAddressFamilies=none /opt/training/venv/bin/python -c 'import socket; socket.socket(socket.AF_UNIX)' 2>&1 | tail -1
+   systemd-run -q -P --wait --collect --uid=568 --gid=568 -p PrivateNetwork=yes -p 'RestrictAddressFamilies=~AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET' /opt/training/venv/bin/python -c 'import socket; socket.socket(socket.AF_UNIX)' 2>&1 | tail -1
    ```
 3. The hardening lines, with Python, numpy, the FIT SDK and the engine loaded. Should print `loaded`, then
    `PermissionError: [Errno 13] Permission denied` (or `[Errno 1] Operation not permitted`): memory that is writable and

@@ -28,7 +28,8 @@ MARKERS = ["Zorbald", "Quixley", "zorbald.quixley", "Pfeffernussville"]
 SANDBOX = (
     '--description="Trailden inventory of an export"', "--working-directory=/",
     "--property=InaccessiblePaths=-/run/postgresql", '--property=InaccessiblePaths=-"$APP_HOME"',
-    '--property=InaccessiblePaths=-"$BACKUP_DIR"', "--property=RestrictAddressFamilies=none",
+    '--property=InaccessiblePaths=-"$BACKUP_DIR"',
+    '--property="RestrictAddressFamilies=~AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET"',
     "--property=SystemCallFilter=@system-service", "--property=SystemCallArchitectures=native",
     "--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes",
     "--property=ProtectControlGroups=yes", "--property=RestrictNamespaces=yes",
@@ -194,10 +195,12 @@ def test_a_run_asks_for_the_sandbox_and_saves_the_report(box: Box) -> None:
                  "--working-directory=/", "--property=InaccessiblePaths=-/run/postgresql",
                  "--property=InaccessiblePaths=-/var/lib/training",
                  f"--property=InaccessiblePaths=-{box.sandbox.backups}",
-                 "--property=RestrictAddressFamilies=none",
                  "--property=MemorySwapMax=0", "--property=LimitCORE=0", "--archive-from-stdin"):
         assert part in call.split(), part
     assert " --description=Trailden inventory of an export " in call  # fixed words: systemd logs this one
+    # A deny list, not "none": systemd 255 refuses "none" for a unit started on the fly (NAS, 8 Dec).
+    assert " --property=RestrictAddressFamilies=~AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET " in call
+    assert "RestrictAddressFamilies=none" not in call
     assert "export_Zorbald" not in call  # nor the ZIP's name, anywhere
     assert f"{box.inbox}/" not in call
     assert call.endswith(" --max-ratio 500")
