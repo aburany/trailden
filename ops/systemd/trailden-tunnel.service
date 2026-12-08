@@ -10,12 +10,14 @@ Wants=network-online.target
 Type=simple
 # A user that exists only while the service runs, and owns nothing.
 DynamicUser=yes
-# The token file is root-only. systemd gives this service its own copy, in the folder named by
-# $CREDENTIALS_DIRECTORY, so the token is never on a command line or in the environment (the program takes
-# the file: --token-file needs cloudflared 2025.4.0 or later). The path /usr/bin/cloudflared is the
-# package's; ops/bootstrap.sh refuses to go on if the program is anywhere else.
+# The token file is root-only. systemd gives this service its own copy, in its credentials folder, so the
+# token is never on a command line or in the environment (the program takes the file: --token-file needs
+# cloudflared 2025.4.0 or later). The folder is %d: systemd fills that in on the command line (man 5
+# systemd.unit, "%d"). ${CREDENTIALS_DIRECTORY} is NOT filled in there: the NAS's systemd 255 left it empty
+# and cloudflared looked for /token (v0.2.0). The path /usr/bin/cloudflared is the package's; ops/bootstrap.sh
+# refuses to go on if the program is anywhere else.
 LoadCredential=token:/etc/training/tunnel-token
-ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file ${CREDENTIALS_DIRECTORY}/token
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file %d/token
 Restart=on-failure
 RestartSec=10
 

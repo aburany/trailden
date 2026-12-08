@@ -286,7 +286,9 @@ def test_the_tunnel_unit_gets_the_token_as_a_credential() -> None:
     assert service["DynamicUser"] == ["yes"]
     assert service["LoadCredential"] == ["token:/etc/training/tunnel-token"]
     assert service["ExecStart"] == [
-        "/usr/bin/cloudflared --no-autoupdate tunnel run --token-file ${CREDENTIALS_DIRECTORY}/token"]
+        "/usr/bin/cloudflared --no-autoupdate tunnel run --token-file %d/token"]
+    # Not ${CREDENTIALS_DIRECTORY}: systemd leaves it empty on a command line (it was /token on the NAS).
+    assert "CREDENTIALS_DIRECTORY" not in service["ExecStart"][0]
     assert service["Type"] == ["simple"]
     assert service["Restart"] == ["on-failure"]
     assert unit["Unit"]["After"] == ["network-online.target"]

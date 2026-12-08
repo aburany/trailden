@@ -173,8 +173,9 @@ version line stands in for the program). Only the NAS can show:
   version 2026.10.4, so the shape is `year.month.number`). If the step says it found no `N.N.N` (it then leaves the
   program as it is and goes on), paste the line it printed.
 - `DynamicUser=yes` and `LoadCredential=` inside the Incus container (a dynamic user needs a range of free user ids
-  there). `${CREDENTIALS_DIRECTORY}` in `ExecStart=` was tried here with a stand-in program in a user systemd 255
-  (the program saw the token file with exactly the token's bytes); the NAS's systemd is checked by the unit starting.
+  there). The command line names the token's copy as `%d/token` (`%d` is systemd's own name for the credentials
+  folder). v0.2.0 used `${CREDENTIALS_DIRECTORY}/token`, which a stand-in in a user systemd 255 had seemed to take,
+  but the NAS's systemd left the variable empty on the command line and cloudflared looked for `/token`.
 - that cloudflared accepts these lines of the unit: `--no-autoupdate` before `tunnel`, `MemoryDenyWriteExecute=yes`,
   `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `CapabilityBoundingSet=` (empty). They are marked
   "check on the NAS" in the unit. If the unit fails at once, `bootstrap.sh` prints its codes: remove those lines one
@@ -281,7 +282,7 @@ the app user. The value is never on a command line, in this shell or in a log.
 The tunnel token travels differently, so that it is never in the environment or on a command line: it sits in
 its own root-only file, and `trailden-tunnel.service` has `LoadCredential=token:/etc/training/tunnel-token`.
 systemd gives that one service a private copy of the file, and the program is started with
-`--token-file ${CREDENTIALS_DIRECTORY}/token`. Cloudflare's own example puts the token on the command line, where
+`--token-file %d/token` (`%d` is that copy's folder; systemd fills it in on the command line). Cloudflare's own example puts the token on the command line, where
 `systemctl status` shows it: this does not. The file holds the token without a line end because Cloudflare's page
 doesn't say whether a line end is trimmed.
 
