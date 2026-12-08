@@ -213,13 +213,14 @@ _PLANT_HOURS = {"ride": 6, "run": 7, "swim": 8, "walk_hike": 9, "ski": 10, "row"
                 "multisport": 13, "strength": 14}
 
 
-def plant_loads(athlete: Athlete, first: date,
-                loads: list[tuple[int, str, float]]) -> dict[int, tuple[str, float]]:
+def plant_loads(athlete: Athlete, first: date, loads: list[tuple[int, str, float]], *,
+                recompute: bool = True) -> dict[int, tuple[str, float]]:
     """Workouts with a load row and nothing else, written straight into the tables (no files, no engine), and
     the athlete's fitness rows worked out by the real recompute (``fitness.recompute_from``, under the lock):
     a season of hundreds of days in a second. ``loads``: (the day after ``first``, family, points); each
     starts at its family's hour UTC with Budapest's winter offset recorded (its local day is that day).
-    Returns each activity's id with its family and points. Every value is made up."""
+    ``recompute`` False: the rows are left as they are (a load written before the worker runs). Returns each
+    activity's id with its family and points. Every value is made up."""
     from django.db import transaction
 
     from trailden_engine.version import ENGINE_VERSION
@@ -240,9 +241,10 @@ def plant_loads(athlete: Athlete, first: date,
             athlete=athlete, activity=activity, family=family, picked_method="heart_rate",
             picked_points=points, picked_confidence="medium", data={}, engine_version=ENGINE_VERSION)
         planted[activity.pk] = (family, points)
-    with transaction.atomic():
-        locks.lock_athlete(athlete.pk)
-        fitness.recompute_from(athlete.pk, None)
+    if recompute:
+        with transaction.atomic():
+            locks.lock_athlete(athlete.pk)
+            fitness.recompute_from(athlete.pk, None)
     return planted
 
 

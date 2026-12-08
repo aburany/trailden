@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 from access_helpers import OWNER
@@ -39,6 +40,18 @@ SAMPLE_PATH_VALUES = {
     "item_id": "4242",  # the probe API's items/{int:item_id} (api_probe_urls.py)
     "workout_id": "4242",  # workouts/{int:workout_id} (step 7b): no such workout, so a 404 from the operation
 }
+# A sample value for every **required query** parameter, by operation (a name can mean different things in
+# two operations: a day, a year), so the walk reaches the operation's own answer, not only its 422 (review of
+# 7c, C7): a reading operation without a path parameter then answers 200. A required one with no value here
+# fails the walk. Made-up values.
+SAMPLE_QUERY_VALUES = {
+    "fitness_chart": {"first": "2026-03-01", "last": "2026-03-31"},
+    "fitness_day": {"day": "2026-03-02"},
+    "totals": {"period": "week"},
+    "heatmap": {"year": "2026"},
+    "probe_finite": {"value_m": "1.5"},  # the probe API's (api_probe_urls.py)
+    "probe_day": {"on": "2026-03-02"},
+}
 _PARAMETER = re.compile(r"\{([^{}]+)\}")
 
 
@@ -47,7 +60,7 @@ class Operation:
     path: str  # as the schema says it: "/api/v1/workouts/{workout_id}"
     method: str  # lower case
     operation_id: str
-    url: str  # the path with a sample value for each parameter: what the walk asks
+    url: str  # the path with a sample value for each path and required query parameter: what the walk asks
 
 
 def fill(path: str, samples: dict[str, str]) -> str:
@@ -60,16 +73,31 @@ def fill(path: str, samples: dict[str, str]) -> str:
     return _PARAMETER.sub(lambda match: samples[match.group(1)], path)
 
 
+def query_of(operation: dict[str, Any], samples: dict[str, dict[str, str]]) -> str:
+    """The query string with a sample value for every required query parameter of ``operation`` (its schema
+    entry), "" when it has none. Raises ``LookupError`` when one has no sample."""
+    required = [p["name"] for p in operation.get("parameters", [])
+                if p["in"] == "query" and p.get("required")]
+    given = samples.get(operation["operationId"], {})
+    missing = [name for name in required if name not in given]
+    if missing:
+        named = operation["operationId"]
+        raise LookupError(f"no sample value for the query parameter(s) {missing} of {named}: add one to "
+                          "SAMPLE_QUERY_VALUES (web/tests/test_api.py)")
+    return "" if not required else "?" + urlencode({name: given[name] for name in required})
+
+
 def operations_of(api: NinjaAPI, prefix: str) -> list[Operation]:
     """An API's own list of operations, from its schema, each with the URL the walk asks."""
     found = []
     for path, entry in api.get_openapi_schema(path_prefix=prefix)["paths"].items():
         try:
             url = fill(path, SAMPLE_PATH_VALUES)
+            found.extend(Operation(path, method, operation["operationId"],
+                                   url + query_of(operation, SAMPLE_QUERY_VALUES))
+                         for method, operation in entry.items())
         except LookupError as error:
             pytest.fail(str(error))
-        found.extend(Operation(path, method, operation["operationId"], url)
-                     for method, operation in entry.items())
     return found
 
 
@@ -123,6 +151,36 @@ def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> Non
         fill(API + "workouts/{workout_id}", {"lap": "2"})
     probe = {(op.method, op.url) for op in operations_of(probe_api, PROBE)}
     assert {("get", PROBE + "items/4242"), ("patch", PROBE + "items/4242")} <= probe
+
+
+def test_the_walk_fills_every_required_query_parameter_and_fails_without_a_sample() -> None:
+    operation = {"operationId": "x", "parameters": [
+        {"in": "query", "name": "year", "required": True},
+        {"in": "query", "name": "sport", "required": False},
+        {"in": "path", "name": "id", "required": True}]}
+    assert query_of(operation, {"x": {"year": "2026", "sport": "run"}}) == "?year=2026"  # required ones only
+    assert query_of({"operationId": "y"}, {}) == ""
+    with pytest.raises(LookupError, match=r"\['year'\]"):
+        query_of(operation, {"x": {"sport": "run"}})
+    real = {op.operation_id: op.url for op in operations()}
+    assert real["heatmap"] == API + "heatmap?year=2026"
+    assert real["fitness_chart"] == API + "fitness?first=2026-03-01&last=2026-03-31"
+    probe = {op.operation_id: op.url for op in operations_of(probe_api, PROBE)}
+    assert probe["probe_day"] == PROBE + "day?on=2026-03-02"
+
+
+@pytest.mark.django_db
+def test_the_walk_reaches_the_200_of_every_reading_operation(api: ApiClient) -> None:
+    """With its samples, every GET without a path parameter answers 200 from the operation itself (the
+    7c review's C7: fitness, fitness/day, totals and the heatmap were reached as a 422 only). One with a path
+    parameter asks for a workout that isn't there: the operation's own 404."""
+    for op in operations():
+        if op.method != "get":
+            continue
+        response = api.call("get", op.url, {})
+        assert reached(response, op), op.operation_id
+        wanted = 404 if "{" in op.path else 200
+        assert response.status_code == wanted, (op.operation_id, response.status_code)
 
 
 def test_every_operation_has_an_explicit_id() -> None:
@@ -220,8 +278,10 @@ def test_every_signed_in_answer_is_json_with_no_store(api: ApiClient, method: st
     """Every operation's path, with every method: the right one reaches the operation (never the catch-all),
     and a wrong one is the API's JSON 405."""
     found = walk(which)
-    for url in dict.fromkeys(op.url for op in found):
-        here = {op.method: op for op in found if op.url == url}
+    for path in dict.fromkeys(op.path for op in found):
+        here = {op.method: op for op in found if op.path == path}
+        # The method's own URL (its query samples); a method the path hasn't: any of the path's URLs.
+        url = here[method].url if method in here else next(iter(here.values())).url
         response = api.call(method, url, {})
         if method in here:
             assert reached(response, here[method]), (method, url, response.status_code, response.content)

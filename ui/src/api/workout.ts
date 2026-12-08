@@ -17,7 +17,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { ApiError, request, type RequestOptions } from './client'
-import { FRESHNESS, POLL_STALLED_MS, asPoll, freshnessQuery, type Freshness } from './freshness'
+import { FRESHNESS, POLL_STALLED_MS, asPoll, useFreshnessAnswer, type Freshness } from './freshness'
 import { CALENDAR, WORKOUTS } from './workouts'
 import type { components } from './openapi'
 
@@ -80,8 +80,8 @@ export function routePollInterval(found: WorkoutRoute | undefined, freshness?: F
 }
 
 export function useWorkoutRoute(id: number | null) {
-  // The frame's freshness answer (no call of its own: the frame asks it): stalled slows this poll too.
-  const freshness = useQuery(freshnessQuery).data
+  // The frame's freshness answer (no call or poll of its own: the frame asks it): stalled slows this poll too.
+  const freshness = useFreshnessAnswer().data
   return useQuery({
     queryKey: [WORKOUT_ROUTE, id],
     queryFn: ({ client, queryKey }) => fetchWorkoutRoute(id as number, asPoll(client, queryKey)),

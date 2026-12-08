@@ -32,8 +32,9 @@ day is worked out from them then). Days before the first workout have no rows: t
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta, tzinfo
 
 import numpy as np
@@ -62,6 +63,7 @@ from trailden_engine.fitness import (
 )
 from trailden_engine.fitness.model import STRENGTH
 from trailden_engine.fitness.usual import REASON_NOT_SETTLED, slow_fatigue
+from trailden_engine.load.codes import FAMILIES
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, fitness
 from trailden_web.training.codes import RawFileStatus
@@ -82,6 +84,9 @@ USUAL_OUTDATED = "outdated"
 USUAL_NO_ROWS = "no_rows"
 USUAL_REFUSED = "refused"
 USUAL_REASONS = (REASON_NOT_SETTLED, REASON_NOT_ENOUGH_FITNESS, USUAL_OUTDATED, USUAL_NO_ROWS, USUAL_REFUSED)
+# The code a log line gives a stored value the engine no longer names (a load row's sport family, rows of an
+# older engine): left out, never a 500 (review of 7c, C3; the API's ``core.UNKNOWN_VALUE``).
+UNKNOWN_VALUE = "unknown_value"
 
 
 def _athlete_id(athlete: Athlete | int) -> int:
@@ -262,7 +267,25 @@ def contributions_of(athlete: Athlete | int, day: date, scope: str, key: str) ->
     _checked_scope(scope)
     if key not in (KEY_FITNESS, KEY_FATIGUE):
         raise ValueError("contributions are of fitness or fatigue")
-    return _contributions(fitness.load_records(athlete_id), days.home_zone_of(athlete_id), day, scope, key)
+    return _contributions(_load_records(athlete_id), days.home_zone_of(athlete_id), day, scope, key)
+
+
+def _load_records(athlete_id: int) -> list[LoadRecord]:
+    """``fitness.load_records``, for the explanations: a load row of a sport family the engine no longer
+    knows (rows of an older engine, until the update works them out again) is left out instead of refusing the
+    whole explanation, and counted in one log line by the fixed code ``unknown_value`` (review of 7c, C3).
+    Its share is then missing from the list, which says so (``adds_up``)."""
+    out: list[LoadRecord] = []
+    unknown = 0
+    for ref, start, offset, family, points in fitness.load_rows(athlete_id):
+        if family not in FAMILIES:
+            unknown += 1
+            continue
+        out.append(LoadRecord(start, offset, family, float(points), ref))
+    if unknown:
+        LOGGER.warning("athlete %s: %d load row(s) of a sport no longer known left out of an explanation "
+                       "(%s)", athlete_id, unknown, UNKNOWN_VALUE)
+    return out
 
 
 def _contributions(records: list[LoadRecord], home: tzinfo, day: date, scope: str,
@@ -286,7 +309,14 @@ def _contributions(records: list[LoadRecord], home: tzinfo, day: date, scope: st
 @dataclass(frozen=True)
 class DayExplained:
     """One day of one scope, explained (a page's click on a day): its rows as ``series`` gives them, what each
-    workout adds to its fitness and its fatigue, and a sport's usual level with what it is made from."""
+    workout adds to its fitness and its fatigue, and a sport's usual level with what it is made from.
+
+    The workouts are worked out from the loads as they are **now**, with today's settings; the numbers are the
+    stored rows. The two differ while something waits for the worker (a new workout, an RPE or sport edit: the
+    load is written at once, the rows wait; ``pending``) and when the rows were made by other settings or
+    another engine (``outdated``). ``fitness_adds_up`` and ``fatigue_adds_up`` say whether the workouts add up
+    to the stored number (within ``ADDS_UP_WITHIN``, relative or absolute); None when there is no list (review
+    of 7c, S2)."""
 
     day: date
     scope: str
@@ -297,12 +327,34 @@ class DayExplained:
     usual: UsualDay | None  # None for "all" (its usual level is always 0), or without a day
     pending: bool  # as ``FitnessSeries``
     outdated: bool
+    fitness_adds_up: bool | None  # None: no list (``fitness_by`` None) or no number
+    fatigue_adds_up: bool | None
+    form_floor: float  # under this fitness (points) a sport's form has no value (the model's setting)
+
+
+# How near the workouts' sum must be to the stored number to count as the same (relative, and absolute for a
+# number near 0): float sums in another order differ far less; a workout added or edited, far more.
+ADDS_UP_WITHIN = 1e-9
+
+
+def form_floor() -> float:
+    """The fitness (points) under which a sport's form has no value: the model's setting, for the pages to
+    say (review of 7c, C6), never a number of their own."""
+    return float(fitness.FITNESS_SETTINGS.min_fitness_for_form)
+
+
+def adds_up(by: DayContributions | None, stored: float | None) -> bool | None:
+    """Whether the workouts of ``by`` add up to the ``stored`` number. None when either is missing."""
+    if by is None or stored is None:
+        return None
+    return math.isclose(by.value, stored, rel_tol=ADDS_UP_WITHIN, abs_tol=ADDS_UP_WITHIN)
 
 
 def explain_day(athlete: Athlete | int, day: date, scope: str = SCOPE_ALL, *,
                 today: date | None = None) -> DayExplained:
     """The local ``day`` of ``scope`` explained: ``series`` of that one day, ``contributions_of`` its fitness
-    and its fatigue (the loads read once for both), and its usual level as ``chart`` gives it."""
+    and its fatigue (the loads read once for both), whether those add up to the stored numbers, and its usual
+    level as ``chart`` gives it."""
     athlete_id = _athlete_id(athlete)
     _checked_scope(scope)
     home = days.home_zone_of(athlete_id)
@@ -311,14 +363,17 @@ def explain_day(athlete: Athlete | int, day: date, scope: str = SCOPE_ALL, *,
     found = series(athlete_id, day, day, scope, today=today)
     the_day = found.days[0] if found.days else None
     if the_day is None:
-        return DayExplained(day, scope, today, None, None, None, None, found.pending, found.outdated)
+        return DayExplained(day, scope, today, None, None, None, None, found.pending, found.outdated, None,
+                            None, form_floor())
     _, levels = _chart(athlete_id, day, day, [scope], today)
     level = levels.get(scope)
-    records = fitness.load_records(athlete_id)
+    records = _load_records(athlete_id)
+    fitness_by = _contributions(records, home, day, scope, KEY_FITNESS)
+    fatigue_by = _contributions(records, home, day, scope, KEY_FATIGUE)
     return DayExplained(
-        day, scope, today, the_day, _contributions(records, home, day, scope, KEY_FITNESS),
-        _contributions(records, home, day, scope, KEY_FATIGUE), level[0] if level else None, found.pending,
-        found.outdated)
+        day, scope, today, the_day, fitness_by, fatigue_by, level[0] if level else None, found.pending,
+        found.outdated, adds_up(fitness_by, the_day.value(KEY_FITNESS)),
+        adds_up(fatigue_by, the_day.value(KEY_FATIGUE)), form_floor())
 
 
 # ------------------------------------------------------------------ the lean reader, for charts
@@ -357,6 +412,7 @@ class FitnessChart:
     pending: bool  # as ``FitnessSeries``
     outdated: bool
     stored_scopes: tuple[str, ...] = ()  # every scope the athlete has rows of, by name (a page's choices)
+    form_floor: float = field(default_factory=lambda: form_floor())  # under it a sport's form has no value
 
 
 @dataclass(frozen=True)
@@ -473,7 +529,8 @@ def _chart_of(athlete_id: int, found: list[_Found], wanted: tuple[str, ...] | No
             settled_from={key: _settled_from(axis, settled[scope][key]) for key in SETTLED_KEYS},
             usual=None if level is None else tuple(d.value for d in level),
             usual_reason=None if level is None else tuple(d.reason for d in level)))
-    return FitnessChart(first, last, today, axis, tuple(lines), pending, outdated, stored_scopes), usual
+    return FitnessChart(first, last, today, axis, tuple(lines), pending, outdated, stored_scopes,
+                        form_floor()), usual
 
 
 def _usual_days(athlete_id: int, scope: str, axis: tuple[date, ...], form: list[float | None],

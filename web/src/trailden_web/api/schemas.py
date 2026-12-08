@@ -450,6 +450,7 @@ class FitnessChart(Schema):
     usual: list[float | None] | None
     usual_reason: list[UsualReason | None] | None
     scopes: list[FitnessScope]  # every scope the athlete has numbers of (a page's choices)
+    form_floor: float  # points: under this fitness a sport's form has no value (``not_enough_fitness``)
     pending: bool  # something that will change these numbers waits for the worker
     outdated: bool  # rows of other settings or another engine version: the next update works them out again
 
@@ -467,13 +468,17 @@ class WorkoutShare(Schema):
 
 
 class Contributions(Schema):
-    """A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share."""
+    """A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share. Worked out
+    from the workouts' loads as they are now, with today's settings."""
 
     value: float
     carried: float  # what is left of the state the series started from (0: a whole history)
     workouts: list[WorkoutShare]  # largest first, at most ``limit``
-    others: int  # the workouts not listed: each adds less than the last one listed
+    others: int  # the workouts not listed: smaller than the last one listed, or of a sport no longer named
     others_share: float  # what they add together
+    # Whether value is the number shown (the stored row's, within about 1e-9): false while a new workout or an
+    # edit waits for the worker (pending), or the rows come from other settings (outdated).
+    adds_up: bool
 
 
 class DayLoad(Schema):
@@ -529,6 +534,7 @@ class FitnessDay(Schema):
     fatigue: DayAverage | None
     form: DayForm | None
     usual: DayUsual | None  # None for "all" (always 0) and without numbers
+    form_floor: float  # points: under this fitness a sport's form has no value
     pending: bool
     outdated: bool
 

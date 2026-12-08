@@ -3,11 +3,14 @@
 // adds: its load and its weight show from the small breakpoint on (the browser check holds "Adds" on the screen).
 // Fitness and fatigue: the workouts that make them, largest first, each a link to its page (by its sport and
 // day), with what each adds; the ones too small to list are counted and summed, so the shares add up to the
-// number. Form: the day before's fitness and fatigue it is made from. A sport's usual level: what it is made
-// from. Words only for what the numbers are: no zone, no band, no word of risk (Ákos, 7c).
+// number. The workouts are the loads as they are now, the numbers as stored: while they are being worked out
+// again (pending) or come from older maths (outdated) the two can differ, and the panel says so itself, at its
+// top and next to each list that doesn't add up (review of 7c, S2). Form: the day before's fitness and fatigue
+// it is made from. A sport's usual level: what it is made from. Words only for what the numbers are: no zone, no
+// band, no word of risk (Ákos, 7c).
 import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/20/solid'
 import type { Contributions, FitnessDay } from '../api/fitness'
-import { USUAL_WHY, sportOf, useFitnessDay, type FitnessScope } from '../api/fitness'
+import { USUAL_WHY, floorText, sportOf, useFitnessDay, type FitnessScope } from '../api/fitness'
 import { Stats, type Stat } from '../blocks/stats'
 import { Badge } from '../catalyst/badge'
 import { Button } from '../catalyst/button'
@@ -40,10 +43,22 @@ function numbers(found: FitnessDay): Stat[] {
   return stats
 }
 
+/** Why a day's workouts don't add up to its number, by the answer's state. */
+function notAddingUp(found: FitnessDay): string {
+  if (found.pending) return 'the numbers are being worked out again (a new or edited workout), and will match then'
+  if (found.outdated) return 'the numbers come from an older version of the app\'s maths; the next update works them out again'
+  return 'they will match once the numbers are worked out again'
+}
+
 /** The workouts that make a day's fitness or fatigue, largest first; the rest counted and summed. */
-function Shares({ by, what }: { by: Contributions; what: 'fitness' | 'fatigue' }) {
+function Shares({ found, by, what, shown }: { found: FitnessDay; by: Contributions; what: 'fitness' | 'fatigue'; shown: number }) {
   return (
-    <div className="mt-3" data-share-list={what}>
+    <div className="mt-3" data-share-list={what} data-share-adds-up={by.adds_up ? 'yes' : 'no'}>
+      {!by.adds_up && (
+        <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm/6 text-amber-900 ring-1 ring-amber-600/20 dark:bg-amber-400/10 dark:text-amber-200 dark:ring-amber-400/20" data-share-mismatch={what}>
+          These workouts add up to {pointsOne(by.value)}, not the {pointsOne(shown)} shown: {notAddingUp(found)}.
+        </p>
+      )}
       <Table dense className="[--gutter:--spacing(1)]">
         <TableHead>
           <TableRow>
@@ -104,7 +119,10 @@ function Average({ found, what }: { found: FitnessDay; what: 'fitness' | 'fatigu
     <section className="mt-8" aria-labelledby={`day-${what}`}>
       <Subheading id={`day-${what}`}>{what === 'fitness' ? 'Fitness' : 'Fatigue'}: {pointsOne(number.value)}</Subheading>
       {number.explain_en && <Text className="mt-1">{number.explain_en}</Text>}
-      {number.by !== null && <Shares by={number.by} what={what} />}
+      {number.by !== null && <Shares found={found} by={number.by} what={what} shown={number.value} />}
+      {number.by === null && (
+        <Text className="mt-1" data-share-none={what}>The workouts behind this number can&apos;t be listed for this day.</Text>
+      )}
     </section>
   )
 }
@@ -117,7 +135,7 @@ function FormAndUsual({ found, sport }: { found: FitnessDay; sport: string | nul
       <Subheading id="day-form">Form: {form?.value == null ? 'none' : formText(found, form.value)}</Subheading>
       {form?.explain_en && <Text className="mt-1">{form.explain_en}</Text>}
       {form !== null && form.value === null && (
-        <Text className="mt-1">No form that day: {sport ?? 'the'} fitness is under 5, too little to give one.</Text>
+        <Text className="mt-1">No form that day: {sport ?? 'the'} fitness is under {floorText(found.form_floor)}, too little to give one.</Text>
       )}
       {found.form_unit === 'points' && (
         <Text className="mt-2">
@@ -136,12 +154,33 @@ function FormAndUsual({ found, sport }: { found: FitnessDay; sport: string | nul
               than for its fitness.
             </Text>
           ) : (
-            <Text>No usual level of form that day: {USUAL_WHY[usual.reason ?? 'no_rows']}.</Text>
+            <Text>No usual level of form that day: {USUAL_WHY[usual.reason ?? 'no_rows'](found.form_floor)}.</Text>
           )}
         </div>
       )}
     </section>
   )
+}
+
+/** Pending and outdated, said in the panel itself (on a phone the page's notice is far above it). */
+function DayState({ found }: { found: FitnessDay }) {
+  const box = 'mt-4 rounded-lg bg-zinc-50 px-4 py-3 text-sm/6 text-zinc-700 ring-1 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10'
+  if (found.outdated) {
+    return (
+      <p className={box} data-day-state="outdated">
+        This day&apos;s numbers come from an older version of the app&apos;s maths: the next update works them out
+        again. The workouts below are worked out with today&apos;s.
+      </p>
+    )
+  }
+  if (found.pending) {
+    return (
+      <p className={box} data-day-state="pending">
+        New or edited workouts are being worked out: this day&apos;s numbers may still change.
+      </p>
+    )
+  }
+  return null
 }
 
 export function FitnessDayPanel({ scope, day, onStep }: {
@@ -175,6 +214,7 @@ export function FitnessDayPanel({ scope, day, onStep }: {
       )}
       {answer.data !== undefined && answer.data.load !== null && (
         <div data-day-ready="">
+          <DayState found={answer.data} />
           <Stats className="mt-4" stats={numbers(answer.data)} data-day-numbers="" />
           {[answer.data.fitness?.settled, answer.data.fatigue?.settled, answer.data.form?.settled].includes(false) && (
             <Text className="mt-2" data-day-building="">

@@ -37,6 +37,13 @@
 // for, drawn by itself once made) and missing (not asked again) said; the address holding the year and the sport
 // at most, nothing kept in the browser, and every call for the heatmap asking for a year and nothing else.
 //
+// The fix round after the review of 7c: the zoom's window read before and after (a zoom that didn't happen fails),
+// the form axis over "Everything" read back from what ECharts drew and held to the answer (every settled value in
+// it, the start-up's depth not, and said), the phone turned (the chart's heights follow), the day's explanation
+// saying pending and outdated itself, the records' heading while a year's answer is held back (it names the answer
+// shown), the heatmap's first view said to be where most lines are, and its poll every half minute (two polls at
+// least 25 s apart; a missing line not asked for again in 35 s).
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
@@ -194,6 +201,10 @@ function todayInBudapest() {
 
 function daysBefore(day, n) {
   return new Date(Date.parse(`${day}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10)
+}
+
+function daysAfter(day, n) {
+  return daysBefore(day, -n)
 }
 
 async function waitForServer(base, server) {
@@ -469,6 +480,14 @@ async function mapDrawn(page) {
     cut: Number(await map.getAttribute('data-cut-drawn')),
     cutOpacity: Number(await map.getAttribute('data-cut-opacity')),
   }
+}
+
+/** A workout page shown and settled before the check leaves it: its route answered and, when it has a map, the
+ * map drawn (a page load while a map is starting cancels its style's fetches, which MapLibre logs as console
+ * errors: the check's own doing, not the app's). */
+async function workoutSettled(page, id) {
+  await page.locator(`[data-workout-page="${id}"]:not([data-route-state="loading"])`).waitFor({ timeout: 30_000 })
+  if ((await page.locator(`[data-workout-page="${id}"]`).getAttribute('data-route-state')) === 'route') await mapDrawn(page)
 }
 
 /** The workout page's charts, once drawn. */
@@ -856,18 +875,29 @@ async function fitnessPage(page, size, screens) {
   await page.locator('[data-ranges] [data-choice="3m"]').click()
   await page.waitForURL(/\/fitness\?sport=run&range=3m$/)
   await page.locator('[data-fitness-page] [data-chart="ready"][data-scope="sport:run"][data-days="91"]').waitFor({ timeout: 60_000 })
-  // A zoom: the wheel over the chart redraws the days the page has, and asks the server for nothing.
+  // A zoom: the wheel over the chart narrows the zoom window ECharts holds (read before and after: a zoom that
+  // didn't happen fails, review of 7c, C7), redraws the days the page has, and asks the server for nothing.
   const charts = () => appRequests.get('GET /api/v1/fitness') ?? 0
   const before = charts()
   chart = await fitnessReady(page, 'sport:run')
   await chart.scrollIntoViewIfNeeded()
+  const window0 = (await chart.getAttribute('data-zoom')) ?? ''
+  if (window0 !== '0 100') throw new Error(`the zoom window before the zoom is not every day (${window0})`)
   let box = await chart.boundingBox()
   const plot = FORM_PLOT[size]
   await page.mouse.move(box.x + box.width / 2, box.y + plot.top + plot.height / 2)
   for (let i = 0; i < 3; i += 1) await page.mouse.wheel(0, -300)
-  await page.waitForTimeout(500)
+  await page.waitForFunction((was) => {
+    const zoom = document.querySelector('[data-fitness-page] [data-chart="ready"]')?.getAttribute('data-zoom')
+    return typeof zoom === 'string' && zoom !== was
+  }, window0, { timeout: 10_000 }).catch(() => undefined)
   await fitnessReady(page, 'sport:run')
+  const [start, end] = ((await chart.getAttribute('data-zoom')) ?? '').split(' ').map(Number)
+  if (!(Number.isFinite(start) && Number.isFinite(end) && end - start < 100 && end - start > 0)) {
+    throw new Error(`the wheel didn't zoom: the zoom window is ${start} to ${end}`)
+  }
   if (charts() !== before) throw new Error('the zoom asked the server again')
+  notes.push(`${size}: the wheel zoomed the form chart to ${Math.round(end - start)} % of its days, with no call`)
   await page.mouse.move(box.x + box.width / 2, box.y - 40) // off the chart
   // Reset the zoom (the page again): a day near the end is clicked, wherever the zoom left it.
   await go(page, '/fitness?sport=run&range=3m')
@@ -916,11 +946,52 @@ async function fitnessPage(page, size, screens) {
   const first = page.locator('[data-share-list="fitness"] [data-share] a').first()
   const id = (await first.getAttribute('href')).split('/').at(-1)
   await first.click()
-  await page.locator(`[data-workout-page="${id}"]`).waitFor({ timeout: 30_000 })
-  // Pending: a fitness mark with its job waiting. The page says the numbers may change; cleared, it goes.
+  await workoutSettled(page, id)
+  // Everything: the form axis runs over the settled days (review of 7c, S3), read back from what ECharts drew,
+  // against the answer itself: every settled value of the form and its usual level inside it, the start-up's
+  // depth not, and the page says the start-up is cut off.
+  const everything = page.waitForResponse((response) => response.url().includes('/api/v1/fitness?')
+    && response.url().includes('scope=sport%3Arun'))
+  await go(page, '/fitness?sport=run&range=all')
+  const answer = await (await everything).json()
+  chart = await fitnessReady(page, 'sport:run')
+  await page.waitForFunction(() => (document.querySelector('[data-fitness-page] [data-chart="ready"]')
+    ?.getAttribute('data-form-axis') ?? '') !== '', null, { timeout: 15_000 })
+  const [axisLow, axisHigh] = ((await chart.getAttribute('data-form-axis')) ?? '').split(' ').map(Number)
+  const from = answer.settled_from.form ?? (answer.settled_from.fitness === null ? null : daysAfter(answer.settled_from.fitness, 1))
+  if (from === null) throw new Error('the made-up athlete\'s run never settles: the form axis can\'t be checked')
+  const settledValues = answer.days.flatMap((day, i) => (day >= from ? [answer.form[i], answer.usual[i]] : []))
+    .filter((value) => value !== null)
+  const startUp = answer.days.flatMap((day, i) => (day < from && answer.form[i] !== null ? [answer.form[i]] : []))
+  const outside = settledValues.filter((value) => value < axisLow - 0.05 || value > axisHigh + 0.05).length
+  if (outside > 0) throw new Error(`${outside} settled values of the run's form are outside the form axis`)
+  const deepest = Math.min(...startUp)
+  if (!(axisLow > deepest)) throw new Error('the form axis runs down to the start-up\'s deepest value')
+  if ((await page.locator('[data-form-clipped]').count()) !== 1) throw new Error('the page doesn\'t say the start-up is cut off')
+  notes.push(`${size}: the run's form axis over everything holds its ${settledValues.length} settled values; `
+    + `${startUp.filter((value) => value < axisLow || value > axisHigh).length} start-up values cut off, said`)
+  await shot(page, screens, size, 'fitness-everything')
+  if (size === 'phone') {
+    // The phone turned (review of 7c, C6): the chart takes the wide heights, and back.
+    const height = async () => (await chart.boundingBox()).height
+    const upright = await height()
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.waitForFunction((was) => {
+      const found = document.querySelector('[data-fitness-page] [data-chart]')
+      return found !== null && found.getBoundingClientRect().height > was + 40
+    }, upright, { timeout: 10_000 }).catch(() => undefined)
+    const turned = await height()
+    await page.setViewportSize(SIZES.phone.viewport)
+    if (!(turned > upright + 40)) throw new Error(`the chart kept its height when the phone was turned (${upright} px, then ${turned})`)
+    notes.push(`phone: turned, the chart went from ${upright} to ${turned} px high`)
+  }
+  // Pending: a fitness mark with its job waiting. The page says the numbers may change; cleared, it goes. The
+  // day's explanation says it itself too (review of 7c, S2: on a phone the page's notice is far above it).
   fixture('fitness-pending')
   await go(page, '/fitness?sport=run')
   await page.locator('[data-fitness-state="pending"]').waitFor({ timeout: 30_000 })
+  await page.locator('[data-explain-last]').click()
+  await page.locator('[data-fitness-day] [data-day-ready] [data-day-state="pending"]').waitFor({ timeout: 30_000 })
   await shot(page, screens, size, 'fitness-pending')
   fixture('clear')
   await page.locator('[data-fitness-state="pending"]').waitFor({ state: 'detached', timeout: 30_000 })
@@ -932,6 +1003,8 @@ async function fitnessPage(page, size, screens) {
     await fitnessReady(page, 'sport:run')
     const outdated = await usualPixels(page)
     if (outdated !== 0) throw new Error(`a usual level is drawn from outdated rows (${outdated} pixels)`)
+    await page.locator('[data-explain-last]').click()
+    await page.locator('[data-fitness-day] [data-day-ready] [data-day-state="outdated"]').waitFor({ timeout: 30_000 })
     await shot(page, screens, size, 'fitness-outdated')
   } finally {
     fixture('current')
@@ -986,9 +1059,35 @@ async function recordsPage(page, size, screens) {
   // A year, from its picker: the address keeps the sport.
   const year = (await attributes(page, 'select[name="year"] option', 'value')).find((value) => value !== '')
   if (year === undefined) throw new Error('the year picker offers no year')
-  await page.locator('select[name="year"]').selectOption(year)
-  await page.waitForURL(new RegExp(`/records\\?sport=run&year=${year}$`))
+  // Its answer held back a moment: meanwhile the heading names the answer shown (all-time), never the new choice
+  // over it (review of 7c, C6), and says a new one is loading.
+  const yearAsked = (url) => url.pathname === '/api/v1/records' && url.searchParams.get('year') === year
+  const heldBack = async (route) => {
+    await new Promise((resolve) => { setTimeout(resolve, 4_000) })
+    // Gone meanwhile (the step went on, or failed): nothing to send on.
+    await route.continue().catch(() => undefined)
+  }
+  await page.route(yearAsked, heldBack)
+  try {
+    await page.locator('select[name="year"]').selectOption(year)
+    await page.waitForURL(new RegExp(`/records\\?sport=run&year=${year}$`))
+    // The page has rendered the new choice once it says a new answer is loading (the old one still shown).
+    await page.waitForFunction(() => (document.querySelector('[data-records-heading]')?.textContent ?? '')
+      .includes('Loading'), null, { timeout: 3_000 }).catch(() => undefined)
+    const during = await page.evaluate(() => ({
+      of: document.querySelector('[data-records-of]')?.getAttribute('data-records-of'),
+      heading: document.querySelector('[data-records-heading]')?.textContent ?? '',
+    }))
+    if (during.of !== 'run:all') throw new Error(`the year's records came before the check could see the old ones (${during.of})`)
+    if (during.heading.includes(year) || !during.heading.includes('all-time') || !during.heading.includes('Loading')) {
+      throw new Error(`while the year's records load, the heading says "${during.heading}"`)
+    }
+  } finally {
+    await page.unroute(yearAsked, heldBack)
+  }
   await seen(page, `[data-records-of="run:${year}"] [data-record-entry]`, 'the run\'s records of the year')
+  const heading = await page.locator('[data-records-heading]').textContent()
+  if (!heading.includes(year) || heading.includes('Loading')) throw new Error(`the year's records are headed "${heading}"`)
   await shot(page, screens, size, 'records-run-year')
   // The totals by weeks, from the period's link: the address keeps the rest.
   await page.locator('[data-periods] [data-choice="week"]').click()
@@ -1001,6 +1100,7 @@ async function recordsPage(page, size, screens) {
   const id = (await link.getAttribute('href')).split('/').at(-1)
   await link.click()
   await seen(page, `[data-workout-page="${id}"]`, 'a record\'s workout page')
+  await workoutSettled(page, id)
   // Pending: the records job waits. Said on the page; once nothing waits, it goes.
   fixture('pending')
   await go(page, '/records')
@@ -1180,6 +1280,8 @@ async function heatmapPage(page, size, screens) {
     sameIds(first.drawn, home(of(year)), 'the first view')
     const away = Number(await page.locator('[data-heatmap-away]').getAttribute('data-heatmap-away'))
     if (away !== of(year).length - home(of(year)).length) throw new Error(`the page says ${away} workouts are away, not the trip's`)
+    const viewSaid = await page.locator('[data-heatmap-view]').getAttribute('data-heatmap-view')
+    if (viewSaid !== 'most') throw new Error(`the first view is said to be "${viewSaid}", not where most of the lines are`)
     if (first.drawn.has(extras.virtual)) throw new Error('the indoor virtual ride is drawn')
     if (carYear === year && first.drawn.get(extras.car) !== facts.car_route_segments) {
       throw new Error(`the car drive has ${first.drawn.get(extras.car) ?? 0} segments drawn, not its ${facts.car_route_segments} training ones`)
@@ -1227,6 +1329,7 @@ async function heatmapPage(page, size, screens) {
     const opened = await openALine(page, size)
     if (!again.drawn.has(opened)) throw new Error(`a line opened workout ${opened}, which the map didn't say it drew`)
     await seen(page, `[data-workout-page="${opened}"]`, 'the page of a line\'s workout')
+    await workoutSettled(page, opened)
     // Another year, from the picker (two workouts moved back a year for it): its lines only.
     const moved = JSON.parse(fixture('heatmap-lastyear').trim().split('\n').at(-1))
     try {
@@ -1255,9 +1358,9 @@ async function heatmapPage(page, size, screens) {
   }
 }
 
-/** A line not worked out yet, with a recompute waiting: the page says so and asks again by itself, as a poll (an
- * HTML 502 for one reloads nothing and keeps the map); when the worker has made the line it is drawn, with no page
- * load. */
+/** A line not worked out yet, with a recompute waiting: the page says so and asks again by itself, as a poll every
+ * half minute (review of 7c, S4: two polls answered with an HTML 502, at least 25 s apart; neither reloads anything,
+ * the map stays); when the worker has made the line it is drawn, with no page load. */
 async function heatmapPending(page, size, screens, year, path) {
   fixture('unroute', extras.run)
   let rerouted = false
@@ -1267,8 +1370,10 @@ async function heatmapPending(page, size, screens, year, path) {
   }
   const isHeatmap = (url) => url.pathname === '/api/v1/heatmap'
   let refused = 0
+  const refusedAt = []
   const tunnelError = (route) => {
     refused += 1
+    refusedAt.push(Date.now())
     return route.fulfill({ status: 502, contentType: 'text/html', body: '<!doctype html><title>502 Bad Gateway</title><h1>Bad gateway</h1>' })
   }
   try {
@@ -1281,7 +1386,9 @@ async function heatmapPending(page, size, screens, year, path) {
     await page.route(isHeatmap, tunnelError)
     try {
       expected = [{ status: 502, path: '/api/v1/heatmap' }]
-      await until(() => refused >= 2, 20_000, 'two heatmap polls answered with the tunnel\'s error page')
+      await until(() => refused >= 2, 80_000, 'two heatmap polls answered with the tunnel\'s error page')
+      const apart = refusedAt[1] - refusedAt[0]
+      if (apart < 25_000) throw new Error(`the heatmap was polled ${Math.round(apart / 1000)} s apart, not every half minute`)
       await page.waitForTimeout(500)
       if (loads !== 0) throw new Error(`a failed poll of the heatmap loaded the page again (${loads} loads)`)
       await seen(page, '[data-heatmap-state="pending"]', 'the pending notice kept after a failed poll')
@@ -1301,7 +1408,8 @@ async function heatmapPending(page, size, screens, year, path) {
     }
     await seen(page, '[data-heatmap-state="pending"]', 'the pending notice to go', { state: 'detached' })
     if (loads !== 0) throw new Error('the page was loaded again for the line to appear')
-    notes.push(`${size}: the heatmap asked again while a line was pending; ${refused} polls answered with an HTML 502 reloaded nothing`)
+    notes.push(`${size}: the heatmap asked again while a line was pending, ${Math.round((refusedAt[1] - refusedAt[0]) / 1000)} s apart; `
+      + `${refused} polls answered with an HTML 502 reloaded nothing`)
   } finally {
     page.off('request', counted)
     if (!rerouted) fixture('reroute', extras.run) // later steps need the run's line
@@ -1319,8 +1427,8 @@ async function heatmapMissing(page, size, screens, year, path, calls) {
     if (drawn.has(extras.run)) throw new Error('the missing workout is drawn')
     if ((await page.locator('[data-heatmap-state="pending"]').count()) !== 0) throw new Error('a missing line is said to be pending')
     const before = calls.length
-    await page.waitForTimeout(7_000) // more than a poll's 5 s
-    if (calls.length !== before) throw new Error(`the heatmap was asked for again with a line missing (${calls.length - before} times in 7 s)`)
+    await page.waitForTimeout(35_000) // more than a poll's half minute
+    if (calls.length !== before) throw new Error(`the heatmap was asked for again with a line missing (${calls.length - before} times in 35 s)`)
     await shot(page, screens, size, 'heatmap-missing')
   } finally {
     await go(page, '/workouts').catch(() => undefined) // no page asking for the heatmap while the line is made again

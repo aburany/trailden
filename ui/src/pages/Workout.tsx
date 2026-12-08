@@ -7,11 +7,10 @@
 // line that is missing (nothing will make it before the next update) is said so, and not asked for again. The
 // second under a chart's pointer is marked on the map (`hover`).
 import { ChevronLeftIcon, MapIcon } from '@heroicons/react/20/solid'
-import { useQuery } from '@tanstack/react-query'
 import { Suspense, useState } from 'react'
 import { useParams } from 'react-router'
 import { ApiError } from '../api/client'
-import { freshnessQuery } from '../api/freshness'
+import { useFreshnessAnswer } from '../api/freshness'
 import { useWorkout, useWorkoutRoute, workoutId, type WorkoutDetail, type WorkoutRoute } from '../api/workout'
 import { EmptyState } from '../blocks/empty-state'
 import { Stats, type Stat } from '../blocks/stats'
@@ -201,8 +200,8 @@ export default function Workout() {
   const detail = useWorkout(id)
   const route = useWorkoutRoute(detail.data === undefined ? null : id)
   // The frame's freshness answer, read here (not useFreshness: the frame's own notice asks the pages for
-  // their data again when it clears, once).
-  const freshness = useQuery(freshnessQuery)
+  // their data again when it clears, once), with no poll of its own (review of 7c, C1).
+  const freshness = useFreshnessAnswer()
   const [hover, setHover] = useState<number | null>(null)
   if (id === null) return <NoSuchWorkout />
   if (detail.isPending) return <><BackLink /><Text className="mt-8">Loading…</Text></>

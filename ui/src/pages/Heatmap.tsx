@@ -2,9 +2,10 @@
 // see-through on a map (map/HeatmapMap.tsx, MapLibre's chunk), one sport or all. The address says the year and the
 // sport (`/heatmap?year=2026&sport=run`) and nothing else: never a place, never a view of the map. Without a year,
 // the last workout's. The map starts where most of the lines are, and says how many are far from there (a trip:
-// a zoom out away). Only outdoor workouts' training lines are drawn: never a car drive or a lift cut out of a
-// workout, never an indoor workout. The page says when some lines are still being worked out (pending: it asks
-// again by itself), when some won't be before the next update (missing), and when some come from older maths.
+// a zoom out away); when no place holds most of them, it starts with all of them and says so. Only outdoor
+// workouts' training lines are drawn: never a car drive or a lift cut out of a workout, never an indoor workout.
+// The page says when some lines of the year are still being worked out (pending: it asks again by itself every
+// half minute), when some won't be before the next update (missing), and when some come from older maths.
 import { MapIcon } from '@heroicons/react/20/solid'
 import { Suspense } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -77,7 +78,10 @@ export default function Heatmap() {
   const data = heatmap.data
   const sports = [...new Set([...(data === undefined ? [] : sportsOf(data.lines, ORDER)), ...(view.sport === null ? [] : [view.sport])])]
   const shown = data === undefined ? 0 : data.lines.filter((line) => view.sport === null || line.sport === view.sport).length
-  const away = data === undefined ? 0 : firstView(data.lines, view.sport).away
+  // What the map's first view shows (map/heatmap.ts): where most of the lines are, with how many are far from
+  // there, or every line when no place holds most of them; the words say which.
+  const first = data === undefined ? null : firstView(data.lines, view.sport)
+  const away = first?.away ?? 0
   return (
     <div data-heatmap-page={`${year ?? ''}:${view.sport ?? 'all'}`}>
       <Heading>Heatmap</Heading>
@@ -109,11 +113,13 @@ export default function Heatmap() {
       {data !== undefined && (
         <>
           <Notices data={data} />
-          <Text className="mt-4" data-heatmap-count={shown} data-heatmap-away={away}>
+          <Text className="mt-4" data-heatmap-count={shown} data-heatmap-away={away}
+            data-heatmap-view={first === null || first.bounds === null ? '' : first.most ? 'most' : 'all'}>
             {shown === 0
               ? `No outdoor workout with a line in ${data.year}${view.sport === null ? '' : ` for ${SPORTS[view.sport].label.toLowerCase()}`}.`
               : `${shown} ${shown === 1 ? 'workout' : 'workouts'} in ${data.year}.`}
-            {away > 0 && ` The map starts where most of them are: ${away} ${away === 1 ? 'is' : 'are'} far from there, zoom out to see ${away === 1 ? 'it' : 'them'}.`}
+            {first?.most === true && away > 0 && ` The map starts where most of them are: ${away} ${away === 1 ? 'is' : 'are'} far from there, zoom out to see ${away === 1 ? 'it' : 'them'}.`}
+            {first?.most === false && shown > 1 && ' They are in places far apart: the map starts with all of them.'}
           </Text>
           <div className="mt-3">
             <Suspense fallback={<div className="h-[28rem] w-full rounded-lg bg-zinc-50 sm:h-[36rem] dark:bg-white/5" data-map="loading" />}>

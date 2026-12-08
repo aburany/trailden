@@ -1160,7 +1160,7 @@
             }
           }
         },
-        "description": "The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), all\nsports or one, oldest first; every period is listed, one without a workout as zeros.",
+        "description": "The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), and\nof the one after it when a workout is dated there already (a trip east; ``records_read.recent_totals``),\nall sports or one, oldest first; every period is listed, one without a workout as zeros.",
         "tags": [
           "records"
         ]
@@ -1194,78 +1194,6 @@
                   "type": "null"
                 }
               ]
-            },
-            "required": false
-          },
-          {
-            "in": "query",
-            "name": "south",
-            "schema": {
-              "anyOf": [
-                {
-                  "maximum": 90.0,
-                  "minimum": -90.0,
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "South"
-            },
-            "required": false
-          },
-          {
-            "in": "query",
-            "name": "west",
-            "schema": {
-              "anyOf": [
-                {
-                  "maximum": 540.0,
-                  "minimum": -540.0,
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "West"
-            },
-            "required": false
-          },
-          {
-            "in": "query",
-            "name": "north",
-            "schema": {
-              "anyOf": [
-                {
-                  "maximum": 90.0,
-                  "minimum": -90.0,
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "North"
-            },
-            "required": false
-          },
-          {
-            "in": "query",
-            "name": "east",
-            "schema": {
-              "anyOf": [
-                {
-                  "maximum": 540.0,
-                  "minimum": -540.0,
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "East"
             },
             "required": false
           }
@@ -1312,7 +1240,7 @@
             }
           }
         },
-        "description": "The outdoor workouts of ``year`` (local days), one ``sport`` or all, whose line meets the box\n(``south``, ``west``, ``north``, ``east`` in degrees, all four or none: none is the whole world). A box\nthat isn't one: ``422 box_refused``.",
+        "description": "The outdoor workouts of ``year`` (local days), one ``sport`` or all, anywhere in the world.\n``pending``, ``missing`` and ``outdated`` are of that year (every sport).",
         "tags": [
           "heatmap"
         ]
@@ -2774,6 +2702,10 @@
             "title": "Scopes",
             "type": "array"
           },
+          "form_floor": {
+            "title": "Form Floor",
+            "type": "number"
+          },
           "pending": {
             "title": "Pending",
             "type": "boolean"
@@ -2799,6 +2731,7 @@
           "usual",
           "usual_reason",
           "scopes",
+          "form_floor",
           "pending",
           "outdated"
         ],
@@ -2881,7 +2814,7 @@
         "type": "string"
       },
       "Contributions": {
-        "description": "A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share.",
+        "description": "A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share. Worked out\nfrom the workouts' loads as they are now, with today's settings.",
         "properties": {
           "value": {
             "title": "Value",
@@ -2905,6 +2838,10 @@
           "others_share": {
             "title": "Others Share",
             "type": "number"
+          },
+          "adds_up": {
+            "title": "Adds Up",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2912,7 +2849,8 @@
           "carried",
           "workouts",
           "others",
-          "others_share"
+          "others_share",
+          "adds_up"
         ],
         "title": "Contributions",
         "type": "object"
@@ -3277,6 +3215,10 @@
               }
             ]
           },
+          "form_floor": {
+            "title": "Form Floor",
+            "type": "number"
+          },
           "pending": {
             "title": "Pending",
             "type": "boolean"
@@ -3297,6 +3239,7 @@
           "fatigue",
           "form",
           "usual",
+          "form_floor",
           "pending",
           "outdated"
         ],

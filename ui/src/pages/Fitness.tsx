@@ -7,13 +7,12 @@
 // from an older version of the app's maths (outdated). Form is shown as it is stored, next to its usual level:
 // no zone, no band, no word of risk (Ákos, 7c). The chart is ECharts' chunk (chart/FitnessChart.tsx).
 import { ChartBarIcon } from '@heroicons/react/20/solid'
-import { useQuery } from '@tanstack/react-query'
-import { Suspense, useState } from 'react'
+import { Suspense, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
   ALL, RANGES, fitnessHref, rangeKey, rangeOf, scopeOf, sportOf, useFitnessChart, type FitnessChart, type FitnessScope,
 } from '../api/fitness'
-import { freshnessQuery } from '../api/freshness'
+import { useFreshnessAnswer } from '../api/freshness'
 import { useMe } from '../api/me'
 import { ButtonGroup } from '../blocks/button-group'
 import { EmptyState } from '../blocks/empty-state'
@@ -23,7 +22,7 @@ import { Heading } from '../catalyst/heading'
 import { Select } from '../catalyst/select'
 import { Text } from '../catalyst/text'
 import { COLOURS } from '../chart/colours'
-import { buildingUp, modelSettledFrom, stepDay } from '../chart/fitnessSeries'
+import { buildingUp, formAxis, modelSettledFrom, stepDay } from '../chart/fitnessSeries'
 import { formatDay, type Day } from '../format/units'
 import { lazyPage } from '../lazyPage'
 import { SPORTS } from '../sport'
@@ -83,10 +82,16 @@ export default function Fitness() {
   const scope = scopeOf(params.get('sport'))
   const range = rangeKey(params.get('range'))
   const me = useMe()
-  const days = me.data === undefined ? null : rangeOf(range, me.data.today, me.data.first_workout_day)
+  const days = me.data === undefined ? null : rangeOf(range, me.data.today, me.data.first_workout_day, me.data.last_workout_day)
   const chart = useFitnessChart(scope, me.data?.first_workout_day === null ? null : days)
-  const freshness = useQuery(freshnessQuery)
+  const freshness = useFreshnessAnswer()
   const [chosen, setChosen] = useState<Day | null>(null)
+  // The form axis runs over the settled values (review of 7c, S3): the start-up beyond it is cut off, and said.
+  // Worked out once an answer (the chart redraws when it changes).
+  const answer = chart.data
+  const axis = useMemo(() => (answer === undefined ? null
+    : formAxis(answer.days, answer.form, answer.usual, modelSettledFrom(answer.settled_from), answer.form_unit === 'points')),
+  [answer])
 
   if (me.isError) return <><Heading>Fitness</Heading><div className="mt-8"><Problem error={me.error} retry={() => void me.refetch()} /></div></>
   const data = chart.data
@@ -158,12 +163,18 @@ export default function Fitness() {
                     : `Until ${formatDay(building.until)} the numbers are still building up (the first 126 days of the history): drawn faint and dashed, not yet to be trusted.`}
                 </Text>
               )}
+              {axis !== null && axis.clipped > 0 && (
+                <Text className="mt-1" data-form-clipped={axis.clipped}>
+                  The form axis is set by the settled days: the faint start-up values reach beyond it and are cut off at
+                  its edge, so the days after them can be read.
+                </Text>
+              )}
               {days?.capped && (
                 <Text className="mt-1" data-capped="">The history is longer than one chart holds: the last 20 years are shown.</Text>
               )}
               <div className="mt-3">
                 <Suspense fallback={<div className="h-96 w-full rounded-lg bg-zinc-50 dark:bg-white/5" data-chart="loading" />}>
-                  <FitnessChartView data={data} chosen={day} onChoose={setChosen} />
+                  <FitnessChartView data={data} chosen={day} onChoose={setChosen} axis={axis} />
                 </Suspense>
               </div>
               <Legend sport={data.form_unit === 'percent'} />

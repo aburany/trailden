@@ -103,15 +103,20 @@ class FitnessRecompute:
         return f"{how} written={self.written} removed={self.removed}"
 
 
+def load_rows(athlete_id: int) -> Iterable[tuple[int, datetime, int | None, str, float]]:
+    """The load rows ``load_records`` is made of, oldest first: the activity's id, its start, the offset its
+    watch recorded, the load row's family and picked points. One query."""
+    return (ActivityLoad.objects.of(athlete_id).order_by("activity__start_time", "activity_id")
+            .values_list("activity_id", "activity__start_time", "activity__utc_offset_min", "family",
+                         "picked_points"))
+
+
 def load_records(athlete_id: int) -> list[LoadRecord]:
     """One record per activity that has a load row, oldest first: its start, the offset its watch recorded,
     the family and the picked points of the load row (an edit's sport override is there), its id as ``ref``.
     An activity without a load row (its streams could not be read) counts as no workout until it has one."""
-    rows = (ActivityLoad.objects.of(athlete_id).order_by("activity__start_time", "activity_id")
-            .values_list("activity_id", "activity__start_time", "activity__utc_offset_min", "family",
-                         "picked_points"))
     return [LoadRecord(start, offset, family, float(points), ref)
-            for ref, start, offset, family, points in rows]
+            for ref, start, offset, family, points in load_rows(athlete_id)]
 
 
 def queue_job(athlete_id: int) -> bool:

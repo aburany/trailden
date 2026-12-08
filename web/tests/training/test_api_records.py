@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from dataclasses import asdict, replace
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,12 +22,13 @@ from django.test.utils import CaptureQueriesContext
 from test_training_records_page import D0, DAYS, NOW, season
 from training_helpers import plant_workouts
 
+from trailden_web.api.core import UNKNOWN_VALUE
 from trailden_web.api.records import NEW_MAX, TOTALS_MAX
 from trailden_web.api.schemas import TotalsPeriod
 from trailden_web.api.workout import unit_of
 from trailden_web.core.models import Athlete
 from trailden_web.training import records_read
-from trailden_web.training.models import Achievement, RecordsRecomputeMark
+from trailden_web.training.models import Achievement, Activity, BestEffort, RecordsRecomputeMark
 
 
 def body(answer: Any, status: int = 200) -> Any:
@@ -122,6 +125,74 @@ def test_the_new_records_streaks_and_totals_are_the_readers(api: ApiClient, owne
     years = body(api.get("totals", period="year", count=3))["totals"]
     assert sum(t["workouts"] for t in years) == len(planted)
     assert years[0]["workouts"] == 0  # 2024: a year with no workout is listed, with zeros
+
+
+@pytest.mark.django_db
+def test_a_workout_dated_after_home_today_lists_its_period_too(api: ApiClient, owner: Athlete,
+                                                               clock_at: Callable[[datetime], None]) -> None:
+    """A trip east (review of 7c, C2): 21:00 UTC on a Sunday is still that Sunday at home (Budapest), but a
+    run started at 20:00 UTC with the watch's +10:00 is on Monday there: the next week's. The totals list that
+    week too, after today's, so no workout is left out until home's midnight; without such a workout the
+    weeks end on today's, as before."""
+    sunday = date(2026, 2, 8)
+    planted = plant_workouts(owner, sunday - timedelta(days=6), [(0, "run", 50.0, 8000.0, 2400, 10.0),
+                                                                (6, "run", 40.0, 6000.0, 1800, 5.0)])
+    late = max(planted)
+    started = datetime.combine(sunday, datetime.min.time(), UTC).replace(hour=20)
+    BestEffort.objects.of(owner).filter(activity_id=late).update(start=started, utc_offset_min=600)
+    Activity.objects.of(owner).filter(pk=late).update(start_time=started, utc_offset_min=600)
+    clock_at(started + timedelta(hours=1))
+    weeks = body(api.get("totals", period="week", count=2))
+    assert weeks["today"] == sunday.isoformat()
+    assert [t["first_day"] for t in weeks["totals"]] == ["2026-01-26", "2026-02-02", "2026-02-09"]
+    assert [t["workouts"] for t in weeks["totals"]] == [0, 1, 1]
+    # The ride's totals: nothing in the week after today's, so they end on today's.
+    rides = body(api.get("totals", period="week", count=2, scope="sport:ride"))
+    assert [t["first_day"] for t in rides["totals"]] == ["2026-01-26", "2026-02-02"]
+    # Back home by the evening of the same day: the run's local day is Sunday's, the weeks end on today's.
+    BestEffort.objects.of(owner).filter(activity_id=late).update(utc_offset_min=60)
+    assert [t["workouts"] for t in body(api.get("totals", period="week", count=2))["totals"]] == [0, 2]
+
+
+@pytest.mark.django_db
+def test_a_sport_no_longer_known_is_left_out_and_logged(api: ApiClient, owner: Athlete,
+                                                        planted: dict[int, tuple[int, str]],
+                                                        caplog: pytest.LogCaptureFixture,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of 7c, C3. The record table holds known sports only (a check) and the engine's entry refuses any
+    other, so the readers' answers are made to hold one: left out, never a 500, one log line each by the
+    fixed code, never the string."""
+    every = records_read.records_by_family
+    years = records_read.record_years
+    new = records_read.new_entries
+
+    def renamed_every(*args: Any, **kwargs: Any) -> Any:
+        found, fresh = every(*args, **kwargs)
+        return (replace(found[0], family="old_sport"), *found[1:]), fresh
+
+    def renamed_years(*args: Any, **kwargs: Any) -> Any:
+        found = years(*args, **kwargs)
+        return (replace(found[0], family="old_sport"), *found[1:])
+
+    def renamed_new(*args: Any, **kwargs: Any) -> Any:
+        found = new(*args, **kwargs)
+        first, *others = found.records
+        stand_in = SimpleNamespace(entry=SimpleNamespace(**{**asdict(first.entry), "family": "old_sport"}),
+                                   activity_id=first.activity_id, found_at=first.found_at)
+        return replace(found, records=(stand_in, *others))
+
+    monkeypatch.setattr(records_read, "records_by_family", renamed_every)
+    monkeypatch.setattr(records_read, "record_years", renamed_years)
+    monkeypatch.setattr(records_read, "new_entries", renamed_new)
+    caplog.set_level(logging.DEBUG)
+    found = body(api.get("records"))
+    assert [s["sport"] for s in found["sports"]] == ["run", "strength"]  # the ride's renamed: left out
+    assert [s["sport"] for s in found["index"]] == ["run", "strength"]
+    fresh = body(api.get("records/new"))
+    assert len(fresh["records"]) == len(new(owner, now=NOW).records) - 1
+    logged = [r.getMessage() for r in caplog.records if r.name == "trailden_web.api"]
+    said = f"value(s) no longer known, left out ({UNKNOWN_VALUE})"
+    assert logged == [f"api: records: 1 stored sport {said}", f"api: records_new: 1 stored sport {said}"]
 
 
 @pytest.mark.django_db

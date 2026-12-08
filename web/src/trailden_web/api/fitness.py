@@ -35,7 +35,7 @@ from trailden_engine.fitness import (
     explain_en,
 )
 from trailden_web import clock
-from trailden_web.api.core import ApiError, athlete
+from trailden_web.api.core import ApiError, as_known, athlete, log_unknown
 from trailden_web.api.schemas import (
     DAY_PATTERN,
     Contributions,
@@ -112,16 +112,22 @@ def fitness_chart(request: HttpRequest, first: Day, last: Day,
     who = athlete(request)
     found = fitness_read.chart(who, begin, end, [scope.value], today=_today(who))
     line = found.lines[0]
+    # Stored strings the contract no longer names (rows of an older engine) are left out, and logged.
+    scopes = [known for s in found.stored_scopes if (known := as_known(FitnessScope, s)) is not None]
+    log_unknown("fitness_chart", "scope", len(found.stored_scopes) - len(scopes))
+    reasons = [None if r is None else as_known(FormReason, r) for r in line.form_reason]
+    log_unknown("fitness_chart", "form reason",
+                sum(r is not None and k is None for r, k in zip(line.form_reason, reasons, strict=True)))
     return FitnessChart(
         scope=scope, form_unit=_unit(scope), first=found.first, last=found.last, today=found.today,
         days=list(found.days), load=list(line.load), fitness=list(line.fitness), fatigue=list(line.fatigue),
-        form=list(line.form), form_reason=[None if r is None else FormReason(r) for r in line.form_reason],
+        form=list(line.form), form_reason=reasons,
         settled_from=SettledFrom(fitness=line.settled_from[KEY_FITNESS],
                                  fatigue=line.settled_from[KEY_FATIGUE], form=line.settled_from[KEY_FORM]),
         usual=None if line.usual is None else list(line.usual),
         usual_reason=None if line.usual_reason is None else [
             None if r is None else UsualReason(r) for r in line.usual_reason],
-        scopes=[FitnessScope(s) for s in found.stored_scopes], pending=found.pending, outdated=found.outdated)
+        scopes=scopes, form_floor=found.form_floor, pending=found.pending, outdated=found.outdated)
 
 
 @router.get("/fitness/day", operation_id="fitness_day", response=responses(FitnessDay, 422))
@@ -136,17 +142,19 @@ def fitness_day(request: HttpRequest, day: Day, scope: FitnessScope = FitnessSco
     rows = found.found
     if rows is None:
         return FitnessDay(day=asked, scope=scope, form_unit=_unit(scope), today=found.today, stored=None,
-                          load=None, fitness=None, fatigue=None, form=None, usual=None, pending=found.pending,
-                          outdated=found.outdated)
+                          load=None, fitness=None, fatigue=None, form=None, usual=None,
+                          form_floor=found.form_floor, pending=found.pending, outdated=found.outdated)
     usual = found.usual
     return FitnessDay(
         day=asked, scope=scope, form_unit=_unit(scope), today=found.today, stored=rows.stored,
-        load=_load(rows.row(KEY_LOAD)), fitness=_average(rows, KEY_FITNESS, found.fitness_by, limit),
-        fatigue=_average(rows, KEY_FATIGUE, found.fatigue_by, limit), form=_form(rows, asked),
+        load=_load(rows.row(KEY_LOAD)),
+        fitness=_average(rows, KEY_FITNESS, found.fitness_by, found.fitness_adds_up, limit),
+        fatigue=_average(rows, KEY_FATIGUE, found.fatigue_by, found.fatigue_adds_up, limit),
+        form=_form(rows, asked),
         usual=None if usual is None else DayUsual(
             value=usual.value, reason=None if usual.reason is None else UsualReason(usual.reason),
             fitness=usual.fitness, slow_fatigue=usual.slow_fatigue),
-        pending=found.pending, outdated=found.outdated)
+        form_floor=found.form_floor, pending=found.pending, outdated=found.outdated)
 
 
 def _number(told: dict[str, Any], name: str) -> float | None:
@@ -178,34 +186,43 @@ def _load(row: MetricRow | None) -> DayLoad | None:
 
 
 def _average(rows: fitness_read.FitnessDay, key: str, by: fitness_read.DayContributions | None,
-             limit: int) -> DayAverage | None:
+             by_adds_up: bool | None, limit: int) -> DayAverage | None:
     row = rows.row(key)
     if row is None:
         return None
     told = row.explanation
     return DayAverage(value=row.value, settled=rows.settled(key) is True, previous=_number(told, "previous"),
                       input=_number(told, "input"), time_constant_days=_number(told, "time_constant_days"),
-                      explain_en=_sentence(row), by=_by(by, limit))
+                      explain_en=_sentence(row), by=_by(by, by_adds_up is True, limit))
 
 
-def _by(found: fitness_read.DayContributions | None, limit: int) -> Contributions | None:
+def _by(found: fitness_read.DayContributions | None, adds_up: bool, limit: int) -> Contributions | None:
+    """The day's workouts, largest first: the first ``limit`` of them listed, the rest counted and summed. A
+    workout of a sport the contract no longer names (rows of an older engine) is counted with the rest, so the
+    shares still add up, and logged (review of 7c, C3)."""
     if found is None:
         return None
-    listed, rest = found.workouts[:limit], found.workouts[limit:]
+    named = [(w, sport) for w in found.workouts if (sport := as_known(Sport, w.family)) is not None]
+    log_unknown("fitness_day", "sport", len(found.workouts) - len(named))
+    listed = named[:limit]
+    shown = {w.activity_id for w, _ in listed}
+    rest = [w for w in found.workouts if w.activity_id not in shown]
     return Contributions(
         value=found.value, carried=found.carried,
         workouts=[WorkoutShare(workout_id=w.activity_id, day=w.day, days_ago=w.days_ago,
-                               sport=Sport(w.family), load_points=w.points, weight=w.weight, share=w.share)
-                  for w in listed],
-        others=len(rest), others_share=math.fsum(w.share for w in rest))
+                               sport=sport, load_points=w.points, weight=w.weight, share=w.share)
+                  for w, sport in listed],
+        others=len(rest), others_share=math.fsum(w.share for w in rest), adds_up=adds_up)
 
 
 def _form(rows: fitness_read.FitnessDay, asked: date) -> DayForm:
     row = rows.row(KEY_FORM)
     if row is None:
         reason = rows.form_reason
-        return DayForm(value=None, settled=None, reason=None if reason is None else FormReason(reason),
-                       made_from_day=None, fitness=None, fatigue=None, explain_en=None)
+        known = None if reason is None else as_known(FormReason, reason)
+        log_unknown("fitness_day", "form reason", int(reason is not None and known is None))
+        return DayForm(value=None, settled=None, reason=known, made_from_day=None, fitness=None, fatigue=None,
+                       explain_en=None)
     told = row.explanation
     made = asked - timedelta(days=1) if told.get("from") == FORM_YESTERDAY else asked
     return DayForm(value=row.value, settled=rows.settled(KEY_FORM) is True, reason=None, made_from_day=made,

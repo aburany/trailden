@@ -426,3 +426,24 @@ def totals(athlete: Athlete | int, period: str, first: date, last: date, scope: 
                                        days.home_zone_of(athlete_id))
                   if t.period == period and t.scope == scope and low <= t.first_day <= high)
     return Totals(period, low, high, scope, found, freshness(athlete_id))
+
+
+def recent_totals(athlete: Athlete | int, period: str, today: date, count: int,
+                  scope: str = SCOPE_ALL) -> tuple[tuple[date, ...], Totals]:
+    """The last ``count`` weeks, months or years up to the one holding ``today`` (the athlete's), and the one
+    after it too when it holds a workout of ``scope`` already, and their totals: the first days of the
+    periods (oldest first) and ``totals`` of them. A workout can be dated after home's today (a trip east: its
+    local day is tomorrow already), and at a week's, month's or year's end its period is the next one (review
+    of 7c, C2): that period is read by the same query, and listed when it holds one. Nothing is left out."""
+    starts = last_periods(period, today, count)
+    try:
+        following: date | None = _next_start(period, starts[-1])
+    except (OverflowError, ValueError):
+        following = None  # today's period is the calendar's last
+    if following is None:
+        return starts, totals(athlete, period, starts[0], starts[-1], scope)
+    found = totals(athlete, period, starts[0], following, scope)
+    if any(t.first_day == following for t in found.totals):
+        return (*starts, following), found
+    kept = tuple(t for t in found.totals if t.first_day <= starts[-1])
+    return starts, Totals(found.period, starts[0], starts[-1], scope, kept, found.freshness)

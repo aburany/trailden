@@ -274,6 +274,37 @@ def test_the_heatmap_by_sport_by_local_day_and_up_to_date(athlete: Athlete) -> N
 
 
 @pytest.mark.django_db
+def test_the_heatmap_is_up_to_date_or_not_by_the_days_asked(athlete: Athlete) -> None:
+    """Review of 7c, S4: ``pending``, ``missing`` and ``outdated`` are of the workouts of the days asked,
+    chosen as the lines are (their start with two days to spare, then their local day): a line missing in
+    another year marks only that year. Without days: the whole history, as before."""
+    box = (46.0, 7.0, 46.01, 7.01)
+    old = planted(athlete, datetime(2025, 6, 1, 7, tzinfo=UTC), box)
+    planted(athlete, datetime(2026, 6, 1, 7, tzinfo=UTC), box)
+    # 23:30 UTC on 31 December 2026, with the watch's +1:00: already 1 January 2027 there.
+    east = planted(athlete, datetime(2026, 12, 31, 23, 30, tzinfo=UTC), box, offset=60)
+
+    def flags(year: int | None) -> tuple[bool, bool, bool]:
+        days_asked = {} if year is None else {"first": date(year, 1, 1), "last": date(year, 12, 31)}
+        found = display_read.heatmap(athlete, WORLD, **days_asked)
+        return found.pending, found.outdated, found.missing
+
+    clean = (False, False, False)
+    assert (flags(None), flags(2025), flags(2026), flags(2027)) == (clean,) * 4
+    ActivityRoute.objects.of(athlete).filter(activity=old).delete()
+    assert (flags(2025), flags(2026), flags(2027)) == ((False, False, True), clean, clean)
+    assert flags(None) == (False, False, True)
+    ActivityRoute.objects.of(athlete).filter(activity=east).update(settings_version="0.0.1+0123456789abcdef")
+    assert (flags(2026), flags(2027)) == (clean, (False, True, False))  # its local day's year, not UTC's
+    ActivityRoute.objects.of(athlete).filter(activity=east).delete()
+    jobs.recompute_stale.defer(athlete_id=athlete.pk, everything=False)
+    assert (flags(2025), flags(2026), flags(2027)) == ((True, False, False), clean, (True, False, False))
+    assert flags(None) == (True, False, False)
+    one_day = display_read.heatmap(athlete, WORLD, first=date(2026, 6, 1), last=date(2026, 6, 1))
+    assert (one_day.pending, one_day.missing) == (False, False)
+
+
+@pytest.mark.django_db
 def test_the_heatmap_refuses_what_is_not_a_box_and_names_no_value(athlete: Athlete) -> None:
     for asked in ((1.0, 2.0, 3.0), (11.1122, 22.3344, 1.0, 23.0), (1.0, 2.0, 3.0, float("nan")),
                   (1.0, 2.0, 3.0, float("inf")), (-91.0, 0.0, 0.0, 1.0), (0.0, 0.0, 91.0, 1.0),

@@ -58,3 +58,44 @@ export function stepDay(days: Day[], day: Day, by: -1 | 1): Day | null {
   if (at === -1) return null
   return days[at + by] ?? null
 }
+
+/** A form axis's range: its lowest and highest value and the step between its lines. */
+export type FormAxis = { min: number; max: number; step: number; clipped: number }
+
+/** The smallest of 1, 2 and 5 times a power of ten that is at least `rough`. */
+export function niceStep(rough: number): number {
+  if (!(rough > 0) || !Number.isFinite(rough)) return 1
+  const power = 10 ** Math.floor(Math.log10(rough))
+  return [1, 2, 5, 10].map((times) => times * power).find((step) => step >= rough - power * 1e-9) ?? 10 * power
+}
+
+/** The form axis's range (review of 7c, S3): from the values on or after the day the model's numbers settle
+ * (`settledFrom`: the form, the sport's usual level, and the classic number's usual level, 0, when `zero`), with
+ * a tenth of their spread to spare on each side, out to the next of a few round lines. A sport's first weeks
+ * run to about -600 %: drawn over years they would leave every settled day a thin stripe, so the start-up values
+ * beyond the range are cut off at the plot's edge (`clipped`: how many, for the page to say). Null when no value
+ * shown is settled yet (everything is still building up): the axis then follows the values shown. */
+export function formAxis(days: Day[], form: (number | null)[], usual: (number | null)[] | null, settledFrom: Day | null,
+  zero: boolean): FormAxis | null {
+  if (settledFrom === null) return null
+  const settled: number[] = zero ? [0] : []
+  const early: number[] = []
+  let any = false
+  days.forEach((day, i) => {
+    const values = [form[i], usual?.[i] ?? null].filter((value): value is number => value !== null && Number.isFinite(value))
+    if (day >= settledFrom) {
+      if (form[i] !== null && form[i] !== undefined) any = true
+      settled.push(...values)
+    } else {
+      early.push(...values)
+    }
+  })
+  if (!any) return null
+  const low = Math.min(...settled)
+  const high = Math.max(...settled)
+  const spare = Math.max((high - low) / 10, 1)
+  const step = niceStep((high - low + 2 * spare) / 4)
+  const min = Math.floor((low - spare) / step) * step
+  const max = Math.ceil((high + spare) / step) * step
+  return { min, max, step, clipped: early.filter((value) => value < min || value > max).length }
+}

@@ -31,9 +31,12 @@ Rules decided here once:
   of 7b, M1): ``pending`` only while a recompute of the athlete waits or runs (``freshness_read
   .recompute_alive``, the freshness answer's own test), else ``missing`` (the engine refused the line, or a
   recompute failed: the next update's recompute makes it). A page asks again only while it is pending. The
-  heatmap says the same for its athlete (``pending``, ``missing``: some workout has no route row). The
-  athlete's freshness answer (``freshness_read``) counts the routes too since step 7b: a missing or stale one
-  is pending while a recompute waits or runs, outdated otherwise (``routes.stale_route``).
+  heatmap says the same of **the days it was asked for** (``pending``, ``missing``: some workout of those
+  days has no route row; ``outdated``: some row of those days is of other settings; the workouts chosen as
+  the lines are, by their start with two days to spare, then by their local day: review of 7c, S4), of the
+  whole history when no day is given. The athlete's freshness answer (``freshness_read``) counts the routes
+  too since step 7b: a missing or stale one is pending while a recompute waits or runs, outdated otherwise
+  (``routes.stale_route``).
 
 **Positions.** Everything returned here holds where the athlete trains, so every result prints as counts
 (``repr``), never a position; nothing here logs, and an error names no value. A test that checks a result
@@ -44,7 +47,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from django.core.exceptions import ObjectDoesNotExist
@@ -281,26 +284,39 @@ def heatmap(athlete: Athlete | int, box: Sequence[float], *, sport: str | None =
     rows = meeting(ActivityRoute.objects.of(athlete_id).filter(indoor=False, overview__isnull=False), asked)
     if sport is not None:
         rows = rows.filter(family=sport)
-    if first is not None:
-        rows = rows.filter(activity__start_time__gte=datetime.combine(first, time.min, tzinfo=UTC) - MARGIN)
-    if last is not None:
-        after = datetime.combine(last + timedelta(days=1), time.min, tzinfo=UTC)
-        rows = rows.filter(activity__start_time__lt=after + MARGIN)
+    rows = rows.filter(**_starts_between("activity__start_time", first, last))
     # The columns by name: never ``detail``.
     found = rows.order_by("activity__start_time", "activity_id").values_list(
         "activity_id", "family", "overview", "activity__start_time", "activity__utc_offset_min")
     home = days.home_zone_of(athlete_id) if first is not None or last is not None else None
     lines = []
     for activity_id, family, overview, start, offset in found:
-        if home is not None:
-            day = local_day(start, offset, home)
-            if (first is not None and day < first) or (last is not None and day > last):
-                continue
+        if home is not None and not _within(local_day(start, offset, home), first, last):
+            continue
         segments = _segments(overview)
         if segments:  # a workout with cut segments only is not on the heatmap
             lines.append(HeatmapLine(activity_id, family, segments))
-    pending, outdated, missing = _flags(athlete_id)
+    if home is None:
+        pending, outdated, missing = _flags(athlete_id)
+    else:
+        pending, outdated, missing = _flags_of_days(athlete_id, first, last, home)
     return Heatmap(tuple(lines), pending, outdated, missing)
+
+
+def _starts_between(field: str, first: date | None, last: date | None) -> dict[str, datetime]:
+    """The filter on a start instant (``field``) that keeps every workout whose local day may be from
+    ``first`` to ``last`` (either may be None): their UTC days with ``MARGIN`` to spare; the local day decides
+    after."""
+    found: dict[str, datetime] = {}
+    if first is not None:
+        found[f"{field}__gte"] = datetime.combine(first, time.min, tzinfo=UTC) - MARGIN
+    if last is not None:
+        found[f"{field}__lt"] = datetime.combine(last + timedelta(days=1), time.min, tzinfo=UTC) + MARGIN
+    return found
+
+
+def _within(day: date, first: date | None, last: date | None) -> bool:
+    return (first is None or day >= first) and (last is None or day <= last)
 
 
 def _flags(athlete_id: int) -> tuple[bool, bool, bool]:
@@ -315,6 +331,29 @@ def _flags(athlete_id: int) -> tuple[bool, bool, bool]:
     if found is None:
         return False, False, False  # no such athlete: nothing of theirs is stored
     without_row, outdated, recomputing = (bool(flag) for flag in found)
+    return without_row and recomputing, outdated, without_row and not recomputing
+
+
+def _flags_of_days(athlete_id: int, first: date | None, last: date | None,
+                   home: tzinfo) -> tuple[bool, bool, bool]:
+    """``_flags`` of the workouts whose local day is from ``first`` to ``last`` only (review of 7c, S4: a line
+    missing in another year says nothing about this one), chosen as the lines are: their start with
+    ``MARGIN`` to spare, then their local day. One query: each such workout's start, offset, whether it has a
+    route row and whether that row is current, and whether a recompute of the athlete waits or runs (the
+    same answer on every row)."""
+    route_settings = routes.ROUTE_SETTINGS.version()
+    found = (Activity.objects.of(athlete_id).filter(**_starts_between("start_time", first, last))
+             .values_list("start_time", "utc_offset_min", "route__id", "route__engine_version",
+                          "route__settings_version", Exists(recompute_alive(athlete_id))))
+    without_row = outdated = recomputing = False
+    for start, offset, route_id, engine_version, settings_version, alive in found:
+        recomputing = bool(alive)
+        if not _within(local_day(start, offset, home), first, last):
+            continue
+        if route_id is None:
+            without_row = True
+        elif (engine_version, settings_version) != (ENGINE_VERSION, route_settings):
+            outdated = True
     return without_row and recomputing, outdated, without_row and not recomputing
 
 

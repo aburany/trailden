@@ -31,6 +31,7 @@ import json
 import logging
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, cast
 
 from django.core.exceptions import RequestDataTooBig
@@ -105,6 +106,31 @@ def athlete(request: HttpRequest) -> Athlete:
     if not isinstance(found, Athlete):
         raise RuntimeError("an endpoint without the sign-in")
     return found
+
+
+# --- stored strings as the contract's enums ----------------------------------------------------------------
+
+# A stored string the contract's enum no longer names (a sport family the engine renamed, a scope of it, a
+# form's reason): what it belongs to is left out of the answer, never a 500, and the answer logs it once, by
+# this code, what kind of value it was and how many, never the string itself (review of 7c, C3). It happens in
+# the state the pages call outdated: rows of an older engine, until the update works them out again.
+UNKNOWN_VALUE = "unknown_value"
+
+
+def as_known[E: StrEnum](kind: type[E], value: str) -> E | None:
+    """``value`` as a member of ``kind``, or None when the enum doesn't name it."""
+    try:
+        return kind(value)
+    except ValueError:
+        return None
+
+
+def log_unknown(operation: str, what: str, count: int) -> None:
+    """One line for an answer that left ``count`` stored values out: the operation's id, a fixed noun for
+    what they were (``sport``, ``scope``, ``form reason``) and the count. Nothing when there were none."""
+    if count:
+        LOGGER.warning("api: %s: %d stored %s value(s) no longer known, left out (%s)", operation, count,
+                       what, UNKNOWN_VALUE)
 
 
 # --- JSON in and out -------------------------------------------------------------------------------------

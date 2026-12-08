@@ -6,20 +6,24 @@
 // is chosen on the page, among the year's lines. The page's own address says the year and the sport
 // (`/heatmap?year=2026&sport=run`), never a place or a view of the map.
 //
-// While some workout's line is `pending` (a recompute of the athlete waits or runs) the page asks again every few
-// seconds, every half minute while the worker is stalled, as a poll (a background call: an unreachable server
-// never reloads the page for it); `missing` (nothing will make it before the next update) is never asked again.
+// While some workout's line of the year is `pending` (a recompute of the athlete waits or runs) the page asks
+// again every half minute, as a poll (a background call: an unreachable server never reloads the page for it);
+// `missing` (nothing will make it before the next update) is never asked again. Half a minute, not the 5 s of a
+// small answer (review of 7c, S4): a year is a few hundred kilobytes, and a first recompute with route lines takes
+// minutes. The line still comes as soon as it is made: a pending heatmap makes the frame's freshness answer
+// pending too, which the frame asks every 5 s, and when that clears every page's data is asked again
+// (api/freshness.ts).
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { SPORTS, type Sport } from '../sport'
 import { request, type RequestOptions } from './client'
-import { POLL_STALLED_MS, asPoll, freshnessQuery, type Freshness } from './freshness'
+import { POLL_STALLED_MS, asPoll } from './freshness'
 import type { components } from './openapi'
 
 export type Heatmap = components['schemas']['Heatmap']
 export type HeatmapLine = components['schemas']['HeatmapLine']
 
 export const HEATMAP = 'heatmap'
-export const HEATMAP_POLL_MS = 5_000 // while a line is pending
+export const HEATMAP_POLL_MS = POLL_STALLED_MS // while a line of the year is pending: the stalled pace, always
 export const YEAR_MIN = 1900 // the years the server takes (api/heatmap.py)
 export const YEAR_MAX = 9998
 
@@ -65,20 +69,18 @@ export function fetchHeatmap(year: number, options: RequestOptions = {}): Promis
   return request<Heatmap>('GET', `/api/v1/heatmap?${new URLSearchParams({ year: String(year) })}`, undefined, options)
 }
 
-/** How often to ask again: only while a line is pending, every few seconds (every half minute while the worker
- * is stalled); never otherwise (`missing` too). */
-export function heatmapPollInterval(found: Heatmap | undefined, freshness?: Freshness): number | false {
-  if (found?.pending !== true) return false
-  return freshness?.stalled === true ? POLL_STALLED_MS : HEATMAP_POLL_MS
+/** How often to ask again: only while a line of the year is pending, every half minute; never otherwise
+ * (`missing` too). */
+export function heatmapPollInterval(found: Heatmap | undefined): number | false {
+  return found?.pending === true ? HEATMAP_POLL_MS : false
 }
 
 export function useHeatmap(year: number | null) {
-  const freshness = useQuery(freshnessQuery).data
   return useQuery({
     queryKey: [HEATMAP, year],
     queryFn: ({ client, queryKey }) => fetchHeatmap(year as number, asPoll(client, queryKey)),
     enabled: year !== null,
     placeholderData: keepPreviousData,
-    refetchInterval: (query: { state: { data: Heatmap | undefined } }) => heatmapPollInterval(query.state.data, freshness),
+    refetchInterval: (query: { state: { data: Heatmap | undefined } }) => heatmapPollInterval(query.state.data),
   })
 }

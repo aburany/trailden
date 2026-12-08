@@ -10,22 +10,24 @@ import json
 import logging
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from api_helpers import API, ApiClient
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from training_helpers import FITNESS_SEASON_LAST, FITNESS_SEASON_START, fitness_season, plant_loads
 
 from trailden_engine.fitness import KEY_FATIGUE, KEY_FITNESS, KEY_FORM
+from trailden_web.api.core import UNKNOWN_VALUE
 from trailden_web.api.fitness import RANGE_DAYS_MAX, SHARES_DEFAULT, SHARES_MAX
 from trailden_web.api.schemas import FitnessScope, Sport, UsualReason
 from trailden_web.core.models import Athlete
-from trailden_web.training import fitness_read
-from trailden_web.training.models import FitnessRecomputeMark, MetricSnapshot
+from trailden_web.training import fitness, fitness_read
+from trailden_web.training.models import Activity, ActivityLoad, FitnessRecomputeMark, MetricSnapshot
 
 D0 = FITNESS_SEASON_START
 TODAY = 200
@@ -104,6 +106,24 @@ def test_today_is_the_athletes_from_the_one_clock(api: ApiClient, owner: Athlete
 
 
 @pytest.mark.django_db
+def test_a_workout_dated_after_today_is_answered(api: ApiClient, owner: Athlete,
+                                                 planted: dict[int, tuple[str, float]],
+                                                 clock_at: Callable[[datetime], None]) -> None:
+    """A trip east (review of 7c, C2): the last workout's local day can be home's tomorrow. A page asks up to
+    the later of today and that day (``rangeOf``), and the server answers that day's stored numbers, and
+    explains it."""
+    clock_at(datetime.combine(day(FITNESS_SEASON_LAST - 1), datetime.min.time(), UTC).replace(hour=12))
+    found = body(api.get("fitness", first=text(150), last=text(FITNESS_SEASON_LAST), scope="sport:run"))
+    assert found["today"] == text(FITNESS_SEASON_LAST - 1)
+    assert found["days"][-1] == text(FITNESS_SEASON_LAST)
+    assert found["fitness"][-1] is not None
+    explained = body(api.get("fitness/day", day=text(FITNESS_SEASON_LAST), scope="sport:run"))
+    assert explained["stored"] is True
+    assert explained["fitness"]["value"] == found["fitness"][-1]
+    assert explained["fitness"]["by"]["adds_up"] is True
+
+
+@pytest.mark.django_db
 def test_every_parameter_is_bounded_and_no_value_comes_back(api: ApiClient, owner: Athlete,
                                                            caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
@@ -159,6 +179,7 @@ def test_a_day_explained_adds_up_and_links_its_workouts(api: ApiClient, owner: A
             total = by["carried"] + math.fsum(listed) + by["others_share"]
             assert total == pytest.approx(by["value"], abs=1e-9)
             assert by["value"] == pytest.approx(number["value"], abs=1e-9)
+            assert by["adds_up"] is True
             for w in by["workouts"]:
                 assert planted[w["workout_id"]] == (w["sport"], w["load_points"])
                 assert date.fromisoformat(w["day"]) == day(n) - timedelta(days=w["days_ago"])
@@ -211,6 +232,97 @@ def test_pending_and_outdated_are_said(api: ApiClient, owner: Athlete,
     assert set(chart["usual_reason"]) == {"outdated"}
     assert set(chart["usual"]) == {None}
     assert body(api.get("fitness/day", day=text(150), scope="sport:run"))["outdated"] is True
+
+
+@pytest.mark.django_db
+def test_a_day_whose_workouts_dont_add_up_says_so(api: ApiClient, owner: Athlete,
+                                                  planted: dict[int, tuple[str, float]]) -> None:
+    """A load edited before the worker runs (an RPE edit): the workouts are the loads as they are now, the
+    numbers the stored rows. ``adds_up`` says the two differ, next to ``pending`` (review of 7c, S2; the
+    reader's own tests: ``test_training_fitness_usual``)."""
+    edited = next(pk for pk, (family, _) in planted.items() if family == "run"
+                  and Activity.objects.get(pk=pk).start_time.date() == day(148))
+    with transaction.atomic():
+        ActivityLoad.objects.filter(activity_id=edited).update(picked_points=100.0)
+        fitness.mark_from(owner.pk, day(148))
+    found = body(api.get("fitness/day", day=text(150), scope="sport:run"))
+    assert found["pending"] is True
+    for key in (KEY_FITNESS, KEY_FATIGUE):
+        by = found[key]["by"]
+        assert by["adds_up"] is False
+        assert abs(by["value"] - found[key]["value"]) > 1e-6
+        total = by["carried"] + math.fsum(w["share"] for w in by["workouts"]) + by["others_share"]
+        assert total == pytest.approx(by["value"], abs=1e-9)  # the list adds up to its own sum, as always
+
+
+@pytest.mark.django_db
+def test_the_floor_under_which_form_has_no_value_is_the_models(api: ApiClient, owner: Athlete,
+                                                               planted: dict[int, tuple[str, float]]) -> None:
+    """The pages say it from the answer, never a number of their own (review of 7c, C6)."""
+    floor = fitness.FITNESS_SETTINGS.min_fitness_for_form
+    assert body(api.get("fitness", first=text(140), last=text(150)))["form_floor"] == floor
+    assert body(api.get("fitness/day", day=text(150), scope="sport:strength"))["form_floor"] == floor
+    assert body(api.get("fitness/day", day=text(-5)))["form_floor"] == floor  # a day without numbers too
+
+
+@pytest.mark.django_db
+def test_stored_values_no_longer_known_are_left_out_and_logged(
+        api: ApiClient, owner: Athlete, planted: dict[int, tuple[str, float]],
+        caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scope, a form's reason or a workout's sport the contract no longer names (rows of an older engine,
+    until the update): left out, never a 500, one log line each by the fixed code, never the string (review
+    of 7c, C3). A workout of such a sport is counted with the others, so the shares still add up."""
+    caplog.set_level(logging.DEBUG)
+    last = MetricSnapshot.objects.of(owner).filter(date=day(FITNESS_SEASON_LAST), scope="sport:run")
+    for row in last:  # a scope of a sport renamed since: its rows of the last stored day
+        row.pk = None
+        row.scope = "sport:old_sport"
+        row.save()
+    reason = MetricSnapshot.objects.of(owner).get(date=day(150), scope="sport:strength", key=KEY_FITNESS)
+    reason.explanation = {**reason.explanation, "form": "old_reason"}
+    reason.save()
+    chart = body(api.get("fitness", first=text(149), last=text(151), scope="sport:strength"))
+    assert "sport:old_sport" not in chart["scopes"]
+    assert "sport:run" in chart["scopes"]
+    assert chart["form_reason"] == ["not_enough_fitness", None, "not_enough_fitness"]
+    day_found = body(api.get("fitness/day", day=text(150), scope="sport:strength"))
+    assert (day_found["form"]["value"], day_found["form"]["reason"]) == (None, None)
+    # A workout's sport: no stored row can hold one (the reader leaves such loads out: its own test), so the
+    # reader's answer is made to hold one.
+    real = fitness_read.explain_day
+
+    def renamed(*args: Any, **kwargs: Any) -> fitness_read.DayExplained:
+        found = real(*args, **kwargs)
+        assert found.fitness_by is not None
+        first, *others = found.fitness_by.workouts
+        return replace(found, fitness_by=replace(found.fitness_by,
+                                                 workouts=(replace(first, family="old_sport"), *others)))
+
+    monkeypatch.setattr(fitness_read, "explain_day", renamed)
+    by = body(api.get("fitness/day", day=text(150), scope="sport:run"))["fitness"]["by"]
+    assert "old_sport" not in {w["sport"] for w in by["workouts"]}
+    assert len(by["workouts"]) == SHARES_DEFAULT
+    total = by["carried"] + math.fsum(w["share"] for w in by["workouts"]) + by["others_share"]
+    assert total == pytest.approx(by["value"], abs=1e-9)
+    logged = [r.getMessage() for r in caplog.records if r.name == "trailden_web.api"]
+    said = f"value(s) no longer known, left out ({UNKNOWN_VALUE})"
+    assert logged == [f"api: fitness_chart: 1 stored scope {said}",
+                      f"api: fitness_chart: 1 stored form reason {said}",
+                      f"api: fitness_day: 1 stored form reason {said}",
+                      f"api: fitness_day: 1 stored sport {said}"]
+    assert not any("old_" in message for message in logged)
+    # Up to today, as the page asks: the rest days are worked out from the last stored day, which holds the
+    # renamed scope's rows too. The engine can't continue from that day: the reader's own guard logs it, the
+    # chart ends on the last stored day and a rest day has no numbers, never a 500. (In a real rename the rows
+    # are of an older engine, outdated: no rest day is worked out from them anyway.)
+    monkeypatch.undo()  # the reader's own answer again
+    caplog.clear()
+    whole = body(api.get("fitness", first=text(140), last=text(TODAY), scope="sport:run"))
+    rest = body(api.get("fitness/day", day=text(190), scope="sport:run"))
+    assert whole["days"][-1] == text(FITNESS_SEASON_LAST)
+    assert rest["load"] is None
+    guard = f"athlete {owner.pk}: the rest days could not be worked out: the last stored day is not whole"
+    assert [r.getMessage() for r in caplog.records].count(guard) == 2
 
 
 @pytest.mark.django_db

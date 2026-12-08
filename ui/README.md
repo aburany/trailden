@@ -48,6 +48,13 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
     30 s while it is stalled (nothing works on it: it changes when the worker starts again or a job is queued,
     minutes away; a stuck worker over an evening then costs a sixth of the calls, and a worker that came back
     still shows within half a minute), else at a page change or a window focus when the last answer is 30 s old.
+    **Only the frame polls it**: a page that reads the answer (the form chart, the records page, the workout page
+    and its route's poll) uses `useFreshnessAnswer` (`freshnessReadQuery`: the same query with
+    `refetchInterval: false`), never the frame's options, which carry a timer for every observer (review of 7c,
+    C1; a vitest test counts the calls with TanStack's own observers and fake timers, a source test holds the
+    frame's options to `api/freshness.ts`). Measured there: in TanStack Query 5.108.3 a query's every update
+    restarts all its observers' timers, so two polling observers fire together and share one call; a page alone
+    with the frame's options would still poll by itself.
   - `src/blocks/`: the Tailwind Plus Application UI blocks the pages use, adapted to TypeScript and to Catalyst's
     palette (month view, stacked list, empty state), under the same licence as Catalyst: read
     `src/blocks/NOTICE.md`. Catalyst comes first where it has the piece (heading, badge, button, pagination). The status page is a
@@ -112,13 +119,23 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   the sports the server says the athlete has numbers of), over 3 months, a year (the default) or everything
   (`blocks/button-group.tsx`, links). The address says both (`/fitness?sport=run&range=3m`, absolute links; a
   sport the sport module doesn't name, or a range that isn't one, reads as the default). The range's days are
-  the server's today and first workout day (`me`) with calendar arithmetic (`api/fitness.ts`, `rangeOf`; at
-  most the server's 7320 days: "everything" over a longer history says it shows the last 20 years).
+  the server's today and first and last workout days (`me`) with calendar arithmetic (`api/fitness.ts`,
+  `rangeOf`; at most the server's 7320 days: "everything" over a longer history says it shows the last 20 years).
+  **A range ends on the later of today and the last workout's day** (review of 7c, C2): on a trip east a
+  workout's local day can be home's tomorrow already, and it was off the chart until home's midnight. (The
+  records page's totals: the server lists the period after today's too when a workout is dated there.)
   `src/chart/FitnessChart.tsx` (ECharts' chunk, through `lazyPage`) draws the two plots on one time axis: a
   sport's form in percent with its **usual level** dashed (amber), the classic number's form in points with a
   dashed zero line (its usual level is always 0). **Days before the numbers settle** (the history's first 126
   days) are drawn faint and dashed and said "still building up" with the day they settle (`chart/fitnessSeries.ts`,
-  tested): not hidden, not numbers to trust. No shaded zone, no band, no word of risk (Ákos, 7c; a vitest test
+  tested): not hidden, not numbers to trust. **The form axis runs over the settled values** (review of 7c, S3:
+  over "Everything" a sport's first weeks, down to about -600 %, left every settled day a thin stripe):
+  `fitnessSeries.formAxis` (tested) takes the form, its usual level and, for the classic number, 0, on and after
+  the day the model settles, a tenth of their spread to spare, out to round lines; the start-up beyond is cut off
+  at the plot's edge and the page says so ("cut off at its edge"); when every day shown is still building up the
+  axis follows the values shown. The chart reads back from ECharts what it drew (`data-form-axis`, the values at
+  the form plot's edges) and its zoom window (`data-zoom`) for the browser check. The plots' heights follow the
+  screen (`matchMedia`, a phone turned too). No shaded zone, no band, no word of risk (Ákos, 7c; a vitest test
   reads the chart's files, their code and text, for the words). Zoom with the wheel, a pinch or the slider: on the
   days loaded, no call. **A click or a tap on a day** (zrender's click and `convertFromPixel`; `utcMsToDay` in
   `format/units.ts`) marks it on both plots and explains it below (`src/pages/FitnessDayPanel.tsx`, `GET
@@ -128,7 +145,11 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   made from, and the usual level with what it is made from. Buttons step to the day before and after; "Explain
   <the last day>" without a click. The page says when the numbers may change (`pending`: new workouts being
   worked out) and when they come from older maths (`outdated`: "being worked out again" while the worker runs,
-  and no usual level until then). The colours are in `chart/colours.ts`, apart, so the page's legend doesn't load
+  and no usual level until then). **The day's explanation says both itself** (review of 7c, S2: on a phone the
+  page's notice is far above it), and the workouts are the loads as they are now while the numbers are stored:
+  when they don't add up (`by.adds_up` false: a new or edited workout waiting for the worker, or rows of older
+  maths) it says so next to the list ("These workouts add up to X, not the Y shown: ..."). The fitness under
+  which a sport has no form is the server's (`form_floor`), never a number of the page's own. The colours are in `chart/colours.ts`, apart, so the page's legend doesn't load
   ECharts. On a phone the picker takes the width, the range links wrap, the plots are lower, and the table
   scrolls in its own box.
 - **The records page** (step 7c, phase B; a lazy route), `src/pages/Records.tsx` (`/records`): the streaks of
@@ -141,7 +162,9 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   period's links (`blocks/button-group.tsx`) for the totals. The address holds all three
   (`/records?sport=run&year=2026&period=week`, absolute links; anything the page doesn't know reads as the
   default: `api/records.ts`, `viewOf`, tested). The words for an effort and a place are `src/records.ts`'s
-  (`effortName`, `placeText`; the workout page's badges unchanged). The page says when the records may change
+  (`effortName`, `placeText`; the workout page's badges unchanged). The headings name the answer shown, never
+  the new choice over the previous answer while it loads ("Loading..." beside them; review of 7c, C6). The
+  page says when the records may change
   (`pending`) and when some aren't up to date (`outdated`: older maths, or a workout without its best efforts
   yet, `records_read`'s rule), from any of its four answers; both can show at once (the made-up athlete's
   pending workout keeps the records outdated, so the check's "pending" step shows both). No chart: the totals are a
@@ -155,16 +178,23 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   page asks the server for a year only (`GET /api/v1/heatmap?year=`: the whole world, never a box; the sport is a
   filter of the year's lines in the page). Without a year in the address, the last workout's (from `me`). **The
   first view** (`map/heatmap.ts`, `firstView`, pure, tested; our choice) fits the lines whose middle is within
-  300 km of the median of all the lines' middles: where most workouts are, so a trip abroad doesn't shrink home
-  to a dot; the page says how many are far from there ("zoom out to see them"). The map's source is told not to
+  300 km of the median of all the lines' middles, when those are most of them: where most workouts are, so a
+  trip abroad doesn't shrink home to a dot; the page says how many are far from there ("zoom out to see them").
+  The longitudes are taken where no group of lines is cut (in the middle of the widest gap between them), so a
+  place across the date line stays one place and its view runs past 180. When no place holds most of them (two
+  places far apart, as many lines in each) the view fits every line and the page says they are in places far
+  apart: never the whole world while there are lines, never "where most of them are" when no place is (review
+  of 7c, C5; vitest cases for both). The map's source is told not to
   simplify (`tolerance: 0`), meant to keep a short line far out as a dot when zoomed out rather than leave it out
   of the tile: not checked (no step zooms out), and at a zoom that shows home and a trip abroad together such a
   line is a faint speck at best. The map fits again only when the
   year or the sport changes: a line that arrives later is added where the athlete is looking. A click or a tap on
-  a line opens its workout. The page says when some lines are `pending` (a recompute waits or runs: it asks
-  again every 5 s, every 30 s while the freshness answer is stalled, as a poll, a background call) or `missing`
-  (nothing will make them before the next update: never asked again), when some are `outdated`, and when a year
-  held more than one answer does (`capped`). When the map has drawn it marks its container from what MapLibre
+  a line opens its workout. The page says when some lines of the year are `pending` (a recompute waits or runs:
+  it asks again every 30 s, as a poll, a background call; review of 7c, S4: a year is a few hundred kilobytes, so
+  not every 5 s through a whole first recompute; the line still comes as soon as it is made, since the frame's
+  freshness answer, asked every 5 s, is pending too and asks every page's data again when it clears) or
+  `missing` (nothing will make them before the next update: never asked again), when some are `outdated` (all
+  three of the year shown, the server's), and when a year held more than one answer does (`capped`). When the map has drawn it marks its container from what MapLibre
   rendered: `data-map="ready"`, `data-drawn-for` (`<year>:<sport or all>`), `data-drawn` (each workout's id with
   how many of its segments are drawn: ids and counts, never a place) and `data-lines`.
 - **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
@@ -331,14 +361,20 @@ not said": the whole chart was). It fails when:
   (its pixels in the usual level's colour, amber-500, which no other line has: at least 40; measured 257 on the
   desktop and 439 on the phone, a year of the run; 0 for the classic number and for outdated rows), not from what
   the page gave the chart;
-- the 3-month link doesn't keep the sport in the address or draw 91 days; the wheel over the chart asks the
-  server again;
+- the 3-month link doesn't keep the sport in the address or draw 91 days; the wheel over the chart doesn't
+  narrow the zoom window (read from the chart before and after: a zoom that didn't happen fails, review of 7c,
+  C7) or asks the server again;
+- over "Everything" the form axis ECharts drew (read back at the plot's edges) leaves out a settled value of the
+  run's form or its usual level (from the answer itself), runs down to the start-up's deepest value, or the page
+  doesn't say the start-up is cut off (review of 7c, S3; screenshot `fitness-everything`); on the phone, turned,
+  the chart keeps its height (C6);
 - a click (desktop) or a tap (phone) on a day near the end doesn't explain it: the chart marks another day, its
   fitness or its fatigue names no workout or links anywhere but `/workouts/<id>`, its usual level isn't given;
   the "day before" button doesn't move the mark; a workout of the list doesn't lead to its page;
-- with a fitness mark and its job waiting (`fitness-pending`) the page doesn't say the numbers may change, or
-  doesn't stop saying it once nothing waits; with rows of another engine version (`outdated`; `current` puts
-  the version back) the page doesn't say they come from older maths, or draws a usual level from them;
+- with a fitness mark and its job waiting (`fitness-pending`) the page or the day's explanation doesn't say the
+  numbers may change, or the page doesn't stop saying it once nothing waits; with rows of another engine version
+  (`outdated`; `current` puts the version back) the page or the day's explanation doesn't say they come from
+  older maths, or the page draws a usual level from them;
 - any policy violation, also while the canvas tooltip shows, or any request but the app.
 
 Step 7c's records page (phase B), at both sizes (screenshots `records`, `records-run-year`, `records-weeks`,
@@ -348,8 +384,9 @@ Step 7c's records page (phase B), at both sizes (screenshots `records`, `records
   record links anywhere but `/workouts/<id>`;
 - the picker's sport isn't in the address, another sport's records show with it, an effort lists anything but
   1, 1-2 or 1-2-3, or a record links anywhere but a workout; the year picker offers no year, or its year isn't in
-  the address with the sport; the weeks' link doesn't keep the rest of the address or list 12 weeks; the page
-  scrolls sideways;
+  the address with the sport; while that year's answer is held back the heading names the new year over the
+  all-time records still shown, or says nothing of loading (review of 7c, C6); the weeks' link doesn't keep the
+  rest of the address or list 12 weeks; the page scrolls sideways;
 - a record's link doesn't lead to its workout's page;
 - with the records job waiting (`pending`) the page doesn't say they may change, or doesn't stop once nothing
   waits; with entries of other record settings (`records-outdated`; `records-current` puts them back) it doesn't
@@ -365,23 +402,26 @@ them apart without breaking the step. It fails when:
 
 - the first view (the last workout's year) isn't drawn, the map wasn't given all of the year's lines, or what
   MapLibre rendered isn't exactly the year's workouts away from the trip (the trip's counted as away on the
-  page); the indoor virtual ride is drawn, or the car drive has more or fewer segments drawn than its training
+  page, the view said to be where most of them are); the indoor virtual ride is drawn, or the car drive has more or fewer segments drawn than its training
   ones (its cut one drawn); the map's worker was not seen under the app policy;
 - the address holds anything but the year and the sport, has a hash, or anything the browser keeps for the page
   (its stores, the history entry) holds a number like a position; on the desktop, a pan changes the address;
 - the sport picker's sport isn't in the address or another sport's line is drawn; a line clicked (tapped)
   doesn't open a workout the map drew; with two workouts moved back a year (`heatmap-lastyear`, put back by
   `heatmap-restore`) the earlier year from its picker doesn't draw exactly them, or the last year still does;
-- with a line pending (`unroute`) the page doesn't say so, draws it, isn't asked again, reloads for a poll
-  answered with an HTML 502, or doesn't draw the line by itself once it is made (`reroute`); with a line missing
-  (`noroute`) the page doesn't say so, or asks the server again within 7 s;
+- with a line pending (`unroute`) the page doesn't say so, draws it, isn't asked again (two polls within 80 s),
+  polls more often than every 25 s (review of 7c, S4), reloads for a poll answered with an HTML 502, or doesn't
+  draw the line by itself once it is made (`reroute`); with a line missing (`noroute`) the page doesn't say so,
+  or asks the server again within 35 s;
 - a call for the heatmap asks for more than a year;
 - any policy violation, or any request but the app and the tile host.
 
 A second Django server on the same database signs in an athlete without workouts (another made-up email) for the
 empty states (the list, the calendar, the form chart, the records). A page is loaded only once the current page's calls are done (`go`): a load cancels the calls
 under way, which the check would count as failed requests (Playwright's `networkidle` is reached once per
-document, and the pages poll). Planted to check the check: a name rendered as HTML and cells that show eight
+document, and the pages poll). A workout page is left only once its map is drawn (`workoutSettled`): a load
+while a map is still starting cancels its style's fetches, which MapLibre logs as console errors (seen once in
+the fix round after the review of 7c, right after the fitness step opened a workout: the check's own doing). Planted to check the check: a name rendered as HTML and cells that show eight
 workouts made it fail (15 failures: the markup shown as markup, the policy refusing its handler, `GET /x`, cells
 of 174 and 112 px).
 

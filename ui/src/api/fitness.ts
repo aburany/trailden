@@ -4,8 +4,10 @@
 // from). Typed from the contract (openapi.ts).
 //
 // The page's address says the sport and the range (`/fitness?sport=run&range=3m`): absolute links, so a view can
-// be bookmarked and the back button works. The range's days come from the server's today and first workout day
-// (`me`): calendar arithmetic on the server's days (format/units.ts), never a day read from the browser's clock.
+// be bookmarked and the back button works. The range's days come from the server's today and first and last
+// workout days (`me`): calendar arithmetic on the server's days (format/units.ts), never a day read from the
+// browser's clock. A range ends on the later of today and the last workout's day: on a trip east a workout's
+// local day can be home's tomorrow already (review of 7c, C2).
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { addDays, daysFromTo, type Day } from '../format/units'
 import { SPORTS, type Sport } from '../sport'
@@ -41,17 +43,19 @@ export function rangeKey(text: string | null): RangeKey {
 
 export type DayRange = { first: Day; last: Day; capped: boolean }
 
-/** The days of a range up to the athlete's today: the last 91 or 365 days, or everything from the first
- * workout's day (at most RANGE_DAYS_MAX days: `capped` says when the history is longer). */
-export function rangeOf(key: RangeKey, today: Day, firstWorkout: Day | null): DayRange {
+/** The days of a range up to the later of the athlete's today and the last workout's day: the last 91 or 365
+ * days, or everything from the first workout's day (at most RANGE_DAYS_MAX days: `capped` says when the history
+ * is longer). */
+export function rangeOf(key: RangeKey, today: Day, firstWorkout: Day | null, lastWorkout: Day | null): DayRange {
+  const end = lastWorkout !== null && lastWorkout > today ? lastWorkout : today
   const days = RANGES.find((range) => range.key === key)?.days ?? null
-  if (days !== null) return { first: addDays(today, -(days - 1)), last: today, capped: false }
-  const first = firstWorkout ?? today
-  if (first > today) return { first: today, last: today, capped: false }
-  if (daysFromTo(first, today) > RANGE_DAYS_MAX) {
-    return { first: addDays(today, -(RANGE_DAYS_MAX - 1)), last: today, capped: true }
+  if (days !== null) return { first: addDays(end, -(days - 1)), last: end, capped: false }
+  const first = firstWorkout ?? end
+  if (first > end) return { first: end, last: end, capped: false }
+  if (daysFromTo(first, end) > RANGE_DAYS_MAX) {
+    return { first: addDays(end, -(RANGE_DAYS_MAX - 1)), last: end, capped: true }
   }
-  return { first, last: today, capped: false }
+  return { first, last: end, capped: false }
 }
 
 function isSport(text: string): text is Sport {
@@ -104,11 +108,17 @@ export function useFitnessDay(scope: FitnessScope, day: Day | null) {
   })
 }
 
-/** The words of a day without a usual level (the server's codes). */
-export const USUAL_WHY: Record<UsualReason, string> = {
-  not_settled: 'the history is still building up',
-  not_enough_fitness: 'the sport has no form that day (its fitness is under 5)',
-  outdated: 'the numbers come from an older version of the app\'s maths',
-  no_rows: 'a number it is made from is missing',
-  refused: 'it could not be worked out',
+/** The fitness under which a sport's form has no value, as the page says it: the server's (`form_floor`, the
+ * model's setting), never a number of the page's own (review of 7c, C6). */
+export function floorText(floor: number): string {
+  return floor.toLocaleString('en-GB')
+}
+
+/** The words of a day without a usual level (the server's codes), with the server's floor. */
+export const USUAL_WHY: Record<UsualReason, (floor: number) => string> = {
+  not_settled: () => 'the history is still building up',
+  not_enough_fitness: (floor) => `the sport has no form that day (its fitness is under ${floorText(floor)})`,
+  outdated: () => 'the numbers come from an older version of the app\'s maths',
+  no_rows: () => 'a number it is made from is missing',
+  refused: () => 'it could not be worked out',
 }

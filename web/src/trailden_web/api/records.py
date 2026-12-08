@@ -6,9 +6,10 @@
 - ``GET records/new`` (``records_new``): the entries announced as new in the last 7 days, newest first.
 - ``GET streaks`` (``streaks``): the current and the longest streaks of days and of weeks, for the athlete's
   today.
-- ``GET totals`` (``totals``): the last weeks, months or years up to the athlete's today, all sports or one,
-  every period listed (one without a workout as zeros: the server says which periods there are, so a page
-  does no day arithmetic). At most ``TOTALS_MAX`` periods.
+- ``GET totals`` (``totals``): the last weeks, months or years up to the athlete's today (and the next one
+  when a trip east dates a workout there already), all sports or one, every period listed (one without a
+  workout as zeros: the server says which periods there are, so a page does no day arithmetic). At most
+  ``TOTALS_MAX`` periods (and that next one).
 
 Every answer says ``pending`` and ``outdated`` (``records_read.Freshness``). "Now" and "today" are the one
 clock's. A year is a query parameter, never part of the path; nothing sent comes back in an error or a log.
@@ -25,7 +26,7 @@ from ninja import Field, Router
 from trailden_engine.records import PERIOD_ALL, Streak
 from trailden_engine.records.history import YEAR_PREFIX
 from trailden_web import clock
-from trailden_web.api.core import athlete
+from trailden_web.api.core import as_known, athlete, log_unknown
 from trailden_web.api.schemas import (
     EffortRecords,
     FitnessScope,
@@ -78,13 +79,18 @@ def records(request: HttpRequest, sport: Sport | None = None,
     else:
         one = records_read.family_records(who, sport.value, year)
         found, fresh = ((one,) if one.efforts else ()), one.freshness
+    # A sport the contract no longer names (rows of an older engine) is left out, and logged (review of 7c,
+    # C3). The reader names the engine's families only, so this holds for the contract's enum too.
+    sports = [(listed, known) for listed in found if (known := as_known(Sport, listed.family)) is not None]
+    years = [(item, known) for item in records_read.record_years(who)
+             if (known := as_known(Sport, item.family)) is not None]
+    log_unknown("records", "sport", len(found) - len(sports))
     return Records(
         sport=sport, year=year,
-        sports=[SportRecords(sport=Sport(listed.family), efforts=[
+        sports=[SportRecords(sport=known, efforts=[
             EffortRecords(effort=effort.effort, entries=[_row(r, now) for r in effort.records])
-            for effort in listed.efforts]) for listed in found],
-        index=[SportYears(sport=Sport(item.family), years=list(item.years))
-               for item in records_read.record_years(who)],
+            for effort in listed.efforts]) for listed, known in sports],
+        index=[SportYears(sport=known, years=list(item.years)) for item, known in years],
         pending=fresh.pending, outdated=fresh.outdated)
 
 
@@ -93,12 +99,14 @@ def records_new(request: HttpRequest,
                 limit: Annotated[int, Field(ge=1, le=NEW_MAX)] = NEW_MAX) -> NewRecords:
     """The entries announced as new, found in the last 7 days, newest first (at most ``limit``)."""
     found = records_read.new_entries(athlete(request), limit=limit, now=clock.now())
+    named = [(r, known) for r in found.records if (known := as_known(Sport, r.entry.family)) is not None]
+    log_unknown("records_new", "sport", len(found.records) - len(named))
     return NewRecords(
         since=found.since,
-        records=[NewRecord(sport=Sport(r.entry.family), effort=r.entry.effort, year=_year(r.entry.period),
+        records=[NewRecord(sport=known, effort=r.entry.effort, year=_year(r.entry.period),
                            rank_at_time=r.entry.rank_at_time, rank_now=r.entry.rank_now, value=r.entry.value,
                            unit=unit_of(r.entry.effort), day=r.entry.day, workout_id=r.activity_id,
-                           found_at=r.found_at) for r in found.records],
+                           found_at=r.found_at) for r, known in named],
         pending=found.freshness.pending, outdated=found.freshness.outdated)
 
 
@@ -120,12 +128,12 @@ def streaks(request: HttpRequest) -> Streaks:
 def totals(request: HttpRequest, period: TotalsPeriod,
            count: Annotated[int, Field(ge=1, le=TOTALS_MAX)] = 12,
            scope: FitnessScope = FitnessScope.ALL) -> Totals:
-    """The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), all
-    sports or one, oldest first; every period is listed, one without a workout as zeros."""
+    """The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), and
+    of the one after it when a workout is dated there already (a trip east; ``records_read.recent_totals``),
+    all sports or one, oldest first; every period is listed, one without a workout as zeros."""
     who = athlete(request)
     today = clock.today_in(days.home_zone_of(who))
-    starts = records_read.last_periods(period.value, today, count)
-    found = records_read.totals(who, period.value, starts[0], starts[-1], scope.value)
+    starts, found = records_read.recent_totals(who, period.value, today, count, scope.value)
     by_start = {t.first_day: t for t in found.totals}
     rows = []
     for first_day in starts:

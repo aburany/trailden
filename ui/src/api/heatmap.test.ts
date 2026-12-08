@@ -32,10 +32,12 @@ describe('the heatmap\'s address', () => {
 })
 
 describe('the heatmap\'s poll', () => {
-  it('asks again only while a line is pending: never when one is missing', () => {
-    expect(heatmapPollInterval(answer(true))).toBe(HEATMAP_POLL_MS)
-    expect(heatmapPollInterval(answer(true), { pending: true, stalled: true, why: ['no_job'], outdated: false }))
-      .toBe(POLL_STALLED_MS)
+  // Review of 7c, S4: a year is hundreds of kilobytes, asked again through a whole first recompute: the stalled
+  // pace, half a minute, always (the frame's freshness answer, asked every 5 s, brings the line sooner).
+  it('asks again only while a line of the year is pending, every half minute: never when one is missing', () => {
+    expect(HEATMAP_POLL_MS).toBe(POLL_STALLED_MS)
+    expect(POLL_STALLED_MS).toBe(30_000)
+    expect(heatmapPollInterval(answer(true))).toBe(POLL_STALLED_MS)
     expect(heatmapPollInterval(answer(false, true))).toBe(false)
     expect(heatmapPollInterval(answer(false))).toBe(false)
     expect(heatmapPollInterval(undefined)).toBe(false)

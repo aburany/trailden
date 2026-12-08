@@ -18,15 +18,22 @@ import math
 from datetime import date, timedelta
 
 import pytest
+from django.db import transaction
 from pytest_django import DjangoAssertNumQueries
 from training_helpers import FITNESS_SEASON_LAST, FITNESS_SEASON_START, fitness_season, plant_loads
 
 from trailden_engine.errors import EngineError, ErrorCode, Stage
-from trailden_engine.fitness import KEY_FATIGUE, KEY_FITNESS, REASON_NOT_ENOUGH_FITNESS, SCOPE_ALL
+from trailden_engine.fitness import (
+    KEY_FATIGUE,
+    KEY_FITNESS,
+    REASON_NOT_ENOUGH_FITNESS,
+    SCOPE_ALL,
+    FitnessSettings,
+)
 from trailden_engine.fitness.usual import REASON_NOT_SETTLED, series_of_rows, slow_fatigue, usual_slow
 from trailden_web.core.models import Athlete
 from trailden_web.training import fitness, fitness_read
-from trailden_web.training.models import MetricSnapshot
+from trailden_web.training.models import Activity, ActivityLoad, MetricSnapshot
 
 D0 = FITNESS_SEASON_START  # a Monday
 LAST_WORKOUT = FITNESS_SEASON_LAST
@@ -240,6 +247,108 @@ def test_a_day_without_numbers_and_the_classic_number(athlete: Athlete,
     assert strength.usual.reason == REASON_NOT_ENOUGH_FITNESS
     with pytest.raises(ValueError, match="scope"):
         fitness_read.explain_day(athlete, day(150), "sport:flying", today=day(TODAY))
+
+
+@pytest.mark.django_db
+def test_a_new_load_before_the_worker_runs_does_not_add_up_and_says_so(
+        athlete: Athlete, planted: dict[int, tuple[str, float]]) -> None:
+    """The workouts are the loads as they are now; the numbers, the stored rows. A load written before the
+    worker has worked the rows out again (an RPE edit: ``save_edit`` writes the load at once; a new workout)
+    makes the two differ: the reader says so (``adds_up`` False) and that it is pending, on a stored day and
+    on a rest day. Once the worker has run, they add up again (review of 7c, S2)."""
+    for at in (150, 190):
+        found = fitness_read.explain_day(athlete, day(at), "sport:run", today=day(TODAY))
+        assert (found.fitness_adds_up, found.fatigue_adds_up, found.pending) == (True, True, False), at
+    # An RPE edit of day 148's run: its load doubled, the fitness mark it leaves, no worker.
+    edited = next(pk for pk, (family, _) in planted.items() if family == "run"
+                  and Activity.objects.get(pk=pk).start_time.date() == day(148))
+    with transaction.atomic():
+        ActivityLoad.objects.filter(activity_id=edited).update(picked_points=100.0)
+        fitness.mark_from(athlete.pk, day(148))
+    for at in (150, 190):
+        found = fitness_read.explain_day(athlete, day(at), "sport:run", today=day(TODAY))
+        assert found.pending
+        assert (found.fitness_adds_up, found.fatigue_adds_up) == (False, False), at
+        assert found.fitness_by is not None
+        share = next(w for w in found.fitness_by.workouts if w.activity_id == edited)
+        assert share.points == 100.0  # the load as it is now
+    # A new workout: a ride on day 149, its load stored, the rows not worked out yet.
+    with transaction.atomic():
+        new = plant_loads(athlete, D0, [(149, "ride", 80.0)], recompute=False)
+        fitness.mark_from(athlete.pk, day(149))
+    found = fitness_read.explain_day(athlete, day(150), "sport:ride", today=day(TODAY))
+    assert found.fitness_by is not None
+    assert set(new) <= {w.activity_id for w in found.fitness_by.workouts}
+    assert (found.fitness_adds_up, found.fatigue_adds_up, found.pending) == (False, False, True)
+    # The worker's work: the rows again. They add up.
+    fitness.recompute_marked(athlete.pk)
+    for scope in ("sport:run", "sport:ride", SCOPE_ALL):
+        found = fitness_read.explain_day(athlete, day(150), scope, today=day(TODAY))
+        assert (found.fitness_adds_up, found.fatigue_adds_up, found.pending) == (True, True, False), scope
+
+
+@pytest.mark.django_db
+def test_rows_of_other_settings_do_not_add_up_and_say_so(athlete: Athlete,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rows made by other settings (time constants of 40 and 6 days, the real recompute under them): the
+    workouts are worked out with today's settings, so they add up to other numbers. The reader says so, and
+    that the rows are outdated. Not a relabelled version: the numbers really differ."""
+    with monkeypatch.context() as patched:
+        patched.setattr(fitness, "FITNESS_SETTINGS", FitnessSettings(fitness_days=40.0, fatigue_days=6.0))
+        plant_loads(athlete, D0, fitness_season())
+    for scope in ("sport:run", SCOPE_ALL):
+        found = fitness_read.explain_day(athlete, day(150), scope, today=day(TODAY))
+        assert found.outdated
+        assert found.found is not None
+        assert (found.fitness_adds_up, found.fatigue_adds_up) == (False, False), scope
+        assert found.fitness_by is not None
+        stored = found.found.value(KEY_FITNESS)
+        assert stored is not None
+        assert abs(found.fitness_by.value - stored) > 1e-6  # really other numbers
+
+
+@pytest.mark.django_db
+def test_a_load_of_a_sport_no_longer_known_is_left_out_and_logged(
+        athlete: Athlete, planted: dict[int, tuple[str, float]], caplog: pytest.LogCaptureFixture) -> None:
+    """A load row of a family the engine no longer names (rows of an older engine; the load table has no
+    check on it): the day's workouts leave it out instead of refusing the explanation (the engine refuses
+    such a record), one log line counts it by the fixed code, and the list says it doesn't add up (review of
+    7c, C3)."""
+    gone = next(pk for pk, (family, _) in planted.items() if family == "ride"
+                and Activity.objects.get(pk=pk).start_time.date() == day(149))
+    ActivityLoad.objects.filter(activity_id=gone).update(family="old_sport")
+    caplog.set_level(logging.DEBUG)
+    found = fitness_read.explain_day(athlete, day(150), "sport:run", today=day(TODAY))
+    assert found.fitness_by is not None
+    assert gone not in {w.activity_id for w in found.fitness_by.workouts}
+    assert (found.fitness_adds_up, found.fatigue_adds_up) == (False, False)
+    logged = [r.getMessage() for r in caplog.records if r.name == "trailden_web.training"]
+    assert logged == [f"athlete {athlete.pk}: 1 load row(s) of a sport no longer known left out of an "
+                      f"explanation ({fitness_read.UNKNOWN_VALUE})"]
+    assert not any("old_sport" in message for message in logged)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("start", [0, 140], ids=["the-first-day-of-the-history", "a-settled-stored-day"])
+def test_without_strength_the_level_is_the_engines_bit_for_bit(athlete: Athlete, start: int) -> None:
+    """A history without strength: the reader counts strength's fitness as 0 (its ``has_strength`` False
+    path), as the engine's ``series_of_rows`` does without strength rows. The two agree bit for bit, every
+    code of no value too, from any start (review of 7c, C4)."""
+    plant_loads(athlete, D0, [load for load in fitness_season() if load[1] != "strength"])
+    chart = fitness_read.chart(athlete, day(start), day(TODAY), today=day(TODAY))
+    assert chart.stored_scopes == (SCOPE_ALL, "sport:ride", "sport:run", "sport:swim")
+    checked = 0
+    for line in chart.lines:
+        if line.scope == SCOPE_ALL:
+            continue
+        values, reasons = engine_line(athlete, line.scope, day(start), day(TODAY))
+        assert line.usual == values, line.scope  # ==: the very same floats
+        assert line.usual_reason == reasons, line.scope
+        checked += sum(value is not None for value in values)
+    assert checked == 3 * (TODAY + 1 - max(start, 126))  # ride, run and swim from the first settled day
+    run = next(line for line in chart.lines if line.scope == "sport:run")
+    assert run.usual is not None
+    assert run.usual[-1] is not None
 
 
 # The engine's list of words of risk (engine/tests/test_fitness_rows.py), and Ákos' two of step 7c: no

@@ -332,6 +332,14 @@ It lives in `web/`, outside the package: the server never needs it, and the NAS'
 - Codes and numbers, not sentences: an English text (`explain_en`) is an extra field, never the only form. A
   reader's `ValueError` (a bad scope, the first day after the last) is mapped per endpoint, not by a global
   handler.
+- A query parameter an operation doesn't name is **ignored**, not refused (Ninja's way, held by a test of the
+  heatmap): so a value that must not be in a URL is never asked for in one. A position (a map's box) would go
+  in a POST body, never a URL; no call takes one so far (review of 7c, S1).
+- A stored string that the contract's enum no longer names (a sport family the engine renamed, its scope, a
+  form's reason: rows of an older engine, until the update) is left out of the answer, never a 500, and the
+  answer logs one line with the fixed code `unknown_value`, what kind of value and how many, never the string
+  (`core.as_known`, `core.log_unknown`; review of 7c, C3). A workout of such a sport in a day's list is
+  counted with the others, so the shares still add up.
 - Endpoints call the readers (`training/*_read.py`, `training/days.py`) and the one clock (`trailden_web.clock`),
   never the ORM and never `timezone.now()`: a test reads the package's code to check.
 
@@ -350,13 +358,13 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `as_recorded` (the file's own summary), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
 | `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`, `missing`: below), `outdated`, `indoor` (null without a row), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
 | `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does (worked out again when the sport or the RPE changed). `name` at most 300 characters, one line: no control character (Cc), line or paragraph separator (Zl, Zp) or bidi control, anywhere (`string_pattern_mismatch`); stored without white space at its ends, `""` when nothing in it shows; `sport_override` from `Sport`; `rpe` a JSON number (strict: not `true`, not `"7"`, `float_type`) above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; the athlete's lock not free within a few seconds: 409 `busy`; streams gone or broken: 409 `streams_missing` or `streams_unreadable`; its file's row gone: 409 `no_source`; any other storage failure: 500 (logged with its code) |
-| `GET /api/v1/fitness?first=&last=&scope=` (`fitness_chart`) | the form chart (step 7c, below): one scope's numbers for the local days `first` to `last` (`YYYY-MM-DD`, both included), one value a day: `scope`, `form_unit` (`points` for `all`, `percent` for a sport), `first`, `last`, `today`, `days`, `load`, `fitness`, `fatigue`, `form`, `form_reason`, `settled_from` (`fitness`, `fatigue`, `form`), `usual` and `usual_reason` (a sport's usual level of form; null for `all`), `scopes` (every scope the athlete has numbers of), `pending`, `outdated`. `scope` one of `all` and `sport:<family>` (default `all`; anything else a 422 `enum`); a day that isn't one, or outside 1900 to 9998: 422 `day_refused`; `last` before `first`: 422 `range_refused` on `last`; more than 7320 days: 422 `range_refused` on `first` |
-| `GET /api/v1/fitness/day?day=&scope=&limit=` (`fitness_day`) | one day of a scope explained (step 7c, below): `day`, `scope`, `form_unit`, `today`, `stored` (false: a rest day worked out on read; null: no numbers), `load` (`value`, `workouts`, `fitness_input`, `fatigue_input`), `fitness` and `fatigue` (`value`, `settled`, `previous`, `input`, `time_constant_days`, and `by`: `value`, `carried`, `workouts` (each `workout_id`, `day`, `days_ago`, `sport`, `load_points`, `weight`, `share`; largest first, at most `limit`), `others`, `others_share`), `form` (`value`, `settled`, `reason`, `made_from_day`, `fitness`, `fatigue`), `usual` (`value`, `reason`, `fitness`, `slow_fatigue`; null for `all`), each number with the engine's sentence as `explain_en`, `pending`, `outdated`. `limit` 1 to 200 (default 20); a day that isn't one: 422 `day_refused`; a day without numbers (before the first workout, after today) answers with none |
+| `GET /api/v1/fitness?first=&last=&scope=` (`fitness_chart`) | the form chart (step 7c, below): one scope's numbers for the local days `first` to `last` (`YYYY-MM-DD`, both included), one value a day: `scope`, `form_unit` (`points` for `all`, `percent` for a sport), `first`, `last`, `today`, `days`, `load`, `fitness`, `fatigue`, `form`, `form_reason`, `settled_from` (`fitness`, `fatigue`, `form`), `usual` and `usual_reason` (a sport's usual level of form; null for `all`), `scopes` (every scope the athlete has numbers of), `form_floor` (the fitness, in points, under which a sport's form has no value: the model's setting, for the page to say), `pending`, `outdated`. `scope` one of `all` and `sport:<family>` (default `all`; anything else a 422 `enum`); a day that isn't one, or outside 1900 to 9998: 422 `day_refused`; `last` before `first`: 422 `range_refused` on `last`; more than 7320 days: 422 `range_refused` on `first` |
+| `GET /api/v1/fitness/day?day=&scope=&limit=` (`fitness_day`) | one day of a scope explained (step 7c, below): `day`, `scope`, `form_unit`, `today`, `stored` (false: a rest day worked out on read; null: no numbers), `load` (`value`, `workouts`, `fitness_input`, `fatigue_input`), `fitness` and `fatigue` (`value`, `settled`, `previous`, `input`, `time_constant_days`, and `by`: `value`, `carried`, `workouts` (each `workout_id`, `day`, `days_ago`, `sport`, `load_points`, `weight`, `share`; largest first, at most `limit`), `others`, `others_share`, `adds_up`: whether they add up to the number shown), `form` (`value`, `settled`, `reason`, `made_from_day`, `fitness`, `fatigue`), `usual` (`value`, `reason`, `fitness`, `slow_fatigue`; null for `all`), each number with the engine's sentence as `explain_en`, `form_floor`, `pending`, `outdated`. `limit` 1 to 200 (default 20); a day that isn't one: 422 `day_refused`; a day without numbers (before the first workout, after today) answers with none |
 | `GET /api/v1/records?sport=&year=` (`records`) | each sport's records (step 7c, below): `sport` (null: every sport with records), `year` (null: all-time), `sports` (each `sport` and its `efforts`: `effort`, the engine's code, and `entries`, today's best three: `rank_now`, `rank_at_time`, `value` with its `unit`, `day`, `workout_id`, `new`), `index` (every sport with records and the `years` it has records of), `pending`, `outdated`. `sport` from `Sport` (422 `enum` otherwise); `year` 1900 to 9998 |
 | `GET /api/v1/records/new?limit=` (`records_new`) | the entries announced as new and found in the last 7 days, newest first: `since`, `records` (each `sport`, `effort`, `year`, `rank_at_time`, `rank_now`, `value`, `unit`, `day`, `workout_id`, `found_at`), `pending`, `outdated`. `limit` 1 to 50 (default 50) |
 | `GET /api/v1/streaks` (`streaks`) | the streaks for the athlete's today: `today`, `days_current`, `days_longest`, `weeks_current`, `weeks_longest` (each `length`, `first_day`, `last_day`), `today_counts`, `this_week_counts`, `pending`, `outdated` |
-| `GET /api/v1/totals?period=&count=&scope=` (`totals`) | the last `count` weeks, months or years up to the athlete's today, oldest first, **every one listed** (one without a workout as zeros): `period`, `scope`, `today`, `totals` (each `first_day`, `workouts`, `distance_m`, `moving_s`, `climb_m`, `load_points`, `without_points`), `pending`, `outdated`. `period` one of `week`, `month`, `year` (required); `count` 1 to 1000 (default 12); `scope` `all` (default) or `sport:<family>` |
-| `GET /api/v1/heatmap?year=&sport=&south=&west=&north=&east=` (`heatmap`) | one year's light (25 m) lines of the outdoor workouts (step 7c, below; `display_read.heatmap`), oldest first: `year`, `sport` (null: every sport), `lines` (each `workout_id`, `sport`, `segments`: lists of `[longitude, latitude]`, the training segments only, never a cut one), `points`, `capped`, `pending`, `missing`, `outdated`. `year` 1900 to 9998 (required; local days); `sport` a `Sport`; a box (`south`, `north` -90 to 90, `west`, `east` -540 to 540, finite numbers) all four or none (none: the whole world): not all four, south above north or west above east, 422 `box_refused` |
+| `GET /api/v1/totals?period=&count=&scope=` (`totals`) | the last `count` weeks, months or years up to the athlete's today, and the one after it when a workout is dated there already (a trip east), oldest first, **every one listed** (one without a workout as zeros): `period`, `scope`, `today`, `totals` (each `first_day`, `workouts`, `distance_m`, `moving_s`, `climb_m`, `load_points`, `without_points`), `pending`, `outdated`. `period` one of `week`, `month`, `year` (required); `count` 1 to 1000 (default 12); `scope` `all` (default) or `sport:<family>` |
+| `GET /api/v1/heatmap?year=&sport=` (`heatmap`) | one year's light (25 m) lines of the outdoor workouts anywhere in the world (step 7c, below; `display_read.heatmap`), oldest first: `year`, `sport` (null: every sport), `lines` (each `workout_id`, `sport`, `segments`: lists of `[longitude, latitude]` to 5 decimals, the training segments only, never a cut one), `points`, `capped`, and `pending`, `missing`, `outdated` of that year. `year` 1900 to 9998 (required; local days); `sport` a `Sport`. No box: a position never goes into a URL (a box sent anyway is ignored, as every query parameter an operation doesn't name) |
 | `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second of the workout: 422 `window_refused` on the bound at fault (`last_s` not after `first_s` or after the workout's end; `first_s` at or after its end) |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
@@ -445,11 +453,21 @@ the one clock.
   3,392 for the classic number), so it lists the `limit` largest (default 20, at most 200) and sums the rest
   (`others`, `others_share`): `carried` + the listed shares + `others_share` is the number (a test). Measured on
   the ten years: 80 ms and 7 KB (limit 20), 88 to 118 ms and 59 KB (limit 200); 18 queries with the login's.
+- **Does the list add up?** The workouts are worked out from the loads as they are now, with today's
+  settings; the numbers are the stored rows. They differ while a new workout or an RPE or sport edit waits for
+  the worker (`save_edit` writes the load at once, the rows wait: `pending`), and when the rows come from other
+  settings or another engine (`outdated`). `by.adds_up` says whether the workouts' sum is the number shown
+  (within about 1e-9, relative or absolute: `fitness_read.ADDS_UP_WITHIN`), and the page says so next to the
+  list (review of 7c, S2; tests plant an RPE edit and a new workout before the worker, and rows made under
+  other time constants).
+- `form_floor`: the fitness (points) under which a sport's form has no value, the model's setting
+  (`min_fitness_for_form`), so a page never says a number of its own (review of 7c, C6).
 - Both say `pending` and `outdated` (`fitness_read`'s state). A day sent is never in an error or a log (a
   test sends days of every refused shape).
 
 **The heatmap** (step 7c, phase C, `api/heatmap.py`; tests in `tests/training/test_api_heatmap.py`, on route
-rows planted as the reader's own tests plant them). Through `display_read.heatmap` and `checked_box` only.
+rows planted as the reader's own tests plant them). Through `display_read.heatmap` only, asked for the whole
+world.
 
 - **A year at a time** (our choice, plan item 58, over a cap on the whole history or paging): every answer is
   one calendar year of local days, and the page shows a year. Measured on ten made-up years (2,904 workouts,
@@ -457,22 +475,33 @@ rows planted as the reader's own tests plant them). Through `display_read.heatma
   rows copied a week at a time; the tests' own PostgreSQL, the dev box): the whole history at once 64 ms in the
   reader and 2.2 MB as one answer; **one year 24 to 26 ms and 216 to 223 KB** (about 209 lines, 8,600 to 8,900
   points), one year's runs 16 ms and 92 KB; 4 queries with the login's. A year bounds what one answer costs by
-  what one year holds, not by the length of the history.
+  what one year holds, not by the length of the history. (Measured with 6 decimals: 5, below, send less.)
 - **A year is capped at 200,000 points** (`POINTS_MAX`, about 5 MB at the measured 25 bytes a point): the
   newest lines are kept and the oldest left out, and the answer says so (`capped`). A size limit, not a promise
   that a year fits: the engine keeps an overview line under 2,000 points, so 100 workouts at that most fill it;
   the public samples average 93 points a line at 25 m (engine README, "The route line"), so a year of 400
   outdoor workouts like them is about 37,000 points. Real years will show how near it comes.
+- **No box** (review of 7c, S1): the call takes a year and a sport and nothing else; it always reads the whole
+  world. A query string is a URL, and anything between the browser and the app (a tunnel's edge, a proxy, the
+  development server's request lines) may log a whole URL, while Django logs only paths. A box sent anyway is
+  ignored, as every query parameter an operation doesn't name (a test holds it: the answer is the whole
+  world's, and none of the box's numbers is in it or a log). **A box, if a page ever needs one, goes in a POST
+  body, never a URL.** The reader keeps its box (`checked_box`, `meeting`, with their tests) for that day.
+- **Points to 5 decimals** of a degree (about a metre; the line is simplified to 25 m), rounded on the way
+  out: the stored line has the engine's 6 (`display/route.py`'s `DECIMALS`, for a workout's 3 m line), which
+  the heatmap doesn't need. No change to the engine or the stored line (review of 7c, C6).
 - **Positions.** The answer holds where the athlete trains and goes to the heatmap page only: `no-store` (the
-  API's header), nothing logs it, and a refused request answers codes only (a test sends boxes of every
-  refused shape with marked numbers and finds none of them in the answers or the log; made, once by hand, to
-  echo them on either of the code's two paths, it failed). The page asks for a year and nothing else (no box: a position never goes into an
-  address, not even a call's).
+  API's header), nothing logs it, and a refused request answers codes only. The page asks for a year and
+  nothing else (no box: a position never goes into an address, not even a call's).
 - `pending` and `missing` are the route's (above): a workout without a line is `pending` while a recompute of
-  the athlete waits or runs (the page asks again), `missing` otherwise (the next update makes it: the page
-  doesn't ask again); `outdated`: a line of another version, drawn as it is.
-- The `sport` and the box parameters are for other callers: the page filters the year's lines by sport itself
-  (a sport is a change of filter, not a call) and always asks for the whole world.
+  the athlete waits or runs (the page asks again, every 30 seconds: the frame's freshness answer asks every 5,
+  and when its pending state clears every page's data is asked again), `missing` otherwise (the next update
+  makes it: the page doesn't ask again); `outdated`: a line of another version, drawn as it is. **All three are
+  of the year asked** (review of 7c, S4: a line missing in 2017 says nothing about 2026), its workouts chosen as
+  the lines are: by their start with two days to spare, then by their local day (every sport: a workout without
+  its line has no sport of the heatmap yet).
+- The `sport` parameter is for other callers: the page filters the year's lines by sport itself (a sport is a
+  change of filter, not a call).
 
 **The records page** (step 7c, phase B, `api/records.py`; tests in `tests/training/test_api_records.py`, on a
 season planted by `training_helpers.plant_workouts`: best-efforts and load rows, the records worked out by the
@@ -489,7 +518,10 @@ real pass). Through `records_read` only; "now" and "today" from the one clock. F
 - **The totals** (`totals`): **the last `count` periods up to today, every one listed**, the empty ones as
   zeros (`last_periods`): the server says which weeks, months or years there are, so the page does no day
   arithmetic (our choice over a range of days, as the form chart takes: a period's count is what a page
-  shows). **At most 1000 periods** (19 years of weeks). Measured on ten made-up years (3,392 workouts; the
+  shows). **And the period after today's when a workout is dated there already** (`recent_totals`; review of
+  7c, C2): on a trip east a workout's local day can be home's tomorrow, which at a week's, month's or year's
+  end is the next period; that period is read by the same query and listed only when it holds a workout of
+  the scope, so nothing is left out until home's midnight and no period is dropped for it. **At most 1000 periods** (19 years of weeks). Measured on ten made-up years (3,392 workouts; the
   tests' own PostgreSQL, the dev box): 522 weeks for all sports 69 ms and 78 KB, for one sport 40 ms; 120
   months 65 ms and 18 KB; 10 years 58 ms; 1000 weeks 76 ms and 143 KB; 5 queries with the login's. The cost
   is the history's rows (the reader reads the range's best efforts once), the answer one row a period: 1000
@@ -980,7 +1012,9 @@ is always 0 (the page draws the zero line). Our choices:
   stored and rest days, strength and a sport under the floor, with charts starting on the history's first
   day, a settled stored day, the first rest day and a later rest day (negative controls: the same day's
   fitness instead of the day before's fails 9 tests, 8 of the reader's and 1 of the API's; not reading the day
-  before fails 5).
+  before fails 5). And a season without strength (the reader's `has_strength` False path, review of 7c, C4),
+  from the history's first day and a settled one: the same floats and codes; no case where the two disagree
+  was found.
 - **No value: a fixed code, never a guess** (`USUAL_REASONS`): the engine's `not_settled` and
   `not_enough_fitness`, and the reader's `outdated` (rows of other settings or another engine version:
   today's weights on them would be a guess; the next update works them out again), `no_rows` (a number it is
@@ -1196,9 +1230,10 @@ and records jobs run once after.
   workouts** (Ákos, 7 Dec: a virtual ride's route is for its own page only). `sport`: the family the line was
   made for; `first`, `last`: local days (`days.py`'s rule, read with two days to spare). Each line has the
   workout's id and family and its segments (`lat`, `lon`, `coordinates()`); `pending` and `missing` say a
-  workout of the athlete has no route row, as `route`'s do (a recompute alive or not), `outdated` that a row is
-  of another version (drawn as it is). Two queries, three with days. Its endpoint sends one year at a time
-  (step 7c, "The heatmap" above). **It never loads a detail line**: the query names its columns, and a test runs it under a
+  workout has no route row, as `route`'s do (a recompute alive or not), `outdated` that a row is of another
+  version (drawn as it is): of the workouts of the days asked when `first` or `last` is given (chosen as the
+  lines are; review of 7c, S4), of the athlete's whole history otherwise. Two queries, three with days. Its
+  endpoint sends one year at a time, of the whole world (step 7c, "The heatmap" above). **It never loads a detail line**: the query names its columns, and a test runs it under a
   database role that may not read `detail`.
 - `chart(athlete, activity_id, *, max_points=1000, first_s=0, last_s=None)`: the engine's `chart_of` on the
   workout's stored streams, worked out as its rows are (`processing.worked_out_as`: the sport override
@@ -1315,23 +1350,31 @@ row only, the rows worked out by the real `fitness.recompute_from`): the chart's
 a range past today or before the history; outdated rows, a missing fitness, an engine refusal (the level goes,
 the chart stays); the same few queries; a day explained adds up (the listed shares, the others and what is
 carried are the number) and names its workouts; the API is the reader's, every parameter bounded, today from
-the clock, pending and outdated said, another athlete's rows never shown, no day in a log or an error.
+the clock, pending and outdated said, another athlete's rows never shown, no day in a log or an error. The fix
+round after the review of 7c: whether a day's workouts add up (an RPE edit and a new workout before the
+worker runs: not, and pending; after it: they do; rows made under other time constants: not, and outdated;
+ten made-up years checked once by hand: within about 2e-15), `form_floor`, a day after today answered (a trip
+east), and stored values no longer known (a scope, a form's reason, a load's or a share's sport) left out and
+logged, never a 500, the rest days too.
 
 The records page (step 7c: `test_training_records_page.py`, `test_api_records.py`, about 13 s): every family's
 records at once equal `family_records` of each, all-time and by year; which families have records of which
 years (a retired entry not listed); "new" by `new_entries`' rule; the last weeks, months and years (a month's
 ends, the calendar's first day); the API is the reader's for all four calls, every period of the totals
 listed (an empty one as zeros, every planted workout counted once), every parameter bounded and never echoed
-or logged, pending and outdated said by every call, another athlete's rows never shown, the queries counted.
+or logged, pending and outdated said by every call, another athlete's rows never shown, the queries counted;
+the week after today's listed when a trip east dates a workout there (C2); a sport no longer known left out and
+logged (C3).
 
 The heatmap (step 7c: `test_api_heatmap.py`, a few seconds, on route rows planted as
 `test_training_display_read.py` plants them): one year equal to the reader's for that year (local days: New
 Year's Eve abroad, already the next year in UTC, counts in its own year, and the home zone decides without an
 offset); never an indoor workout, a workout that is only a cut stretch, or a car drive's cut segment; one sport;
-a box, also a turn past the date line; every parameter bounded, and no number sent (a marked box, out-of-range
-and non-finite sides) in the answer or the log (a one-off negative control: both of the code's paths made to
-echo them, by hand, and the test failed); `pending`, `missing` and `outdated` as the route's; the cap keeping the newest lines; another
-athlete's lines never shown; the queries (at most 4, none naming `detail`); the endpoint in the contract.
+no box (S1: a box sent is ignored, the answer the whole world's, none of its numbers in the answer or a log;
+the contract names `year` and `sport` only); every parameter bounded, no value sent in the answer or the log;
+points to 5 decimals; `pending`, `missing` and `outdated` as the route's, of the year asked (S4: New Year's Eve
+abroad counts in its own year); a line of a sport no longer known left out and logged (C3); the cap keeping
+the newest lines; another athlete's lines never shown; the queries (at most 4, none naming `detail`).
 
 The records (`test_training_records.py`, `test_training_records_read.py`, about 17 s): after every kind of
 change (an import, older history, a deleted activity and its re-import, a best-efforts row removed, a sport
@@ -1350,7 +1393,8 @@ equal to the engine's on a fresh read of the file, also after a sport override a
 leaves them; missing rows, another engine version, other settings and another sport are stale, and `recompute
 --defer` fills them in; a refused route leaves the workout and is tried again. Reading: pending, no route and a
 line (the cut segment's kind, the box, indoor, outdated); the heatmap's boxes against a plain rule of its own
-on 300 random boxes past ±180, the cut and indoor rules, sport and local days, pending and outdated; the
+on 300 random boxes past ±180, the cut and indoor rules, sport and local days, pending and outdated (and of the
+days asked only: a line missing in one year marks no other, a workout's year its local day's; review of 7c, S4); the
 heatmap's SQL never names `detail` and it runs under a database role without that column; the chart equal to
 the engine's, zoomed, with an override, without its streams file; query counts, taken as numbers (a failed
 `django_assert_num_queries` would print the box); a failed assert on two results prints counts. Twenty wrong
@@ -1389,8 +1433,10 @@ download function is replaced by one that fails the test. Keys and tokens are ma
 - `test_web_jobs.py`: the heartbeat task is registered and periodic, and a real worker
   (`procrastinate worker --one-shot`) runs a queued heartbeat and deletes the finished job.
 - `test_api.py` (step 7.0): walks the API's own list of operations, and the probe API's, each at a real URL: a
-  `{parameter}` in a path is filled from `SAMPLE_PATH_VALUES` (a parameter with no sample fails the walk), and
-  every answer of the operation's own method must come from the operation itself (it puts its id on the
+  `{parameter}` in a path is filled from `SAMPLE_PATH_VALUES` (a parameter with no sample fails the walk), a
+  required query parameter from `SAMPLE_QUERY_VALUES`, by operation (review of 7c, C7: every reading operation
+  without a path parameter must then answer 200, so `fitness`, `fitness/day`, `totals` and `heatmap` are reached
+  past their 422), and every answer of the operation's own method must come from the operation itself (it puts its id on the
   request: `core.operation_id_of`), never from the catch-all, which answers a JSON 404 too. No login is 403; an
   unsafe call without the Origin, from another site or without the CSRF token is 403 (the last from the
   operation's own sign-in), and with them passes; every signed-in answer is JSON with `no-store`, a wrong

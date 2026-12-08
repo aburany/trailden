@@ -1,8 +1,9 @@
 // The heatmap (step 7c, phase C): one year's light lines of the outdoor workouts, drawn see-through, so where the
 // athlete goes often shows darker. Only what the server sends is drawn: training segments (never a cut stretch:
 // a car drive or a lift) of outdoor workouts (never an indoor one). The sport is a filter of the lines given; the
-// first view fits where most of them are (map/heatmap.ts, firstView: a trip far away is a zoom out away), and no
-// position ever goes into the page's address (MapLibre's `hash` stays off). A click or a tap on a line opens its
+// first view fits where most of them are (map/heatmap.ts, firstView: a trip far away is a zoom out away), or all
+// of them when no place holds most (never the whole world while there are lines; across the date line its east
+// runs past 180), and no position ever goes into the page's address (MapLibre's `hash` stays off). A click or a tap on a line opens its
 // workout. Loaded only through lazyPage: MapLibre's chunk (map/setup.ts).
 //
 // When the map has drawn it says so on its container, from what MapLibre rendered (the browser check reads it):

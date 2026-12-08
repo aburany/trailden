@@ -45,6 +45,15 @@ describe('the pages\' code', () => {
     expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/)).toEqual(['App.tsx', 'pages/Fitness.tsx', 'pages/Heatmap.tsx', 'pages/Workout.tsx'])
   })
 
+  // Review of 7c, C1: every observer of a query keeps its own poll timer, so only the frame (useFreshness, in
+  // api/freshness.ts) observes the freshness query with its poll; a page reads it through useFreshnessAnswer.
+  it('observes the freshness query with its poll only in api/freshness.ts', async () => {
+    const files = await sources()
+    expect(using(files, /\bfreshnessQuery\b/)).toEqual(['api/freshness.ts'])
+    expect(using(files, /\buseFreshnessAnswer\s*\(/)).toEqual(
+      ['api/freshness.ts', 'api/workout.ts', 'pages/Fitness.tsx', 'pages/Records.tsx', 'pages/Workout.tsx'])
+  })
+
   // Ákos (7c): form is shown as it is stored, next to its usual level: no shaded zone, no band, no word of risk
   // (the engine's list, tests/test_fitness_rows.py, and step 7c's "optimal" and "overreaching"). Read from what
   // the form chart's files say and show (their code and their text), not from their comments.

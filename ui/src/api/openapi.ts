@@ -282,8 +282,9 @@ export interface paths {
         };
         /**
          * Totals
-         * @description The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), all
-         *     sports or one, oldest first; every period is listed, one without a workout as zeros.
+         * @description The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), and
+         *     of the one after it when a workout is dated there already (a trip east; ``records_read.recent_totals``),
+         *     all sports or one, oldest first; every period is listed, one without a workout as zeros.
          */
         get: operations["totals"];
         put?: never;
@@ -303,9 +304,8 @@ export interface paths {
         };
         /**
          * Heatmap
-         * @description The outdoor workouts of ``year`` (local days), one ``sport`` or all, whose line meets the box
-         *     (``south``, ``west``, ``north``, ``east`` in degrees, all four or none: none is the whole world). A box
-         *     that isn't one: ``422 box_refused``.
+         * @description The outdoor workouts of ``year`` (local days), one ``sport`` or all, anywhere in the world.
+         *     ``pending``, ``missing`` and ``outdated`` are of that year (every sport).
          */
         get: operations["heatmap"];
         put?: never;
@@ -784,6 +784,8 @@ export interface components {
             usual_reason: (components["schemas"]["UsualReason"] | null)[] | null;
             /** Scopes */
             scopes: components["schemas"]["FitnessScope"][];
+            /** Form Floor */
+            form_floor: number;
             /** Pending */
             pending: boolean;
             /** Outdated */
@@ -820,7 +822,8 @@ export interface components {
         UsualReason: "not_settled" | "not_enough_fitness" | "outdated" | "no_rows" | "refused";
         /**
          * Contributions
-         * @description A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share.
+         * @description A day's fitness or fatigue as a sum: value = carried + the listed shares + others_share. Worked out
+         *     from the workouts' loads as they are now, with today's settings.
          */
         Contributions: {
             /** Value */
@@ -833,6 +836,8 @@ export interface components {
             others: number;
             /** Others Share */
             others_share: number;
+            /** Adds Up */
+            adds_up: boolean;
         };
         /**
          * DayAverage
@@ -920,6 +925,8 @@ export interface components {
             fatigue: components["schemas"]["DayAverage"] | null;
             form: components["schemas"]["DayForm"] | null;
             usual: components["schemas"]["DayUsual"] | null;
+            /** Form Floor */
+            form_floor: number;
             /** Pending */
             pending: boolean;
             /** Outdated */
@@ -1942,10 +1949,6 @@ export interface operations {
             query: {
                 year: number;
                 sport?: components["schemas"]["Sport"] | null;
-                south?: number | null;
-                west?: number | null;
-                north?: number | null;
-                east?: number | null;
             };
             header?: never;
             path?: never;

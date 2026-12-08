@@ -5,9 +5,8 @@
 // records, the period for the totals. Every number is the server's (the cleaned ones); the page says when they may
 // change (pending: the records being worked out) and when they come from older maths (outdated).
 import { TrophyIcon } from '@heroicons/react/20/solid'
-import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router'
-import { freshnessQuery } from '../api/freshness'
+import { useFreshnessAnswer } from '../api/freshness'
 import { useMe } from '../api/me'
 import {
   PERIODS, periodCount, recordsHref, useNewRecords, useRecords, useStreaks, useTotals, viewOf,
@@ -27,6 +26,12 @@ import { duration, formatDay, formatMonth, km, metres, points } from '../format/
 import { badgeValue, effortName, placeText } from '../records'
 import { SPORTS, type Sport } from '../sport'
 import { Problem } from './Problem'
+
+/** The sport of a totals scope (`sport:run`), or null for all sports. */
+function sportOfScope(scope: string): Sport | null {
+  const name = scope.startsWith('sport:') ? scope.slice('sport:'.length) : ''
+  return Object.hasOwn(SPORTS, name) ? (name as Sport) : null
+}
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
@@ -210,7 +215,7 @@ export default function Records() {
   const streaks = useStreaks()
   const count = me.data === undefined ? null : periodCount(view.period, me.data.today, me.data.first_workout_day)
   const totals = useTotals(view.period, count, view.sport)
-  const freshness = useQuery(freshnessQuery)
+  const freshness = useFreshnessAnswer()
 
   if (me.data?.first_workout_day === null) {
     return (
@@ -229,6 +234,14 @@ export default function Records() {
     ...(view.year === null ? [] : [view.year]),
   ])].sort((a, b) => b - a)
   const anyWithoutPoints = totals.data?.totals.some((row) => row.without_points > 0) ?? false
+  // The headings name the answer shown, never the new choice over the old answer while it loads (the answers
+  // keep the previous one meanwhile): review of 7c, C6. "Loading…" says a new one is coming.
+  const shownRecords = records.data
+  const shownTotals = totals.data
+  const totalsSport = shownTotals === undefined ? view.sport : sportOfScope(shownTotals.scope)
+  // The year of the records shown: the answer's (null: all-time), not `??` the address's (an all-time answer is
+  // null too).
+  const recordsYear = shownRecords === undefined ? view.year : shownRecords.year
   return (
     <div data-records-page={view.sport ?? 'all'} data-records-year={view.year ?? 'all'} data-records-period={view.period}>
       <Heading>Records</Heading>
@@ -252,10 +265,12 @@ export default function Records() {
       <NewSection sport={view.sport} />
 
       <section className="mt-10" aria-labelledby="records-heading"
-        data-records-of={records.data === undefined ? '' : `${records.data.sport ?? 'all'}:${records.data.year ?? 'all'}`}>
+        data-records-of={shownRecords === undefined ? '' : `${shownRecords.sport ?? 'all'}:${shownRecords.year ?? 'all'}`}>
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-          <Subheading id="records-heading">
-            Best three of each effort{view.year === null ? ', all-time' : ` of ${view.year}`}
+          <Subheading id="records-heading" data-records-heading="">
+            Best three of each effort{recordsYear === null ? ', all-time' : ` of ${recordsYear}`}
+            {shownRecords !== undefined && shownRecords.sport !== null && `, ${SPORTS[shownRecords.sport].label.toLowerCase()}`}
+            {records.isPlaceholderData && <span className="ml-2 font-normal text-zinc-500 dark:text-zinc-400">Loading…</span>}
           </Subheading>
           <Field className="w-full sm:w-48">
             <Label>Year</Label>
@@ -266,25 +281,28 @@ export default function Records() {
           </Field>
         </div>
         {records.isError && <div className="mt-4"><Problem error={records.error} retry={() => void records.refetch()} /></div>}
-        {records.data !== undefined && records.data.sports.length === 0 && (
+        {shownRecords !== undefined && shownRecords.sports.length === 0 && (
           <Text className="mt-3" data-records-none="">
-            No records {view.sport === null ? '' : `for ${SPORTS[view.sport].label.toLowerCase()} `}
-            {view.year === null ? 'yet' : `in ${view.year}`}.
+            No records {shownRecords.sport === null ? '' : `for ${SPORTS[shownRecords.sport].label.toLowerCase()} `}
+            {shownRecords.year === null ? 'yet' : `in ${shownRecords.year}`}.
           </Text>
         )}
-        {records.data?.sports.map((one) => (
-          <SportRecordsList key={one.sport} records={one} sport={one.sport} year={view.year} titled={view.sport === null} />
+        {shownRecords?.sports.map((one) => (
+          <SportRecordsList key={one.sport} records={one} sport={one.sport} year={shownRecords.year} titled={shownRecords.sport === null} />
         ))}
       </section>
 
       <section className="mt-10" aria-labelledby="totals-heading" data-totals={view.period}>
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-          <Subheading id="totals-heading">Totals{view.sport === null ? ', all sports' : `, ${SPORTS[view.sport].label.toLowerCase()}`}</Subheading>
+          <Subheading id="totals-heading" data-totals-heading="">
+            Totals{totalsSport === null ? ', all sports' : `, ${SPORTS[totalsSport].label.toLowerCase()}`}
+            {totals.isPlaceholderData && <span className="ml-2 font-normal text-zinc-500 dark:text-zinc-400">Loading…</span>}
+          </Subheading>
           <ButtonGroup label="Totals by" chosen={view.period} data-periods=""
             choices={PERIODS.map((p) => ({ key: p.key, label: p.label, href: recordsHref({ ...view, period: p.key }) }))} />
         </div>
         {totals.isError && <div className="mt-4"><Problem error={totals.error} retry={() => void totals.refetch()} /></div>}
-        {totals.data !== undefined && totals.data.period === view.period && <TotalsTable rows={totals.data.totals} period={totals.data.period} />}
+        {shownTotals !== undefined && shownTotals.period === view.period && <TotalsTable rows={shownTotals.totals} period={shownTotals.period} />}
         {anyWithoutPoints && (
           <Text className="mt-2">* Some workouts of this period have no load yet: their points are not in it.</Text>
         )}

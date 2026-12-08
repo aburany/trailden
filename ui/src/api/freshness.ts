@@ -44,12 +44,26 @@ export function cleared(before: boolean | undefined, now: boolean | undefined): 
   return before === true && now === false
 }
 
+/** The frame's query (useFreshness): the one that polls. */
 export const freshnessQuery = {
   queryKey: FRESHNESS,
   queryFn: ({ client }: { client: QueryClient }) => fetchFreshness(asPoll(client, FRESHNESS)),
   staleTime: FRESHNESS_STALE_MS,
   refetchOnWindowFocus: true,
   refetchInterval: (query: { state: { data: Freshness | undefined } }) => pollInterval(query.state.data),
+}
+
+/** The same answer for a page that reads it (useFreshnessAnswer): the frame's, never a poll of its own. Every
+ * observer of a query in TanStack Query keeps its own `refetchInterval` timer, so a page observing the frame's
+ * query options would ask again on a timer of its own as well: /freshness two or three times every 5 s while
+ * something is pending (review of 7c, C1). A page change or a window focus still asks when the answer is older
+ * than FRESHNESS_STALE_MS, once for every observer (TanStack shares the call). */
+export const freshnessReadQuery = { ...freshnessQuery, refetchInterval: false as const }
+
+/** The frame's freshness answer, read by a page (not useFreshness: the frame's notice asks the pages for their
+ * data again when it clears, once). */
+export function useFreshnessAnswer() {
+  return useQuery(freshnessReadQuery)
 }
 
 export function useFreshness() {

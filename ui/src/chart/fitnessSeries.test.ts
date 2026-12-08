@@ -1,7 +1,7 @@
 // The form chart's lines (step 7c): split where the numbers settle, the day under a click, a step to the next day.
 import { describe, expect, it } from 'vitest'
-import { dayToUtcMs } from '../format/units'
-import { buildingUp, dayAt, modelSettledFrom, pairs, splitSettled, stepDay } from './fitnessSeries'
+import { addDays, dayToUtcMs } from '../format/units'
+import { buildingUp, dayAt, formAxis, modelSettledFrom, niceStep, pairs, splitSettled, stepDay } from './fitnessSeries'
 
 const days = ['2026-03-01', '2026-03-02', '2026-03-03', '2026-03-04']
 const values = [1, 2, null, 4]
@@ -48,5 +48,59 @@ describe('a day of the chart', () => {
     expect(stepDay(days, '2026-03-01', -1)).toBeNull()
     expect(stepDay(days, '2026-03-04', 1)).toBeNull()
     expect(stepDay(days, '2026-05-01', 1)).toBeNull()
+  })
+})
+
+// Review of 7c, S3: over "Everything" a sport's first weeks (down to about -600 %) set the form axis, and every
+// settled day was a thin stripe in it.
+describe('the form axis', () => {
+  // A made-up sport: 126 days building up from -600 % to -40 %, then 400 settled days between -32 % and -20 %, and
+  // its usual level near -28 %.
+  const first = '2024-01-01'
+  const n = 526
+  const days = Array.from({ length: n }, (_, i) => addDays(first, i))
+  const settles = addDays(first, 126)
+  const form = days.map((_, i) => (i < 126 ? -600 + (560 * i) / 125 : -26 + 6 * Math.sin(i / 9)))
+  const usual = days.map((_, i) => (i < 126 ? null : -28 + Math.sin(i / 50)))
+
+  it('runs over the settled values with room to spare, on round lines', () => {
+    const axis = formAxis(days, form, usual, settles, false)
+    expect(axis).not.toBeNull()
+    if (axis === null) return
+    const settled = [...form.slice(126), ...usual.slice(126)] as number[]
+    const low = Math.min(...settled)
+    const high = Math.max(...settled)
+    expect(axis.min < low && axis.max > high).toBe(true) // every settled value, with room
+    expect(axis.max - axis.min).toBeLessThan(3 * (high - low)) // not the start-up's -600
+    expect(Number.isInteger(Math.round(axis.min / axis.step * 1e6) / 1e6)).toBe(true)
+    expect(Number.isInteger(Math.round(axis.max / axis.step * 1e6) / 1e6)).toBe(true)
+    // The start-up values beyond it are cut off: counted for the page to say.
+    expect(axis.clipped).toBe(form.slice(0, 126).filter((value) => value < axis.min || value > axis.max).length)
+    expect(axis.clipped).toBeGreaterThan(100)
+  })
+  it('holds the classic number\'s usual level, 0, and a usual level above the form', () => {
+    const points = days.map((_, i) => (i < 126 ? -60 + i / 3 : 10 + 4 * Math.sin(i / 9)))
+    const axis = formAxis(days, points, null, settles, true)
+    expect(axis !== null && axis.min <= 0 && axis.max >= 14).toBe(true)
+    const high = usual.map((value) => (value === null ? null : 40))
+    const over = formAxis(days, form, high, settles, false)
+    expect(over !== null && over.max >= 40).toBe(true)
+  })
+  it('follows the values shown while everything shown is still building up', () => {
+    expect(formAxis(days.slice(0, 100), form.slice(0, 100), usual.slice(0, 100), null, false)).toBeNull()
+    expect(formAxis(days.slice(0, 100), form.slice(0, 100), usual.slice(0, 100), settles, false)).toBeNull()
+    // A range that starts after the start-up: nothing is clipped.
+    const later = formAxis(days.slice(300), form.slice(300), usual.slice(300), days[300], false)
+    expect(later !== null && later.clipped === 0).toBe(true)
+  })
+  it('keeps a flat line off the edges, and a sport without a form on its settled days follows the values', () => {
+    const flat = formAxis(days, days.map(() => -20), null, settles, false)
+    expect(flat !== null && flat.min < -20 && flat.max > -20).toBe(true)
+    expect(formAxis(days, days.map((_, i) => (i < 126 ? -50 : null)), usual, settles, false)).toBeNull()
+  })
+  it('steps on 1, 2 or 5 times a power of ten', () => {
+    expect([niceStep(0.7), niceStep(1), niceStep(1.2), niceStep(3), niceStep(7), niceStep(12), niceStep(45)])
+      .toEqual([1, 1, 2, 5, 10, 20, 50])
+    expect(niceStep(0)).toBe(1)
   })
 })
