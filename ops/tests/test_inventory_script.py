@@ -24,6 +24,18 @@ while [[ $1 == --* ]]; do shift; done
 exec "$@"
 """
 MARKERS = ["Zorbald", "Quixley", "zorbald.quixley", "Pfeffernussville"]
+# Review 1-4: A10/N4/N5 (review 2) and A14 (review 1). As the script writes them.
+SANDBOX = (
+    '--description="Trailden inventory of an export"', "--working-directory=/",
+    "--property=InaccessiblePaths=-/run/postgresql", '--property=InaccessiblePaths=-"$APP_HOME"',
+    '--property=InaccessiblePaths=-"$BACKUP_DIR"', "--property=RestrictAddressFamilies=none",
+    "--property=SystemCallFilter=@system-service", "--property=SystemCallArchitectures=native",
+    "--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes",
+    "--property=ProtectControlGroups=yes", "--property=RestrictNamespaces=yes",
+    "--property=MemoryDenyWriteExecute=yes", "--property=RestrictSUIDSGID=yes",
+    "--property=RestrictRealtime=yes",
+    "--property=UMask=0027", "--property=MemorySwapMax=0", "--property=LimitCORE=0",
+)
 
 
 class Box:
@@ -63,7 +75,7 @@ def test_the_script_is_there_and_is_root_only() -> None:
     for sandbox_line in ("--property=NoNewPrivileges=yes", "--property=ProtectSystem=strict",
                          '--property=ReadWritePaths="$UNPACKED_DIR"', '--property=ReadOnlyPaths="$INBOX_DIR"',
                          "--property=PrivateNetwork=yes", '--uid="$APP_UID" --gid="$APP_UID"',
-                         '--property=MemoryMax="${memory_gb}G"', "--property=TasksMax=64"):
+                         '--property=MemoryMax="${memory_gb}G"', "--property=TasksMax=64", *SANDBOX):
         assert sandbox_line in text.replace("\\\n        ", " "), sandbox_line
 
 
@@ -178,8 +190,16 @@ def test_a_run_asks_for_the_sandbox_and_saves_the_report(box: Box) -> None:
                  "--property=MemoryMax=3G", "--property=TasksMax=64",
                  "--property=ProtectSystem=strict", f"--property=ReadWritePaths={box.unpacked}",
                  f"--property=ReadOnlyPaths={box.inbox}", "--property=PrivateNetwork=yes",
-                 "--property=PrivateTmp=yes", "--property=ProtectHome=yes", "--wait", "--pipe"):
+                 "--property=PrivateTmp=yes", "--property=ProtectHome=yes", "--wait", "--pipe",
+                 "--working-directory=/", "--property=InaccessiblePaths=-/run/postgresql",
+                 "--property=InaccessiblePaths=-/var/lib/training",
+                 f"--property=InaccessiblePaths=-{box.sandbox.backups}",
+                 "--property=RestrictAddressFamilies=none",
+                 "--property=MemorySwapMax=0", "--property=LimitCORE=0", "--archive-from-stdin"):
         assert part in call.split(), part
+    assert " --description=Trailden inventory of an export " in call  # fixed words: systemd logs this one
+    assert "export_Zorbald" not in call  # nor the ZIP's name, anywhere
+    assert f"{box.inbox}/" not in call
     assert call.endswith(" --max-ratio 500")
     assert " --number 2 " in call
     runs = sorted(path for path in box.unpacked.iterdir() if re.fullmatch(r"\d{8}T\d{6}Z", path.name))
@@ -208,24 +228,35 @@ def test_a_refusal_is_shown_in_fixed_words_and_leaves_nothing(box: Box) -> None:
     assert [path.name for path in box.unpacked.iterdir()] == []
 
 
+# What systemd-run --wait returns when the unit did not end by itself (man 1 systemd-run, EXIT STATUS: "the
+# return value will be propagated from the service"; for a unit that has no exit code of its own, systemd-run
+# gives 1 when the unit failed because of the memory limit or RuntimeMaxSec, and 255 when its process was
+# killed by a signal; measured with user units, systemd 255: review 1-4, systemd_probe.sh). Never 137. The
+# program prints nothing when the kernel kills it; at the time limit it gets SIGTERM first and says
+# "interrupted".
 KILLED_AFTER_UNPACKING = """#!/bin/bash
 echo "systemd-run $*" >>"$FAKE_STATE/calls"
 while [[ $# -gt 0 ]]; do
     [[ $1 == --into ]] && mkdir -p "$2"
     shift
 done
-exit 137
+exit ${KILLED_STATUS:-1}
 """
 
 
-def test_a_run_killed_after_unpacking_says_where_the_files_are_and_how_to_delete_them(box: Box) -> None:
+@pytest.mark.parametrize("status", [1, 255])
+def test_a_run_killed_after_unpacking_says_where_the_files_are_and_how_to_delete_them(
+        box: Box, status: int) -> None:
     make_archive(box, "export_Zorbald.zip")
     write_script(box.sandbox.bin / "systemd-run", KILLED_AFTER_UNPACKING)
-    result = box.run("1")
-    assert result.returncode == 137
+    result = box.sandbox.run("inventory.sh", "1", KILLED_STATUS=str(status))
+    assert result.returncode == status
     [stamp] = [path for path in box.unpacked.iterdir() if re.fullmatch(r"\d{8}T\d{6}Z", path.name)]
     assert f"still in {stamp}: delete them when you are done: rm -r {stamp}" in result.stdout
     assert "--memory-gb 6" in result.stdout  # the way to give a run more memory
+    assert "137" not in result.stdout  # systemd-run never gives it
+    assert "exit 1 with no lines from the program" in result.stdout
+    assert "Exit 255: it was killed" in result.stdout
     assert "Zorbald" not in result.stdout + result.stderr
 
 
@@ -275,10 +306,26 @@ def test_one_inventory_at_a_time(box: Box) -> None:
     assert not box.calls()
 
 
-def test_the_engine_gets_the_inbox_path_but_the_script_never_prints_it(box: Box) -> None:
-    make_archive(box, "export_Zorbald.zip")
+# The stand-in above runs the program with this script's standard input, as systemd-run --pipe does ("standard
+# input, output, and error of the transient service are inherited from the systemd-run command itself", man 1
+# systemd-run). Here it also keeps what the program read there.
+RECORDS_STDIN = """#!/bin/bash
+echo "systemd-run $*" >>"$FAKE_STATE/calls"
+while [[ $1 == --* ]]; do shift; done
+tee "$FAKE_STATE/stdin" | "$@"
+"""
+
+
+def test_the_engine_gets_the_path_on_standard_input_and_never_on_a_command_line(box: Box) -> None:
+    """Review 1-4, A10/N5: systemd wrote the unit's command line, with the ZIP's name in it, to the
+    journal."""
+    make_archive(box, "export_Zorbald zorbald.quixley.zip")
+    write_script(box.sandbox.bin / "systemd-run", RECORDS_STDIN)
     result = box.run("1")
-    assert result.returncode == 0
-    assert str(box.inbox) not in result.stdout
-    assert "export_Zorbald" not in result.stdout + result.stderr
-    assert os.fspath(box.inbox / "export_Zorbald.zip") in box.calls()[0]  # the program was given the path
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "archive #1," in result.stdout  # the right archive was described
+    given = (box.sandbox.fake / "stdin").read_bytes()
+    assert given == os.fsencode(box.inbox / "export_Zorbald zorbald.quixley.zip")  # exactly, no newline
+    for marker in ("Zorbald", "quixley", f"{box.inbox}/"):  # the inbox folder itself is a sandbox line
+        assert marker not in box.calls()[0], marker
+        assert marker not in result.stdout + result.stderr, marker

@@ -109,6 +109,10 @@ trailden-engine inventory ARCHIVE --into FOLDER [--number N]
                           [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N]
 ```
 
+Instead of `ARCHIVE`, `--archive-from-stdin` reads the ZIP's path from standard input: all of it, byte for byte, with
+nothing after it (no line end). `ops/inventory.sh` uses it so that the ZIP's name is on no command line, which systemd
+writes to its journal (review 1-4, A10/N5).
+
 It prints the report and saves it next to `FOLDER` as `<folder name>.inventory.txt` and `.inventory.json` (never inside
 it). The report never names the ZIP or the folder: "archive #1, 812 MB, 4,213 files". Nothing it prints ever echoes
 a path, a file name or a library's message: usage errors, refusals and crashes are a fixed code, whole numbers and a
@@ -119,8 +123,11 @@ path, for good runs, refusals, bad arguments and crashes, and checks stdout and 
 kept, and the failure report says so: `unpacked_files_kept: true` and, only when the target's name is a UTC time stamp
 (`ops/inventory.sh` names it so; a name somebody chose is never printed), `unpacked_folder`. A stop by SIGTERM or SIGHUP
 (systemd stopping the unit) is turned into a normal exit (143 / 129), so the hidden `.partial-*` folder of an unpacking
-that was still running is removed on the way out; after SIGKILL or the kernel's memory killer nothing can be printed,
-and `ops/inventory.sh` says where the files are and how to delete them.
+that was still running is removed on the way out. While it is removed, a second SIGTERM, SIGINT or SIGHUP is ignored
+(review 1-4, A7: two stops 0.15 s apart used to leave it, with 6,000 files in it). If this run's `.partial-*` folder is
+still there at the end all the same (its removal failed), the output says `partial_folder_left: true`. After SIGKILL or
+the kernel's memory killer nothing can be printed, and `ops/inventory.sh` says where the files are and how to delete
+them (and removes any `.partial-*` folder at its next run).
 
 ### Unpacking (`trailden_engine.archive`)
 
@@ -133,8 +140,8 @@ removes those). Every entry of a ZIP is checked before the first byte is written
 
 | Code | When |
 |---|---|
-| `archive_unreadable`, `archive_corrupt`, `archive_unsupported` | not a ZIP (or missing); a member fails its checksum or its data is damaged; a compression method `zipfile` can't read |
-| `target_not_empty`, `write_failed`, `disk_space_low` | the target exists and is not empty (or is a link or a file); a write failed; free space (plus 1 GB) is less than the declared size |
+| `archive_unreadable`, `archive_corrupt`, `archive_unsupported` | not a ZIP (or missing); a member fails its checksum or its data is damaged (any error of opening or reading a member: a bad offset, a broken compressed stream, a local header whose copy of the name does not match or is not UTF-8); a compression method `zipfile` can't read |
+| `target_not_empty`, `write_failed`, `disk_space_low` | the target exists and is not empty (or is a link or a file); writing a file or folder failed (our side: the disk, a file size limit; reading and writing are caught apart, review 1-4, A8); free space (plus 1 GB) is less than the declared size, or the disk filled up |
 | `path_absolute`, `path_traversal`, `path_backslash`, `path_drive`, `path_invalid`, `path_too_deep` | a name starting with `/`, with a `..` or `.` part, with a backslash, with a drive letter (`C:`), with an empty part, or with more than 32 parts |
 | `name_control_character`, `name_too_long`, `name_not_utf8` | a control character (also C1, line separators, right-to-left overrides); a part over 255 bytes or a path over 1024; a name flagged UTF-8 that is not |
 | `entry_symlink`, `entry_special`, `entry_encrypted` | a symbolic link, a device, pipe or socket (from the Unix attributes); an encrypted member |
@@ -147,7 +154,12 @@ report anyway.
 
 A ZIP inside the ZIP (a member whose name ends in `.zip` and starts with the ZIP signature) is written to a scratch
 file, unpacked into a folder with the member's name, and deleted. Its members count towards the same totals, and its
-entries go through the same checks. A `.zip` that is not a ZIP stays an ordinary file. `.gz` members are **not**
+entries go through the same checks. A `.zip` that is not a ZIP stays an ordinary file. **So does a ZIP inside the ZIP
+that can't be read** (review 1-4, A6: one such file used to refuse the whole export): damaged data, cut short, no
+readable directory, a compression method `zipfile` can't read, encrypted, or a size that does not match its header.
+What was unpacked of it is removed, the ZIP itself is kept byte for byte, and the report counts it as
+`nested_zip_unreadable`. An unsafe name, a link or a device entry, a name that is not UTF-8, a limit, or a failed write
+inside it still refuses the whole archive. `.gz` members are **not**
 unpacked: `open_binary()` reads them through gzip when the inventory looks into them, with the caps below.
 
 | Limit (default) | Flag | What it bounds |
@@ -155,15 +167,35 @@ unpacked: `open_binary()` reads them through gzip when the inventory looks into 
 | members 250,000 | `--max-members` | paths of the ZIP and of every ZIP inside it: its entries **and the folders it only implies** (`a/b/c.txt` is three members), counted once each. Also checked from the end records, before Python parses a huge directory (see below) |
 | total 64 GB | `--max-total-gb` | bytes written to disk over the whole unpacking, nested ZIPs included. Counted twice: from the headers before anything is written, and as bytes actually written |
 | one member 8 GB | `--max-member-gb` | one member unpacked (also one `.gz` read through gzip) |
-| ratio 200 | `--max-ratio` | unpacked bytes per compressed byte, for one member over 16 MB, and for the whole archive once it wrote 256 MB (see below) |
+| ratio 200 | `--max-ratio` | unpacked bytes per compressed byte, for one member over 16 MB, and for the whole archive once it wrote 256 MB: the files, and on their own the scratch copies of nested ZIPs (see below) |
+| gunzip budget 200 x the ZIP, at least 256 MB | `--max-ratio` | bytes the inventory reads out of `.gz` files, all of them together and every read counted (see below). Past it, each `.gz` is counted as `gunzip_budget_spent` and hashed as it is stored |
 | nesting 3 | (fixed) | the export, and three ZIPs inside it |
 | free space | (fixed) | declared size of each ZIP + 1 GB must be free before it is unpacked |
 
 The ratio of one member is worked out from the compressed bytes **actually read from the file** (the file position), not
-from the header's `compress_size`, which a hostile ZIP can lie about. Members that each stay under 16 MB do not escape: the
-whole archive is judged too, as the bytes of the files written (the scratch copies of nested ZIPs left out) over the size of
-the ZIP on disk, which no header can lie about, once 256 MB were written (`total_ratio_floor_bytes`; a test uses the real
-floor with a synthetic stream, 18 x 15 MiB from a 1 MiB archive).
+from the header's `compress_size`, which a hostile ZIP can lie about. Members that each stay under 16 MB are judged
+together: the whole archive is judged too, as the bytes of the files written over the size of the ZIP on disk, which no
+header can lie about, once 256 MB were written (`total_ratio_floor_bytes`; a test uses the real floor with a synthetic
+stream, 18 x 15 MiB from a 1 MiB archive). **Below that floor nothing is judged**: a tiny ZIP may write up to 256 MB (8
+members of 15 MiB of zeros make 127 MB from a ZIP of 1,086 bytes). That is the price of the floor, which keeps small real
+exports clear of the rule; 256 MB is a bound, not a bomb.
+
+**The scratch copies of ZIPs inside the ZIP are judged the same way, on their own** (review 1-4, A5): their bytes over
+the size of the ZIP on disk, once they passed 256 MB. A ZIP of ZIPs of empty but padded ZIPs writes nothing but scratch
+copies (each deleted again), so it used to be bounded only by the 64 GB total; it now stops at about 256 MB
+(`nested_mb` in the refusal). Scratch copies and files are kept apart, so a real nested ZIP, whose scratch copy and
+files both count, is not judged on twice its bytes.
+
+**Reading `.gz` files has a budget for the whole run** (`GunzipBudget`; review 1-4, A4). A `.gz` member costs a few
+hundred bytes in the ZIP and can give 16 MB before its own ratio is judged, and the inventory reads a CSV three times
+(the first lines, the rows, the hash), so 6,183 such members in a ZIP of 1.5 MB kept a run busy for about 4 hours, and
+the 4-hour limit then stopped it with nothing to show. Now the bytes read out of `.gz` files, all reads counted, may add up
+to the ratio limit times the size of the ZIP (at least 256 MB, the same floor as for the whole-archive ratio): the
+same ZIP is done in 28 s, with 6,174 files counted as `gunzip_budget_spent`. A `.fit.gz`, `.gpx.gz` or `.tcx.gz` is
+gunzipped whole when it is loaded (at most its own cap), so it counts afterwards, and once the budget is spent it is not
+loaded. A real export should read far less: the made-up hour-long files of the tests gzip about 3 to 1 (FIT) and 30 to 1
+(GPX, TCX), and a FIT, GPX or TCX is read once (what a real export does is for the NAS to show). `--max-ratio` raises the
+budget too.
 
 **The end records.** `zipfile` believes the ZIP64 end record whenever the ZIP64 locator stands right before the plain end
 record, not only when the plain one holds 0xFFFF, so the pre-check reads it the same way (and both places `zipfile` may look
@@ -264,7 +296,10 @@ and `Distance`). A masked first row says which rules it did not meet, in fixed w
 `--lenient-headers` flag are gone. They protected nothing once each cell is checked against the list, and they hid a
 whole real header for one odd cell (a digit, a long cell). A first row made of list words over numbers is taken for a
 header even when it is data: see "What still passes" (`test_known_gap_...`). A line over 1 MiB makes the file
-unreadable (`csv_unreadable`); of each sampled row only the first 400 cells are kept (its real width is still counted).
+unreadable (`csv_unreadable`), and so does **one row over 4 MiB**: cells in quotes can hold line breaks, so one row
+can run over many short lines, and `csv.reader` holds a row whole until it ends (review 1-4, N1: a 300 MB file that was
+one row took 503 MB; now it stops at 4 MiB, 36 MB in all). 4 MiB is four of the longest lines read; a real row, notes
+and all, is some KB. Of each sampled row only the first 400 cells are kept (its real width is still counted).
 
 **JSON.** Key paths (`$.items[].distance`) with the types found (`string`, `number`, `boolean`, `null`, `object`,
 `array`) and counts, arrays as the range of their lengths, and for a group of files how many of them have each path. A key
@@ -299,7 +334,9 @@ names with how many messages carry each (names come from Garmin's profile, or ar
 counted). Activity files are also run through the engine's real reader: how many it reads, the rest by our error code.
 Never times, serials, positions or values. **A file over 32 MiB (decompressed), or with more than 500,000 messages (the
 decode is stopped at the 500,001st), is not decoded: it is counted as `too_large`** next to the error codes. A GPX or TCX
-over 64 MiB (decompressed) is counted the same way.
+over 64 MiB (decompressed) is counted the same way. **The caps go by the content, not the name:** a file named `.gpx`
+or `.tcx` whose content is FIT is counted as `unknown_format` under GPX or TCX and never decoded (that path has no
+message cap, and a FIT of tiny messages takes about 120 MB of memory per MiB; review 1-4, A3).
 
 **FIT field names are never chosen by a value.** Garmin's profile has "sub-fields": the SDK's decoder gives a field a
 second name when another field holds a certain value, so the name tells that value. `product` becomes `garmin_product` or

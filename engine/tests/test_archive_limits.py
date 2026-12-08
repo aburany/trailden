@@ -4,8 +4,10 @@ ZIP64 end record, folders that are only implied, and what is left behind when th
 from __future__ import annotations
 
 import errno
+import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -145,6 +147,32 @@ def test_a_nested_zips_scratch_copy_is_not_counted_as_a_file_of_the_export(tmp_p
     with pytest.raises(ArchiveError) as caught:
         archive_module._judge_total_ratio(context)
     assert caught.value.code is Code.RATIO_TOO_HIGH
+
+
+def deflated_zip(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
+        for name, data in entries.items():
+            zipped.writestr(name, data)
+    return buffer.getvalue()
+
+
+def test_the_scratch_copies_of_nested_zips_are_judged_against_the_zip_on_disk(tmp_path: Path) -> None:
+    """Review 1-4, A5: a ZIP of ZIPs of empty but padded ZIPs. Every leaf is written to a scratch file (under
+    the per-member floor) and unpacks to nothing, so no file is ever written and the whole-archive ratio never
+    looked: 58 MiB of writes from a ZIP of about 1 KB, and with the real limits about 64 GB."""
+    leaf = b"PK" + bytes(1000 * 1024 - 24) + b"PK\x05\x06" + bytes(18)  # a valid ZIP with no entries
+    middle = deflated_zip({f"leaf{n}.zip": leaf for n in range(30)})
+    source = tmp_path / "nested.zip"
+    source.write_bytes(deflated_zip({f"middle{n}.zip": middle for n in range(2)}))
+    limits = replace(TEST_LIMITS, max_members=1000, total_ratio_floor_bytes=4 * MIB)
+    assert source.stat().st_size * limits.max_ratio < 4 * MIB  # judged as soon as the floor is passed
+    with pytest.raises(ArchiveError) as caught:
+        unpack(source, tmp_path / "out", limits)
+    assert caught.value.code is Code.RATIO_TOO_HIGH
+    assert 4 <= caught.value.counts["nested_mb"] <= 6  # stopped at the floor, not at 60 MiB
+    assert caught.value.counts["ratio"] > limits.max_ratio
+    assert [path.name for path in tmp_path.iterdir()] == ["nested.zip"]
 
 
 def test_a_nested_zip_is_unpacked_under_a_tight_total_ratio(tmp_path: Path) -> None:
@@ -331,6 +359,85 @@ def test_a_stopped_run_removes_its_hidden_folder_and_says_so_in_fixed_words(tmp_
     assert "Zorbald" not in out + err
 
 
+# The same, and the removal of the hidden folder is made slow too: it tells the test when it has begun.
+SLOW_TWICE = """
+import os, shutil, sys, time
+from trailden_engine import archive, cli
+def slow(*_args, **_kwargs):
+    time.sleep(120)
+archive._copy_member = slow
+real_rmtree = shutil.rmtree
+def slow_rmtree(path, *args, **kwargs):
+    open(os.environ["REMOVING"], "w").close()
+    time.sleep(1.5)
+    real_rmtree(path, *args, **kwargs)
+archive.shutil.rmtree = slow_rmtree
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_a_second_signal_while_the_hidden_folder_is_removed_does_not_leave_it(
+        number: int, tmp_path: Path) -> None:
+    """Review 1-4, A7: systemd stopping the unit twice (or Ctrl-C twice) cut the removal short, and the
+    ``.partial-*`` folder stayed, with nothing said about it."""
+    source = tmp_path / "export.zip"
+    archives._write_zip(source, {"a.txt": b"A"})
+    work = tmp_path / "work"
+    work.mkdir()
+    removing = tmp_path / "removing"
+    process = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-I", "-c", SLOW_TWICE, "inventory", str(source), "--into", str(work / "out")],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "REMOVING": str(removing)})
+    deadline = time.monotonic() + 20
+    while not any(path.name.startswith(".partial-") for path in work.iterdir()):
+        assert time.monotonic() < deadline, "the unpacking never started"
+        time.sleep(0.05)
+    process.send_signal(number)
+    while not removing.exists():
+        assert time.monotonic() < deadline, "the removal never started"
+        time.sleep(0.02)
+    process.send_signal(number)  # while the hidden folder is being removed
+    out, _err = process.communicate(timeout=30)
+    assert process.returncode == (130 if number == signal.SIGINT else 128 + number)
+    assert list(work.iterdir()) == []  # the hidden folder is gone after all
+    report = json.loads(out)
+    assert report["error"] == "interrupted"
+    assert "partial_folder_left" not in report
+
+
+def test_a_hidden_folder_that_could_not_be_removed_is_reported(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "evil.zip"
+    archives.HOSTILE["traversal"](source)
+    work = tmp_path / "work"
+    (work / ".partial-from-an-older-run").mkdir(parents=True)  # not this run's: never reported as its own
+    monkeypatch.setattr(archive_module, "shutil", _NoRemoval())
+    code, out = run_cli(["inventory", str(source), "--into", str(work / "20310715T060000Z")], capsys)
+    report = json.loads(out)
+    assert code == 2
+    assert report["error"] == "path_traversal"
+    assert report["partial_folder_left"] is True
+    assert "ops/inventory.sh removes it" in report["partial_folder_note"]  # fixed words: what to do about it
+    assert len([path for path in work.iterdir() if path.name.startswith(".partial-")]) == 2
+    monkeypatch.undo()
+    code, out = run_cli(["inventory", str(source), "--into", str(work / "20310715T060001Z")], capsys)
+    assert "partial_folder_left" not in json.loads(out)  # the older one is not this run's
+
+
+class _NoRemoval:
+    """``shutil`` as the unpacker sees it, except that removing a folder does nothing (a removal that fails,
+    with ``ignore_errors``)."""
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(shutil, name)
+
+    @staticmethod
+    def rmtree(*_args: object, **_kwargs: object) -> None:
+        return None
+
+
 # ------------------------------------------------------------------ the command when the scan fails
 
 
@@ -393,3 +500,48 @@ def test_a_refused_archive_says_nothing_about_kept_files(
     code, out = run_cli(["inventory", str(source), "--into", str(tmp_path / "20310715T060000Z")], capsys)
     assert code == 2
     assert "unpacked_files_kept" not in json.loads(out)
+
+
+# ------------------------------------------------------------------ the archive's path on standard input
+
+
+def with_stdin(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+
+
+def test_the_archive_path_can_come_on_standard_input(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review 1-4, A10/N5: ops/inventory.sh gives the path there, so that the ZIP's name is on no command line
+    (systemd writes a transient unit's command line to its journal). The path is taken byte for byte."""
+    source = tmp_path / "export_Zorbald é\n.zip"  # spaces, a non-ASCII letter, even a line break
+    archives._write_zip(source, {"activities.csv": b"Distance,Elapsed Time\n1,2\n3,4\n5,6\n"})
+    with_stdin(monkeypatch, os.fsencode(source))
+    code, out = run_cli(["inventory", "--archive-from-stdin", "--into", str(tmp_path / "20310715T060000Z")],
+                        capsys)
+    assert code == 0, out
+    assert (tmp_path / "20310715T060000Z" / "activities.csv").is_file()
+    assert "Zorbald" not in out
+
+
+@pytest.mark.parametrize("stdin", [b"", b"/a\0b.zip", b"/" + b"a" * 4096])
+def test_no_usable_path_on_standard_input_is_a_usage_error(
+        stdin: bytes, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    with_stdin(monkeypatch, stdin)
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["inventory", "--archive-from-stdin", "--into", str(tmp_path / "out")])
+    captured = capsys.readouterr()
+    assert caught.value.code == 2
+    assert captured.out == ""
+    assert captured.err.strip() == "trailden-engine: usage error (see --help)"
+
+
+def test_an_archive_both_ways_or_neither_way_is_a_usage_error(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    with_stdin(monkeypatch, b"/x.zip")
+    for args in (["inventory", "/y.zip", "--archive-from-stdin", "--into", str(tmp_path / "out")],
+                 ["inventory", "--into", str(tmp_path / "out")]):
+        with pytest.raises(SystemExit) as caught:
+            cli.main(args)
+        assert caught.value.code == 2
+    assert capsys.readouterr().out == ""

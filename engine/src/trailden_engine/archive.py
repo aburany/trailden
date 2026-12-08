@@ -14,12 +14,13 @@ command line override them. Sizes are counted three ways, because a ZIP's own he
 - while streaming, bytes actually written, shared by the ZIP and every ZIP nested in it;
 - the compression ratio of one member, as bytes written over compressed bytes actually *read from the file*
   (not the header's ``compress_size``), checked once the member passed ``ratio_floor_bytes``;
-- the compression ratio of the whole archive, as the bytes of the files written (nested ZIPs' own scratch
-  copies left out) over the size of the ZIP on disk, which a header can't lie about, checked once the total
-  passed ``total_ratio_floor_bytes``. Many members that each stay under the per-member floor add up to this.
+- the compression ratio of the whole archive, as the bytes of the files written over the size of the ZIP on
+  disk, which a header can't lie about, checked once the total passed ``total_ratio_floor_bytes``; and the
+  same for the scratch copies of nested ZIPs, on their own. Many members that each stay under the per-member
+  floor add up to this.
 
 ``.gz`` members are NOT unpacked: ``open_binary`` reads them through gzip with the same caps when they are
-inspected.
+inspected, and with the run's ``GunzipBudget`` when one is given.
 """
 
 from __future__ import annotations
@@ -27,19 +28,23 @@ from __future__ import annotations
 import errno
 import gzip
 import io
+import lzma
 import os
 import shutil
+import signal
 import stat
 import struct
 import tempfile
+import threading
 import unicodedata
 import zipfile
 import zlib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from trailden_engine.version import ENGINE_VERSION
 
@@ -83,6 +88,7 @@ class ArchiveErrorCode(StrEnum):
     RATIO_TOO_HIGH = "ratio_too_high"
     SIZE_MISMATCH = "size_mismatch"  # a header size that does not match the data
     NESTING_TOO_DEEP = "nesting_too_deep"
+    GUNZIP_BUDGET_SPENT = "gunzip_budget_spent"  # reading .gz files after the unpacking (GunzipBudget)
     INTERNAL = "internal_error"
 
 
@@ -117,6 +123,9 @@ RULES: Mapping[ArchiveErrorCode, tuple[str, str | None]] = {
                                       "--max-ratio"),
     ArchiveErrorCode.SIZE_MISMATCH: ("a member's real size differs from the size in its header", None),
     ArchiveErrorCode.NESTING_TOO_DEEP: ("ZIPs inside ZIPs go deeper than the limit", None),
+    ArchiveErrorCode.GUNZIP_BUDGET_SPENT: ("the .gz files read so far gave more bytes than the limit for the "
+                                           "whole run (the ratio limit times the size of the ZIP)",
+                                           "--max-ratio"),
     ArchiveErrorCode.INTERNAL: ("an unexpected failure (the class name is in 'cause_type')", None),
 }
 
@@ -199,6 +208,7 @@ class UnpackResult:
     bytes_written: int = 0
     highest_ratio: int = 0
     names_not_utf8: int = 0  # names the ZIP did not mark as UTF-8 and that are not UTF-8 either
+    nested_unreadable: int = 0  # ZIPs inside the ZIP that could not be read: kept as ordinary files
 
 
 @dataclass
@@ -268,9 +278,34 @@ def _make_workspace(parent: Path) -> str:
     return tempfile.mkdtemp(prefix=".partial-", dir=parent)
 
 
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
 def _discard(workspace: Path | None) -> None:
-    if workspace is not None:
+    """Remove the hidden workspace. SIGTERM, SIGINT and SIGHUP are ignored while it is removed, so a second
+    stop (systemd stopping the unit again, Ctrl-C twice) cannot cut the removal short and leave the folder
+    (review 1-4, A7). A removal that still fails leaves it; the command line says so
+    (``partial_folder_left``)."""
+    if workspace is None:
+        return
+    with _stop_signals_ignored():
         shutil.rmtree(workspace, ignore_errors=True)
+
+
+@contextmanager
+def _stop_signals_ignored() -> Iterator[None]:
+    if threading.current_thread() is not threading.main_thread():  # a handler can only be set there
+        yield
+        return
+    previous: dict[signal.Signals, Any] = {}
+    try:
+        for number in _STOP_SIGNALS:
+            previous[number] = signal.signal(number, signal.SIG_IGN)
+        yield
+    finally:
+        for number, handler in previous.items():
+            if handler is not None:  # None: a handler not set from Python, which can't be put back
+                signal.signal(number, handler)
 
 
 def _check_target(into: Path) -> None:
@@ -557,10 +592,15 @@ def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path, conte
         handle = os.open(target, flags, 0o640)
     except OSError as exc:
         raise context.error(ArchiveErrorCode.WRITE_FAILED, cause=exc) from exc
-    try:
-        with os.fdopen(handle, "wb") as out, zf.open(info) as source:
+    # The ZIP's side (opening and reading the member) and ours (writing the file) fail with the same OSError,
+    # so each is caught where it happens: a damaged member is not a failed write (review 1-4, A8).
+    with _writing(context), os.fdopen(handle, "wb") as out:
+        with _reading(context):
+            source = zf.open(info)
+        with source:
             while True:
-                chunk = source.read(_CHUNK)
+                with _reading(context):
+                    chunk = source.read(_CHUNK)
                 if not chunk:
                     break
                 written += len(chunk)
@@ -580,19 +620,37 @@ def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path, conte
                 _judge_total_ratio(context)
                 out.write(chunk)
             _note_ratio(zf, info, written, context)
-    except ArchiveError:
-        raise
-    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
-        raise context.error(ArchiveErrorCode.ARCHIVE_CORRUPT, cause=exc) from exc
+    if written != info.file_size:
+        raise context.error(ArchiveErrorCode.SIZE_MISMATCH)
+
+
+# What reading a member can raise when the ZIP is damaged: zipfile's own errors, the decompressors' (bzip2
+# says OSError "Invalid data stream", lzma its own LZMAError), a seek to a bad offset (OSError), and a local
+# header whose copy of the name is marked UTF-8 and is not (the name in the directory is the one checked).
+_DAMAGED = (zipfile.BadZipFile, zlib.error, EOFError, OSError, UnicodeDecodeError, lzma.LZMAError)
+
+
+@contextmanager
+def _reading(context: _Context) -> Iterator[None]:
+    """Turns an error of opening or reading a member (the ZIP's side) into its code."""
+    try:
+        yield
     except NotImplementedError as exc:
         raise context.error(ArchiveErrorCode.ARCHIVE_UNSUPPORTED, cause=exc) from exc
     except RuntimeError as exc:  # "File is encrypted, password required"
         raise context.error(ArchiveErrorCode.ENTRY_ENCRYPTED, cause=exc) from exc
+    except _DAMAGED as exc:
+        raise context.error(ArchiveErrorCode.ARCHIVE_CORRUPT, cause=exc) from exc
+
+
+@contextmanager
+def _writing(context: _Context) -> Iterator[None]:
+    """Turns an error of writing the file (our side: the disk, a file size limit) into its code."""
+    try:
+        yield
     except OSError as exc:
         code = ArchiveErrorCode.DISK_SPACE_LOW if exc.errno == errno.ENOSPC else ArchiveErrorCode.WRITE_FAILED
         raise context.error(code, cause=exc) from exc
-    if written != info.file_size:
-        raise context.error(ArchiveErrorCode.SIZE_MISMATCH)
 
 
 def _consumed(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> int:
@@ -613,15 +671,19 @@ def _judge_ratio(zf: zipfile.ZipFile, info: zipfile.ZipInfo, written: int, conte
 
 
 def _judge_total_ratio(context: _Context) -> None:
-    """The ratio of the whole archive: the files written so far (not the scratch copies of nested ZIPs) over
-    the size of the ZIP on disk. Many members that each stay under the per-member floor add up here."""
+    """The ratio of the whole archive, over the size of the ZIP on disk, judged twice: for the files written
+    so far, and on its own for the scratch copies of nested ZIPs (a ZIP of ZIPs of empty, padded ZIPs writes
+    nothing but scratch copies; review 1-4, A5). Each is judged once it passed the floor. Many members that
+    each stay under the per-member floor add up here. The two are kept apart so that a real nested ZIP, whose
+    scratch copy and files both count, is not judged on twice its bytes."""
     limits = context.limits
-    written = context.result.bytes_written - context.scratch_written
-    if written >= limits.total_ratio_floor_bytes:
-        ratio = written // max(context.archive_bytes, 1)
-        if ratio > limits.max_ratio:
-            raise context.error(ArchiveErrorCode.RATIO_TOO_HIGH, {
-                "limit": limits.max_ratio, "ratio": min(ratio, 10**9), "total_mb": _mb(written)})
+    files = context.result.bytes_written - context.scratch_written
+    for written, key in ((files, "total_mb"), (context.scratch_written, "nested_mb")):
+        if written >= limits.total_ratio_floor_bytes:
+            ratio = written // max(context.archive_bytes, 1)
+            if ratio > limits.max_ratio:
+                raise context.error(ArchiveErrorCode.RATIO_TOO_HIGH, {
+                    "limit": limits.max_ratio, "ratio": min(ratio, 10**9), key: _mb(written)})
 
 
 def _note_ratio(zf: zipfile.ZipFile, info: zipfile.ZipInfo, written: int, context: _Context) -> None:
@@ -631,8 +693,19 @@ def _note_ratio(zf: zipfile.ZipFile, info: zipfile.ZipInfo, written: int, contex
             _judge_ratio(zf, info, written, context)
 
 
+# What a ZIP inside the ZIP may fail with and still be kept as an ordinary file: it can't be read, and nothing
+# that was read of it is unsafe. Names (also one that is not UTF-8), entry types, limits and our own failures
+# (a write, the disk) still refuse the whole archive.
+_UNREADABLE_INSIDE = frozenset({
+    ArchiveErrorCode.ARCHIVE_UNREADABLE, ArchiveErrorCode.ARCHIVE_CORRUPT,
+    ArchiveErrorCode.ARCHIVE_UNSUPPORTED, ArchiveErrorCode.ENTRY_ENCRYPTED, ArchiveErrorCode.SIZE_MISMATCH,
+})
+
+
 def _unpack_nested(zf: zipfile.ZipFile, entry: _Entry, target: Path, context: _Context) -> None:
-    """A ".zip" member: written to a scratch file, then unpacked into a folder named like the member."""
+    """A ".zip" member: written to a scratch file, then unpacked into a folder named like the member. One that
+    turns out not to be a ZIP, or a ZIP that can't be read (``_UNREADABLE_INSIDE``), is kept as an ordinary
+    file."""
     assert context.scratch is not None
     context.scratch_counter += 1
     scratch_file = context.scratch / f"nested-{context.scratch_counter}.zip"
@@ -640,12 +713,12 @@ def _unpack_nested(zf: zipfile.ZipFile, entry: _Entry, target: Path, context: _C
     with scratch_file.open("rb") as handle:
         magic = handle.read(2)
     if magic != _ZIP_MAGIC:  # a file called .zip that is not one: kept as an ordinary file
-        os.replace(scratch_file, target)
-        context.scratch_written -= entry.info.file_size  # it is a file of the export after all
-        context.result.files += 1
+        _keep_as_file(scratch_file, target, entry, context)
         return
     if context.depth + 1 > context.limits.max_depth:
         raise context.error(ArchiveErrorCode.NESTING_TOO_DEEP, {"limit": context.limits.max_depth})
+    before = (context.result.files, context.result.folders, context.result.nested_archives,
+              context.result.deepest_nesting)
     context.result.nested_archives += 1
     context.result.deepest_nesting = max(context.result.deepest_nesting, context.depth + 1)
     _make_dirs(target, context)
@@ -653,28 +726,74 @@ def _unpack_nested(zf: zipfile.ZipFile, entry: _Entry, target: Path, context: _C
     context.depth = outer_depth + 1
     try:
         _unpack_zip(scratch_file, target, context)
+    except ArchiveError as error:
+        if error.code not in _UNREADABLE_INSIDE:
+            raise
+        # A damaged ZIP inside the export (review 1-4, A6): what was unpacked of it goes, the ZIP itself stays
+        # as a file and is counted. Members seen and bytes written stay counted: the limits are about work
+        # done.
+        context.depth = outer_depth
+        shutil.rmtree(target)
+        (context.result.files, context.result.folders, context.result.nested_archives,
+         context.result.deepest_nesting) = before
+        context.result.nested_unreadable += 1
+        _keep_as_file(scratch_file, target, entry, context)
+        return
     finally:
         context.depth = outer_depth
     scratch_file.unlink()
 
 
+def _keep_as_file(scratch_file: Path, target: Path, entry: _Entry, context: _Context) -> None:
+    os.replace(scratch_file, target)
+    context.scratch_written -= entry.info.file_size  # it is a file of the export after all
+    context.result.files += 1
+
+
 # ------------------------------------------------------------------ reading a member that is a .gz
 
 
-class _BoundedGzip(io.RawIOBase):
-    """A gzip file read with the same caps as unpacking: bytes out, and bytes out per compressed byte read."""
+class GunzipBudget:
+    """How many bytes a run may read out of .gz files, all of them together: ``max_ratio`` times the size of
+    the ZIP, and at least ``total_ratio_floor_bytes`` (the same rule as for the bytes written). A .gz member
+    costs a few hundred bytes in the ZIP and gives up to 16 MiB before its own ratio is judged, and the
+    inventory reads a file more than once; without a budget, a ZIP of 1.5 MB kept a run busy for hours
+    (review 1-4, A4). Each read that comes after the budget is spent raises ``gunzip_budget_spent``; the read
+    that crosses it still finishes."""
 
-    def __init__(self, path: Path, limits: ArchiveLimits) -> None:
+    def __init__(self, archive_bytes: int, limits: ArchiveLimits) -> None:
+        self.limit = max(limits.total_ratio_floor_bytes, limits.max_ratio * archive_bytes)
+        self.used = 0
+
+    @property
+    def spent(self) -> bool:
+        return self.used >= self.limit
+
+    def charge(self, count: int) -> None:
+        self.used += count
+
+    def error(self) -> ArchiveError:
+        return ArchiveError(ArchiveErrorCode.GUNZIP_BUDGET_SPENT, {"limit_mb": _mb(self.limit)})
+
+
+class _BoundedGzip(io.RawIOBase):
+    """A gzip file read with the same caps as unpacking: bytes out, and bytes out per compressed byte read;
+    and, when one is given, the budget of the whole run."""
+
+    def __init__(self, path: Path, limits: ArchiveLimits, budget: GunzipBudget | None = None) -> None:
         super().__init__()
         self._raw = path.open("rb")
         self._gz = gzip.GzipFile(fileobj=self._raw)
         self._limits = limits
+        self._budget = budget
         self._out = 0
 
     def readable(self) -> bool:
         return True
 
     def readinto(self, buffer: bytearray | memoryview) -> int:  # type: ignore[override]
+        if self._budget is not None and self._budget.spent:
+            raise self._budget.error()
         try:
             data = self._gz.read(len(buffer))
         except (OSError, EOFError, zlib.error) as exc:
@@ -682,6 +801,8 @@ class _BoundedGzip(io.RawIOBase):
         count = len(data)
         buffer[:count] = data
         self._out += count
+        if self._budget is not None:
+            self._budget.charge(count)
         limits = self._limits
         if self._out > limits.max_member_bytes:
             raise ArchiveError(ArchiveErrorCode.MEMBER_TOO_LARGE, {"limit_mb": _mb(limits.max_member_bytes)})
@@ -697,9 +818,11 @@ class _BoundedGzip(io.RawIOBase):
             super().close()
 
 
-def open_binary(path: Path, limits: ArchiveLimits = DEFAULT_LIMITS) -> BinaryIO:
+def open_binary(path: Path, limits: ArchiveLimits = DEFAULT_LIMITS,
+                budget: GunzipBudget | None = None) -> BinaryIO:
     """The bytes of a file, gunzipped when it starts with the gzip magic. A .gz is never written to disk.
-    Raises ``ArchiveError`` while reading when a cap is passed; ``OSError`` if it can't be opened."""
+    Raises ``ArchiveError`` while reading when a cap (or the ``budget``, if given) is passed; ``OSError`` if
+    it can't be opened."""
     handle = path.open("rb")
     try:
         magic = handle.read(2)
@@ -710,4 +833,4 @@ def open_binary(path: Path, limits: ArchiveLimits = DEFAULT_LIMITS) -> BinaryIO:
         handle.seek(0)
         return handle
     handle.close()
-    return io.BufferedReader(_BoundedGzip(path, limits))
+    return io.BufferedReader(_BoundedGzip(path, limits, budget))

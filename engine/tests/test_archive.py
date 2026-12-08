@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import gzip
+import io
 import json
 import os
 import shutil
@@ -230,6 +232,159 @@ def test_a_zip_and_a_folder_with_its_name_collide(tmp_path: Path) -> None:
     with pytest.raises(ArchiveError) as caught:
         unpack(source, tmp_path / "out", DEFAULT_LIMITS)
     assert caught.value.code is Code.ENTRY_CONFLICT
+
+
+def damaged_zip(entries: dict[str, bytes], damage: str) -> bytes:
+    """A deflated ZIP with one byte flipped in the data of the member ``damage``."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zipped:
+        for name, data in entries.items():
+            zipped.writestr(name, data)
+    raw = bytearray(buffer.getvalue())
+    info = zipfile.ZipFile(io.BytesIO(bytes(raw))).getinfo(damage)
+    raw[info.header_offset + 30 + len(damage.encode()) + 5] ^= 0xFF
+    return bytes(raw)
+
+
+def test_a_damaged_zip_inside_the_zip_is_kept_as_a_file_and_counted(tmp_path: Path) -> None:
+    """Review 1-4, A6: one damaged ZIP inside the export used to refuse the whole export."""
+    good = archives._zip_bytes({"a.txt": b"A"})
+    corrupt = damaged_zip({"first.txt": b"one" * 100, "second.txt": b"two" * 100}, "second.txt")
+    cut = good[:30]  # starts with the ZIP signature, but there is no end record
+    source = tmp_path / "in.zip"
+    archives._write_zip(source, {"activities.csv": b"Distance\n1\n2\n", "parts/ok.zip": good,
+                                 "parts/Part2.zip": corrupt, "parts/cut.zip": cut})
+    result = unpack(source, tmp_path / "out", DEFAULT_LIMITS)
+    out = tmp_path / "out"
+    assert (out / "parts/ok.zip/a.txt").read_bytes() == b"A"
+    assert (out / "parts/Part2.zip").read_bytes() == corrupt  # a file now, byte for byte; nothing unpacked
+    assert (out / "parts/cut.zip").read_bytes() == cut
+    assert (result.nested_unreadable, result.nested_archives, result.files) == (2, 1, 4)
+    assert result.deepest_nesting == 1
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["in.zip", "out"]  # no hidden folder left
+    from trailden_engine.inventory import build_inventory
+
+    inventory = build_inventory(out, unpacked=result)
+    assert inventory.problems["nested_zip_unreadable"] == 2  # the report says so, by its code
+    assert "nested_zip_unreadable x2" in inventory.to_text()
+    assert inventory.archive.nested_archives == 1
+
+
+def test_a_damaged_zip_two_levels_down_is_kept_where_it_is(tmp_path: Path) -> None:
+    corrupt = damaged_zip({"x.txt": b"x" * 500}, "x.txt")
+    middle = archives._zip_bytes({"fine.txt": b"fine", "deep.zip": corrupt})
+    source = tmp_path / "in.zip"
+    archives._write_zip(source, {"middle.zip": middle})
+    result = unpack(source, tmp_path / "out", DEFAULT_LIMITS)
+    assert (tmp_path / "out/middle.zip/fine.txt").read_bytes() == b"fine"
+    assert (tmp_path / "out/middle.zip/deep.zip").read_bytes() == corrupt
+    assert (result.nested_unreadable, result.nested_archives, result.deepest_nesting) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("inner", ["traversal", "symlink", "too_many_members"])
+def test_an_unsafe_name_or_a_limit_inside_a_nested_zip_still_refuses_the_whole_archive(
+        inner: str, tmp_path: Path) -> None:
+    inside = tmp_path / "inside.zip"
+    HOSTILE[inner](inside)
+    source = tmp_path / "in.zip"
+    archives._write_zip(source, {"a.txt": b"A", "inside.zip": inside.read_bytes()})
+    with pytest.raises(ArchiveError) as caught:
+        unpack(source, tmp_path / "work" / "out", TEST_LIMITS)
+    assert caught.value.code is EXPECTED[inner]
+    assert caught.value.counts["depth"] == 1
+    assert not (tmp_path / "work").exists() or list((tmp_path / "work").iterdir()) == []
+
+
+# ------------------------------------------------------------------ reading a member and writing it, apart
+
+
+def damaged_bzip2(name: str = "data.bin") -> bytes:
+    """A ZIP with one bzip2 member whose stream is damaged: reading it raises OSError("Invalid data
+    stream")."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_BZIP2) as zipped:
+        zipped.writestr(name, b"hello world " * 1000)
+    raw = bytearray(buffer.getvalue())
+    info = zipfile.ZipFile(io.BytesIO(bytes(raw))).getinfo(name)
+    raw[info.header_offset + 30 + len(name) + 4] ^= 0xFF  # the first block's magic number
+    return bytes(raw)
+
+
+def test_a_damaged_member_is_a_damaged_zip_not_a_failed_write(tmp_path: Path) -> None:
+    """Review 1-4, A8: an OSError of the reading side (a damaged bzip2 stream) was reported as
+    write_failed."""
+    source = tmp_path / "in.zip"
+    source.write_bytes(damaged_bzip2())
+    with pytest.raises(ArchiveError) as caught:
+        unpack(source, tmp_path / "work" / "out", DEFAULT_LIMITS)
+    assert caught.value.code is Code.ARCHIVE_CORRUPT
+    assert caught.value.cause_type == "OSError"
+    assert list((tmp_path / "work").iterdir()) == []
+
+
+def test_a_member_that_cannot_be_opened_is_a_damaged_zip(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "in.zip"
+    archives._write_zip(source, {"a.txt": b"A"})
+
+    def bad_offset(*_args: object, **_kwargs: object) -> None:
+        raise OSError(22, "Invalid argument")  # a seek to a local header before the start of the file
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", bad_offset)
+    with pytest.raises(ArchiveError) as caught:
+        unpack(source, tmp_path / "work" / "out", DEFAULT_LIMITS)
+    assert caught.value.code is Code.ARCHIVE_CORRUPT
+
+
+def test_a_local_header_name_that_is_not_utf8_is_a_damaged_zip_not_an_internal_error(tmp_path: Path) -> None:
+    """The name in the directory is checked and used; the local header's copy of it only has to match. One
+    that is marked UTF-8 and is not raised UnicodeDecodeError (internal_error); zipfile calls any other
+    mismatch damage."""
+    raw = bytearray(archives._zip_bytes({"café.txt": b"A"}))  # a non-ASCII name: the UTF-8 flag is set
+    local = raw.index("café.txt".encode())  # the local header's copy comes first
+    raw[local + 4] = 0x28  # "\xc3\x28": not UTF-8
+    source = tmp_path / "in.zip"
+    source.write_bytes(bytes(raw))
+    with pytest.raises(ArchiveError) as caught:
+        unpack(source, tmp_path / "work" / "out", DEFAULT_LIMITS)
+    assert caught.value.code is Code.ARCHIVE_CORRUPT
+    assert caught.value.cause_type == "UnicodeDecodeError"
+
+
+def test_a_damaged_member_inside_a_nested_zip_keeps_that_zip_as_a_file(tmp_path: Path) -> None:
+    source = tmp_path / "in.zip"
+    archives._write_zip(source, {"a.txt": b"A", "inner.zip": damaged_bzip2()})
+    result = unpack(source, tmp_path / "out", DEFAULT_LIMITS)
+    assert (tmp_path / "out/inner.zip").read_bytes() == damaged_bzip2()
+    assert result.nested_unreadable == 1
+
+
+class _FailingSink:
+    def __init__(self, handle: int, number: int) -> None:
+        os.close(handle)
+        self.number = number
+
+    def __enter__(self) -> _FailingSink:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def write(self, _data: bytes) -> int:
+        raise OSError(self.number, "refused")
+
+
+@pytest.mark.parametrize(("number", "code"), [
+    (errno.ENOSPC, Code.DISK_SPACE_LOW), (errno.EIO, Code.WRITE_FAILED), (errno.EFBIG, Code.WRITE_FAILED)])
+def test_a_failed_write_is_still_a_failed_write(
+        number: int, code: ArchiveErrorCode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "in.zip"
+    archives._write_zip(source, {"a.txt": b"A" * 1000})
+    monkeypatch.setattr(archive_module.os, "fdopen", lambda handle, _mode: _FailingSink(handle, number))
+    with pytest.raises(ArchiveError) as caught:
+        unpack(source, tmp_path / "work" / "out", DEFAULT_LIMITS)
+    assert caught.value.code is code
+    assert list((tmp_path / "work").iterdir()) == []
 
 
 # ------------------------------------------------------------------ the archive and the target

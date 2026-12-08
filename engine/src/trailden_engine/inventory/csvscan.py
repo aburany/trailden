@@ -28,8 +28,9 @@ hold digits, also when it is data (a pivot table of gear made of list words, ``M
 table with no header whose first row is ``Long Run``): see "What still passes" in engine/README.md. The words
 are English: a column in another language shows as ``<cell ...>``.
 
-Reading is bounded: a line longer than ``MAX_LINE_CHARS`` makes the file unreadable (``csv_unreadable``), and
-only the first ``MAX_CELLS`` cells of each of the first ``SAMPLE_ROWS`` rows are kept.
+Reading is bounded: a line longer than ``MAX_LINE_CHARS``, or a row (its lines together) longer than
+``MAX_ROW_CHARS``, makes the file unreadable (``csv_unreadable``), and only the first ``MAX_CELLS`` cells of
+each of the first ``SAMPLE_ROWS`` rows are kept.
 """
 
 from __future__ import annotations
@@ -52,6 +53,10 @@ SAMPLE_ROWS = 200
 MAX_SHOWN_CELLS = 200
 MAX_CELLS = 400  # cells kept of a sampled row; its real width is counted apart
 MAX_LINE_CHARS = 1 << 20  # a longer line is not a table row we will read
+# One row may run over many lines (quoted cells with line breaks), and csv.reader holds a row whole until it
+# ends. 4 MiB is four of the longest lines we read; a real row, even with long notes in it, is some KB. A row
+# this long costs at most about 100 MB as Python strings (a million cells of two characters).
+MAX_ROW_CHARS = 4 << 20
 _CANDIDATES = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
 _BUCKETS = ((3, "1-3"), (8, "4-8"), (16, "9-16"), (32, "17-32"))
 
@@ -156,14 +161,24 @@ def judge_header(rows: list[SampledRow]) -> HeaderVerdict:
     return HeaderVerdict(not failed, tuple(failed), width, not_generic)
 
 
-def _lines(text: io.TextIOBase) -> Iterator[str]:
-    """The lines of a text, none longer than ``MAX_LINE_CHARS`` (a file with one enormous line is refused
-    before its line is held in memory whole)."""
+class _RowLength:
+    """Characters read since the last row csv.reader gave back: the row it is still putting together."""
+
+    def __init__(self) -> None:
+        self.chars = 0
+
+
+def _lines(text: io.TextIOBase, row: _RowLength) -> Iterator[str]:
+    """The lines of a text, none longer than ``MAX_LINE_CHARS``, and no row longer than ``MAX_ROW_CHARS``
+    (a file with one enormous line, or one row that never ends, is refused before it is held in memory
+    whole). The caller sets ``row.chars`` back to 0 each time it gets a row: csv.reader asks for a line only
+    while a row is open."""
     while True:
         line = text.readline(MAX_LINE_CHARS + 1)
         if not line:
             return
-        if len(line) > MAX_LINE_CHARS:
+        row.chars += len(line)
+        if len(line) > MAX_LINE_CHARS or row.chars > MAX_ROW_CHARS:
             raise ScanSkip("csv_unreadable")
         yield line
 
@@ -182,7 +197,9 @@ def scan_csv(opener: Callable[[], BinaryIO]) -> CsvShape:
     try:
         with opener() as stream:
             text = io.TextIOWrapper(stream, encoding=codec, errors="replace", newline="")
-            for row in csv.reader(_lines(text), delimiter=delimiter):
+            length = _RowLength()
+            for row in csv.reader(_lines(text, length), delimiter=delimiter):
+                length.chars = 0
                 if not row:
                     continue
                 rows += 1

@@ -11,10 +11,11 @@
 #   --memory-gb N
 #
 # The ZIP is unpacked into /srv/training/data/unpacked/<UTC yyyymmddTHHMMSSZ>/ and described by
-# "trailden-engine inventory", which runs as the app user inside a systemd sandbox: no network, the inbox
-# read-only, the only place it can write is the unpacked folder, at most MEMORY_GB of memory and 64 tasks.
+# "trailden-engine inventory", which runs as the app user inside a systemd sandbox: no network and no sockets,
+# the inbox read-only, the only place it can write is the unpacked folder, the database socket, the app's home
+# and the backups out of sight, at most MEMORY_GB of memory (no swap) and 64 tasks, no core dumps.
 # The report (text and JSON) is saved next to the unpacked folder. The ZIP's own file name is never printed by
-# this script after the listing.
+# this script after the listing, and it is on no command line: the program gets the path on standard input.
 set -euo pipefail
 umask 027
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -195,27 +196,49 @@ main() {
 
     trap 'systemctl stop "$UNIT" >/dev/null 2>&1 || true' INT TERM
     echo "Unpacking and describing archive #$NUMBER (this can take a while for a big export)..."
-    # The sandbox: no network, the inbox read-only, nothing writable but the unpacked folder, no new
-    # privileges, a memory limit (a file that would need more stops the run instead of the container) and at
-    # most 64 tasks. The ZIP's name goes to the program as an argument; it never prints it.
+    # The sandbox (man 5 systemd.exec): no network and no socket at all, the inbox read-only, nothing writable
+    # but the unpacked folder; the database socket, the app's home (the Garmin token cache) and the backups out
+    # of sight ("-": a path that is not there is skipped); the web unit's other hardening lines; no new
+    # privileges; a memory limit with no swap (a file that would need more stops the run instead of the
+    # container), no core dump (it would hold file contents), at most 64 tasks and 4 hours.
+    # The ZIP's name is on no command line, which systemd writes to its journal (as the unit's description,
+    # when none is given) and "systemctl status" shows: the program reads the path on its standard input,
+    # which --pipe hands to it. Root's shell does not open the ZIP: only the app user can read the inbox.
     systemd-run --quiet --pipe --wait --collect --unit="${UNIT%.service}" \
+        --description="Trailden inventory of an export" \
         --uid="$APP_UID" --gid="$APP_UID" \
-        --working-directory="$APP_HOME" \
+        --working-directory=/ \
         --setenv=HOME="$APP_HOME" \
         --property=NoNewPrivileges=yes \
         --property=ProtectSystem=strict \
         --property=ReadWritePaths="$UNPACKED_DIR" \
         --property=ReadOnlyPaths="$INBOX_DIR" \
+        --property=InaccessiblePaths=-/run/postgresql \
+        --property=InaccessiblePaths=-"$APP_HOME" \
+        --property=InaccessiblePaths=-"$BACKUP_DIR" \
         --property=PrivateNetwork=yes \
+        --property=RestrictAddressFamilies=none \
         --property=PrivateTmp=yes \
         --property=PrivateDevices=yes \
         --property=ProtectHome=yes \
+        --property=ProtectKernelTunables=yes \
+        --property=ProtectKernelModules=yes \
+        --property=ProtectControlGroups=yes \
+        --property=RestrictNamespaces=yes \
+        --property=RestrictSUIDSGID=yes \
+        --property=RestrictRealtime=yes \
         --property=LockPersonality=yes \
+        --property=MemoryDenyWriteExecute=yes \
+        --property=SystemCallArchitectures=native \
+        --property=SystemCallFilter=@system-service \
+        --property=UMask=0027 \
+        --property=LimitCORE=0 \
         --property=MemoryMax="${memory_gb}G" \
+        --property=MemorySwapMax=0 \
         --property=TasksMax=64 \
         --property=RuntimeMaxSec=14400 \
-        "$VENV/bin/trailden-engine" inventory "$INBOX_DIR/$NAME" --into "$target" --number "$NUMBER" \
-        "${limits[@]}" || status=$?
+        "$VENV/bin/trailden-engine" inventory --archive-from-stdin --into "$target" --number "$NUMBER" \
+        "${limits[@]}" < <(printf '%s' "$INBOX_DIR/$NAME") || status=$?
     trap - INT TERM
 
     echo
@@ -227,7 +250,10 @@ main() {
     else
         failed "inventory (#$NUMBER)" "exit $status. The lines above say why, in fixed words and numbers; paste them."
         echo "If it says a limit was reached, run it again with the flag it names, for example: ops/inventory.sh $NUMBER --max-total-gb 200"
-        echo "If it was stopped without a message (the memory limit, exit 137, or a kill), run it again with more memory: ops/inventory.sh $NUMBER --memory-gb 6"
+        # systemd-run --wait passes on the program's own exit code; a unit stopped by its memory limit or its
+        # time limit gives 1, one killed by a signal 255 (never 128 + the signal).
+        echo "If it stopped at exit 1 with no lines from the program above, it went over the memory limit: run it again with more memory: ops/inventory.sh $NUMBER --memory-gb 6"
+        echo "(Exit 1 after \"interrupted\": the 4-hour limit. Exit 255: it was killed. A line from systemd itself: it refused the sandbox.)"
         # A run that stops after the files were unpacked (a crash, the memory limit, a kill) leaves them: say so.
         if as_app test -d "$target" </dev/null; then
             echo "The unpacked files of this run are still in $target: delete them when you are done: rm -r $target"

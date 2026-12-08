@@ -685,32 +685,89 @@ value from your files**, so you can paste it into the chat. The files never leav
    `/srv/training/data/unpacked/<UTC time>.inventory.txt` and `.json`.
 4. If it says a limit was reached (`total_too_large`, `member_too_large`, `ratio_too_high`, `too_many_members`) it names
    the flag that raises it, for example `ops/inventory.sh 1 --max-total-gb 200`. Any other refusal is a rule (an odd
-   name, a link, an encrypted member): paste the lines, nothing was written. If it stops with no message at all (exit
-   137: the memory limit of 3 GB), run it again with `--memory-gb 6`. If it stops after the unpacking, the script says where
-   the files are (`rm -r` that folder when you are done).
+   name, a link, an encrypted member): paste the lines, nothing was written. If it stops at exit 1 with no lines from the
+   program (the memory limit of 3 GB), run it again with `--memory-gb 6`. Exit 1 after `"error": "interrupted"` is the
+   4-hour limit; exit 255 is a kill. (`systemd-run --wait` passes on the program's own exit code, but a unit stopped by its
+   memory or time limit gives 1, and one killed by a signal 255: never 137, as this page said before.) If it stops after
+   the unpacking, the script says where the files are (`rm -r` that folder when you are done).
    Column names and JSON keys are shown only when they are generic English words from a fixed list (`Elapsed Time`,
    `avgHr`); a column in another language, or any name with a digit, shows as `<cell 4-8 chars>` or `<key>`. Column names
    are not personal: tell Claude the ones you want to know about and the list can be extended.
 5. When done, delete the unpacked copy: `rm -r /srv/training/data/unpacked/<UTC time>` (and the two report files).
 
 What the script does: reads the inbox as the app user, takes a lock (one at a time), removes any `.partial-*` folder a
-killed run left, and starts `trailden-engine inventory` as uid 568 with `systemd-run` in a sandbox: `ProtectSystem=strict`
-with only `/srv/training/data/unpacked` writable, the inbox `ReadOnlyPaths`, `PrivateNetwork=yes`, `NoNewPrivileges=yes`,
-`PrivateTmp`, `PrivateDevices`, `ProtectHome`, `LockPersonality`, `MemoryMax=3G` (`--memory-gb N`), `TasksMax=64` and a 4-hour
-limit, under the unit name `trailden-inventory`. When systemd stops the unit (the script's Ctrl-C or SIGTERM, or the 4-hour
-limit) the program turns the SIGTERM into a normal exit, so a half-made `.partial-*` folder is removed; only a kill by force
-(or the memory limit) leaves one, and the next run removes it. It never prints the ZIP's name after the list. The rules of the unpacking and of the report are in
-`engine/README.md`, "Archives and the inventory". Even so, read the report before you paste it: it shows CSV column names
-and JSON keys that are generic English words from a fixed list (see "What still passes" there).
+killed run left, and starts `trailden-engine inventory` as uid 568 with `systemd-run` in a sandbox (man 5 systemd.exec),
+under the unit name `trailden-inventory` with the fixed description "Trailden inventory of an export":
 
-What only the NAS can prove: that every sandbox property is accepted inside the Incus container (the web and worker units
-already use most of them; `ReadOnlyPaths` and `PrivateNetwork` are new here, and the tests only check that the script asks for
-them: if systemd refuses one, the script says `inventory (#N): FAILED` and the exit code, and that property is the first
-suspect); that `MemoryMax` and `TasksMax` are enforced inside the Incus container (cgroup v2 limits can need the container's
-delegation; if not, the script still runs, without the limit, and says nothing: check with `systemctl show trailden-inventory`
-during a run); that uid 568 can read the
-inbox files through the NAS ACL and write the `unpacked` folder; that `systemd-run --wait` returns the program's exit code
-(the script relies on it to tell success from a refusal); how long a real export takes; and what the two real exports hold.
+- files: `ProtectSystem=strict` with only `/srv/training/data/unpacked` writable, the inbox `ReadOnlyPaths`, and out of
+  sight (`InaccessiblePaths`, each with `-` so a path that is not there is skipped) the database socket
+  `/run/postgresql`, the app's home `/var/lib/training` (the Garmin token cache) and the backups
+  `/srv/training/data/backups`; working folder `/`; `PrivateTmp`, `PrivateDevices`, `ProtectHome`;
+- network: `PrivateNetwork=yes` and `RestrictAddressFamilies=none` (no socket of any kind, so no peer login to the
+  database either);
+- the web unit's other hardening lines: `NoNewPrivileges`, `SystemCallFilter=@system-service`,
+  `SystemCallArchitectures=native`, `MemoryDenyWriteExecute`, `ProtectKernelTunables`, `ProtectKernelModules`,
+  `ProtectControlGroups`, `RestrictNamespaces`, `RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality`, `UMask=0027`;
+- resources: `MemoryMax=3G` (`--memory-gb N`) with `MemorySwapMax=0` (a memory bomb is stopped, not swapped),
+  `LimitCORE=0` (a crash dump would hold file contents), `TasksMax=64` and a 4-hour limit.
+
+The program gets the ZIP's path on its standard input (`--archive-from-stdin`), never on its command line: systemd writes a
+transient unit's command line to the journal (as its description, when none is given) and `systemctl status` shows it, and
+Strava names its ZIP after the athlete's id (review 1-4, A10/N5). The ZIP itself is not handed over open: root's shell can't
+read the inbox (its ACL names only `apps` and your own user), so the program opens it as uid 568, as before.
+
+When systemd stops the unit (the script's Ctrl-C or SIGTERM, or the 4-hour limit) the program turns the SIGTERM into a
+normal exit, so a half-made `.partial-*` folder is removed (a second stop while it is being removed is ignored); only a kill
+by force (or the memory limit) leaves one, and the next run removes it. It never prints the ZIP's name after the list. The
+rules of the unpacking and of the report are in `engine/README.md`, "Archives and the inventory". Even so, read the report
+before you paste it: it shows CSV column names and JSON keys that are generic English words from a fixed list (see "What
+still passes" there).
+
+What only the NAS can prove: that every sandbox property is accepted inside the Incus container and that Python, numpy and
+the FIT SDK still run under them (the web and worker units already use most of the hardening lines on the NAS;
+`InaccessiblePaths`, `RestrictAddressFamilies=none`, `MemorySwapMax` and `LimitCORE` are new here, and the tests only check
+that the script asks for them: if systemd refuses one, the script says `inventory (#N): FAILED` and the exit code, and that
+property is the first suspect); that `MemoryMax`, `MemorySwapMax` and `TasksMax` are enforced inside the Incus container
+(cgroup v2 limits can need the container's delegation; if not, the script still runs, without the limit, and says nothing);
+that uid 568 can read the inbox files through the NAS ACL and write the `unpacked` folder; how long a real export takes;
+and what the two real exports hold. On the dev machine the program ran on made-up exports with two of the kernel checks
+behind these lines in force (`MemoryDenyWriteExecute`'s `PR_SET_MDWE`, and a seccomp filter that refuses every socket):
+it described both exports. One check per group, as root in the container, after the update and **before the first real
+export** (each says what it should print):
+
+1. The hidden paths and the working folder. Should print three lines ending in `closed`, then `/`:
+   ```
+   systemd-run -q -P --wait --collect --uid=568 --gid=568 --working-directory=/ -p ProtectSystem=strict -p InaccessiblePaths=-/run/postgresql -p InaccessiblePaths=-/var/lib/training -p InaccessiblePaths=-/srv/training/data/backups sh -c 'for p in /run/postgresql /var/lib/training /srv/training/data/backups; do ls "$p" >/dev/null 2>&1 && echo "$p open" || echo "$p closed"; done; pwd'
+   ```
+2. No sockets. Should print `OSError: [Errno 97] Address family not supported by protocol`:
+   ```
+   systemd-run -q -P --wait --collect --uid=568 --gid=568 -p PrivateNetwork=yes -p RestrictAddressFamilies=none /opt/training/venv/bin/python -c 'import socket; socket.socket(socket.AF_UNIX)' 2>&1 | tail -1
+   ```
+3. The hardening lines, with Python, numpy, the FIT SDK and the engine loaded. Should print `loaded`, then
+   `PermissionError: [Errno 13] Permission denied` (or `[Errno 1] Operation not permitted`): memory that is writable and
+   executable is refused. Only `loaded`: that line is not in force. Nothing at all: a system call the filter does not
+   allow killed it (remove `SystemCallFilter` first):
+   ```
+   systemd-run -q -P --wait --collect --uid=568 --gid=568 -p NoNewPrivileges=yes -p SystemCallFilter=@system-service -p SystemCallArchitectures=native -p MemoryDenyWriteExecute=yes -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectControlGroups=yes -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes -p RestrictRealtime=yes -p LockPersonality=yes /opt/training/venv/bin/python -u -c 'import mmap, numpy, garmin_fit_sdk, trailden_engine.cli; print("loaded"); mmap.mmap(-1, 4096, prot=7)' 2>&1 | grep -E '^(loaded|[A-Za-z]*Error)'
+   ```
+4. No swap and no core dump. Should print `0`, then `0` (a `No such file` instead of the second `0`: the container has
+   no swap accounting, and the limit does nothing):
+   ```
+   systemd-run -q -P --wait --collect -p MemoryMax=3G -p MemorySwapMax=0 -p LimitCORE=0 sh -c 'ulimit -c; cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.swap.max'
+   ```
+5. The exit codes the script expects. Should print `exit 1` (the memory limit), `exit 1` (the time limit), then
+   `exit 255` (a kill):
+   ```
+   systemd-run -q -P --wait --collect -p MemoryMax=50M -p MemorySwapMax=0 /opt/training/venv/bin/python -c 'b = b"x" * (200 << 20)'; echo "exit $?"
+   systemd-run -q -P --wait --collect -p RuntimeMaxSec=2 sleep 30; echo "exit $?"
+   systemd-run -q -P --wait --collect sh -c 'kill -9 $$'; echo "exit $?"
+   ```
+6. No ZIP name in the journal, after a real run. Should print only lines that end in
+   `Started trailden-inventory.service - Trailden inventory of an export.` for the runs since the update (older runs
+   still show their command line):
+   ```
+   journalctl -u trailden-inventory -n 50 --no-pager | grep -E 'Started|/srv/training/inbox'
+   ```
 
 ## After a disaster
 

@@ -19,7 +19,9 @@ from garmin_fit_sdk import Profile
 from trailden_engine.archive import (
     DEFAULT_LIMITS,
     ArchiveError,
+    ArchiveErrorCode,
     ArchiveLimits,
+    GunzipBudget,
     UnpackResult,
     open_binary,
 )
@@ -43,7 +45,8 @@ from trailden_engine.inventory.report import (
     XmlReport,
 )
 from trailden_engine.inventory.skip import ScanSkip
-from trailden_engine.loading import load_path
+from trailden_engine.loading import LoadedFile, load_path
+from trailden_engine.model import SourceFormat
 from trailden_engine.pipeline import read_loaded
 from trailden_engine.readers.fit import decode_fit, fit_file_type
 from trailden_engine.structure import fit_message_structure
@@ -58,6 +61,7 @@ FIT_MAX_BYTES = 32 * 1024 * 1024
 FIT_MAX_MESSAGES = 500_000
 XML_MAX_BYTES = 64 * 1024 * 1024  # a GPX or TCX is held as a tree of about 8 times its size (61 MB: 0.5 GB)
 TOO_LARGE = "too_large"
+NESTED_ZIP_UNREADABLE = "nested_zip_unreadable"  # a ZIP inside the ZIP that could not be read, kept as a file
 
 # Groups are capped so that an archive of odd files cannot make the report (or the grouping) grow without end.
 MAX_JSON_GROUPS_PER_PATTERN = 16
@@ -137,8 +141,9 @@ def _round_mb(size: int) -> int:
 
 
 class _Collector:
-    def __init__(self, limits: ArchiveLimits) -> None:
+    def __init__(self, limits: ArchiveLimits, gunzip: GunzipBudget) -> None:
         self.limits = limits
+        self.gunzip = gunzip  # bytes read out of .gz files, all of them together
         self.patterns: Counter[str] = Counter()
         self.type_files: Counter[str] = Counter()
         self.type_bytes: Counter[str] = Counter()
@@ -210,11 +215,15 @@ class _Collector:
         fit = self.fit
         fit.files += 1
         fit.gzipped += ending.endswith(".gz")
+        if self.gunzip.spent and _is_gzip(path):
+            _bump(fit.not_readable, ArchiveErrorCode.GUNZIP_BUDGET_SPENT.value)
+            return None
         try:
             loaded = load_path(path, max_bytes=FIT_MAX_BYTES, max_decompressed=FIT_MAX_BYTES)
         except EngineError as error:
             _bump(fit.not_readable, _load_code(error))
             return None
+        self._charge(loaded)
         digest = bytes.fromhex(loaded.sha256)
         try:
             # Sub-fields off: their names are chosen by a value (``garmin_product``, ``total_strides``). The
@@ -253,12 +262,21 @@ class _Collector:
         report = self.gpx if ending in _GPX else self.tcx
         report.files += 1
         report.gzipped += ending.endswith(".gz")
+        if self.gunzip.spent and _is_gzip(path):
+            _bump(report.not_read, ArchiveErrorCode.GUNZIP_BUDGET_SPENT.value)
+            return None
         try:
             loaded = load_path(path, max_bytes=XML_MAX_BYTES, max_decompressed=XML_MAX_BYTES)
         except EngineError as error:
             _bump(report.not_read, _load_code(error))
             return None
+        self._charge(loaded)
         digest = bytes.fromhex(loaded.sha256)
+        if loaded.format is SourceFormat.FIT:
+            # FIT content under a GPX or TCX name is not decoded here: the reader would decode it with no
+            # cap on the messages (the caps are on the FIT path only; tiny FIT messages take 119 MB per MiB).
+            _bump(report.not_read, ErrorCode.UNKNOWN_FORMAT.value)
+            return digest
         try:
             read_loaded(loaded)
         except EngineError as error:
@@ -269,7 +287,7 @@ class _Collector:
 
     def read_csv(self, path: Path, pattern: str) -> bool:
         try:
-            shape = scan_csv(lambda: open_binary(path, self.limits))
+            shape = scan_csv(lambda: open_binary(path, self.limits, self.gunzip))
         except (ScanSkip, ArchiveError, OSError, MemoryError) as exc:
             self.problems[_code_of(exc)] += 1
             return True
@@ -290,7 +308,7 @@ class _Collector:
 
     def read_json(self, path: Path, pattern: str) -> bool:
         try:
-            shape = scan_json(lambda: open_binary(path, self.limits))
+            shape = scan_json(lambda: open_binary(path, self.limits, self.gunzip))
         except (ScanSkip, ArchiveError, OSError, MemoryError) as exc:
             self.problems[_code_of(exc)] += 1
             return True
@@ -314,6 +332,12 @@ class _Collector:
         group.maps += shape.maps_collapsed
         return False
 
+    def _charge(self, loaded: LoadedFile) -> None:
+        """A FIT, GPX or TCX file is gunzipped whole when it is loaded (at most its own cap): counted
+        after."""
+        if loaded.was_gzipped:
+            self.gunzip.charge(len(loaded.data))
+
     def sniff(self, path: Path) -> None:
         with path.open("rb") as handle:
             head = handle.read(512)
@@ -324,7 +348,7 @@ class _Collector:
         for gunzip in (True, False):
             digest = hashlib.sha256()
             try:
-                stream = open_binary(path, self.limits) if gunzip else path.open("rb")
+                stream = open_binary(path, self.limits, self.gunzip) if gunzip else path.open("rb")
                 with stream:
                     while chunk := stream.read(_HASH_CHUNK):
                         digest.update(chunk)
@@ -509,6 +533,11 @@ def _code_of(exc: BaseException) -> str:
     return "file_unreadable"
 
 
+def _is_gzip(path: Path) -> bool:
+    with path.open("rb") as handle:
+        return handle.read(2) == b"\x1f\x8b"
+
+
 def _looks_like(head: bytes) -> str:
     if head[8:12] == b".FIT":
         return "fit"
@@ -531,7 +560,11 @@ def _looks_like(head: bytes) -> str:
 def build_inventory(root: Path, *, number: int = 1, archive_size: int = 0,
                     unpacked: UnpackResult | None = None,
                     limits: ArchiveLimits = DEFAULT_LIMITS) -> Inventory:
-    """The inventory of an unpacked folder. ``archive_size`` is the size of the ZIP it came from."""
-    collector = _Collector(limits)
+    """The inventory of an unpacked folder. ``archive_size`` is the size of the ZIP it came from; it sets the
+    budget for reading .gz files (``GunzipBudget``: ``max_ratio`` times it, at least 256 MiB)."""
+    collector = _Collector(limits, GunzipBudget(archive_size, limits))
     collector.walk(root)
+    if unpacked is not None and unpacked.nested_unreadable:
+        # ZIPs inside the ZIP that could not be read are in the tree as ordinary files: say so, by our code.
+        collector.problems[NESTED_ZIP_UNREADABLE] += unpacked.nested_unreadable
     return collector.inventory(number, archive_size, unpacked)
