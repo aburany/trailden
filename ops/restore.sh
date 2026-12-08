@@ -14,11 +14,12 @@
 # to the app user, so any other file in it could have been put there by the app. After a disaster the manifest is gone
 # with the container: then, and only then, a person who has checked where the file comes from uses --unlisted.
 #
-# Steps: check the file, stop the web app, the worker and the tunnel, drop and recreate the database (owned by the
-# app's role), load the dump AS THE APP USER (never as PostgreSQL's superuser: a dump can carry any SQL), run migrate
-# (the dump may be older than the code), start the services, check the web app answers. If loading fails the database
-# is left empty and the services stopped: nothing half-restored ever runs. Run it again with the same file once the
-# cause is gone.
+# Steps: take the update lock and the database lock, check the file (without --yes it is also looked at once before
+# you are asked, so that a wrong file is refused at once), stop the web app, the worker and the tunnel, drop and
+# recreate the database (owned by the app's role), load the dump AS THE APP USER (never as PostgreSQL's superuser: a
+# dump can carry any SQL), run migrate (the dump may be older than the code), start the services, check the web app
+# answers. The check and the load happen while both locks are held. If loading fails the database is left empty and
+# the services stopped: nothing half-restored ever runs. Run it again with the same file once the cause is gone.
 #
 # Every line printed is safe to paste. Tool output goes to the backup log.
 set -euo pipefail
@@ -71,15 +72,11 @@ check_trusted() {
     esac
 }
 
-main() {
-    local answer="" tunnel_was_up=0 shown
-    BACKUP_LOG=$(choose_log "$BACKUP_LOG")
-    # A bare name is looked up in the backup folder.
-    if [[ $dump != */* ]]; then dump=$BACKUP_DIR/$dump; fi
-
-    # Nothing is touched until the file has proved to be a dump backup.sh made (or, with --unlisted, a PostgreSQL dump).
+# check_dump: nothing is touched until the file has proved to be a dump backup.sh made (or, with --unlisted, a
+# PostgreSQL dump). Ends the script with a message if it hasn't.
+check_dump() {
     if ! as_app test -f "$dump" </dev/null 2>>"$BACKUP_LOG"; then
-        failed "restore" "that file isn't there, or the app user can't read it"
+        failed "restore" "that file isn't there, or the app user can't read it. Nothing was touched"
         exit 1
     fi
     if ((!unlisted)); then check_trusted; fi
@@ -87,6 +84,17 @@ main() {
         failed "restore" "that file isn't a PostgreSQL dump, see $BACKUP_LOG"
         exit 1
     fi
+}
+
+main() {
+    local answer="" tunnel_was_up=0 shown
+    BACKUP_LOG=$(choose_log "$BACKUP_LOG")
+    # A bare name is looked up in the backup folder.
+    if [[ $dump != */* ]]; then dump=$BACKUP_DIR/$dump; fi
+
+    # A first look before a person is asked, so that a wrong file is refused before anybody types. It does not count:
+    # the file is in the app user's folder and may change while the question is open or the locks are waited for.
+    if ((!assume_yes)); then check_dump; fi
 
     shown=$(basename -- "$dump")
     [[ $shown =~ $RE_BACKUP_NAME ]] || shown="the file you gave"
@@ -109,6 +117,10 @@ main() {
     # that lock already and hands it down (take_lock knows). Then the database lock, always in this order.
     take_lock update "$LOCK_WAIT" || { lock_failure $? "restore: an update or check" "nothing changed"; exit $?; }
     take_lock db "$LOCK_WAIT" || { lock_failure $? "restore: a backup or another restore" "nothing changed"; exit $?; }
+    # The check that counts: with both locks held (so no rotation can remove the file now), and the file is loaded
+    # below while they are still held. The question was asked before the locks were taken: holding them while a
+    # person reads would hold up every backup and update for as long as the question stays open.
+    check_dump
 
     log "restore from $shown"
     if systemctl is-active --quiet trailden-tunnel.service; then tunnel_was_up=1; fi

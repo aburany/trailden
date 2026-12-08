@@ -748,12 +748,17 @@ def test_an_update_request_that_ends_without_changing_anything_does_not_wipe_a_f
 
 
 def test_a_request_refused_for_its_lock_or_its_dump_does_not_wipe_a_failed_rollback(tmp_path: Path) -> None:
+    # (Since Akos' decision of 7 Dec an update request is refused as a whole while the record says
+    # rollback_failed, before its lock and its dump: see the tests below. Both refusals keep the record.)
     world = world_after_a_failed_rollback(tmp_path)
     record = (world.box.state / "update-result").read_text()
-    # A bootstrap runs by hand: the update is busy.
+    # A bootstrap runs by hand: the request is refused for the failed rollback before it even looks at that
+    # lock.
     holder = hold_lock_file(world.box.locks / "trailden-bootstrap.lock")
     try:
-        assert world.update("--from-request", request="update v0.10.0\n").returncode == 75
+        reply = world.update("--from-request", request="update v0.10.0\n")
+        assert reply.returncode == 1
+        assert REFUSED_AFTER_A_FAILED_ROLLBACK in reply.stdout
     finally:
         stop_holder(holder)
     assert (world.box.state / "update-result").read_text() == record
@@ -763,18 +768,26 @@ def test_a_request_refused_for_its_lock_or_its_dump_does_not_wipe_a_failed_rollb
     reply = world.update("--from-request", request="check\n", TRAINING_LOCK_DIR=str(plain))
     assert reply.returncode == 1
     assert (world.box.state / "update-result").read_text() == record
-    # The newest release, asked for properly, but the dump before it fails: still nothing was changed.
+    # The newest release, asked for properly, and a dump that would fail: it is never even taken.
     world.box.switch("backup-fails")
     reply = world.update("--from-request", request="update v0.10.0\n")
     assert reply.returncode == 1
-    assert "refused at 'backup'" in reply.stdout
+    assert REFUSED_AFTER_A_FAILED_ROLLBACK in reply.stdout
     assert (world.box.state / "update-result").read_text() == record
     assert world.head() == "v0.1.0"
 
 
-def test_an_update_from_a_request_that_really_starts_replaces_the_record_of_a_failed_rollback(
+# What update.sh says when the page asks for an update on top of a failed rollback (Akos' decision, 7 Dec).
+REFUSED_AFTER_A_FAILED_ROLLBACK = "refused: the last update failed and was not rolled back cleanly"
+
+
+def test_an_update_request_does_not_start_on_top_of_a_failed_rollback_and_the_record_stays(
     tmp_path: Path,
 ) -> None:
+    """After a rollback that failed the database may be half-migrated, or empty (cut off during the restore).
+    An update on top would take its pre-update dump of that state and, if it worked, write "updated" over the
+    only sign that something went wrong. So a request for an update is refused: no dump, no checkout, nothing
+    else. (Before, this was the test that such an update ran and replaced the record.)"""
     world = build_world(
         tmp_path,
         old=SWITCHED.format(name="old"),
@@ -787,11 +800,58 @@ def test_an_update_from_a_request_that_really_starts_replaces_the_record_of_a_fa
     world.box.switch("old-fails", on=False)
     world.box.switch("new-fails", on=False)
     assert_result(world.box.state / "update-result", outcome="rollback_failed")
+    record = (world.box.state / "update-result").read_text()
+    dumps = sorted(p.name for p in world.box.backups.iterdir())
+    world.box.clear_calls()
+    reply = world.update("--from-request", request="update v0.10.0\n")
+    assert reply.returncode == 1, reply.stdout
+    assert reply.stdout == (
+        f"{'update to v0.10.0:':<30} FAILED: {REFUSED_AFTER_A_FAILED_ROLLBACK}. Nothing was changed. "
+        "Repair it by hand first: see \"If an update fails\" in ops/README.md\n"
+    )
+    assert world.calls() == []  # no dump, no setup of any release
+    assert sorted(p.name for p in world.box.backups.iterdir()) == dumps
+    assert world.head() == "v0.1.0"
+    assert not (world.box.fake / "result-seen-by-the-new-setup").exists()
+    assert (world.box.state / "update-result").read_text() == record
+    log = (world.box.root / "update.log").read_text()
+    assert "update request for v0.10.0 refused: the record says rollback_failed" in log
+    # A check still runs, and leaves the record alone.
+    check = world.update("--from-request", request="check\n")
+    assert check.returncode == 0, check.stdout
+    assert state_file(world.box.state / "update-check")["outcome"] == "ok"
+    assert (world.box.state / "update-result").read_text() == record
+    # A run by hand works as before, and its result replaces the record: that is how root clears it.
+    by_hand = world.update("v0.10.0")
+    assert by_hand.returncode == 0, by_hand.stdout
+    assert_result(world.box.state / "update-result", outcome="updated", to="v0.10.0")
+    assert world.head() == "v0.10.0"
+
+
+def test_an_update_request_after_a_cut_off_update_is_refused_too(tmp_path: Path) -> None:
+    # A cut-off update is recorded as rollback_failed with the step "none" (update.sh, note_cut_off): the same
+    # rule.
+    world = build_world(tmp_path)
+    (world.box.state / "update-result").write_text(RUNNING)
+    reply = world.update("--from-request", request="update v0.10.0\n")
+    assert reply.returncode == 1
+    assert CUT_OFF in reply.stdout
+    assert REFUSED_AFTER_A_FAILED_ROLLBACK in reply.stdout
+    assert world.calls() == []
+    assert world.head() == "v0.1.0"
+    assert_result(world.box.state / "update-result", outcome="rollback_failed", step="none", to="v0.10.0")
+
+
+def test_an_update_request_after_a_plain_rollback_still_runs(tmp_path: Path) -> None:
+    # rolled_back is not a problem: the old release runs and the database is as it was. The button works.
+    world = build_world(tmp_path, newest=SWITCHED.format(name="new") + "true\n")
+    world.box.switch("new-fails")
+    assert world.update("v0.10.0").returncode == 1
+    world.box.switch("new-fails", on=False)
+    assert_result(world.box.state / "update-result", outcome="rolled_back", step="bootstrap")
     reply = world.update("--from-request", request="update v0.10.0\n")
     assert reply.returncode == 0, reply.stdout
-    # From the moment it changed something (the checkout) it said "running" ...
-    assert_result(world.box.fake / "result-seen-by-the-new-setup", outcome="running", to="v0.10.0")
-    # ... and its own end is the new record.
+    assert world.head() == "v0.10.0"
     assert_result(world.box.state / "update-result", outcome="updated", to="v0.10.0")
 
 
@@ -814,15 +874,15 @@ def test_an_update_request_that_is_refused_does_replace_a_plain_rollback(tmp_pat
 
 def test_a_request_right_after_a_cut_off_update_cannot_wipe_what_was_just_recorded(tmp_path: Path) -> None:
     # The update was cut off after the checkout: the code is on the new release, half set up. The page may
-    # still offer "Update to v0.10.0"; root's answer would be "already running", and the problem would be
-    # gone.
+    # still offer "Update to v0.10.0"; root's answer used to be "already running" (and before fix 7 of ops-1,
+    # the problem was gone). Now the request is refused before anything else (Akos' decision, 7 Dec).
     world = build_world(tmp_path)
     git(world.code, "fetch", "-q", "--tags", "origin")
     git(world.code, "checkout", "-q", "v0.10.0")
     (world.box.state / "update-result").write_text(RUNNING)
     reply = world.update("--from-request", request="update v0.10.0\n")
     assert CUT_OFF in reply.stdout
-    assert "v0.10.0 is already running" in reply.stdout
+    assert REFUSED_AFTER_A_FAILED_ROLLBACK in reply.stdout
     assert_result(world.box.state / "update-result", outcome="rollback_failed", step="none", to="v0.10.0")
 
 

@@ -224,6 +224,18 @@ step_database() {
     if [[ $(runuser -u postgres -- psql -XqtAc "SELECT 1 FROM pg_roles WHERE rolname = '$APP_USER'" </dev/null 2>>"$LOG") != 1 ]]; then
         runuser -u postgres -- psql -Xqc "CREATE ROLE $APP_USER LOGIN" </dev/null >>"$LOG" 2>&1 || { failed "database" "can't create the role"; return 1; }
     fi
+    # PostgreSQL's own log must not hold the app's values (where Ákos trains, say). A write that fails (a unique or a
+    # check violation) is logged with its statement, values inline (Django binds them on the client), and a DETAIL line
+    # ("Failing row contains (...)", "Key (...)=(...) already exists"). For the app's role: no statement and no detail
+    # in what is logged; the error line itself stays. Set on the role, not the database: restore.sh makes the database
+    # again, and the role is also the one that loads a dump and fills the restore test's copy. Set on every run (a role
+    # an older release made has neither); it applies to sessions that start afterwards. Only a superuser can change
+    # either setting, so the app can't put them back.
+    if ! runuser -u postgres -- psql -Xq -v ON_ERROR_STOP=1 \
+        -c "ALTER ROLE $APP_USER SET log_min_error_statement = panic" \
+        -c "ALTER ROLE $APP_USER SET log_error_verbosity = terse" </dev/null >>"$LOG" 2>&1; then
+        failed "database" "can't set what PostgreSQL logs for the app's role"; return 1
+    fi
     if [[ $(runuser -u postgres -- psql -XqtAc "SELECT 1 FROM pg_database WHERE datname = '$APP_USER'" </dev/null 2>>"$LOG") != 1 ]]; then
         runuser -u postgres -- createdb -E UTF8 --locale=C.UTF-8 -T template0 -O "$APP_USER" "$APP_USER" </dev/null >>"$LOG" 2>&1 ||
             { failed "database" "can't create the database"; return 1; }

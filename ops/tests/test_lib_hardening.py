@@ -400,6 +400,40 @@ def test_the_hash_of_a_dump_is_the_size_and_sha256_of_the_plain_file_and_nothing
     assert time.monotonic() - started < 10
 
 
+def test_a_stream_is_passed_on_unchanged_and_root_notes_its_size_and_sha256(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    # backup.sh puts this between pg_dump and the app user's file: the hash is of the bytes as they went by.
+    data = bytes(range(256)) * 9000  # more than one block, every byte value
+    source = tmp_path / "in"
+    source.write_bytes(data)
+    note = tmp_path / "note"
+    note.write_text("")
+    copy = tmp_path / "out"
+    reply = bash(box, f"backup_hash_stream '{note}' <'{source}' >'{copy}'; echo status=$?")
+    assert reply.stdout == "status=0\n", reply.stderr
+    assert copy.read_bytes() == data
+    assert note.read_text() == f"{len(data)} {hashlib.sha256(data).hexdigest()}\n"
+    # Nothing to read: an empty stream has a size and a hash too.
+    reply = bash(box, f"backup_hash_stream '{note}' </dev/null >/dev/null; echo status=$?")
+    assert (reply.stdout, note.read_text()) == ("status=0\n", f"0 {hashlib.sha256(b'').hexdigest()}\n")
+
+
+def test_a_stream_whose_reader_went_away_is_a_failure_and_no_hash_is_noted(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    note = tmp_path / "note"
+    note.write_text("")
+    reply = bash(
+        box,
+        f"set -o pipefail; head -c 5000000 /dev/zero | backup_hash_stream '{note}' | head -c 10 >/dev/null;"
+        " echo status=${PIPESTATUS[1]}",
+    )
+    assert reply.stdout == "status=1\n", reply.stdout + reply.stderr
+    assert note.read_text() == ""
+    assert "Traceback" not in reply.stderr
+
+
 def test_hashing_is_bounded_in_time(box: Sandbox, tmp_path: Path) -> None:
     write_script(box.bin / "python3", "#!/bin/bash\nsleep 30\n")
     path = tmp_path / "dump"

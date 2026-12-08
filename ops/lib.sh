@@ -635,12 +635,39 @@ finally:
     os.close(fd)
 print(size, digest.hexdigest())
 '
-# backup_fingerprint FILE: prints "<size> <sha256>" of a dump, which is read AS THE APP USER and only if it is a plain file
-# (not a link, not a pipe or a device: opened without blocking, so a pipe planted in the folder can't hang root). The size
-# and the hash are of the very file that was opened. Bounded in time. Returns 1 for anything else.
+# backup_fingerprint FILE [SECONDS]: prints "<size> <sha256>" of a dump, which is read AS THE APP USER and only if it is a
+# plain file (not a link, not a pipe or a device: opened without blocking, so a pipe planted in the folder can't hang root).
+# The size and the hash are of the very file that was opened. Bounded in time (HASH_TIMEOUT, or SECONDS): then the
+# status is timeout's, 124 or 137. Returns 1 for anything else.
 backup_fingerprint() {
-    as_app timeout --kill-after=10 "$HASH_TIMEOUT" python3 -I -c "$HASH_PROGRAM" "$1" </dev/null 2>/dev/null
+    as_app timeout --kill-after=10 "${2:-$HASH_TIMEOUT}" python3 -I -c "$HASH_PROGRAM" "$1" </dev/null 2>/dev/null
 }
+
+# The program backup_hash_stream runs, as root.
+readonly STREAM_HASH_PROGRAM='
+import hashlib, os, sys
+digest, size = hashlib.sha256(), 0
+try:
+    while True:
+        block = os.read(0, 1 << 20)
+        if not block:
+            break
+        digest.update(block)
+        size += len(block)
+        view = memoryview(block)
+        while view:
+            view = view[os.write(1, view):]
+    with open(sys.argv[1], "w") as note:
+        note.write(f"{size} {digest.hexdigest()}\n")
+except OSError:
+    sys.exit(1)
+'
+# backup_hash_stream NOTE: passes its input on to its output unchanged and, once all of it has gone by, writes
+# "<size> <sha256>" of those bytes into NOTE (a file of root's own, in a folder only root can write). Runs as root,
+# between pg_dump and the app user's file: the hash in the manifest is then of the bytes pg_dump sent, never of a
+# file in the app user's folder, which the app could have swapped for one of its own while the dump was written.
+# Fails (and writes nothing) when its reader goes away before the end.
+backup_hash_stream() { python3 -I -c "$STREAM_HASH_PROGRAM" "$1"; }
 
 # tag_is_newer NEW CURRENT: 0 when release tag NEW (vN.N.N) is a higher version than CURRENT. Anything else: 1.
 tag_is_newer() {
@@ -658,12 +685,15 @@ readonly BACKUP_KEEP_MONTHS=12       # ... and the newest nightly dump of each o
 readonly BACKUP_KEEP_PRE_UPDATE=5    # ... and, apart from those, the newest 5 pre-update dumps
 
 # list_backups: the dump names in the backup folder, one per line (read as the app user; "?" replaces odd characters
-# in other names, so a name can never fake a second line).
+# in other names, so a name can never fake a second line). Returns 1, and prints nothing, when the folder can't be
+# listed (the app user closed it or killed the "ls", the dataset had a hiccup): a listing that failed is never
+# taken for an empty folder, or a manifest entry would be dropped because its file "is gone".
 list_backups() {
-    local LC_ALL=C name
+    local LC_ALL=C name listing
+    listing=$(as_app ls -A -q -- "$BACKUP_DIR" 2>/dev/null) || return 1
     while IFS= read -r name; do
         if [[ $name =~ $RE_BACKUP_NAME ]]; then printf '%s\n' "$name"; fi
-    done < <(as_app ls -A -q -- "$BACKUP_DIR" 2>/dev/null || true)
+    done <<<"$listing"
     return 0
 }
 
@@ -705,10 +735,13 @@ manifest_names() {
 }
 
 # manifest_write DROP_NAMES NEW_LINE: rewrites the manifest without the dumps in DROP_NAMES (one per line) and with
-# NEW_LINE added (empty: nothing added). Under the db lock (callers hold it); the file is replaced atomically.
+# NEW_LINE added (empty: nothing added). An older line of NEW_LINE's own name is dropped too: a name comes back when the
+# clock was set back, and the new dump is the one that is in the folder now. Under the db lock (callers hold it); the
+# file is replaced atomically.
 manifest_write() {
     local LC_ALL=C line name text="" gone
     gone=$'\n'$1$'\n'
+    if [[ -n $2 ]]; then gone+=${2%% *}$'\n'; fi
     while IFS= read -r line; do
         name=${line%% *}
         [[ $gone == *$'\n'"$name"$'\n'* ]] && continue
@@ -730,25 +763,28 @@ backup_trust() {
 }
 
 # listed_backups: the dumps the manifest names that are still in the folder, one name per line (by name only: the
-# sha256 is checked by backup_trust where a dump is used).
+# sha256 is checked by backup_trust where a dump is used). Returns 1 when the folder can't be listed (list_backups).
 listed_backups() {
-    local name
+    local name names
     local -A listed=()
+    names=$(list_backups) || return 1
     while IFS= read -r name; do listed[$name]=1; done < <(manifest_names)
     while IFS= read -r name; do
-        if [[ -n ${listed[$name]:-} ]]; then printf '%s\n' "$name"; fi
-    done < <(list_backups)
+        if [[ -n $name && -n ${listed[$name]:-} ]]; then printf '%s\n' "$name"; fi
+    done <<<"$names"
     return 0
 }
 
-# unlisted_backups: the dump-shaped names in the folder that the manifest doesn't list.
+# unlisted_backups: the dump-shaped names in the folder that the manifest doesn't list. Returns 1 when the folder
+# can't be listed.
 unlisted_backups() {
-    local name
+    local name names
     local -A listed=()
+    names=$(list_backups) || return 1
     while IFS= read -r name; do listed[$name]=1; done < <(manifest_names)
     while IFS= read -r name; do
-        if [[ -z ${listed[$name]:-} ]]; then printf '%s\n' "$name"; fi
-    done < <(list_backups)
+        if [[ -n $name && -z ${listed[$name]:-} ]]; then printf '%s\n' "$name"; fi
+    done <<<"$names"
     return 0
 }
 

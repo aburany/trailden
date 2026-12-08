@@ -11,6 +11,9 @@
 # or wait, and only two exact shapes are accepted. An update request must name the newest release root's own fetch
 # finds, and it must be newer than the one running.
 #
+# An update request from the page is refused, and nothing is done, while update-result says rollback_failed: see
+# run_update.
+#
 # An update: fetch, take a pre-update dump (ops/backup.sh --before-update, which says which file it made), check the new
 # tag out, run ITS bootstrap.sh --non-interactive. If that fails the old commit is checked out again, that very dump is
 # restored when the migrations changed, can't be compared, or the bootstrap was cut off by its time limit (then
@@ -129,7 +132,8 @@ take_request() {
 #   - a plain rollback (rolled_back: not a problem, the old release runs) is not replaced by "busy" or
 #     "bad_request"; an update request that is refused does replace it, or the button would seem to do nothing.
 # An update that really starts (run_update, from the checkout on) and every run by hand write as always: that is
-# also how root clears the record.
+# also how root clears the record. (On top of rollback_failed an update request never gets that far: run_update refuses
+# it first, see there.)
 record_is_kept() {
     ((REQUEST_ANSWER)) || return 1
     case $(result_value outcome) in
@@ -413,6 +417,16 @@ run_update() {
     local tag=$1 source=$2 newest dump name_file status=0
     FROM=$(current_release)
     TO=$tag
+    # Not from the page on top of a failed rollback (also the record of an update that was cut off, note_cut_off). The
+    # database may then be half-migrated, or empty (cut off in the middle of a restore): an update would take its
+    # pre-update dump of that state and, if it worked, write "updated" over the only sign that something went wrong.
+    # So nothing is done, not even a fetch, and the record stays (this run has changed nothing, so write_result
+    # would keep it anyway). A run by hand is not held back: that is how root clears the record once the app is right.
+    if [[ $source == request && $(result_value outcome) == rollback_failed ]]; then
+        log "update request for $tag refused: the record says rollback_failed; repair by hand, then run ops/update.sh by hand"
+        failed "update to $tag" "refused: the last update failed and was not rolled back cleanly. Nothing was changed. Repair it by hand first: see \"If an update fails\" in ops/README.md"
+        return 1
+    fi
     # A bootstrap run by hand works in the very checkout, virtualenv and units this update is about to change. So the
     # update takes the bootstrap lock itself, before it changes anything, and the bootstraps it starts are handed it
     # (take_lock): they never wait for it. A bootstrap that is running now makes this update "busy": nothing was

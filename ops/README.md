@@ -51,6 +51,14 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/srv/training/data/unpacked/<UTC time>/`, `<UTC time>.inventory.txt`, `.inventory.json` | what `inventory.sh` unpacked, and its report, next to it. Yours to delete | training, 750 |
 | `/var/log/training-bootstrap.log` | output of apt, uv and the database tools during setup | root, 600 |
 
+The three logs in `/var/log` (`training-update.log`, `training-backup.log`, `training-bootstrap.log`) are never rotated:
+they grow until you empty one by hand (`truncate -s 0 /var/log/training-backup.log`; the scripts only ever append).
+
+The scripts read a few `TRAINING_*` environment variables that only the tests set: each points a path, a time limit or
+a program somewhere else, and `TRAINING_CONF_DIR` also switches off the check that the script runs as root. The
+systemd units start with a clean environment and nothing the app writes can set one, but an `export TRAINING_...` left
+in root's shell would quietly redirect a script you run by hand: `env | grep TRAINING_` should print nothing first.
+
 The app user is `training`, uid and gid **568**: on TrueNAS, the one id that is the same on the NAS and in
 the container (`uid_map` row `568 568 1`), so it owns `data` on both sides. PostgreSQL 16 keeps its
 database on the container's own disk; the app connects as `training` over the local socket (peer login,
@@ -63,7 +71,7 @@ and a re-run changes only what is missing or different.
 
 | Step | What it does |
 |---|---|
-| packages, uv, user, python, database | as before: apt packages, the pinned uv, the `training` user, `uv sync` into `/opt/training/venv`, the PostgreSQL role and database. `packages` asks apt only when a package is really missing (`dpkg-query`), so an update doesn't fail because a mirror is down for a day; when it does, it first brings Cloudflare's signing key up to date from `ops/keys/` (the `apt-get update` there reads Cloudflare's list too) and installs only what is missing |
+| packages, uv, user, python, database | as before: apt packages, the pinned uv, the `training` user, `uv sync` into `/opt/training/venv`, the PostgreSQL role and database. `database` also tells PostgreSQL, on every run, to keep the app's values out of its own log (see below the table). `packages` asks apt only when a package is really missing (`dpkg-query`), so an update doesn't fail because a mirror is down for a day; when it does, it first brings Cloudflare's signing key up to date from `ops/keys/` (the `apt-get update` there reads Cloudflare's list too) and installs only what is missing |
 | state | makes `/var/lib/trailden-state` if it is missing (root, 755; one that is there is refused if it is a link, not root's own, or writable by anybody else) and removes the files older releases left in the app's home (`release`, `update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`), by name, with `rm -f`: never read, never followed |
 | updates | points git at the read-only deploy key, with `BatchMode=yes` (git never waits for a question; set on every run, so an existing install gets it) |
 | secret key | if `TRAILDEN_SECRET_KEY` isn't in `secrets.env`, makes one (64 URL-safe characters from Python's `secrets`) and stores it. Never printed, never on a command line. A key that is there but shorter than 32 characters is not replaced: the step fails and says so |
@@ -89,6 +97,17 @@ hand waits for a running update, and an update that finds a bootstrap running do
 `update: a bootstrap (ops/bootstrap.sh) is running, nothing done` (exit 75; a request from the page is answered `busy`).
 A run by hand gives the lock back before the last step, the Garmin key prompt: the setup is done by then, and the
 prompt may stay open for as long as your terminal does.
+
+**PostgreSQL's own log** (`/var/log/postgresql/`) would otherwise hold the app's values (where you train, say) whenever a
+write fails: the statement, values inline, and a `DETAIL` line ("Failing row contains (...)"). So `bootstrap.sh` (step
+`database`, on every run) sets two things on the `training` role: `log_min_error_statement = panic` (no statement) and
+`log_error_verbosity = terse` (no `DETAIL`, `HINT` or `CONTEXT`). The error line itself is still logged
+(`... violates check constraint ...`), and only a superuser can change either setting. It applies to sessions that start
+afterwards (an update restarts the web app and the worker). To see them: `runuser -u postgres -- psql -XtAc "SELECT setconfig FROM
+pg_db_role_setting WHERE setrole = 'training'::regrole"` prints
+`{log_min_error_statement=panic,log_error_verbosity=terse}`. What is still logged: an error whose own message quotes a value
+the database could not read, such as `invalid input syntax for type integer: "..."`; that needs a bug that sends text
+where a number belongs.
 
 Changing `app.env` or `secrets.env` by hand does not restart anything. Run
 `systemctl restart trailden-web trailden-worker` afterwards.
@@ -384,9 +403,15 @@ has never run is not (the first one runs on the first of the month).
 request that changes nothing never wipes that record. While the file says `rollback_failed`, no answer to a request is
 written into it (`busy`, `bad_request`, `refused`, `current`): the answer is still printed (the journal of
 `trailden-update.service`) and noted in the update log. While it says `rolled_back`, `busy` and `bad_request` are not
-written; an update request that is refused is, so that the button does not seem to do nothing. The record is replaced by
-the next update that really starts (it has taken its dump and is about to switch the code), and by every
-`ops/update.sh vN.N.N` run by hand: that is how you clear it once the app is right again.
+written; an update request that is refused is, so that the button does not seem to do nothing, and the next update that
+really starts (it has taken its dump and is about to switch the code) replaces it.
+
+While the file says `rollback_failed` (also the record of an update that was cut off, step `none`), "Update to vN.N.N" from
+the page is **refused** and does nothing at all: no fetch, no dump, no checkout. After a rollback that failed, the database
+may be half-migrated or even empty, and an update on top would take its pre-update dump of that and, if it worked, write
+`updated` over the only sign that something went wrong. The refusal is in the journal of `trailden-update.service` and in
+the update log; the record stays. "Check for updates" still runs. Only `ops/update.sh vN.N.N` run by hand replaces the
+record: that is how you clear it once the app is right again (see "If an update fails").
 
 ## Updates
 
@@ -521,8 +546,8 @@ the new release's bootstrap runs into its 15 minutes, the old `update.sh` does n
 restores the dump only when the list of applied migrations has changed by then. After such a rollback look yourself:
 `systemctl is-active trailden-migrate` (see "If an update fails", point 4). The other things `update.sh` itself does
 since that release are not there for that one update either: a full disk can still end `restore.sh` in the middle of
-its rollback, and its own `busy` or `bad_request` can still replace an older record. The new `update.sh` runs from the
-next check or request on.
+its rollback, its own `busy` or `bad_request` can still replace an older record, and an update request on top of a failed
+rollback is not refused. The new `update.sh` runs from the next check or request on.
 
 The first release that has these scripts has to be installed by hand (the old checkout has no `update.sh` yet):
 `git -C /opt/training/app fetch --tags && git -C /opt/training/app checkout vN.N.N && /opt/training/app/ops/bootstrap.sh`.
@@ -536,21 +561,43 @@ To release: tag a commit `vN.N.N` and push the tag. The NAS notices it at the ne
 was off runs at the next start). The dump is `pg_dump --format=custom` of the `training` database, made logged in as the app's own database role (not as
 PostgreSQL's superuser: what is in the database is the app's), written into a temporary name by the app user, **read back
 completely** (`pg_restore -f /dev/null` as the app user reads every block; the table of contents alone would not notice a file
-cut short), its size and sha256 noted, made mode 640, renamed to
+cut short), made mode 640, renamed to
 `/srv/training/data/backups/trailden-<UTC yyyymmddTHHMMSSZ>.dump` and **entered in the manifest**, `/var/lib/trailden-state/backups`
-(root's own: the app user can't write it). The update's dump has `-pre-update` before `.dump`. If the manifest can't be written
-the new dump is removed again and the run is a `write_failed`.
+(root's own: the app user can't write it). The size and sha256 in the manifest are **root's own**: root takes them from the
+bytes on their way from `pg_dump` to the file, not from the file afterwards. After the rename the file in the folder must have
+exactly that size and sha256; if it hasn't (the app put another file in its place while it was written, or the disk did not
+keep it), it is removed, nothing is listed and the run is a `write_failed`. The update's dump has `-pre-update` before `.dump`. If the manifest can't be written
+the new dump is removed again and the run is a `write_failed`. `pg_dump` has a time limit of its own, **10 minutes**: a
+dump that hangs (a lock it waits for, a stalled disk) fails as `dump_failed` and gives the database lock back, instead of
+holding it until the unit's hour is up. The limit runs as the app user, like `pg_dump` itself, so a taken-over app can
+stop it too: such an app can make any backup or update fail (see "What root starts as the app user").
 
 **The backup folder belongs to the app user, so a file in it proves nothing.** Only dumps the manifest lists, whose size and sha256
 still match (read as the app user, only as a plain file: a link or a pipe in its place is refused, never waited for), are
 restored, tested or rotated away. Any other dump-shaped file is **never deleted and never restored**, and is counted as
 `unlisted_files` in `backup-result` and `restore-test-result`. A listed dump that has changed is not rotated away either, and
-leaves the manifest. What this stops is a crafted or swapped dump being put to use by root; it does not stop the app user
-deleting dumps (it owns the folder: the NAS dataset's snapshots are the protection there). One thing it cannot close: a file
-could be swapped for another in the instant between the check and the restore; the restore then runs as the app's own database
-role, so what it can do is what the app could do to its own database anyway.
+leaves the manifest. What a listed dump proves is that its bytes are the ones `pg_dump` sent to root, nothing more: what is
+in them is the app's own database, which an app that was taken over can change before the dump. What this stops is a crafted
+or swapped file being put to use by root, whenever it was put there; it does not stop the app user
+deleting dumps (it owns the folder: the NAS dataset's snapshots are the protection there).
 
-Rotation runs after a good dump only, so a failing night never shrinks the stock. It goes by the date **in the file name** (of the
+`restore.sh` takes its two locks (the update lock, then the database lock) first, then checks the file against the manifest,
+then loads it while it still holds both. So the rotation of a backup can't remove the file in between, and a file that changed
+while `restore.sh` waited for the locks is refused, with nothing touched. (Without `--yes` the file is also looked at once
+before you are asked to type `RESTORE`, so a wrong file is refused at once; the locks are taken only after you have answered,
+so an open question never holds up a backup or an update.) One gap is left: the time between that check and the load, while
+the services are stopped and the database is made again (seconds, or longer if a service is slow to stop). A file swapped in that moment is loaded, as the app's own
+database role, so it can do no more than the app could do to its own database anyway.
+
+**If a load fails**, the live database is already gone: it stays **empty**, and the web app, the worker and the tunnel stay
+stopped (nothing half-restored ever runs). Read why at the end of `/var/log/training-backup.log` (as root; don't paste it
+without reading it first). Then run `ops/restore.sh` again with the same dump once the cause is gone, or with the next newest
+listed dump (`ls -l /srv/training/data/backups`). If no listed dump will load, see "After a disaster" (`--unlisted`). Don't run
+`ops/bootstrap.sh` or start the services before a restore has worked: on an empty database they would set up a new, empty app.
+
+Rotation runs after a good dump only, so a failing night never shrinks the stock. That is by design, and it has one
+consequence: when the dataset is full, the dump fails, so nothing is rotated and nothing is freed, and backups stop for
+good until you delete files by hand (`backup-result` says `dump_failed` every night). It goes by the date **in the file name** (of the
 dumps the manifest lists), and
 touches only names of exactly that shape (anything else in the folder is left alone):
 
@@ -563,6 +610,11 @@ The dump the monthly restore test takes (`--fresh`) is a nightly dump like any o
 dumps the manifest lists, and whose content is unchanged, are ever deleted. So the dumps that were in the folder before
 the release that brought the manifest are never rotated away: delete them by hand when you are sure you don't need them.
 
+If the folder can't be listed right after a good dump (the app user closed it for a moment, or the dataset had a hiccup),
+nothing is rotated and no entry leaves the manifest: a listing that failed is never taken for an empty folder. The line then
+says `not rotated: the backup folder could not be listed`, `kept` in `backup-result` is the number of dumps the manifest lists,
+and the next good night catches up. A restore test that can't list the folder is a `restore_failed`, never a `no_backup`.
+
 **Secrets are not in a dump.** They are in `/etc/training` (the Garmin key, the tunnel token, the Access settings), on the
 container's own disk: type them again after a disaster. The folder is on the NAS dataset, so the dumps survive the loss of the
 container, and the dataset's snapshots cover them.
@@ -571,11 +623,20 @@ container, and the dataset's snapshots cover them.
 dump (so the one it tests is seconds old), checks that the disk of PostgreSQL's data folder has at least **twice the live
 database's size** free (else the result is `no_space` and nothing is restored: a full disk would stop the live database too),
 restores the dump **as the app user** into the scratch database `trailden_restore_test` (always dropped
-again, even after a failure), and compares the number of rows of every table with the live database, and the list of
+again, even after a failure; one left by a test that was killed hard is dropped first, before the space check), and compares the number of rows of every table with the live database, and the list of
 applied migrations. The tables that change every minute are left out: `procrastinate_*` (the job queue) and
-`core_workerheartbeat`. The counts are asked for as the app user too. The result is `ok`, `count_mismatch` (with the table names
+`core_workerheartbeat`. Any other table that gets a row between the dump and the count shows as a `count_mismatch` that is
+not one: the live database is counted minutes after the dump. Fine today (only those two tables change on their own);
+it will start to happen once a nightly job writes while the test runs (about 05:00 on the 1st), and then that table has
+to be added to that list (`busy` in `ops/restore-test.sh`). The counts are asked for as the app user too. The result is `ok`, `count_mismatch` (with the table names
 and numbers, never row contents), `restore_failed`, `no_backup` (no dump in the manifest, whatever else is in the folder) or
-`no_space`. Without `--fresh` it tests the newest nightly dump, so a row added since shows as a mismatch:
+`no_space`. Table names are the app's, so only a name made of `a-z`, `0-9` and `_` is ever shown: a table with any other name
+counts as one that differs, is named `odd_name`, and nothing of its name or count is printed.
+After that (also after a test that failed) it reads **every** dump the manifest lists, the newest first, and prints one
+more line: `listed dumps (N read, all match): ok`, or how many no longer match their record (a dump the app user, or the
+disk, spoiled after it was made: it still counts in `kept`, and `restore.sh` would refuse it on the day you need it). It
+prints numbers only, never names, and stops reading after 15 minutes in all (the rest is counted as not read). The status
+page does not show this line: read it in `journalctl -u trailden-restore-test` or at the end of the backup log. Without `--fresh` it tests the newest nightly dump, so a row added since shows as a mismatch:
 run `ops/backup.sh` first if you want to try it by hand.
 
 ## Describing an export
@@ -670,7 +731,9 @@ either a mistake or an attack, and you decide which.
 ## If an update fails
 
 The status page says `rolled_back` (the old release is running again; look at `/var/log/training-update.log` for why) or
-`rollback_failed` (the app may be stopped). For `rollback_failed`:
+`rollback_failed` (the app may be stopped). While it says `rollback_failed`, the page's "Update to vN.N.N" is refused and
+changes nothing (the database may be half-migrated or empty, and an update on top would hide that); "Check for updates"
+still works. Repair by hand, then clear the record with `ops/update.sh vN.N.N` (point 7 below). For `rollback_failed`:
 
 1. `ops/manage.sh status-report` and `systemctl status trailden-web` tell what runs. The log
    `/var/log/training-update.log` has the detail (as root; don't paste it without reading it first).
@@ -692,6 +755,10 @@ The status page says `rolled_back` (the old release is running again; look at `/
    The old release doesn't know it and never removes it.
 6. If nothing helps, check out the last good release (`git -C /opt/training/app checkout vN.N.N`) and run `ops/bootstrap.sh`;
    the dumps in `backups/` are the way back for the data.
+7. Last, when the app is right again (`ops/manage.sh status-report`, and the page): clear the record by hand with
+   `ops/update.sh vN.N.N`, the release you are now on (`git -C /opt/training/app describe --tags`). It answers
+   `update (vN.N.N is already running): ok` and writes `current`, and the problem leaves the status report. Until you do,
+   the page's "Update to vN.N.N" stays refused; a button can't clear the record.
 
 ### If an update was cut off
 
@@ -700,10 +767,9 @@ A restart of the container, `systemctl stop trailden-update`, the unit's two-hou
 runs (the daily check, a button, or you) sees that nobody holds the update lock any more, prints
 `the last update, vA to vB, was cut off before it ended` and records it as `rollback_failed` with the step `none`: the
 status report then lists the problem `update_rollback_failed`. (Until that run the page says "running"; after two
-hours it shows the buttons again.) **Don't use the buttons for this.** A press that is refused, or that finds the
-release "already running", leaves the record as it is. But an "Update to ..." that does start is a whole new update on
-top of whatever the cut-off one left behind (if it was cut off inside a rollback, that can be an empty database, which
-the new update would dump, migrate and call `updated`), and its result replaces the record. Repair by hand first. As root:
+hours it shows the buttons again.) The buttons can't make it worse: from then on "Update to ..." is refused and changes
+nothing (an update on top of whatever the cut-off one left behind, an empty database if it was cut off inside a
+rollback, would dump it, migrate it and call it `updated`), and a check leaves the record as it is. Repair by hand. As root:
 
 1. `systemctl is-active trailden-migrate`: if it says `active`, a migration is still running. Let it finish, or
    `systemctl stop trailden-migrate`. (After a restart of the container it never is.)
@@ -722,4 +788,4 @@ the new update would dump, migrate and call `updated`), and its result replaces 
 6. `ops/manage.sh status-report`, and look at the page.
 7. Last, when the app is right again: `ops/update.sh vN.N.N` with the release you are now on. It answers
    `update (vN.N.N is already running): ok`, and that replaces the record, so the problem leaves the status report.
-   A button can't do that: only a run by hand, or a later update that really starts (see "What the status page reads").
+   A button can't do that: only a run by hand (see "What the status page reads").
