@@ -418,8 +418,8 @@ record: that is how you clear it once the app is right again (see "If an update 
 The status page has an "Updates" box with two buttons. The web app can't run code as root, so a button only leaves a note:
 
 1. "Check for updates" writes `check`, and "Update to vN.N.N" (shown only when the last check found a newer release) writes
-   `update vN.N.N`, as one line in `/var/lib/training/update-request`. The line is written to a temporary name and renamed
-   into place. The page only offers the release it read itself from `update-available`, and refuses any other version
+   `update vN.N.N`, as one line in `/var/lib/training/update-request`. The line is written to a temporary name and linked
+   into place, which fails when a request is already there (the page then answers 409; the waiting one is kept). The page only offers the release it read itself from `update-available`, and refuses any other version
    in the form.
 2. `trailden-update.path` sees the file and starts `trailden-update.service`, which runs `ops/update.sh --from-request` as root.
 3. `update.sh` takes the note first of all: it reads it (at most 64 bytes, ASCII, and only if it is a plain file: it is opened
@@ -433,7 +433,10 @@ The status page has an "Updates" box with two buttons. The web app can't run cod
    (`busy` is not written over the record of an update that failed: see "What the status page reads".)
    The same goes for an update request while `ops/bootstrap.sh` runs by hand (a check is not held up by that). If
    the lock can't be used at all (`/run/trailden` isn't root's own folder), that is a refusal at step `lock`, not `busy`.
-   The page itself also refuses a button press (409) while a request is waiting or an update is running.
+   The page itself also refuses a button press (409) while a request is waiting or an update is running, and for 15
+   seconds after its last press (its own record, `/var/lib/training/update-request-sent`; root never reads it). While
+   `update-result` says `rollback_failed`, the page offers no "Update to" button and refuses a press of it too (409);
+   "Check for updates" still works.
 5. If the path unit is down, nothing picks the request up, and it stays in the folder: the page says "A request is
    waiting" and shows no buttons. Run `ops/update.sh --from-request` as root to take it by hand (or delete
    `/var/lib/training/update-request`), and look at `systemctl status trailden-update.path`. systemd stops the

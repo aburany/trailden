@@ -21,7 +21,8 @@ readonly SECRETS=$CONF_DIR/secrets.env
 readonly APP_ENV=$CONF_DIR/app.env        # settings that are not secret: host names, the Cloudflare Access values
 readonly UNIT_DIR=${TRAINING_UNIT_DIR:-/etc/systemd/system}
 # The app's own folder. Only one file is in it that matters here: update-request, which the web app writes and root
-# only reads and deletes. Tests point TRAINING_STATE_DIR at a temporary folder.
+# only reads and deletes. The folder also holds update-request-sent, the web app's own record of its last press (for
+# the 15 s between two presses); root never reads it. Tests point TRAINING_STATE_DIR at a temporary folder.
 readonly STATE_DIR=${TRAINING_STATE_DIR:-$APP_HOME}
 readonly UPDATE_REQUEST_FILE=$STATE_DIR/update-request    # written by the web app: "check" or "update vN.N.N"
 # Everything root writes for the status page is in a folder of its own that only root can write (root:root, 755),

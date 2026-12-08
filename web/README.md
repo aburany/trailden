@@ -27,7 +27,8 @@ failure it was (see "How it works").
 | Team, audience or allowed emails not set         | 503 "Login not configured yet"  | `access_not_configured`     |
 | Cloudflare's keys can't be had                   | 503 "Login check unavailable"   | `access_keys_unavailable`   |
 | Database can't make the athlete row              | 503 "Login check unavailable"   | `access_database_unavailable` |
-| No token / not a token / too long (8 KiB)        | 403 "Forbidden"                 | `access_missing_token`, `access_malformed` |
+| Token header line over 8,190 bytes (see below)   | 431, from gunicorn, not the app | none (gunicorn logs a line) |
+| No token / not a token / over 8,192 characters   | 403 "Forbidden"                 | `access_missing_token`, `access_malformed` |
 | Not RS256 (incl. `none`, HS256)                  | 403                             | `access_bad_algorithm`      |
 | No `kid`, or a `kid` that isn't a published key  | 403                             | `access_unknown_kid`        |
 | Signature wrong                                  | 403                             | `access_bad_signature`      |
@@ -43,6 +44,15 @@ failure it was (see "How it works").
 
 Answers are plain text with `Cache-Control: no-store`. They are the same for a path that exists and one
 that doesn't: the check runs before the URL is looked up.
+
+gunicorn answers first when a header line is longer than 8,190 bytes, its name and line end included (its
+`limit_request_field_size`): a 431 "Request Header Fields Too Large" HTML page, and the request never reaches
+the app. For `Cf-Access-Jwt-Assertion: <token>` that is a token of 8,164 characters or more, so behind
+gunicorn the app's own limit (8,192 characters) never comes into play; it counts where gunicorn isn't in
+front (the development server, the tests). gunicorn logs `Invalid request from ip=...: limit request headers
+fields size`, without the header. Every answer that comes from the app carries `Server: gunicorn` (gunicorn
+adds it, without its version); gunicorn's own error pages, the 431 among them, carry no `Server` line.
+(Review 3, N5; measured with gunicorn 27.0.1 and the unit's flags.)
 
 How it works:
 
@@ -83,6 +93,20 @@ How it works:
   lower-case to ASCII ones (the Kelvin sign becomes "k").
 - The settings refuse a wrong value at start (a mistyped team domain must not look like "not set up yet").
 
+### Who gets in
+
+The app means to let only a person in. What it can and can't promise (review 3, claim 6):
+
+- **A service token is refused**, of the kind Cloudflare documents: an empty `sub` and a `common_name`
+  (`access_service_token`). It is refused again if it has no email (`access_no_email`) or an email not on the
+  list (`access_email_not_allowed`).
+- **Other ways to sign in without a person** exist at Cloudflare: an mTLS certificate and a Linked App Token.
+  Cloudflare doesn't show what their tokens hold, and the app can't tell from a token how its holder signed in.
+  So for those the email list is the only gate: such a token gets in if it carries an allowed email (and the
+  Access policy lets that way of signing in through).
+- **A token is a pass**, as with any web login: anybody who holds a copy of the owner's valid token gets in
+  until it expires (`exp`), a script too. The app checks the token, not who sends it.
+
 ### What Cloudflare says
 
 As given in the task and read on 4 December 2026. This step had no network and did not read the pages
@@ -96,13 +120,29 @@ The facts the code is built on:
 - Validate the request header `Cf-Access-Jwt-Assertion`. Don't fall back to the `CF_Authorization` cookie.
 - Keys: `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`. The JSON has `keys` (JWKs with `kid`,
   `kty` RSA, `alg` RS256, `use` sig), `public_cert` and `public_certs`. Select the key by the token's `kid`.
-  Keys rotate every 6 weeks, and old keys stay valid for 7 days.
+  Keys rotate every 6 weeks, and old keys stay valid for 7 days (the default: see point 3 below).
 - Algorithm RS256 only.
 - `iss` must equal `https://<team>.cloudflareaccess.com`. `aud` must contain the application's AUD tag (a
   list in the examples; a string is accepted too). Require `exp`, `iat`, `iss`, `aud`; check `nbf` when
   present; leeway 60 seconds.
 - `type` must be `app`. `org` is the global session token and is refused.
-- A service token has an empty `sub` and a `common_name`. Only a person may sign in.
+- A service token has an empty `sub` and a `common_name`. Only a person may sign in (see "Who gets in" for
+  what that does and doesn't cover).
+
+Cloudflare's pages were read again on 5 December 2026 (review 3). Nothing in them contradicts the code, but in
+four places the code is firmer than they are:
+
+1. **Service tokens.** The pages show one kind (empty `sub`, a `common_name`). An mTLS certificate and a
+   Linked App Token are not shown, and an empty `sub` is not shown to mean a service token only. This check
+   can only refuse (a person's token of that shape would be refused too), so it fails closed. But it can't
+   catch the kinds not shown: for those the email list is the only gate (see "Who gets in").
+2. **RS256.** The only algorithm shown, not said to be the only one. If Cloudflare adds another, every login
+   is refused until the code changes: it fails closed.
+3. **Rotation.** Every 6 weeks is the default; keys can also be rotated by hand at any time, and the pages
+   warn about "an outdated cache" without a time. A new key works at once. This one does not fail closed: a
+   withdrawn key still passes for up to 10 minutes (see "How it works").
+4. **`iat`.** In both example tokens, but the pages' own sample requires only `exp`, `iss` and `aud`. A token
+   without `iat` is refused: it fails closed.
 
 ## Health check
 
