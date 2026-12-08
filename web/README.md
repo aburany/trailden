@@ -352,6 +352,10 @@ argument. A test sets it with the `clock_at` fixture.
 | `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does (worked out again when the sport or the RPE changed). `name` at most 300 characters, one line: no control character (Cc), line or paragraph separator (Zl, Zp) or bidi control, anywhere (`string_pattern_mismatch`); stored without white space at its ends, `""` when nothing in it shows; `sport_override` from `Sport`; `rpe` a JSON number (strict: not `true`, not `"7"`, `float_type`) above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; the athlete's lock not free within a few seconds: 409 `busy`; streams gone or broken: 409 `streams_missing` or `streams_unreadable`; its file's row gone: 409 `no_source`; any other storage failure: 500 (logged with its code) |
 | `GET /api/v1/fitness?first=&last=&scope=` (`fitness_chart`) | the form chart (step 7c, below): one scope's numbers for the local days `first` to `last` (`YYYY-MM-DD`, both included), one value a day: `scope`, `form_unit` (`points` for `all`, `percent` for a sport), `first`, `last`, `today`, `days`, `load`, `fitness`, `fatigue`, `form`, `form_reason`, `settled_from` (`fitness`, `fatigue`, `form`), `usual` and `usual_reason` (a sport's usual level of form; null for `all`), `scopes` (every scope the athlete has numbers of), `pending`, `outdated`. `scope` one of `all` and `sport:<family>` (default `all`; anything else a 422 `enum`); a day that isn't one, or outside 1900 to 9998: 422 `day_refused`; `last` before `first`: 422 `range_refused` on `last`; more than 7320 days: 422 `range_refused` on `first` |
 | `GET /api/v1/fitness/day?day=&scope=&limit=` (`fitness_day`) | one day of a scope explained (step 7c, below): `day`, `scope`, `form_unit`, `today`, `stored` (false: a rest day worked out on read; null: no numbers), `load` (`value`, `workouts`, `fitness_input`, `fatigue_input`), `fitness` and `fatigue` (`value`, `settled`, `previous`, `input`, `time_constant_days`, and `by`: `value`, `carried`, `workouts` (each `workout_id`, `day`, `days_ago`, `sport`, `load_points`, `weight`, `share`; largest first, at most `limit`), `others`, `others_share`), `form` (`value`, `settled`, `reason`, `made_from_day`, `fitness`, `fatigue`), `usual` (`value`, `reason`, `fitness`, `slow_fatigue`; null for `all`), each number with the engine's sentence as `explain_en`, `pending`, `outdated`. `limit` 1 to 200 (default 20); a day that isn't one: 422 `day_refused`; a day without numbers (before the first workout, after today) answers with none |
+| `GET /api/v1/records?sport=&year=` (`records`) | each sport's records (step 7c, below): `sport` (null: every sport with records), `year` (null: all-time), `sports` (each `sport` and its `efforts`: `effort`, the engine's code, and `entries`, today's best three: `rank_now`, `rank_at_time`, `value` with its `unit`, `day`, `workout_id`, `new`), `index` (every sport with records and the `years` it has records of), `pending`, `outdated`. `sport` from `Sport` (422 `enum` otherwise); `year` 1900 to 9998 |
+| `GET /api/v1/records/new?limit=` (`records_new`) | the entries announced as new and found in the last 7 days, newest first: `since`, `records` (each `sport`, `effort`, `year`, `rank_at_time`, `rank_now`, `value`, `unit`, `day`, `workout_id`, `found_at`), `pending`, `outdated`. `limit` 1 to 50 (default 50) |
+| `GET /api/v1/streaks` (`streaks`) | the streaks for the athlete's today: `today`, `days_current`, `days_longest`, `weeks_current`, `weeks_longest` (each `length`, `first_day`, `last_day`), `today_counts`, `this_week_counts`, `pending`, `outdated` |
+| `GET /api/v1/totals?period=&count=&scope=` (`totals`) | the last `count` weeks, months or years up to the athlete's today, oldest first, **every one listed** (one without a workout as zeros): `period`, `scope`, `today`, `totals` (each `first_day`, `workouts`, `distance_m`, `moving_s`, `climb_m`, `load_points`, `without_points`), `pending`, `outdated`. `period` one of `week`, `month`, `year` (required); `count` 1 to 1000 (default 12); `scope` `all` (default) or `sport:<family>` |
 | `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second of the workout: 422 `window_refused` on the bound at fault (`last_s` not after `first_s` or after the workout's end; `first_s` at or after its end) |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
@@ -442,6 +446,28 @@ the one clock.
   the ten years: 80 ms and 7 KB (limit 20), 88 to 118 ms and 59 KB (limit 200); 18 queries with the login's.
 - Both say `pending` and `outdated` (`fitness_read`'s state). A day sent is never in an error or a log (a
   test sends days of every refused shape).
+
+**The records page** (step 7c, phase B, `api/records.py`; tests in `tests/training/test_api_records.py`, on a
+season planted by `training_helpers.plant_workouts`: best-efforts and load rows, the records worked out by the
+real pass). Through `records_read` only; "now" and "today" from the one clock. Four calls, each with
+`pending` and `outdated` (`records_read.Freshness`):
+
+- **The records** (`records`): one sport (`Sport`), or every sport with records at once (`records_by_family`:
+  one query, not one a sport); all-time or one year (1900 to 9998, as the calendar's). Each entry says whether
+  it is `new` (`records_read.is_new`), and carries its workout's id (a page links to it) and its day; the
+  `index` says which sports have records of which years (a page's choices). An entry's key never leaves the
+  server.
+- **What is new** (`records_new`): `new_entries` for the clock's now (the last 7 days), at most 50.
+- **The streaks** (`streaks`): `streaks` for the clock's now.
+- **The totals** (`totals`): **the last `count` periods up to today, every one listed**, the empty ones as
+  zeros (`last_periods`): the server says which weeks, months or years there are, so the page does no day
+  arithmetic (our choice over a range of days, as the form chart takes: a period's count is what a page
+  shows). **At most 1000 periods** (19 years of weeks). Measured on ten made-up years (3,392 workouts; the
+  tests' own PostgreSQL, the dev box): 522 weeks for all sports 69 ms and 78 KB, for one sport 40 ms; 120
+  months 65 ms and 18 KB; 10 years 58 ms; 1000 weeks 76 ms and 143 KB; 5 queries with the login's. The cost
+  is the history's rows (the reader reads the range's best efforts once), the answer one row a period: 1000
+  bounds it near 150 KB. The other calls on the ten years: all sports' records 8 ms (36 entries, 5.6 KB), what
+  is new 6 ms, the streaks 39 ms; 3 to 4 queries each.
 
 **A workout** (`Workout`, in the list and the calendar; `training/activities_read.py` decides it): `id`, `start`
 (UTC), `utc_offset_min`, `day` and `local_start` (the server's, `days.py`), `sport` (an enum of the engine's sport
@@ -1048,6 +1074,11 @@ record settings; the next update works them out again):
 - `totals(athlete, period, first, last, scope="all")`: the engine's `PeriodTotal` of every week, month or
   year from the one holding `first` to the one holding `last`, for `all` or `sport:<family>`. Periods without
   an activity have no total (a page shows them as zero).
+- For the records page (step 7c): `records_by_family(athlete, year=None)` (every family's records in one
+  query, each what `family_records` gives: a test holds them equal), `record_years(athlete)` (which families
+  have entries, and of which years: one query), `is_new(record, now)` (the rule of `new_entries` for one entry:
+  announced, and found within 7 days) and `last_periods(period, last, count)` (the first days of the last
+  weeks, months or years up to a day: the server lists them, so a page does no day arithmetic).
 
 **Privacy:** a record key is a hash of things that can be guessed, so like a value, a day or an offset it never
 goes into a log line, a job's arguments or an error text; the leak test plants them (every stored key and
@@ -1257,6 +1288,13 @@ a range past today or before the history; outdated rows, a missing fitness, an e
 the chart stays); the same few queries; a day explained adds up (the listed shares, the others and what is
 carried are the number) and names its workouts; the API is the reader's, every parameter bounded, today from
 the clock, pending and outdated said, another athlete's rows never shown, no day in a log or an error.
+
+The records page (step 7c: `test_training_records_page.py`, `test_api_records.py`, about 13 s): every family's
+records at once equal `family_records` of each, all-time and by year; which families have records of which
+years (a retired entry not listed); "new" by `new_entries`' rule; the last weeks, months and years (a month's
+ends, the calendar's first day); the API is the reader's for all four calls, every period of the totals
+listed (an empty one as zeros, every planted workout counted once), every parameter bounded and never echoed
+or logged, pending and outdated said by every call, another athlete's rows never shown, the queries counted.
 
 The records (`test_training_records.py`, `test_training_records_read.py`, about 17 s): after every kind of
 change (an import, older history, a deleted activity and its re-import, a best-efforts row removed, a sport

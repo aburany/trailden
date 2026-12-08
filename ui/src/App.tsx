@@ -11,13 +11,14 @@ import { RouteError } from './pages/RouteError'
 import Settings from './pages/Settings'
 
 // The pages of step 7 come from chunks of their own, so the entry chunk (every page loads it) stays small; the
-// list, the calendar, a workout's page, the form chart and the blocks they use load with them. MapLibre loads
+// list, the calendar, a workout's page, the form chart, the records page and the blocks they use load with them. MapLibre loads
 // only with a map (the workout page loads it for a workout with a line), ECharts only with a chart (the workout
 // page's and the form chart's, one chunk for both): the list loads neither.
 const Workouts = lazyPage(() => import('./pages/Workouts'))
 const Calendar = lazyPage(() => import('./pages/Calendar'))
 const Workout = lazyPage(() => import('./pages/Workout'))
 const Fitness = lazyPage(() => import('./pages/Fitness'))
+const Records = lazyPage(() => import('./pages/Records'))
 
 const queries = new QueryClient({
   defaultOptions: {
@@ -45,6 +46,7 @@ const children: RouteObject[] = [
   { path: 'workouts/:id', element: <Workout /> },
   { path: 'calendar', element: <Calendar /> },
   { path: 'fitness', element: <Fitness /> },
+  { path: 'records', element: <Records /> },
   ...PAGES.filter((page) => page.step).map((page) => ({ path: page.path.slice(1), element: <Placeholder page={page} /> })),
   { path: '*', element: <NotFound /> },
 ]

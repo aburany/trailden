@@ -863,6 +863,308 @@
           "fitness"
         ]
       }
+    },
+    "/api/v1/records": {
+      "get": {
+        "operationId": "records",
+        "summary": "Records",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "sport",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sport"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "year",
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9998,
+                  "minimum": 1900,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Year"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Records"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The records of ``sport`` (none: every sport that has some), all-time or in ``year`` (1900 to 9998).",
+        "tags": [
+          "records"
+        ]
+      }
+    },
+    "/api/v1/records/new": {
+      "get": {
+        "operationId": "records_new",
+        "summary": "Records New",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewRecords"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The entries announced as new, found in the last 7 days, newest first (at most ``limit``).",
+        "tags": [
+          "records"
+        ]
+      }
+    },
+    "/api/v1/streaks": {
+      "get": {
+        "operationId": "streaks",
+        "summary": "Streaks",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Streaks"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "records"
+        ]
+      }
+    },
+    "/api/v1/totals": {
+      "get": {
+        "operationId": "totals",
+        "summary": "Totals",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "period",
+            "schema": {
+              "enum": [
+                "week",
+                "month",
+                "year"
+              ],
+              "title": "TotalsPeriod",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "count",
+            "schema": {
+              "default": 12,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Count",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "allOf": [
+                {
+                  "description": "A fixed set: the classic number (``all``, every sport together) and each sport family (``Sport``, with\n``sport:`` in front; a test holds the two equal).",
+                  "enum": [
+                    "all",
+                    "sport:ride",
+                    "sport:run",
+                    "sport:swim",
+                    "sport:walk_hike",
+                    "sport:ski",
+                    "sport:row",
+                    "sport:other",
+                    "sport:multisport",
+                    "sport:strength"
+                  ],
+                  "title": "FitnessScope",
+                  "type": "string"
+                }
+              ],
+              "default": "all"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Totals"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), all\nsports or one, oldest first; every period is listed, one without a workout as zeros.",
+        "tags": [
+          "records"
+        ]
+      }
     }
   },
   "components": {
@@ -2891,6 +3193,452 @@
           "share"
         ],
         "title": "WorkoutShare",
+        "type": "object"
+      },
+      "EffortRecords": {
+        "properties": {
+          "effort": {
+            "title": "Effort",
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/RecordRow"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "effort",
+          "entries"
+        ],
+        "title": "EffortRecords",
+        "type": "object"
+      },
+      "RecordRow": {
+        "description": "One entry of a list of records: a workout's place in it.",
+        "properties": {
+          "rank_now": {
+            "title": "Rank Now",
+            "type": "integer"
+          },
+          "rank_at_time": {
+            "title": "Rank At Time",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/RecordUnit"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "new": {
+            "title": "New",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rank_now",
+          "rank_at_time",
+          "value",
+          "unit",
+          "day",
+          "workout_id",
+          "new"
+        ],
+        "title": "RecordRow",
+        "type": "object"
+      },
+      "Records": {
+        "description": "Each sport's records, all-time or in one year (``records_read``).",
+        "properties": {
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "sports": {
+            "items": {
+              "$ref": "#/components/schemas/SportRecords"
+            },
+            "title": "Sports",
+            "type": "array"
+          },
+          "index": {
+            "items": {
+              "$ref": "#/components/schemas/SportYears"
+            },
+            "title": "Index",
+            "type": "array"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sport",
+          "year",
+          "sports",
+          "index",
+          "pending",
+          "outdated"
+        ],
+        "title": "Records",
+        "type": "object"
+      },
+      "SportRecords": {
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "efforts": {
+            "items": {
+              "$ref": "#/components/schemas/EffortRecords"
+            },
+            "title": "Efforts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sport",
+          "efforts"
+        ],
+        "title": "SportRecords",
+        "type": "object"
+      },
+      "SportYears": {
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "years": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Years",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sport",
+          "years"
+        ],
+        "title": "SportYears",
+        "type": "object"
+      },
+      "NewRecord": {
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "effort": {
+            "title": "Effort",
+            "type": "string"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "rank_at_time": {
+            "title": "Rank At Time",
+            "type": "integer"
+          },
+          "rank_now": {
+            "title": "Rank Now",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/RecordUnit"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "found_at": {
+            "format": "date-time",
+            "title": "Found At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sport",
+          "effort",
+          "year",
+          "rank_at_time",
+          "rank_now",
+          "value",
+          "unit",
+          "day",
+          "workout_id",
+          "found_at"
+        ],
+        "title": "NewRecord",
+        "type": "object"
+      },
+      "NewRecords": {
+        "properties": {
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/NewRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "since",
+          "records",
+          "pending",
+          "outdated"
+        ],
+        "title": "NewRecords",
+        "type": "object"
+      },
+      "StreakDays": {
+        "description": "Days (or weeks) in a row; an empty one has length 0 and no days. Of weeks: from the Monday of its first\nweek to the Sunday of its last.",
+        "properties": {
+          "length": {
+            "title": "Length",
+            "type": "integer"
+          },
+          "first_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Day"
+          },
+          "last_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Day"
+          }
+        },
+        "required": [
+          "length",
+          "first_day",
+          "last_day"
+        ],
+        "title": "StreakDays",
+        "type": "object"
+      },
+      "Streaks": {
+        "description": "The streaks for the athlete's today (a workout day: 10 minutes of moving time, all sports together).",
+        "properties": {
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "days_current": {
+            "$ref": "#/components/schemas/StreakDays"
+          },
+          "days_longest": {
+            "$ref": "#/components/schemas/StreakDays"
+          },
+          "weeks_current": {
+            "$ref": "#/components/schemas/StreakDays"
+          },
+          "weeks_longest": {
+            "$ref": "#/components/schemas/StreakDays"
+          },
+          "today_counts": {
+            "title": "Today Counts",
+            "type": "boolean"
+          },
+          "this_week_counts": {
+            "title": "This Week Counts",
+            "type": "boolean"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "today",
+          "days_current",
+          "days_longest",
+          "weeks_current",
+          "weeks_longest",
+          "today_counts",
+          "this_week_counts",
+          "pending",
+          "outdated"
+        ],
+        "title": "Streaks",
+        "type": "object"
+      },
+      "TotalsPeriod": {
+        "enum": [
+          "week",
+          "month",
+          "year"
+        ],
+        "title": "TotalsPeriod",
+        "type": "string"
+      },
+      "PeriodTotals": {
+        "description": "The sums of one week, month or year: the cleaned numbers of its workouts (0 for one with none).",
+        "properties": {
+          "first_day": {
+            "format": "date",
+            "title": "First Day",
+            "type": "string"
+          },
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "distance_m": {
+            "title": "Distance M",
+            "type": "number"
+          },
+          "moving_s": {
+            "title": "Moving S",
+            "type": "integer"
+          },
+          "climb_m": {
+            "title": "Climb M",
+            "type": "number"
+          },
+          "load_points": {
+            "title": "Load Points",
+            "type": "number"
+          },
+          "without_points": {
+            "title": "Without Points",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first_day",
+          "workouts",
+          "distance_m",
+          "moving_s",
+          "climb_m",
+          "load_points",
+          "without_points"
+        ],
+        "title": "PeriodTotals",
+        "type": "object"
+      },
+      "Totals": {
+        "description": "The last ``count`` weeks, months or years up to the athlete's today, oldest first, every one listed.",
+        "properties": {
+          "period": {
+            "$ref": "#/components/schemas/TotalsPeriod"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/FitnessScope"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "totals": {
+            "items": {
+              "$ref": "#/components/schemas/PeriodTotals"
+            },
+            "title": "Totals",
+            "type": "array"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "period",
+          "scope",
+          "today",
+          "totals",
+          "pending",
+          "outdated"
+        ],
+        "title": "Totals",
         "type": "object"
       }
     }

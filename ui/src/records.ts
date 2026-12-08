@@ -1,6 +1,7 @@
 // How a record entry reads on a page (step 7b): "2nd best 5 km at the time", "Best 20 min power of 2026 at the
-// time", "Longest distance at the time". The server sends codes and numbers (the engine's effort code, the year,
-// the ranks, the value with its unit); the words are made here, once.
+// time", "Longest distance at the time"; and on the records page (step 7c): an effort's name ("5 km", "20 min
+// power", "Longest distance") and an entry's place ("2nd best 5 km of 2026"). The server sends codes and numbers
+// (the engine's effort code, the year, the ranks, the value with its unit); the words are made here, once.
 import type { RecordBadge } from './api/workout'
 import { duration, km, metres, pace } from './format/units'
 
@@ -62,6 +63,20 @@ function ordinal(rank: number): string {
 export function badgeText(badge: Pick<RecordBadge, 'effort' | 'year' | 'rank_at_time'>): string {
   const [best, what] = effortWords(badge.effort)
   const words = `${ordinal(badge.rank_at_time)}${best} ${what}${badge.year === null ? '' : ` of ${badge.year}`} at the time`
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** An effort's name as a heading: "5 km", "20 min power", "Longest distance", "Most climbing". */
+export function effortName(effort: string): string {
+  const [best, what] = effortWords(effort)
+  const words = best === 'best' ? what : `${best} ${what}`
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** An entry's place in its list: "Best 5 km", "2nd best 5 km of 2026", "3rd longest distance". */
+export function placeText(effort: string, rank: number, year: number | null): string {
+  const [best, what] = effortWords(effort)
+  const words = `${ordinal(rank)}${best} ${what}${year === null ? '' : ` of ${year}`}`
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 

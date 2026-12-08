@@ -25,6 +25,9 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``outdated EMAIL``: the fitness rows said to be of another engine version (their ``model_version``): the
   form chart says they come from older maths, and shows no usual level (step 7c). ``current EMAIL`` puts the
   version back (the rows are otherwise as made), then ``clear``.
+- ``records-outdated EMAIL``: the record entries said to be of other record settings: the records page says
+  they come from older maths (step 7c, phase B). ``records-current EMAIL`` puts the settings' version back,
+  then ``clear``.
 - ``reroute EMAIL ID``: the waiting recompute's work for that workout: its file read again through the same
   call the recompute makes (``processing.process_raw_file``, which makes the line), the jobs that left run by
   a worker, then ``clear``. Only that workout: the recompute would also work out the pending workout again.
@@ -71,7 +74,8 @@ from trailden_web.training.models import (
     RecordsRecomputeMark,
 )
 
-# The version the "outdated" mode writes on the fitness rows: another engine's, made up.
+# The version the "outdated" mode writes on the fitness rows: another engine's, made up. The
+# "records-outdated" mode writes it on the record entries' settings version.
 OLDER_VERSION = "0.0.0+made-up-older"
 
 # The first strings a user typed that reach a page: markup must show as text, a long name must not break a row
@@ -223,6 +227,19 @@ def current(athlete: Athlete) -> None:
     clear(athlete)
 
 
+def records_outdated(athlete: Athlete) -> None:
+    """The record entries of other record settings: what a release with new record rules leaves until its
+    update."""
+    clear(athlete)
+    Achievement.objects.of(athlete).update(settings_version=OLDER_VERSION)
+
+
+def records_current(athlete: Athlete) -> None:
+    Achievement.objects.of(athlete).filter(settings_version=OLDER_VERSION).update(
+        settings_version=records.RECORD_SETTINGS.version())
+    clear(athlete)
+
+
 def reroute(athlete: Athlete, activity_id: int) -> None:
     """The waiting recompute's work for one workout (its file read again: the line is made), then nothing
     waits."""
@@ -258,6 +275,10 @@ def main(mode: str, email: str, *rest: str) -> None:
         outdated(athlete)
     elif mode == "current":
         current(athlete)
+    elif mode == "records-outdated":
+        records_outdated(athlete)
+    elif mode == "records-current":
+        records_current(athlete)
     else:
         raise SystemExit(f"unknown mode {mode}")
 

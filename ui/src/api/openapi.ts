@@ -216,6 +216,84 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Records
+         * @description The records of ``sport`` (none: every sport that has some), all-time or in ``year`` (1900 to 9998).
+         */
+        get: operations["records"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/records/new": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Records New
+         * @description The entries announced as new, found in the last 7 days, newest first (at most ``limit``).
+         */
+        get: operations["records_new"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/streaks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Streaks */
+        get: operations["streaks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/totals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Totals
+         * @description The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), all
+         *     sports or one, oldest first; every period is listed, one without a workout as zeros.
+         */
+        get: operations["totals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -847,6 +925,188 @@ export interface components {
             /** Share */
             share: number;
         };
+        /** EffortRecords */
+        EffortRecords: {
+            /** Effort */
+            effort: string;
+            /** Entries */
+            entries: components["schemas"]["RecordRow"][];
+        };
+        /**
+         * RecordRow
+         * @description One entry of a list of records: a workout's place in it.
+         */
+        RecordRow: {
+            /** Rank Now */
+            rank_now: number;
+            /** Rank At Time */
+            rank_at_time: number;
+            /** Value */
+            value: number;
+            unit: components["schemas"]["RecordUnit"];
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Workout Id */
+            workout_id: number;
+            /** New */
+            new: boolean;
+        };
+        /**
+         * Records
+         * @description Each sport's records, all-time or in one year (``records_read``).
+         */
+        Records: {
+            sport: components["schemas"]["Sport"] | null;
+            /** Year */
+            year: number | null;
+            /** Sports */
+            sports: components["schemas"]["SportRecords"][];
+            /** Index */
+            index: components["schemas"]["SportYears"][];
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /** SportRecords */
+        SportRecords: {
+            sport: components["schemas"]["Sport"];
+            /** Efforts */
+            efforts: components["schemas"]["EffortRecords"][];
+        };
+        /** SportYears */
+        SportYears: {
+            sport: components["schemas"]["Sport"];
+            /** Years */
+            years: number[];
+        };
+        /** NewRecord */
+        NewRecord: {
+            sport: components["schemas"]["Sport"];
+            /** Effort */
+            effort: string;
+            /** Year */
+            year: number | null;
+            /** Rank At Time */
+            rank_at_time: number;
+            /** Rank Now */
+            rank_now: number;
+            /** Value */
+            value: number;
+            unit: components["schemas"]["RecordUnit"];
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Workout Id */
+            workout_id: number;
+            /**
+             * Found At
+             * Format: date-time
+             */
+            found_at: string;
+        };
+        /** NewRecords */
+        NewRecords: {
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** Records */
+            records: components["schemas"]["NewRecord"][];
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /**
+         * StreakDays
+         * @description Days (or weeks) in a row; an empty one has length 0 and no days. Of weeks: from the Monday of its first
+         *     week to the Sunday of its last.
+         */
+        StreakDays: {
+            /** Length */
+            length: number;
+            /** First Day */
+            first_day: string | null;
+            /** Last Day */
+            last_day: string | null;
+        };
+        /**
+         * Streaks
+         * @description The streaks for the athlete's today (a workout day: 10 minutes of moving time, all sports together).
+         */
+        Streaks: {
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            days_current: components["schemas"]["StreakDays"];
+            days_longest: components["schemas"]["StreakDays"];
+            weeks_current: components["schemas"]["StreakDays"];
+            weeks_longest: components["schemas"]["StreakDays"];
+            /** Today Counts */
+            today_counts: boolean;
+            /** This Week Counts */
+            this_week_counts: boolean;
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /**
+         * TotalsPeriod
+         * @enum {string}
+         */
+        TotalsPeriod: "week" | "month" | "year";
+        /**
+         * PeriodTotals
+         * @description The sums of one week, month or year: the cleaned numbers of its workouts (0 for one with none).
+         */
+        PeriodTotals: {
+            /**
+             * First Day
+             * Format: date
+             */
+            first_day: string;
+            /** Workouts */
+            workouts: number;
+            /** Distance M */
+            distance_m: number;
+            /** Moving S */
+            moving_s: number;
+            /** Climb M */
+            climb_m: number;
+            /** Load Points */
+            load_points: number;
+            /** Without Points */
+            without_points: number;
+        };
+        /**
+         * Totals
+         * @description The last ``count`` weeks, months or years up to the athlete's today, oldest first, every one listed.
+         */
+        Totals: {
+            period: components["schemas"]["TotalsPeriod"];
+            scope: components["schemas"]["FitnessScope"];
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            /** Totals */
+            totals: components["schemas"]["PeriodTotals"][];
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
     };
     responses: never;
     parameters: never;
@@ -1402,6 +1662,194 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FitnessDay"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    records: {
+        parameters: {
+            query?: {
+                sport?: components["schemas"]["Sport"] | null;
+                year?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Records"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    records_new: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewRecords"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    streaks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Streaks"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    totals: {
+        parameters: {
+            query: {
+                period: "week" | "month" | "year";
+                count?: number;
+                scope?: "all" | "sport:ride" | "sport:run" | "sport:swim" | "sport:walk_hike" | "sport:ski" | "sport:row" | "sport:other" | "sport:multisport" | "sport:strength";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Totals"];
                 };
             };
             /** @description Forbidden */

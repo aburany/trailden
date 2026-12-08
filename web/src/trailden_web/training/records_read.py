@@ -9,6 +9,10 @@
   athlete's local today.
 - ``totals(athlete, period, first, last, scope="all")``: the totals of the weeks, months or years from the
   one holding ``first`` to the one holding ``last``, for all sports or one (``sport:<family>``).
+- For the records page (step 7c): ``records_by_family(athlete, year=None)`` (every family's records in one
+  read), ``record_years(athlete)`` (which families have entries, all-time and in which years), ``is_new``
+  (the rule of ``new_entries``, for one entry) and ``last_periods`` (the first days of the last weeks, months
+  or years up to a day: the server's, so a page does no day arithmetic).
 
 **The records are stored** (``Achievement``, kept up to date by the records job). **Streaks and totals are
 worked out here, on read** (our choice), by the engine's ``streaks_of`` and ``totals_of`` over every stored
@@ -59,6 +63,7 @@ from trailden_engine.records import (
     totals_of,
     year_period,
 )
+from trailden_engine.records.history import YEAR_PREFIX
 from trailden_engine.records.items import month_of, week_of, year_of
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
@@ -207,6 +212,56 @@ def family_records(athlete: Athlete | int, family: str, year: int | None = None)
     return FamilyRecords(family, period, efforts, freshness(athlete_id))
 
 
+def records_by_family(athlete: Athlete | int, year: int | None = None) -> tuple[tuple[FamilyRecords, ...],
+                                                                               Freshness]:
+    """Every family's records (what ``family_records`` gives for each family that has an entry in the
+    period), read at once: one query for the entries, in ``FAMILIES``' order. A test holds each to
+    ``family_records``."""
+    athlete_id = _athlete_id(athlete)
+    try:
+        period = PERIOD_ALL if year is None else year_period(year)
+    except EngineError:
+        raise ValueError("a year is a whole number from 1 to 9999") from None
+    rows = (_current(athlete_id).filter(period=period, rank_now__lte=records.RECORD_SETTINGS.max_rank)
+            .order_by("rank_now", "start", "key"))
+    by_family: dict[str, dict[str, list[Record]]] = {}
+    for row in rows:
+        by_family.setdefault(row.family, {}).setdefault(row.effort, []).append(record_of(row))
+    fresh = freshness(athlete_id)
+    found = tuple(
+        FamilyRecords(family, period, tuple(
+            EffortRecords(effort, tuple(listed)) for effort, listed in
+            sorted(by_family[family].items(), key=lambda pair: effort_order(family, pair[0]))), fresh)
+        for family in FAMILIES if family in by_family)
+    return found, fresh
+
+
+@dataclass(frozen=True)
+class FamilyYears:
+    family: str
+    years: tuple[int, ...]  # the years it has entries of, newest first (its all-time entries are not a year)
+
+
+def record_years(athlete: Athlete | int) -> tuple[FamilyYears, ...]:
+    """Which families have records, and of which years, in ``FAMILIES``' order: one query (the distinct
+    families and periods of the entries a page shows)."""
+    athlete_id = _athlete_id(athlete)
+    pairs = _current(athlete_id).values_list("family", "period").distinct()
+    years: dict[str, set[int]] = {}
+    for family, period in pairs:
+        found = years.setdefault(family, set())
+        if period.startswith(YEAR_PREFIX):
+            found.add(int(period.removeprefix(YEAR_PREFIX)))
+    return tuple(FamilyYears(family, tuple(sorted(years[family], reverse=True)))
+                 for family in FAMILIES if family in years)
+
+
+def is_new(record: Record, now: datetime) -> bool:
+    """Whether an entry is new now: announced when it was found, and found within ``records.FRESH_WITHIN``
+    before ``now`` (the rule of ``new_entries``)."""
+    return record.announced and record.found_at >= now - records.FRESH_WITHIN
+
+
 def _ordered(found: Iterable[Record]) -> tuple[Record, ...]:
     """All-time first, then by year; in a period, in ``effort_order``."""
     return tuple(sorted(found, key=lambda r: (r.entry.period != PERIOD_ALL, r.entry.period,
@@ -312,6 +367,29 @@ def _next_start(period: str, first: date) -> date:
     if period == PERIOD_MONTH:
         return (first + timedelta(days=32)).replace(day=1)
     return first.replace(year=first.year + 1)
+
+
+def _previous_start(period: str, first: date) -> date:
+    """The first day of the period before the one that starts on ``first``."""
+    if period == PERIOD_WEEK:
+        return first - timedelta(days=7)
+    if period == PERIOD_MONTH:
+        return (first - timedelta(days=1)).replace(day=1)
+    return first.replace(year=first.year - 1)
+
+
+def last_periods(period: str, last: date, count: int) -> tuple[date, ...]:
+    """The first days of the ``count`` weeks, months or years up to the one holding ``last``, oldest first.
+    None before 1 January of the year 1 (the calendar's first day)."""
+    if type(count) is not int or count < 1:
+        raise ValueError("a count is a whole number of at least 1")
+    found = [period_start(period, last)]
+    while len(found) < count:
+        try:
+            found.append(_previous_start(period, found[-1]))
+        except (OverflowError, ValueError):
+            break  # before the calendar's first day
+    return tuple(reversed(found))
 
 
 @dataclass(frozen=True)

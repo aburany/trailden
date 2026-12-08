@@ -25,7 +25,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
 ## How it is put together
 
 - `src/App.tsx`: the routes. `src/layout/Frame.tsx`: Catalyst's sidebar layout; `src/layout/nav.ts`: the pages
-  and the step that brings each one not built yet (7c: records, heatmap).
+  and the step that brings each one not built yet (7c: the heatmap).
 - **The pages of step 7a** (each a lazy route: its own chunk, so the entry chunk stays small):
   - `src/pages/Workouts.tsx` (`/workouts`): the list, newest first, 25 a page; the page is in the address with
     absolute links (`/workouts?page=2`; anything that isn't a page number is page 1). Each row: the athlete's name
@@ -130,6 +130,21 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   and no usual level until then). The colours are in `chart/colours.ts`, apart, so the page's legend doesn't load
   ECharts. On a phone the picker takes the width, the range links wrap, the plots are lower, and the table
   scrolls in its own box.
+- **The records page** (step 7c, phase B; a lazy route), `src/pages/Records.tsx` (`/records`): the streaks of
+  days and of weeks (stats), what is new in the last 7 days (each with a link to its workout), each sport's
+  records (each effort's best three, all-time or in one year, each with its value, its day as a link to its
+  workout, "New", and its place at the time when that differs) and the totals of the last 12 weeks, the last 12
+  months or every year from the first workout's (a Catalyst table, newest first; climbing hidden on a phone).
+  One sport picker for the page (a Catalyst `Select`: "All sports", or a sport the server says has records)
+  counts for the records and the totals; a year picker (the years the server lists) for the records; the
+  period's links (`blocks/button-group.tsx`) for the totals. The address holds all three
+  (`/records?sport=run&year=2026&period=week`, absolute links; anything the page doesn't know reads as the
+  default: `api/records.ts`, `viewOf`, tested). The words for an effort and a place are `src/records.ts`'s
+  (`effortName`, `placeText`; the workout page's badges unchanged). The page says when the records may change
+  (`pending`) and when some aren't up to date (`outdated`: older maths, or a workout without its best efforts
+  yet, `records_read`'s rule), from any of its four answers; both can show at once (the made-up athlete's
+  pending workout keeps the records outdated, so the check's "pending" step shows both). No chart: the totals are a
+  table, so the page loads no ECharts (a Python test reads the build).
 - **The map: one shared module, `src/map/`** (7c's heatmap uses it too). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
   `newMap` (cooperative gestures: a page scrolls past the map; no full-screen button). `RouteMap.tsx` draws a
@@ -303,8 +318,23 @@ not said": the whole chart was). It fails when:
   the version back) the page doesn't say they come from older maths, or draws a usual level from them;
 - any policy violation, also while the canvas tooltip shows, or any request but the app.
 
+Step 7c's records page (phase B), at both sizes (screenshots `records`, `records-run-year`, `records-weeks`,
+`records-pending`, `records-outdated`, and `records-empty` for the athlete without workouts). It fails when:
+
+- all sports' streaks, records (the run's and the ride's) or the 12 months of totals aren't shown, or a new
+  record links anywhere but `/workouts/<id>`;
+- the picker's sport isn't in the address, another sport's records show with it, an effort lists anything but
+  1, 1-2 or 1-2-3, or a record links anywhere but a workout; the year picker offers no year, or its year isn't in
+  the address with the sport; the weeks' link doesn't keep the rest of the address or list 12 weeks; the page
+  scrolls sideways;
+- a record's link doesn't lead to its workout's page;
+- with the records job waiting (`pending`) the page doesn't say they may change, or doesn't stop once nothing
+  waits; with entries of other record settings (`records-outdated`; `records-current` puts them back) it doesn't
+  say they come from older maths;
+- any policy violation, or any request but the app.
+
 A second Django server on the same database signs in an athlete without workouts (another made-up email) for the
-empty states (the list, the calendar, the form chart). A page is loaded only once the current page's calls are done (`go`): a load cancels the calls
+empty states (the list, the calendar, the form chart, the records). A page is loaded only once the current page's calls are done (`go`): a load cancels the calls
 under way, which the check would count as failed requests (Playwright's `networkidle` is reached once per
 document, and the pages poll). Planted to check the check: a name rendered as HTML and cells that show eight
 workouts made it fail (15 failures: the markup shown as markup, the policy refusing its handler, `GET /x`, cells

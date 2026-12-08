@@ -26,6 +26,10 @@
 // the page saying when the numbers may change (pending) or come from older maths (outdated: no usual level).
 // The made-up athlete has 200 days (a form settles on its history's day 126: 84 days, step 7b's span, had none).
 //
+// Step 7c's records page (phase B): all sports' records, one sport from the picker and a year (both in the
+// address), the totals by weeks, each effort's best three with links (one followed to its workout), what is new,
+// and the page saying when the records may change (pending) or come from older maths (outdated).
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
@@ -394,7 +398,7 @@ async function navigateInApp(page, path) {
 
 // --- the walk -------------------------------------------------------------------------------------------------
 
-const PLACEHOLDERS = ['records', 'heatmap']
+const PLACEHOLDERS = ['heatmap']
 
 /** Waits (in Node) until `test()` holds, at most `ms`. */
 async function until(test, ms, what) {
@@ -925,6 +929,87 @@ async function fitnessPage(page, size, screens) {
   }
 }
 
+// --- step 7c, phase B: the records page --------------------------------------------------------------------
+
+/** The attribute `name` of every element `selector` finds, read in the page. */
+function attributes(page, selector, name) {
+  return page.evaluate(([where, what]) => [...document.querySelectorAll(where)].map((e) => e.getAttribute(what)), [selector, name])
+}
+
+/** Waits for `selector`, failing with what was waited for (a bare timeout says nothing of which wait). */
+async function seen(page, selector, what, options = {}) {
+  try {
+    await page.locator(selector).first().waitFor({ timeout: 30_000, ...options })
+  } catch (error) {
+    throw new Error(`waited 30 s for ${what} (${error.message.split('\n')[0]})`)
+  }
+}
+
+/** Step 7c, phase B: the records page with the made-up athlete. All sports, then one (the address says it), a
+ * year, the totals by weeks; each effort's best three with their links (one followed to its workout); what is
+ * new; the page saying when the records may change (pending) or come from older maths (outdated). */
+async function recordsPage(page, size, screens) {
+  fixture('clear')
+  await go(page, '/records')
+  await seen(page, '[data-records-page="all"] [data-streaks] [data-streak-numbers]', 'the streaks')
+  await seen(page, '[data-records-of="all:all"] [data-record-sport] [data-record-entry]', 'all sports\' records')
+  await seen(page, '[data-totals="month"] [data-totals-rows="12"]', 'the 12 months of totals')
+  const sports = await attributes(page, '[data-record-sport]', 'data-record-sport')
+  if (!sports.includes('run') || !sports.includes('ride')) throw new Error(`all sports' records are of ${sports}`)
+  const fresh = Number(await page.locator('[data-new-records]').getAttribute('data-new-records'))
+  for (const href of await attributes(page, '[data-new-record] a', 'href')) {
+    if (!/^\/workouts\/\d+$/.test(href ?? '')) throw new Error(`a new record links to ${href}`)
+  }
+  notes.push(`${size}: the records page lists ${sports.join(', ')}; ${fresh} new records in the last 7 days`)
+  await noSidewaysScroll(page, 'the records page')
+  await shot(page, screens, size, 'records')
+  // One sport, from the picker: the address says it, only its records show, each effort its best three at most.
+  await page.locator('select[name="sport"]').selectOption('run')
+  await page.waitForURL(/\/records\?sport=run$/)
+  await seen(page, '[data-records-of="run:all"] [data-record-sport="run"] [data-record-entry]', 'the run\'s records')
+  if ((await page.locator('[data-record-sport]').count()) !== 1) throw new Error('another sport\'s records show with the run\'s')
+  const ranks = await page.evaluate(() => [...document.querySelectorAll('[data-record-effort]')].map((effort) =>
+    [...effort.querySelectorAll('[data-record-entry]')].map((entry) => entry.getAttribute('data-record-entry')).join(',')))
+  if (ranks.length === 0 || ranks.some((list) => !['1', '1,2', '1,2,3'].includes(list))) throw new Error(`the run's efforts list ranks ${ranks.join(' / ')}`)
+  for (const href of await attributes(page, '[data-record-entry] a', 'href')) {
+    if (!/^\/workouts\/\d+$/.test(href ?? '')) throw new Error(`a record links to ${href}`)
+  }
+  // A year, from its picker: the address keeps the sport.
+  const year = (await attributes(page, 'select[name="year"] option', 'value')).find((value) => value !== '')
+  if (year === undefined) throw new Error('the year picker offers no year')
+  await page.locator('select[name="year"]').selectOption(year)
+  await page.waitForURL(new RegExp(`/records\\?sport=run&year=${year}$`))
+  await seen(page, `[data-records-of="run:${year}"] [data-record-entry]`, 'the run\'s records of the year')
+  await shot(page, screens, size, 'records-run-year')
+  // The totals by weeks, from the period's link: the address keeps the rest.
+  await page.locator('[data-periods] [data-choice="week"]').click()
+  await page.waitForURL(new RegExp(`/records\\?sport=run&year=${year}&period=week$`))
+  await seen(page, '[data-totals="week"] [data-totals-rows="12"]', 'the 12 weeks of totals')
+  await noSidewaysScroll(page, 'the records page, by weeks')
+  await shot(page, screens, size, 'records-weeks')
+  // A record: its workout's page.
+  const link = page.locator('[data-record-sport="run"] [data-record-entry] a').first()
+  const id = (await link.getAttribute('href')).split('/').at(-1)
+  await link.click()
+  await seen(page, `[data-workout-page="${id}"]`, 'a record\'s workout page')
+  // Pending: the records job waits. Said on the page; once nothing waits, it goes.
+  fixture('pending')
+  await go(page, '/records')
+  await seen(page, '[data-records-state="pending"]', 'the records said to be pending')
+  await shot(page, screens, size, 'records-pending')
+  fixture('clear')
+  await seen(page, '[data-records-state="pending"]', 'the pending notice to go', { state: 'detached' })
+  // Outdated: entries of other record settings. Said on the page.
+  fixture('records-outdated')
+  try {
+    await go(page, '/records')
+    await seen(page, '[data-records-state="outdated"]', 'the records said to be outdated')
+    await shot(page, screens, size, 'records-outdated')
+  } finally {
+    fixture('records-current')
+  }
+}
+
 async function walk(browser, base, size, screens) {
   const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
   await watch(context, base, size)
@@ -986,6 +1071,7 @@ async function walk(browser, base, size, screens) {
   await step('workout route missing', () => missingRoute(page, size, screens))
   await step('workout route pending', () => pendingRoute(page, size, screens))
   await step('fitness', () => fitnessPage(page, size, screens))
+  await step('records', () => recordsPage(page, size, screens))
   await step('calendar', async () => {
     const today = todayInBudapest()
     await go(page, '/calendar')
@@ -1212,6 +1298,9 @@ async function noWorkouts(browser, base, screens) {
       await go(page, '/fitness')
       await page.locator('[data-empty="fitness"]').waitFor()
       await shot(page, screens, size, 'fitness-empty')
+      await go(page, '/records')
+      await page.locator('[data-empty="records"]').waitFor()
+      await shot(page, screens, size, 'records-empty')
     } catch (error) {
       fail(where, error.message.split('\n')[0])
     }
@@ -1359,5 +1448,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said')
 }

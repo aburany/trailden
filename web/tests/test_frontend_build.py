@@ -122,14 +122,14 @@ def holding(mark: str) -> set[str]:
 
 def test_the_list_page_loads_neither_the_map_nor_the_chart() -> None:
     """MapLibre and ECharts are in chunks of their own, loaded only by the page that draws (review, S9): not
-    by the entry (every page), the list or the calendar, nor by anything they import. Read on the build, with
-    a positive control: each mark is in the chunk that must hold it."""
+    by the entry (every page), the list, the calendar or the records, nor by anything they import. Read on the
+    build, with a positive control: each mark is in the chunk that must hold it."""
     manifest = manifest_of()
     echarts, maplibre = holding(ECHARTS_MARK), holding(MAPLIBRE_MARK)
     assert len(echarts) == 1, echarts  # the positive control: found, and in one chunk
     assert maplibre, "MapLibre is in no built file"
     for key in ("index.html", "src/pages/Workouts.tsx", "src/pages/Calendar.tsx", "src/pages/Fitness.tsx",
-                "src/pages/Workout.tsx"):
+                "src/pages/Workout.tsx", "src/pages/Records.tsx"):
         loaded = {Path(name).name for name in static_closure(manifest, key)}
         assert not loaded & echarts, (key, loaded & echarts)
         assert not loaded & maplibre, (key, loaded & maplibre)

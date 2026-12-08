@@ -531,3 +531,116 @@ class FitnessDay(Schema):
     usual: DayUsual | None  # None for "all" (always 0) and without numbers
     pending: bool
     outdated: bool
+
+
+# --- records, streaks and totals (step 7c) -----------------------------------------------------------------
+
+
+class RecordRow(Schema):
+    """One entry of a list of records: a workout's place in it."""
+
+    rank_now: int  # 1: the best of the list today
+    rank_at_time: int  # its place when it was done
+    value: float  # as measured, in ``unit``
+    unit: RecordUnit
+    day: date  # the workout's local day
+    workout_id: int  # its page: /workouts/<id>
+    new: bool  # announced as new, and found within the last 7 days
+
+
+class EffortRecords(Schema):
+    effort: str  # the engine's code: "distance:5k", "duration:power:1200", "longest:distance", "most:climb"
+    entries: list[RecordRow]  # today's best three, best first
+
+
+class SportRecords(Schema):
+    sport: Sport
+    efforts: list[EffortRecords]  # distances shortest first, then durations, then the whole-workout ones
+
+
+class SportYears(Schema):
+    sport: Sport
+    years: list[int]  # the years it has records of, newest first
+
+
+class Records(Schema):
+    """Each sport's records, all-time or in one year (``records_read``)."""
+
+    sport: Sport | None  # the sport asked for; None: every sport that has records
+    year: int | None  # None: all-time
+    sports: list[SportRecords]  # in the order of ``Sport``; only sports with an entry in the period
+    index: list[SportYears]  # every sport with records, and of which years (a page's choices)
+    pending: bool  # the records job (or files, or a load recompute) waits: these may change
+    outdated: bool  # rows of another engine version or other settings: the next update works them out again
+
+
+class NewRecord(Schema):
+    sport: Sport
+    effort: str
+    year: int | None  # None: all-time
+    rank_at_time: int
+    rank_now: int
+    value: float
+    unit: RecordUnit
+    day: date
+    workout_id: int
+    found_at: datetime  # when it was found (UTC)
+
+
+class NewRecords(Schema):
+    since: datetime  # what "new" means: found at or after this (UTC; 7 days before now)
+    records: list[NewRecord]  # newest found first, at most ``limit``
+    pending: bool
+    outdated: bool
+
+
+class StreakDays(Schema):
+    """Days (or weeks) in a row; an empty one has length 0 and no days. Of weeks: from the Monday of its first
+    week to the Sunday of its last."""
+
+    length: int
+    first_day: date | None
+    last_day: date | None
+
+
+class Streaks(Schema):
+    """The streaks for the athlete's today (a workout day: 10 minutes of moving time, all sports together)."""
+
+    today: date
+    days_current: StreakDays
+    days_longest: StreakDays
+    weeks_current: StreakDays
+    weeks_longest: StreakDays
+    today_counts: bool  # today is a workout day already
+    this_week_counts: bool  # this week has a workout day already
+    pending: bool
+    outdated: bool
+
+
+class TotalsPeriod(StrEnum):
+    WEEK = "week"  # Monday to Sunday
+    MONTH = "month"
+    YEAR = "year"
+
+
+class PeriodTotals(Schema):
+    """The sums of one week, month or year: the cleaned numbers of its workouts (0 for one with none)."""
+
+    first_day: date  # its Monday, its 1st, its 1 January
+    workouts: int
+    distance_m: float
+    moving_s: int
+    climb_m: float
+    load_points: float
+    without_points: int  # workouts with no load yet: they add no points
+
+
+class Totals(Schema):
+    """The last ``count`` weeks, months or years up to the athlete's today, oldest first, every one listed."""
+
+    period: TotalsPeriod
+    scope: FitnessScope  # all sports, or one
+    today: date
+    totals: list[PeriodTotals]
+    pending: bool
+    outdated: bool

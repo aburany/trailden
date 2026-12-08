@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { badgeText, badgeValue, distanceName, durationName, effortWords } from './records'
+import { badgeText, badgeValue, distanceName, durationName, effortName, effortWords, placeText } from './records'
 
 describe('a record entry in words', () => {
   it('names the engine\'s distances', () => {
@@ -30,5 +30,19 @@ describe('a record entry in words', () => {
     expect(badgeValue({ effort: 'duration:swim_speed:60', value: 1, unit: 'm/s' })).toBe('1:40 /100 m')
     expect(badgeValue({ effort: 'longest:distance', value: 42195, unit: 'm' })).toBe('42.20 km')
     expect(badgeValue({ effort: 'most:climb', value: 1234.4, unit: 'm' })).toBe('1,234 m')
+  })
+})
+
+describe('the records page\'s words (step 7c)', () => {
+  it('names an effort as a heading', () => {
+    expect(effortName('distance:5k')).toBe('5 km')
+    expect(effortName('duration:power:1200')).toBe('20 min power')
+    expect(effortName('longest:distance')).toBe('Longest distance')
+    expect(effortName('most:climb')).toBe('Most climbing')
+  })
+  it('says an entry\'s place, all-time or in its year', () => {
+    expect(placeText('distance:5k', 1, null)).toBe('Best 5 km')
+    expect(placeText('distance:5k', 2, 2026)).toBe('2nd best 5 km of 2026')
+    expect(placeText('longest:distance', 3, null)).toBe('3rd longest distance')
   })
 })

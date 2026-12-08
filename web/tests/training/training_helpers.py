@@ -259,3 +259,55 @@ def fitness_season() -> list[tuple[int, str, float]]:
     loads += [(n, "strength", 10.0) for n in range(30, FITNESS_SEASON_LAST + 1) if n % 7 == 0]
     loads.append((100, "swim", 15.0))
     return loads
+
+
+# A planted workout: (the day after the first, family, points, distance in metres or None, moving seconds,
+# climbing in metres).
+Planted = tuple[int, str, float, float | None, int, float]
+
+
+def plant_workouts(athlete: Athlete, first: date, workouts: list[Planted], *,
+                   now: datetime | None = None) -> dict[int, tuple[int, str]]:
+    """Workouts with their best-efforts row (the cleaned totals, no efforts of their own) and a load row,
+    written straight into the tables, and the records worked out by the real pass (``records.recompute``,
+    under the lock, found at ``now``): the whole-workout records (longest distance and time, most climbing),
+    streaks and totals of a long history in seconds. ``workouts``: (the day after ``first``, family, points,
+    distance in metres or None, moving seconds, climbing in metres); each starts at its family's hour UTC with
+    Budapest's winter offset. Returns each activity's id with its day and family. Every value is made up."""
+    from django.db import transaction
+
+    from trailden_engine.version import ENGINE_VERSION
+    from trailden_web.training import locks, records
+    from trailden_web.training.models import Activity
+
+    planted: dict[int, tuple[int, str]] = {}
+    for n, family, points, distance, moving, climb in workouts:
+        start = datetime.combine(first + timedelta(days=n), datetime.min.time(), UTC).replace(
+            hour=_PLANT_HOURS[family])
+        activity = Activity.objects.create(
+            athlete=athlete, start_time=start, utc_offset_min=60, sport=family, sub_sport=None, family=family,
+            indoor=distance is None, elapsed_s=moving + 300.0, timer_s=moving + 60.0, distance_m=distance,
+            distance_source="none" if distance is None else "gps", ascent_m=climb, descent_m=climb,
+            avg_speed_mps=None, avg_heart_rate=None, max_heart_rate=None, avg_power=None, max_power=None,
+            avg_cadence=None, has_gps=distance is not None, sample_count=moving,
+            streams_path=f"made/up/{n}-{family}.npz", engine_version=ENGINE_VERSION)
+        efforts = ActivityEfforts(
+            start=start, utc_offset_min=60, family=family, indoor=distance is None, cut=None,
+            gpx_altitude=False, distance_source="none" if distance is None else "gps", distance_m=distance,
+            moving_s=moving, climb_m=climb, efforts=(), engine_version=ENGINE_VERSION,
+            settings_version=records.EFFORT_SETTINGS.version())
+        BestEffort.objects.create(
+            athlete=athlete, activity=activity, family=family, start=start, utc_offset_min=60,
+            distance_m=distance, moving_s=moving, climb_m=climb, data=efforts.to_dict(),
+            engine_version=ENGINE_VERSION, settings_version=records.EFFORT_SETTINGS.version())
+        ActivityLoad.objects.create(
+            athlete=athlete, activity=activity, family=family, picked_method="heart_rate",
+            picked_points=points, picked_confidence="medium", data={}, engine_version=ENGINE_VERSION)
+        ActivityRoute.objects.create(
+            athlete=athlete, activity=activity, family=family, indoor=distance is None, seconds=moving + 300,
+            counts={}, engine_version=ENGINE_VERSION, settings_version=routes.ROUTE_SETTINGS.version())
+        planted[activity.pk] = (n, family)
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        records.recompute(athlete.pk, now=now)
+    return planted
