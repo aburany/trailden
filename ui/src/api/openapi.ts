@@ -294,6 +294,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/heatmap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Heatmap
+         * @description The outdoor workouts of ``year`` (local days), one ``sport`` or all, whose line meets the box
+         *     (``south``, ``west``, ``north``, ``east`` in degrees, all four or none: none is the whole world). A box
+         *     that isn't one: ``422 box_refused``.
+         */
+        get: operations["heatmap"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1107,6 +1129,40 @@ export interface components {
             /** Outdated */
             outdated: boolean;
         };
+        /**
+         * Heatmap
+         * @description The light (25 m) lines of one year's outdoor workouts (``display_read.heatmap``), oldest first.
+         *     Positions: where the athlete trains; this answer is the one door they leave the server through, to the
+         *     heatmap page.
+         */
+        Heatmap: {
+            /** Year */
+            year: number;
+            sport: components["schemas"]["Sport"] | null;
+            /** Lines */
+            lines: components["schemas"]["HeatmapLine"][];
+            /** Points */
+            points: number;
+            /** Capped */
+            capped: boolean;
+            /** Pending */
+            pending: boolean;
+            /** Missing */
+            missing: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /**
+         * HeatmapLine
+         * @description One outdoor workout on the heatmap: its training segments (never a cut one: a car drive or a lift).
+         */
+        HeatmapLine: {
+            /** Workout Id */
+            workout_id: number;
+            sport: components["schemas"]["Sport"];
+            /** Segments */
+            segments: number[][][];
+        };
     };
     responses: never;
     parameters: never;
@@ -1850,6 +1906,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Totals"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    heatmap: {
+        parameters: {
+            query: {
+                year: number;
+                sport?: components["schemas"]["Sport"] | null;
+                south?: number | null;
+                west?: number | null;
+                north?: number | null;
+                east?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Heatmap"];
                 };
             };
             /** @description Forbidden */

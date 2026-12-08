@@ -40,9 +40,9 @@ describe('the pages\' code', () => {
   it('loads a page file only through lazyPage.ts', async () => {
     const files = await sources()
     expect(using(files, /\blazy\s*\(/)).toEqual(['lazyPage.ts'])
-    // The app's pages, the workout page's map and charts, and the form chart (MapLibre and ECharts in chunks of
-    // their own).
-    expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/)).toEqual(['App.tsx', 'pages/Fitness.tsx', 'pages/Workout.tsx'])
+    // The app's pages, the workout page's map and charts, the form chart and the heatmap's map (MapLibre and
+    // ECharts in chunks of their own).
+    expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/)).toEqual(['App.tsx', 'pages/Fitness.tsx', 'pages/Heatmap.tsx', 'pages/Workout.tsx'])
   })
 
   // Ákos (7c): form is shown as it is stored, next to its usual level: no shaded zone, no band, no word of risk

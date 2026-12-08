@@ -356,6 +356,7 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/records/new?limit=` (`records_new`) | the entries announced as new and found in the last 7 days, newest first: `since`, `records` (each `sport`, `effort`, `year`, `rank_at_time`, `rank_now`, `value`, `unit`, `day`, `workout_id`, `found_at`), `pending`, `outdated`. `limit` 1 to 50 (default 50) |
 | `GET /api/v1/streaks` (`streaks`) | the streaks for the athlete's today: `today`, `days_current`, `days_longest`, `weeks_current`, `weeks_longest` (each `length`, `first_day`, `last_day`), `today_counts`, `this_week_counts`, `pending`, `outdated` |
 | `GET /api/v1/totals?period=&count=&scope=` (`totals`) | the last `count` weeks, months or years up to the athlete's today, oldest first, **every one listed** (one without a workout as zeros): `period`, `scope`, `today`, `totals` (each `first_day`, `workouts`, `distance_m`, `moving_s`, `climb_m`, `load_points`, `without_points`), `pending`, `outdated`. `period` one of `week`, `month`, `year` (required); `count` 1 to 1000 (default 12); `scope` `all` (default) or `sport:<family>` |
+| `GET /api/v1/heatmap?year=&sport=&south=&west=&north=&east=` (`heatmap`) | one year's light (25 m) lines of the outdoor workouts (step 7c, below; `display_read.heatmap`), oldest first: `year`, `sport` (null: every sport), `lines` (each `workout_id`, `sport`, `segments`: lists of `[longitude, latitude]`, the training segments only, never a cut one), `points`, `capped`, `pending`, `missing`, `outdated`. `year` 1900 to 9998 (required; local days); `sport` a `Sport`; a box (`south`, `north` -90 to 90, `west`, `east` -540 to 540, finite numbers) all four or none (none: the whole world): not all four, south above north or west above east, 422 `box_refused` |
 | `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second of the workout: 422 `window_refused` on the bound at fault (`last_s` not after `first_s` or after the workout's end; `first_s` at or after its end) |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
@@ -446,6 +447,32 @@ the one clock.
   the ten years: 80 ms and 7 KB (limit 20), 88 to 118 ms and 59 KB (limit 200); 18 queries with the login's.
 - Both say `pending` and `outdated` (`fitness_read`'s state). A day sent is never in an error or a log (a
   test sends days of every refused shape).
+
+**The heatmap** (step 7c, phase C, `api/heatmap.py`; tests in `tests/training/test_api_heatmap.py`, on route
+rows planted as the reader's own tests plant them). Through `display_read.heatmap` and `checked_box` only.
+
+- **A year at a time** (our choice, plan item 58, over a cap on the whole history or paging): every answer is
+  one calendar year of local days, and the page shows a year. Measured on ten made-up years (2,904 workouts,
+  2,112 outdoor lines with 88,000 points: eight weeks of the made-up plan stored through the real path, their
+  rows copied a week at a time; the tests' own PostgreSQL, the dev box): the whole history at once 64 ms in the
+  reader and 2.2 MB as one answer; **one year 24 to 26 ms and 216 to 223 KB** (about 209 lines, 8,600 to 8,900
+  points), one year's runs 16 ms and 92 KB; 4 queries with the login's. A year bounds what one answer costs by
+  what one year holds, not by the length of the history.
+- **A year is capped at 200,000 points** (`POINTS_MAX`, about 5 MB at the measured 25 bytes a point): the
+  newest lines are kept and the oldest left out, and the answer says so (`capped`). A size limit, not a promise
+  that a year fits: the engine keeps an overview line under 2,000 points, so 100 workouts at that most fill it;
+  the public samples average 93 points a line at 25 m (engine README, "The route line"), so a year of 400
+  outdoor workouts like them is about 37,000 points. Real years will show how near it comes.
+- **Positions.** The answer holds where the athlete trains and goes to the heatmap page only: `no-store` (the
+  API's header), nothing logs it, and a refused request answers codes only (a test sends boxes of every
+  refused shape with marked numbers and finds none of them in the answers or the log; made, once by hand, to
+  echo them on either of the code's two paths, it failed). The page asks for a year and nothing else (no box: a position never goes into an
+  address, not even a call's).
+- `pending` and `missing` are the route's (above): a workout without a line is `pending` while a recompute of
+  the athlete waits or runs (the page asks again), `missing` otherwise (the next update makes it: the page
+  doesn't ask again); `outdated`: a line of another version, drawn as it is.
+- The `sport` and the box parameters are for other callers: the page filters the year's lines by sport itself
+  (a sport is a change of filter, not a call) and always asks for the whole world.
 
 **The records page** (step 7c, phase B, `api/records.py`; tests in `tests/training/test_api_records.py`, on a
 season planted by `training_helpers.plant_workouts`: best-efforts and load rows, the records worked out by the
@@ -1168,9 +1195,10 @@ and records jobs run once after.
   first, **without cut segments** (a workout that is only a car drive is left out) and **without indoor
   workouts** (Ákos, 7 Dec: a virtual ride's route is for its own page only). `sport`: the family the line was
   made for; `first`, `last`: local days (`days.py`'s rule, read with two days to spare). Each line has the
-  workout's id and family and its segments (`lat`, `lon`, `coordinates()`); `pending` says a workout of the
-  athlete has no route row yet, `outdated` that a row is of another version (drawn as it is). Two queries,
-  three with days. **It never loads a detail line**: the query names its columns, and a test runs it under a
+  workout's id and family and its segments (`lat`, `lon`, `coordinates()`); `pending` and `missing` say a
+  workout of the athlete has no route row, as `route`'s do (a recompute alive or not), `outdated` that a row is
+  of another version (drawn as it is). Two queries, three with days. Its endpoint sends one year at a time
+  (step 7c, "The heatmap" above). **It never loads a detail line**: the query names its columns, and a test runs it under a
   database role that may not read `detail`.
 - `chart(athlete, activity_id, *, max_points=1000, first_s=0, last_s=None)`: the engine's `chart_of` on the
   workout's stored streams, worked out as its rows are (`processing.worked_out_as`: the sport override
@@ -1209,8 +1237,8 @@ PostgreSQL; a scratch run on the dev box):
 | One workout's route (the longest: 847 detail points) | 1.7 ms |
 | A 10-hour ride's chart, end to end | 12 ms (8 ms reading its 2 MB streams file, 1.6 ms `chart_of`); 103 kB of JSON |
 
-**What only real data will show:** how big ten real years of lines are; whether the whole-world heatmap of a
-real history stays near 100 ms or 7c should send a year at a time (or the jsonb's text unparsed); how many
+**What only real data will show:** how big ten real years of lines are (7c sends a year at a time: "The
+heatmap" above); how many
 segments auto-pause makes; whether the 20 km around home holds nearly everything, as here.
 
 ### The made-up athlete
@@ -1296,6 +1324,15 @@ ends, the calendar's first day); the API is the reader's for all four calls, eve
 listed (an empty one as zeros, every planted workout counted once), every parameter bounded and never echoed
 or logged, pending and outdated said by every call, another athlete's rows never shown, the queries counted.
 
+The heatmap (step 7c: `test_api_heatmap.py`, a few seconds, on route rows planted as
+`test_training_display_read.py` plants them): one year equal to the reader's for that year (local days: New
+Year's Eve abroad, already the next year in UTC, counts in its own year, and the home zone decides without an
+offset); never an indoor workout, a workout that is only a cut stretch, or a car drive's cut segment; one sport;
+a box, also a turn past the date line; every parameter bounded, and no number sent (a marked box, out-of-range
+and non-finite sides) in the answer or the log (a one-off negative control: both of the code's paths made to
+echo them, by hand, and the test failed); `pending`, `missing` and `outdated` as the route's; the cap keeping the newest lines; another
+athlete's lines never shown; the queries (at most 4, none naming `detail`); the endpoint in the contract.
+
 The records (`test_training_records.py`, `test_training_records_read.py`, about 17 s): after every kind of
 change (an import, older history, a deleted activity and its re-import, a best-efforts row removed, a sport
 override and back, a home-zone change across New Year, other record settings, entries of another engine
@@ -1372,8 +1409,9 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   missing file or without `index.html` is an Error, `trailden-web migrate` and `check` stop on it (real runs in
   a fresh process) and `migrate` runs with a whole one; `status-report` runs on it and says `build_incomplete`.
 - `test_frontend_build.py`: the committed build of the pages is whole, every file of it is tracked by git and
-  nothing else is in the folder (no stale file of an earlier build), the entry chunk holds neither MapLibre nor
-  ECharts, and a real built file (from the committed manifest) and the shell are served with the exact headers.
+  nothing else is in the folder (no stale file of an earlier build), the entry chunk and no page (the list, the
+  calendar, a workout's, the form chart, the records, the heatmap) loads MapLibre or ECharts, MapLibre is one
+  chunk the workout page's map and the heatmap's share, and a real built file (from the committed manifest) and the shell are served with the exact headers.
   It reads git's index: it fails until a new build is added (`git add web/src/trailden_web/frontend`). It also
   runs the pages' gates in `ui/` (`npm run typecheck`, `npm test`, `npm run check:build`; about 5 s), and fails
   when `ui/node_modules` is missing.

@@ -25,7 +25,8 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
 ## How it is put together
 
 - `src/App.tsx`: the routes. `src/layout/Frame.tsx`: Catalyst's sidebar layout; `src/layout/nav.ts`: the pages
-  and the step that brings each one not built yet (7c: the heatmap).
+  and the step that brings each one not built yet (none left since 7c's heatmap; the placeholder stays for the
+  next).
 - **The pages of step 7a** (each a lazy route: its own chunk, so the entry chunk stays small):
   - `src/pages/Workouts.tsx` (`/workouts`): the list, newest first, 25 a page; the page is in the address with
     absolute links (`/workouts?page=2`; anything that isn't a page number is page 1). Each row: the athlete's name
@@ -145,15 +146,37 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   yet, `records_read`'s rule), from any of its four answers; both can show at once (the made-up athlete's
   pending workout keeps the records outdated, so the check's "pending" step shows both). No chart: the totals are a
   table, so the page loads no ECharts (a Python test reads the build).
-- **The map: one shared module, `src/map/`** (7c's heatmap uses it too). `setup.ts` sets MapLibre's worker URL
+- **The heatmap** (step 7c, phase C; a lazy route), `src/pages/Heatmap.tsx` (`/heatmap`): one year's light lines
+  of the outdoor workouts drawn see-through on a map (`src/map/HeatmapMap.tsx`, lazy too: MapLibre's chunk), so
+  where the athlete goes often shows darker. Only training segments of outdoor workouts are drawn: never a car
+  drive or a lift cut out of a workout, never an indoor workout (the server sends no others). A year and a sport
+  from two pickers; **the address holds the year and the sport and nothing else** (`/heatmap?year=2026&sport=run`;
+  no map hash, no view, no box: `api/heatmap.ts`, `viewOf`, tested), nothing goes into browser storage, and the
+  page asks the server for a year only (`GET /api/v1/heatmap?year=`: the whole world, never a box; the sport is a
+  filter of the year's lines in the page). Without a year in the address, the last workout's (from `me`). **The
+  first view** (`map/heatmap.ts`, `firstView`, pure, tested; our choice) fits the lines whose middle is within
+  300 km of the median of all the lines' middles: where most workouts are, so a trip abroad doesn't shrink home
+  to a dot; the page says how many are far from there ("zoom out to see them"). The map's source is told not to
+  simplify (`tolerance: 0`), meant to keep a short line far out as a dot when zoomed out rather than leave it out
+  of the tile: not checked (no step zooms out), and at a zoom that shows home and a trip abroad together such a
+  line is a faint speck at best. The map fits again only when the
+  year or the sport changes: a line that arrives later is added where the athlete is looking. A click or a tap on
+  a line opens its workout. The page says when some lines are `pending` (a recompute waits or runs: it asks
+  again every 5 s, every 30 s while the freshness answer is stalled, as a poll, a background call) or `missing`
+  (nothing will make them before the next update: never asked again), when some are `outdated`, and when a year
+  held more than one answer does (`capped`). When the map has drawn it marks its container from what MapLibre
+  rendered: `data-map="ready"`, `data-drawn-for` (`<year>:<sport or all>`), `data-drawn` (each workout's id with
+  how many of its segments are drawn: ids and counts, never a place) and `data-lines`.
+- **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
+  load, a Python test reads the build). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
   `newMap` (cooperative gestures: a page scrolls past the map; no full-screen button). `RouteMap.tsx` draws a
   workout's line: the training segments solid (rose), the stretches cut out of the training time (a car drive, a
   lift) dimmed (grey, dashed, 60 % opacity), the start (green) and the finish (dark) as circles, fitted to the
   route's box (`route.ts`, pure, tested). Loaded only through `lazyPage`, only for a workout with a line: MapLibre
-  is in its own chunk (`RouteMap-*.js`, about 1.1 MB, 300 kB gzipped). No map at all without a line (an indoor
-  ride without positions, a pool swim, strength); a virtual ride with positions shows its route, said to be
-  indoors. While the line is `pending` (a recompute of the athlete waits or runs: after an update every workout
+  is in its own chunk (`setup-*.js`, named after `map/setup.ts` since two maps share it, about 1.1 MB, 300 kB
+  gzipped; the heatmap loads the same one). No map at all without a line (an indoor ride without positions, a
+  pool swim, strength); a virtual ride with positions shows its route, said to be indoors. While the line is `pending` (a recompute of the athlete waits or runs: after an update every workout
   waits for minutes) the page asks for it every 5 s (every 30 s while the freshness answer says stalled), so the
   map appears by itself; `missing` (no line, and nothing will make it before the next update: the engine refused
   it, or a recompute failed) says "The map is made at the next update" and is never asked for again (review of
@@ -332,6 +355,28 @@ Step 7c's records page (phase B), at both sizes (screenshots `records`, `records
   waits; with entries of other record settings (`records-outdated`; `records-current` puts them back) it doesn't
   say they come from older maths;
 - any policy violation, or any request but the app.
+
+Step 7c's heatmap (phase C), at both sizes (screenshots `heatmap`, `heatmap-ride`, `heatmap-year`,
+`heatmap-pending`, `heatmap-missing`, and `heatmap-empty` for the athlete without workouts). The fixture says what
+must be drawn (`heatmap-facts`: ids, sports, counts and yes/no only: the reader's lines of each year, the trip's
+workouts, whether the virtual ride has a stored line and the car drive a cut stretch, the newest workout's year);
+each part takes its year from them (the default's, the car drive's, the run's), so a span across New Year moves
+them apart without breaking the step. It fails when:
+
+- the first view (the last workout's year) isn't drawn, the map wasn't given all of the year's lines, or what
+  MapLibre rendered isn't exactly the year's workouts away from the trip (the trip's counted as away on the
+  page); the indoor virtual ride is drawn, or the car drive has more or fewer segments drawn than its training
+  ones (its cut one drawn); the map's worker was not seen under the app policy;
+- the address holds anything but the year and the sport, has a hash, or anything the browser keeps for the page
+  (its stores, the history entry) holds a number like a position; on the desktop, a pan changes the address;
+- the sport picker's sport isn't in the address or another sport's line is drawn; a line clicked (tapped)
+  doesn't open a workout the map drew; with two workouts moved back a year (`heatmap-lastyear`, put back by
+  `heatmap-restore`) the earlier year from its picker doesn't draw exactly them, or the last year still does;
+- with a line pending (`unroute`) the page doesn't say so, draws it, isn't asked again, reloads for a poll
+  answered with an HTML 502, or doesn't draw the line by itself once it is made (`reroute`); with a line missing
+  (`noroute`) the page doesn't say so, or asks the server again within 7 s;
+- a call for the heatmap asks for more than a year;
+- any policy violation, or any request but the app and the tile host.
 
 A second Django server on the same database signs in an athlete without workouts (another made-up email) for the
 empty states (the list, the calendar, the form chart, the records). A page is loaded only once the current page's calls are done (`go`): a load cancels the calls

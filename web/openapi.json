@@ -1165,6 +1165,158 @@
           "records"
         ]
       }
+    },
+    "/api/v1/heatmap": {
+      "get": {
+        "operationId": "heatmap",
+        "summary": "Heatmap",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "year",
+            "schema": {
+              "maximum": 9998,
+              "minimum": 1900,
+              "title": "Year",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "sport",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sport"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "south",
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 90.0,
+                  "minimum": -90.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "South"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "west",
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 540.0,
+                  "minimum": -540.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "West"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "north",
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 90.0,
+                  "minimum": -90.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "North"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "east",
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 540.0,
+                  "minimum": -540.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "East"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Heatmap"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The outdoor workouts of ``year`` (local days), one ``sport`` or all, whose line meets the box\n(``south``, ``west``, ``north``, ``east`` in degrees, all four or none: none is the whole world). A box\nthat isn't one: ``422 box_refused``.",
+        "tags": [
+          "heatmap"
+        ]
+      }
     }
   },
   "components": {
@@ -3639,6 +3791,96 @@
           "outdated"
         ],
         "title": "Totals",
+        "type": "object"
+      },
+      "Heatmap": {
+        "description": "The light (25 m) lines of one year's outdoor workouts (``display_read.heatmap``), oldest first.\nPositions: where the athlete trains; this answer is the one door they leave the server through, to the\nheatmap page.",
+        "properties": {
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          },
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/HeatmapLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "points": {
+            "title": "Points",
+            "type": "integer"
+          },
+          "capped": {
+            "title": "Capped",
+            "type": "boolean"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "missing": {
+            "title": "Missing",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "sport",
+          "lines",
+          "points",
+          "capped",
+          "pending",
+          "missing",
+          "outdated"
+        ],
+        "title": "Heatmap",
+        "type": "object"
+      },
+      "HeatmapLine": {
+        "description": "One outdoor workout on the heatmap: its training segments (never a cut one: a car drive or a lift).",
+        "properties": {
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "segments": {
+            "items": {
+              "items": {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "title": "Segments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "workout_id",
+          "sport",
+          "segments"
+        ],
+        "title": "HeatmapLine",
         "type": "object"
       }
     }

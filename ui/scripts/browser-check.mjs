@@ -30,6 +30,13 @@
 // address), the totals by weeks, each effort's best three with links (one followed to its workout), what is new,
 // and the page saying when the records may change (pending) or come from older maths (outdated).
 //
+// Step 7c's heatmap (phase C): the last workout's year drawn where most lines are (the trip abroad counted as
+// away), what MapLibre rendered read back by id: never the indoor virtual ride, of the car drive only its training
+// segments; a sport and a year from the pickers (two workouts moved back a year for it) changing what is drawn; a
+// line clicked (tapped) opening its workout; pending (asked again as a poll that a failed answer reloads nothing
+// for, drawn by itself once made) and missing (not asked again) said; the address holding the year and the sport
+// at most, nothing kept in the browser, and every call for the heatmap asking for a year and nothing else.
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
@@ -46,6 +53,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { inflateSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 
@@ -398,7 +406,8 @@ async function navigateInApp(page, path) {
 
 // --- the walk -------------------------------------------------------------------------------------------------
 
-const PLACEHOLDERS = ['heatmap']
+// The pages still to come (none since step 7c's heatmap): each shows its placeholder.
+const PLACEHOLDERS = []
 
 /** Waits (in Node) until `test()` holds, at most `ms`. */
 async function until(test, ms, what) {
@@ -1010,6 +1019,315 @@ async function recordsPage(page, size, screens) {
   }
 }
 
+// --- step 7c: the heatmap ---------------------------------------------------------------------------------------
+
+/** The pixels of a PNG (8 bits a channel, RGB or RGBA, not interlaced: Chromium's screenshots): a buffer of rows. */
+function pngPixels(buffer) {
+  let at = 8
+  let width = 0
+  let height = 0
+  let channels = 0
+  const parts = []
+  while (at < buffer.length) {
+    const length = buffer.readUInt32BE(at)
+    const type = buffer.toString('ascii', at + 4, at + 8)
+    const chunk = buffer.subarray(at + 8, at + 8 + length)
+    if (type === 'IHDR') {
+      width = chunk.readUInt32BE(0)
+      height = chunk.readUInt32BE(4)
+      if (chunk[8] !== 8 || ![2, 6].includes(chunk[9]) || chunk[12] !== 0) throw new Error('a screenshot in a PNG form this check doesn\'t read')
+      channels = chunk[9] === 6 ? 4 : 3
+    } else if (type === 'IDAT') {
+      parts.push(chunk)
+    } else if (type === 'IEND') {
+      break
+    }
+    at += 12 + length
+  }
+  const raw = inflateSync(Buffer.concat(parts))
+  const stride = width * channels
+  const out = Buffer.alloc(height * stride)
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)]
+    for (let x = 0; x < stride; x += 1) {
+      const left = x >= channels ? out[y * stride + x - channels] : 0
+      const up = y > 0 ? out[(y - 1) * stride + x] : 0
+      const corner = x >= channels && y > 0 ? out[(y - 1) * stride + x - channels] : 0
+      let value = raw[y * (stride + 1) + 1 + x]
+      if (filter === 1) value += left
+      else if (filter === 2) value += up
+      else if (filter === 3) value += (left + up) >> 1
+      else if (filter === 4) {
+        const guess = left + up - corner
+        const [a, b, c] = [Math.abs(guess - left), Math.abs(guess - up), Math.abs(guess - corner)]
+        value += a <= b && a <= c ? left : b <= c ? up : corner
+      }
+      out[y * stride + x] = value & 0xff
+    }
+  }
+  return { width, height, channels, pixels: out }
+}
+
+/** What the heatmap's map says it drew for `drawnFor` ("<year>:<sport or all>"), read from what MapLibre rendered
+ * (HeatmapMap.tsx): each workout's id with how many of its segments are drawn, and how many workouts the map was
+ * given. Ids and counts only. */
+async function heatmapDrawn(page, drawnFor, what) {
+  const selector = `[data-heatmap-page] [data-map="ready"][data-drawn-for="${drawnFor}"]`
+  await seen(page, selector, what, { timeout: 60_000 })
+  const map = page.locator(selector)
+  const text = (await map.getAttribute('data-drawn')) ?? ''
+  const drawn = new Map(text === '' ? [] : text.split(',').map((pair) => pair.split(':').map(Number)))
+  return { drawn, lines: Number(await map.getAttribute('data-lines')) }
+}
+
+/** The ids `drawn` holds are exactly `ids` (numbers): what differs is counted and named by id, never a place. */
+function sameIds(drawn, ids, what) {
+  const want = new Set(ids)
+  const extra = [...drawn.keys()].filter((id) => !want.has(id))
+  const lacking = [...want].filter((id) => !drawn.has(id))
+  if (extra.length > 0 || lacking.length > 0) {
+    throw new Error(`${what}: drew ${drawn.size} workouts, not the ${want.size} it should (more: ${extra.join(' ') || 'none'}; not drawn: ${lacking.join(' ') || 'none'})`)
+  }
+}
+
+/** The page's address holds the year and the sport at most (no hash: MapLibre's is off), and nothing the browser
+ * keeps for the page (its stores, the history entry) holds a number like a position (four decimals or more).
+ * What is found is counted, never printed. */
+async function noPositionKept(page, what) {
+  const url = new URL(page.url())
+  const keys = [...url.searchParams.keys()]
+  if (url.pathname !== '/heatmap' || url.hash !== '' || keys.some((key) => !['year', 'sport'].includes(key))) {
+    throw new Error(`${what}: the address holds more than the year and the sport (${keys.join(', ')}${url.hash ? ', a hash' : ''})`)
+  }
+  const kept = await page.evaluate(() => {
+    const entries = [JSON.stringify(window.history.state)]
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      for (let i = 0; i < store.length; i += 1) entries.push(`${store.key(i)}=${store.getItem(store.key(i))}`)
+    }
+    return { count: entries.length, positions: entries.filter((entry) => /\d\.\d{4,}/.test(entry ?? '')).length }
+  })
+  if (kept.positions !== 0) throw new Error(`${what}: ${kept.positions} of the ${kept.count} things the browser keeps hold a number like a position`)
+}
+
+/** A click (on the phone a tap) on a pixel of a drawn line, the reddest one on the map (the lines' rose over the
+ * plain stand-in tiles): the workout page it opens. The pixel is used, never printed. */
+async function openALine(page, size) {
+  const map = page.locator('[data-heatmap-page] [data-map="ready"]')
+  const image = pngPixels(await map.screenshot())
+  const box = await map.boundingBox()
+  const scale = image.width / box.width
+  const edge = Math.round(4 * scale)
+  let best = { red: 40, x: -1, y: -1 } // at least this much redder than green and blue together
+  for (let y = edge; y < image.height - edge; y += 1) {
+    for (let x = edge; x < image.width - edge; x += 1) {
+      const i = (y * image.width + x) * image.channels
+      const red = image.pixels[i] - (image.pixels[i + 1] + image.pixels[i + 2]) / 2
+      if (red > best.red) best = { red, x, y }
+    }
+  }
+  if (best.x < 0) throw new Error('no pixel of a line was found on the heatmap')
+  const at = { x: box.x + best.x / scale, y: box.y + best.y / scale }
+  if (size === 'phone') await page.touchscreen.tap(at.x, at.y)
+  else await page.mouse.click(at.x, at.y)
+  await page.waitForURL(/\/workouts\/\d+$/, { timeout: 20_000 })
+  return Number(new URL(page.url()).pathname.split('/').at(-1))
+}
+
+/** Step 7c, phase C: the heatmap with the made-up athlete. The first view (the year of the last workout, where most
+ * lines are: the trip abroad is counted as away), the lines drawn read from what MapLibre rendered: never the
+ * indoor virtual ride (which has a stored line) and of the car drive only its training segments (it has a cut
+ * one); a sport and a year from the pickers changing what is drawn (the year: two workouts moved back a year for
+ * the step); a click or a tap on a line opening its workout; pending (asked again as a poll: a failed one reloads
+ * nothing, and the line appears by itself) and missing (not asked again) said; the address holding the year and the
+ * sport at most, and nothing kept in the browser; every call for the heatmap asking for a year and nothing else. */
+async function heatmapPage(page, size, screens) {
+  fixture('clear')
+  const facts = JSON.parse(fixture('heatmap-facts', extras.start, extras.days, extras.car, extras.virtual).trim().split('\n').at(-1))
+  if (!facts.virtual_line || !facts.car_cut || !(facts.car_route_segments > 0)) {
+    throw new Error(`the made-up athlete can't show what the heatmap leaves out (${JSON.stringify({ ...facts, years: undefined })})`)
+  }
+  const lineYears = Object.keys(facts.years).sort()
+  const of = (y, sport = null) => Object.entries(facts.years[y] ?? {})
+    .filter(([, found]) => sport === null || found === sport).map(([id]) => Number(id))
+  // The years each part of the step needs, from the facts (a span across New Year moves them apart): the page's
+  // default (the newest workout's), the car drive's, the run's (pending and missing), and one with lines for the
+  // sport and the click (the default, else the car drive's).
+  const year = String(facts.last_year)
+  const yearOf = (id) => lineYears.find((y) => of(y).includes(id))
+  const carYear = yearOf(extras.car)
+  const runYear = yearOf(extras.run)
+  if (carYear === undefined || runYear === undefined) throw new Error('the car drive or the run has no line on the heatmap')
+  const busy = of(year).length > 0 ? year : carYear
+  const sport = of(busy, 'ride').length > 0 ? 'ride' : facts.years[busy][String(of(busy)[0])]
+  const atYear = (y, chosen = null) => `/heatmap${y === year ? '' : `?year=${y}`}${chosen === null ? '' : `${y === year ? '?' : '&'}sport=${chosen}`}`
+  const trip = new Set(facts.trip)
+  const home = (ids) => ids.filter((id) => !trip.has(id))
+  if (lineYears.some((y) => of(y).includes(extras.virtual))) throw new Error('the reader gives the indoor virtual ride a line')
+  const calls = []
+  const asked = (request) => {
+    const url = new URL(request.url())
+    if (url.pathname === '/api/v1/heatmap') calls.push(url.search)
+  }
+  page.on('request', asked)
+  const workerChecks = () => policySeen.get(`${size}: the map worker`) ?? 0
+  try {
+    // The first view: the last workout's year, all sports, where most lines are.
+    const workersBefore = workerChecks()
+    await go(page, '/heatmap')
+    const first = await heatmapDrawn(page, `${year}:all`, 'the heatmap of the last workout\'s year')
+    if ((await page.locator('select[name="year"]').inputValue()) !== year) throw new Error('the year picker doesn\'t show the last workout\'s year')
+    if (first.lines !== of(year).length) throw new Error(`the map was given ${first.lines} workouts, not the year's ${of(year).length}`)
+    sameIds(first.drawn, home(of(year)), 'the first view')
+    const away = Number(await page.locator('[data-heatmap-away]').getAttribute('data-heatmap-away'))
+    if (away !== of(year).length - home(of(year)).length) throw new Error(`the page says ${away} workouts are away, not the trip's`)
+    if (first.drawn.has(extras.virtual)) throw new Error('the indoor virtual ride is drawn')
+    if (carYear === year && first.drawn.get(extras.car) !== facts.car_route_segments) {
+      throw new Error(`the car drive has ${first.drawn.get(extras.car) ?? 0} segments drawn, not its ${facts.car_route_segments} training ones`)
+    }
+    await Promise.all(policyChecks.splice(0))
+    if (!(workerChecks() > workersBefore)) throw new Error('the heatmap\'s map worker was not seen: its policy was not checked')
+    await noPositionKept(page, 'the first view')
+    await noSidewaysScroll(page, 'the heatmap')
+    notes.push(`${size}: the heatmap of ${year} drew ${first.drawn.size} of its ${first.lines} workouts in the first view `
+      + `(${away} on the trip are away from it); the car drive's ${facts.car_route_segments} training segments, its cut one not`)
+    await shot(page, screens, size, 'heatmap')
+    if (size === 'desktop') {
+      // A drag pans the map: the address stays as it was.
+      const box = await page.locator('[data-heatmap-page] [data-map="ready"]').boundingBox()
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 60, { steps: 8 })
+      await page.mouse.up()
+      await page.waitForTimeout(500)
+      await noPositionKept(page, 'a pan')
+      if (new URL(page.url()).search !== '') throw new Error('a pan changed the address')
+    }
+    // The year the car drive is in, when that is another one: its training segments only.
+    if (carYear !== year) {
+      await go(page, `/heatmap?year=${carYear}`)
+      const car = await heatmapDrawn(page, `${carYear}:all`, 'the car drive\'s year')
+      if (car.drawn.get(extras.car) !== facts.car_route_segments) throw new Error('the car drive\'s cut segment is drawn, or a training one not')
+      if (car.drawn.has(extras.virtual)) throw new Error('the indoor virtual ride is drawn')
+      await go(page, '/heatmap')
+    }
+    // One sport, from the picker: the address says it, and only its workouts are drawn.
+    if (busy !== year) await go(page, atYear(busy))
+    await heatmapDrawn(page, `${busy}:all`, 'a year with lines')
+    await page.locator('select[name="sport"]').selectOption(sport)
+    await page.waitForURL((url) => url.pathname + url.search === atYear(busy, sport))
+    const one = await heatmapDrawn(page, `${busy}:${sport}`, 'one sport of the year')
+    sameIds(one.drawn, home(of(busy, sport)), 'one sport')
+    if (one.lines !== of(busy, sport).length) throw new Error(`the map was given ${one.lines} workouts of the sport, not ${of(busy, sport).length}`)
+    await noPositionKept(page, 'one sport')
+    await shot(page, screens, size, 'heatmap-ride')
+    await page.locator('select[name="sport"]').selectOption('')
+    await page.waitForURL((url) => url.pathname + url.search === atYear(busy))
+    const again = await heatmapDrawn(page, `${busy}:all`, 'all sports again')
+    // A line clicked (tapped): its workout's page.
+    const opened = await openALine(page, size)
+    if (!again.drawn.has(opened)) throw new Error(`a line opened workout ${opened}, which the map didn't say it drew`)
+    await seen(page, `[data-workout-page="${opened}"]`, 'the page of a line\'s workout')
+    // Another year, from the picker (two workouts moved back a year for it): its lines only.
+    const moved = JSON.parse(fixture('heatmap-lastyear').trim().split('\n').at(-1))
+    try {
+      await go(page, '/heatmap') // the year list comes from "me": a page load reads it again
+      await heatmapDrawn(page, `${year}:all`, 'the heatmap with two workouts moved back a year')
+      await page.locator('select[name="year"]').selectOption(String(moved.year))
+      await page.waitForURL(new RegExp(`/heatmap\\?year=${moved.year}$`))
+      const earlier = await heatmapDrawn(page, `${moved.year}:all`, 'the earlier year')
+      sameIds(earlier.drawn, moved.moved, 'the earlier year')
+      await noPositionKept(page, 'the earlier year')
+      await shot(page, screens, size, 'heatmap-year')
+      await page.locator('select[name="year"]').selectOption(year)
+      await page.waitForURL(new RegExp(`/heatmap\\?year=${year}$`))
+      const back = await heatmapDrawn(page, `${year}:all`, 'the last year again')
+      if (moved.moved.some((id) => back.drawn.has(id))) throw new Error('a workout of the earlier year is drawn in the last one')
+    } finally {
+      fixture('heatmap-restore', ...moved.moved)
+    }
+    await heatmapPending(page, size, screens, runYear, atYear(runYear))
+    await heatmapMissing(page, size, screens, runYear, atYear(runYear), calls)
+    const wrong = calls.filter((search) => !/^\?year=\d{4}$/.test(search)).length
+    if (calls.length === 0 || wrong > 0) throw new Error(`${wrong} of the ${calls.length} calls for the heatmap asked for more than a year`)
+    notes.push(`${size}: ${calls.length} calls for the heatmap, each asking for a year and nothing else`)
+  } finally {
+    page.off('request', asked)
+  }
+}
+
+/** A line not worked out yet, with a recompute waiting: the page says so and asks again by itself, as a poll (an
+ * HTML 502 for one reloads nothing and keeps the map); when the worker has made the line it is drawn, with no page
+ * load. */
+async function heatmapPending(page, size, screens, year, path) {
+  fixture('unroute', extras.run)
+  let rerouted = false
+  let loads = 0
+  const counted = (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1
+  }
+  const isHeatmap = (url) => url.pathname === '/api/v1/heatmap'
+  let refused = 0
+  const tunnelError = (route) => {
+    refused += 1
+    return route.fulfill({ status: 502, contentType: 'text/html', body: '<!doctype html><title>502 Bad Gateway</title><h1>Bad gateway</h1>' })
+  }
+  try {
+    await go(page, path)
+    page.on('request', counted)
+    await seen(page, '[data-heatmap-state="pending"]', 'a line said to be pending')
+    const { drawn } = await heatmapDrawn(page, `${year}:all`, 'the heatmap while a line is pending')
+    if (drawn.has(extras.run)) throw new Error('the pending workout is drawn')
+    await shot(page, screens, size, 'heatmap-pending')
+    await page.route(isHeatmap, tunnelError)
+    try {
+      expected = [{ status: 502, path: '/api/v1/heatmap' }]
+      await until(() => refused >= 2, 20_000, 'two heatmap polls answered with the tunnel\'s error page')
+      await page.waitForTimeout(500)
+      if (loads !== 0) throw new Error(`a failed poll of the heatmap loaded the page again (${loads} loads)`)
+      await seen(page, '[data-heatmap-state="pending"]', 'the pending notice kept after a failed poll')
+      if ((await page.locator('[data-heatmap-page] [data-map="ready"]').count()) !== 1) throw new Error('the map went with a failed poll')
+    } finally {
+      await page.unroute(isHeatmap, tunnelError)
+      expected = []
+    }
+    fixture('reroute', extras.run)
+    rerouted = true
+    const end = Date.now() + 60_000
+    for (;;) {
+      const text = await page.evaluate(() => document.querySelector('[data-heatmap-page] [data-map="ready"]')?.getAttribute('data-drawn') ?? '')
+      if (text.split(',').some((pair) => pair.startsWith(`${extras.run}:`))) break
+      if (Date.now() > end) throw new Error('the line worked out was not drawn within 60 s')
+      await page.waitForTimeout(500)
+    }
+    await seen(page, '[data-heatmap-state="pending"]', 'the pending notice to go', { state: 'detached' })
+    if (loads !== 0) throw new Error('the page was loaded again for the line to appear')
+    notes.push(`${size}: the heatmap asked again while a line was pending; ${refused} polls answered with an HTML 502 reloaded nothing`)
+  } finally {
+    page.off('request', counted)
+    if (!rerouted) fixture('reroute', extras.run) // later steps need the run's line
+  }
+}
+
+/** A line not worked out, and nothing waiting to make it: the page says it comes with the next update, the rest
+ * is drawn, and the heatmap is not asked for again. */
+async function heatmapMissing(page, size, screens, year, path, calls) {
+  fixture('noroute', extras.run)
+  try {
+    await go(page, path)
+    await seen(page, '[data-heatmap-state="missing"]', 'a line said to be missing')
+    const { drawn } = await heatmapDrawn(page, `${year}:all`, 'the heatmap with a line missing')
+    if (drawn.has(extras.run)) throw new Error('the missing workout is drawn')
+    if ((await page.locator('[data-heatmap-state="pending"]').count()) !== 0) throw new Error('a missing line is said to be pending')
+    const before = calls.length
+    await page.waitForTimeout(7_000) // more than a poll's 5 s
+    if (calls.length !== before) throw new Error(`the heatmap was asked for again with a line missing (${calls.length - before} times in 7 s)`)
+    await shot(page, screens, size, 'heatmap-missing')
+  } finally {
+    await go(page, '/workouts').catch(() => undefined) // no page asking for the heatmap while the line is made again
+    fixture('reroute', extras.run)
+  }
+}
+
 async function walk(browser, base, size, screens) {
   const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
   await watch(context, base, size)
@@ -1072,6 +1390,7 @@ async function walk(browser, base, size, screens) {
   await step('workout route pending', () => pendingRoute(page, size, screens))
   await step('fitness', () => fitnessPage(page, size, screens))
   await step('records', () => recordsPage(page, size, screens))
+  await step('heatmap', () => heatmapPage(page, size, screens))
   await step('calendar', async () => {
     const today = todayInBudapest()
     await go(page, '/calendar')
@@ -1301,6 +1620,10 @@ async function noWorkouts(browser, base, screens) {
       await go(page, '/records')
       await page.locator('[data-empty="records"]').waitFor()
       await shot(page, screens, size, 'records-empty')
+      await go(page, '/heatmap')
+      await page.locator('[data-empty="heatmap"]').waitFor()
+      if ((await page.locator('[data-map]').count()) !== 0) throw new Error('the heatmap without workouts shows a map')
+      await shot(page, screens, size, 'heatmap-empty')
     } catch (error) {
       fail(where, error.message.split('\n')[0])
     }
@@ -1395,7 +1718,7 @@ async function main() {
     const start = daysBefore(today, DAYS - 1)
     const made = run(PYTHON, django(['made_up_athlete', '--start', start, '--days', String(DAYS)]), { env, cwd: REPO })
     notes.push(`made-up athlete: ${DAYS} days up to ${today} (${made.trim().split('\n').at(-1)})`)
-    extras = JSON.parse(fixture('setup', start, DAYS).trim().split('\n').at(-1))
+    extras = { ...JSON.parse(fixture('setup', start, DAYS).trim().split('\n').at(-1)), start, days: DAYS }
     notes.push(`step 7a extras: ${extras.crowded_count} workouts on ${extras.crowded}, a pending workout on `
       + `${extras.pending_day}, names with markup (${extras.markup}) and very long (${extras.long})`)
     notes.push(`step 7b workouts: a run with a route ${extras.run}, the car drive ${extras.car}, the virtual ride `
@@ -1448,5 +1771,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call')
 }

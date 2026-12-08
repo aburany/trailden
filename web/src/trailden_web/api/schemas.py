@@ -644,3 +644,29 @@ class Totals(Schema):
     totals: list[PeriodTotals]
     pending: bool
     outdated: bool
+
+
+# --- the heatmap (step 7c) ---------------------------------------------------------------------------------
+
+
+class HeatmapLine(Schema):
+    """One outdoor workout on the heatmap: its training segments (never a cut one: a car drive or a lift)."""
+
+    workout_id: int  # its page: /workouts/<id>
+    sport: Sport  # the family its line was made for (an override counts)
+    segments: list[list[list[float]]]  # each a list of [longitude, latitude] pairs, degrees: GeoJSON's order
+
+
+class Heatmap(Schema):
+    """The light (25 m) lines of one year's outdoor workouts (``display_read.heatmap``), oldest first.
+    Positions: where the athlete trains; this answer is the one door they leave the server through, to the
+    heatmap page."""
+
+    year: int
+    sport: Sport | None  # None: every sport
+    lines: list[HeatmapLine]
+    points: int  # the points of every line answered
+    capped: bool  # the year held more points than one answer does: its oldest lines are left out
+    pending: bool  # a workout's line isn't worked out yet, and a recompute waits or runs: ask again soon
+    missing: bool  # a workout's line isn't worked out, and nothing will make it before the next update
+    outdated: bool  # a line of another engine version or other settings: drawn as it is

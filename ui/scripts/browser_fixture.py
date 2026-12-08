@@ -31,6 +31,15 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``reroute EMAIL ID``: the waiting recompute's work for that workout: its file read again through the same
   call the recompute makes (``processing.process_raw_file``, which makes the line), the jobs that left run by
   a worker, then ``clear``. Only that workout: the recompute would also work out the pending workout again.
+- ``heatmap-facts EMAIL START DAYS CAR VIRTUAL``: what the heatmap must draw (step 7c, phase C), from the
+  stored rows, the made-up plan and the reader, as JSON with ids, sports, counts and yes/no only (never a
+  position): whether the virtual ride has a stored line (so leaving it off the map is a real refusal) and the
+  car drive a cut stretch, how many training segments the car drive's light line has, the workouts of the trip
+  abroad, the year of the newest workout (the page's default), and each year's outdoor workouts with a line
+  (the reader's, ``display_read.heatmap``) with their sports.
+- ``heatmap-lastyear EMAIL``: the two oldest outdoor workouts with a line moved back 52 weeks (into the
+  year before; nothing else of them changes), so the year filter has a second year. Prints their ids and
+  that year. ``heatmap-restore EMAIL ID ID`` moves them forward again.
 
 Every value is made up.
 """
@@ -53,6 +62,7 @@ from trailden_web.training import (
     activities_read,
     batches,
     days,
+    display_read,
     fitness,
     jobs,
     madeup,
@@ -251,6 +261,57 @@ def reroute(athlete: Athlete, activity_id: int) -> None:
     clear(athlete)
 
 
+# The heatmap's facts (step 7c, phase C).
+WORLD = (-90.0, -180.0, 90.0, 180.0)
+MOVED_BACK = timedelta(weeks=52)
+
+
+def _heatmap_years(athlete: Athlete) -> dict[str, dict[str, str]]:
+    """Each year's outdoor workouts with a line, as the reader gives them: id -> sport."""
+    span = Activity.objects.of(athlete).order_by("start_time").values_list("start_time", flat=True)
+    first, last = span.first(), span.last()
+    if first is None or last is None:
+        return {}
+    found = {}
+    for year in range(first.year - 1, last.year + 2):  # a local day can be in the year next to UTC's
+        lines = display_read.heatmap(athlete, WORLD, first=date(year, 1, 1), last=date(year, 12, 31)).lines
+        if lines:
+            found[str(year)] = {str(line.activity_id): line.family for line in lines}
+    return found
+
+
+def heatmap_facts(athlete: Athlete, start: date, span: int, car: int, virtual: int) -> dict[str, object]:
+    car_line = ActivityRoute.objects.of(athlete).get(activity_id=car).overview or {"segments": []}
+    kinds = [segment["kind"] for segment in car_line["segments"]]
+    virtual_row = ActivityRoute.objects.of(athlete).get(activity_id=virtual)
+    away = madeup.trip_days(span)
+    on_trip = [planned.scenario.start for planned in madeup.plan(start=start, days=span)
+               if planned.day in away]
+    trip = list(Activity.objects.of(athlete).filter(start_time__in=on_trip).values_list("pk", flat=True))
+    newest = activities_read.page(athlete, 0, 1).items[0]
+    return {"virtual_line": virtual_row.indoor and virtual_row.overview is not None,
+            "car_cut": "cut" in kinds, "car_route_segments": kinds.count("route"), "trip": trip,
+            "last_year": newest.day.year, "years": _heatmap_years(athlete)}
+
+
+def heatmap_lastyear(athlete: Athlete) -> dict[str, object]:
+    oldest = list(ActivityRoute.objects.of(athlete).filter(indoor=False, overview__isnull=False)
+                  .order_by("activity__start_time").values_list("activity_id", flat=True)[:2])
+    for activity in Activity.objects.of(athlete).filter(pk__in=oldest):
+        activity.start_time -= MOVED_BACK
+        activity.save(update_fields=["start_time"])
+    years = [year for year, lines in _heatmap_years(athlete).items() if set(map(str, oldest)) <= set(lines)]
+    if len(years) != 1:
+        raise SystemExit("the moved workouts are not in one year")
+    return {"moved": oldest, "year": int(years[0])}
+
+
+def heatmap_restore(athlete: Athlete, moved: list[int]) -> None:
+    for activity in Activity.objects.of(athlete).filter(pk__in=moved):
+        activity.start_time += MOVED_BACK
+        activity.save(update_fields=["start_time"])
+
+
 def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
@@ -279,6 +340,13 @@ def main(mode: str, email: str, *rest: str) -> None:
         records_outdated(athlete)
     elif mode == "records-current":
         records_current(athlete)
+    elif mode == "heatmap-facts":
+        print(json.dumps(heatmap_facts(athlete, date.fromisoformat(rest[0]), int(rest[1]), int(rest[2]),
+                                       int(rest[3]))))
+    elif mode == "heatmap-lastyear":
+        print(json.dumps(heatmap_lastyear(athlete)))
+    elif mode == "heatmap-restore":
+        heatmap_restore(athlete, [int(value) for value in rest])
     else:
         raise SystemExit(f"unknown mode {mode}")
 
