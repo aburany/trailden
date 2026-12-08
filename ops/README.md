@@ -761,8 +761,10 @@ export** (each says what it should print):
    ```
    systemd-run -q -P --wait --collect -p MemoryMax=50M -p MemorySwapMax=0 /opt/training/venv/bin/python -c 'b = b"x" * (200 << 20)'; echo "exit $?"
    systemd-run -q -P --wait --collect -p RuntimeMaxSec=2 sleep 30; echo "exit $?"
-   systemd-run -q -P --wait --collect sh -c 'kill -9 $$'; echo "exit $?"
+   systemd-run -q -P --wait --collect /opt/training/venv/bin/python -c 'import os, signal; os.kill(os.getpid(), signal.SIGKILL)'; echo "exit $?"
    ```
+   (Not `sh -c 'kill -9 $$'`: systemd turns `$$` on its command line into a plain `$`. Checked on the NAS on 8 Dec:
+   all three print as said.)
 6. No ZIP name in the journal, after a real run. Should print only lines that end in
    `Started trailden-inventory.service - Trailden inventory of an export.` for the runs since the update (older runs
    still show their command line):
