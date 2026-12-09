@@ -20,14 +20,15 @@ import stat
 import struct
 import zipfile
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from garmin_fit_sdk import Encoder, Profile
 
 from trailden_engine.archive import MIB, ArchiveLimits
-from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
+from trailden_engine.testing.synth import FIT_EPOCH_S, Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
+from trailden_engine.testing.synth import build as synth_build
 
 
 @dataclass(frozen=True)
@@ -432,7 +433,10 @@ def build_strava_export(path: Path, persona: Persona = PERSONA) -> StravaExport:
 
 def build_garmin_archive(path: Path, persona: Persona = PERSONA, small_fit_files: int = 300) -> Built:
     """Like a Garmin export: nested ZIPs, a folder path with an e-mail address, thousands (here
-    ``small_fit_files``) of tiny non-activity FIT files, activity FITs, and JSON with dates as keys."""
+    ``small_fit_files``) of tiny non-activity FIT files, activity FITs, and JSON with dates as keys.
+
+    The inventory's archive (its tests count its files and patterns exactly). The importer's, in the layout of
+    Ákos' real export (inventory of 9 Dec), is ``build_garmin_export``."""
     email_dir = f"DI_CONNECT/{persona.email}"
     uploaded = "DI_CONNECT/DI-Connect-Fitness-Uploaded-Files"
     activity_zip = _zip_bytes({
@@ -492,6 +496,381 @@ def build_garmin_archive(path: Path, persona: Persona = PERSONA, small_fit_files
 
 def _json(value: object) -> bytes:
     return json.dumps(value).encode()
+
+
+# ------------------------------------------------------------- Garmin's export as Ákos' is (importer part 3)
+
+# The folders of the real export (inventory of 9 Dec): the activity files are in ZIPs inside the ZIP, in the
+# first; a few health files in the second; Garmin's own list of the workouts in the third.
+GARMIN_UPLOADED = "DI_CONNECT/DI-Connect-Uploaded-Files"
+GARMIN_HEALTH_UPLOADED = "DI_CONNECT/DI-Connect-Health-Uploaded-Files"
+GARMIN_FITNESS = "DI_CONNECT/DI-Connect-Fitness"
+_GARMIN_ID_BASE = 7_391_800_000  # the made-up activity ids: this plus the workout's place in the list
+_GARMIN_OTHER_NUMBER = 9_100_000_000  # a file name's number that is no activity id
+_TIME_ZONE_ID = 124  # Garmin's number for a zone: a made-up one
+
+
+@dataclass(frozen=True)
+class GarminWorkout:
+    """One made-up workout of the Garmin export, and how the companion Strava export
+    (``build_strava_export_sharing``) holds it.
+
+    ``file``: ``recording`` (an activity FIT with samples), ``no_samples`` (an activity FIT with a session
+    message and no records, as 4 of Ákos' 528), or ``""`` (none: only in Garmin's list). ``entry``: whether
+    Garmin's list has it. ``name_number``: the number in its file's name: ``id`` (its activity id),
+    ``other`` (a number that is no activity id) or another workout's key (that one's activity id).
+    ``copies``: 2 puts the same file in two of the ZIPs inside (a duplicate pair). ``file_offset_s``: the
+    offset the file records (None: none); ``list_offset_s``: the one the list gives (``startTimeLocal -
+    startTimeGmt``). ``type_as_object``: ``activityType`` written as an object with a ``typeKey`` instead of
+    as a word. ``list_distance_factor``: the list's distance against the file's. ``missing``: keys the list's
+    entry leaves out. ``strava``: ``same_bytes`` (the same file, gzipped), ``same_file_id`` (the same watch
+    and start, other bytes), ``near`` (a GPX of it, 40 s later), ``near_twice`` (two GPX of it, 30 and 50 s
+    later),
+    ``full_recording`` (a FIT with samples and the same file_id: for a ``no_samples`` file), ``entered_copy``
+    (a row without a file over the same time), or ``""`` (not in Strava's export)."""
+
+    key: str
+    garmin_type: str
+    sport: str = "running"
+    sub_sport: str = "generic"
+    hour: int = 0
+    seconds: int = 1200
+    speed: float = 3.0
+    gps: bool = True
+    file: str = "recording"
+    entry: bool = True
+    name_number: str = "id"
+    file_offset_s: int | None = 7200
+    list_offset_s: int = 7200
+    copies: int = 1
+    type_as_object: bool = False
+    list_distance_factor: float = 1.0
+    missing: tuple[str, ...] = ()
+    strava: str = ""
+    name: str = "Made-up workout"
+
+    @property
+    def start(self) -> datetime:
+        return _START + timedelta(hours=self.hour)
+
+
+def garmin_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
+    """The made-up Garmin export's workouts: every case the importer must count (the class's text)."""
+    return (
+        GarminWorkout("run_same_bytes", "running", hour=0, strava="same_bytes",
+                      name=f"{persona.first_name} in {persona.city}"),
+        GarminWorkout("ride_same_file_id", "road_biking", "cycling", "road", hour=3, seconds=1500, speed=7.0,
+                      strava="same_file_id", name=f"{persona.gear[0]} ride"),
+        GarminWorkout("run_near", "trail_running", "running", "trail", hour=6, speed=2.8, strava="near",
+                      name=f"  {persona.last_name} trail \u2003"),  # white space at its ends: cleaned
+        GarminWorkout("swim_pool", "lap_swimming", "swimming", "lap_swimming", hour=9, seconds=1800,
+                      speed=0.8, gps=False, name="Pool"),
+        GarminWorkout("walk_no_offset", "walking", "walking", hour=12, seconds=1500, speed=1.4,
+                      file_offset_s=None, name=f"{persona.city} ‮walk"),  # a bidi override: refused
+        GarminWorkout("hike_offset_differs", "hiking", "hiking", hour=15, seconds=1800, speed=1.2,
+                      list_offset_s=3600, strava="near_twice", name=f"{persona.gear[1]} hike"),
+        GarminWorkout("strength", "strength_training", "training", "strength_training", hour=18, speed=0.0,
+                      gps=False, strava="entered_copy", name="Weights"),
+        GarminWorkout("no_samples_linked", "running", hour=21, file="no_samples", strava="full_recording",
+                      name=f"{persona.first_name} no samples"),
+        GarminWorkout("no_samples_alone", "running", hour=24, file="no_samples", entry=False),
+        GarminWorkout("list_only", "indoor_cycling", "cycling", "indoor_cycling", hour=27, seconds=2400,
+                      speed=8.0, gps=False, file="", strava="entered_copy", name=f"{persona.gear[2]} spin"),
+        GarminWorkout("file_alone", "running", hour=30, entry=False),
+        GarminWorkout("number_not_id", "running", hour=33, name_number="other", name="Number not id"),
+        GarminWorkout("duplicate_pair", "cycling", "cycling", hour=36, seconds=1800, speed=6.0, copies=2,
+                      name="Twice"),
+        GarminWorkout("unknown_type", f"{persona.last_name.lower()}ball", "running", hour=39,
+                      name=f"{persona.first_name} plays"),
+        GarminWorkout("conflict", "running", hour=42, name_number="conflict_named", name="Conflict"),
+        GarminWorkout("conflict_named", "running", hour=45, file="", name="Named in a file"),
+        GarminWorkout("object_type", "running", hour=48, type_as_object=True, list_distance_factor=1.1,
+                      name="Object type"),
+        GarminWorkout("missing_values", "walking", "walking", hour=51, speed=1.3,
+                      missing=("movingDuration", "elevationGain", "name", "elapsedDuration", "sportType")),
+        GarminWorkout("list_only_run", "treadmill_running", "running", "treadmill", hour=54, gps=False,
+                      file="", missing=("elapsedDuration",), name="Treadmill by hand"),
+    )
+
+
+def _garmin_id(index: int) -> int:
+    return _GARMIN_ID_BASE + index
+
+
+def _garmin_scenario(workout: GarminWorkout, persona: Persona) -> Scenario:
+    half = workout.seconds // 2
+    heart_rate = persona.heart_rate - 60
+    return Scenario(
+        (Leg(half, workout.speed, heart_rate=heart_rate), Pause(60),
+         Leg(workout.seconds - half, workout.speed, heart_rate=heart_rate)),
+        workout.sport, workout.sub_sport, start=workout.start,
+        origin=(persona.latitude, persona.longitude) if workout.gps else None, serial_number=persona.serial,
+        product_name=persona.gear[0], title=f"{persona.full_name} {persona.city}",
+        utc_offset_s=workout.file_offset_s)
+
+
+def no_samples_fit(scenario: Scenario) -> bytes:
+    """An activity FIT with its file_id, a session and an activity message, and no records: what the engine
+    refuses as ``no_samples`` (4 of Ákos' 528 activity files)."""
+    built = synth_build(scenario)
+    mesg = Profile["mesg_num"]
+    encoder = Encoder()
+    encoder.write_mesg({"mesg_num": mesg["FILE_ID"], "type": "activity", "manufacturer": "development",
+                        "product": 0, "serial_number": scenario.serial_number,
+                        "time_created": scenario.start})
+    end = scenario.start + timedelta(seconds=built.elapsed_s)
+    encoder.write_mesg({"mesg_num": mesg["SESSION"], "timestamp": end, "start_time": scenario.start,
+                        "sport": scenario.sport, "sub_sport": scenario.sub_sport,
+                        "total_elapsed_time": float(built.elapsed_s),
+                        "total_timer_time": float(built.timer_s), "total_distance": built.distance_m})
+    activity: dict[str, object] = {"mesg_num": mesg["ACTIVITY"], "timestamp": end,
+                                   "total_timer_time": float(built.timer_s), "num_sessions": 1,
+                                   "type": "manual", "event": "activity", "event_type": "stop"}
+    if scenario.utc_offset_s is not None:
+        activity["local_timestamp"] = int(end.timestamp()) - FIT_EPOCH_S + scenario.utc_offset_s
+    encoder.write_mesg(activity)
+    return bytes(encoder.close())
+
+
+def garmin_workout_fit(workout: GarminWorkout, persona: Persona = PERSONA) -> bytes:
+    """The file of a made-up Garmin workout (``workout.file`` must not be empty)."""
+    scenario = _garmin_scenario(workout, persona)
+    return no_samples_fit(scenario) if workout.file == "no_samples" else to_fit(scenario)
+
+
+def _garmin_entry(workout: GarminWorkout, activity_id: int, persona: Persona) -> dict[str, object]:
+    """Garmin's list entry of a workout, with the keys of Ákos' export (inventory of 9 Dec) in the units
+    recalled for them: times in milliseconds since 1970 (``startTimeLocal`` the local clock written as if it
+    were UTC), durations in milliseconds, distances in centimetres."""
+    built = synth_build(_garmin_scenario(workout, persona))
+    gmt = round(workout.start.timestamp() * 1000)
+    entry: dict[str, object] = {
+        "activityId": activity_id,
+        "name": workout.name,
+        "activityType": ({"typeId": 1, "typeKey": workout.garmin_type, "parentTypeId": 17}
+                         if workout.type_as_object else workout.garmin_type),
+        "sportType": "GENERIC",
+        "startTimeGmt": gmt,
+        "startTimeLocal": gmt + workout.list_offset_s * 1000,
+        "beginTimestamp": gmt,
+        "timeZoneId": _TIME_ZONE_ID,
+        "duration": built.timer_s * 1000.0,
+        "elapsedDuration": built.elapsed_s * 1000.0,
+        "movingDuration": round(built.timer_s * 0.97 * 1000.0, 1),
+        "distance": round(built.distance_m * 100.0 * workout.list_distance_factor, 1),
+        "elevationGain": 4400.0,
+        "deviceId": persona.serial,
+        "manufacturer": "GARMIN",
+        "lapCount": 1,
+        "activityTrainingLoad": 45.6,
+        "avgHr": persona.heart_rate - 60,
+        "calories": 321.0,
+        "startLatitude": persona.latitude,
+        "startLongitude": persona.longitude,
+        "locationName": persona.city,
+    }
+    for key in workout.missing:
+        entry.pop(key, None)
+    return entry
+
+
+@dataclass(frozen=True)
+class GarminExport:
+    """What ``build_garmin_export`` wrote: its workouts, their made-up activity ids (by key, for a workout
+    with an entry), the number each file's name holds (by key, for a workout with a file), and how many files
+    of each kind are in it."""
+
+    path: Path
+    workouts: tuple[GarminWorkout, ...]
+    ids: dict[str, int]
+    name_numbers: dict[str, int]
+    activity_files: int  # activity FIT files (each copy counted)
+    other_fit_files: dict[str, int]  # the other FIT files, by file_id type label
+    broken_fit_files: int  # FIT files cut short
+
+
+# Non-activity FIT files of the real export by type (inventory of 9 Dec, scaled down): a profile name, or a
+# number the profile does not name.
+_GARMIN_OTHER_FIT: tuple[tuple[str | int, int], ...] = (
+    ("monitoring_b", 4), (44, 4), (49, 2), (68, 2), (41, 2), (79, 1), (73, 1), ("segment_list", 1))
+
+
+def build_garmin_export(path: Path, persona: Persona = PERSONA) -> GarminExport:
+    """Like Ákos' Garmin export, as the inventory saw it (9 Dec), for the importer's tests: ZIPs inside the
+    ZIP (``UploadedFiles_0-_Part<n>.zip``) holding ``<email>_<n>.fit`` activity files and non-activity FIT
+    files of several types (profile names and numbers the profile does not name), a ``.txt`` among them, a
+    health folder with ``<word>_<uuid>.fit``, Garmin's list in two ``<email>_<n>_summarizedActivities.json``
+    files with the real keys and units, and the files that are not imported (personal records, gear, courses
+    with positions, a course GPX, the profile). The workouts (``garmin_workouts``): a ``no_samples`` activity
+    with and without an entry, an entry without a file, a file without an entry, a file whose name's number is
+    no activity id, one whose name holds another entry's id, a duplicate pair, a type Garmin's list does not
+    have, an offset the list and the file disagree on, a file without an offset, ``activityType`` as an
+    object, a distance the list and the file disagree on, an entry missing keys. Every value is made up;
+    persona markers in file and folder names, names, the list's values (ids, the device's serial, positions,
+    the place) and the files."""
+    workouts = garmin_workouts(persona)
+    ids = {w.key: _garmin_id(index) for index, w in enumerate(workouts) if w.entry}
+    numbers: dict[str, int] = {}
+    for index, workout in enumerate(workouts):
+        if not workout.file:
+            continue
+        if workout.name_number == "id":
+            numbers[workout.key] = ids.get(workout.key, _garmin_id(index))
+        elif workout.name_number == "other":
+            numbers[workout.key] = _GARMIN_OTHER_NUMBER + index
+        else:
+            numbers[workout.key] = ids[workout.name_number]
+    parts: list[dict[str, bytes]] = [{}, {}, {}]
+    activity_files = 0
+    for index, workout in enumerate(workouts):
+        if not workout.file:
+            continue
+        data = garmin_workout_fit(workout, persona)
+        for copy in range(workout.copies):
+            parts[(index + copy) % 2][f"{persona.email}_{numbers[workout.key]}.fit"] = data
+            activity_files += 1
+    other: dict[str, int] = {}
+    counter = 0
+    for kind, count in _GARMIN_OTHER_FIT:
+        for _ in range(count):
+            counter += 1
+            name = f"{persona.email}_{8_000_000 + counter}.fit"
+            parts[counter % 3][name] = other_fit(kind, persona, counter)
+            label = kind if isinstance(kind, str) else f"type {kind}"
+            other[label] = other.get(label, 0) + 1
+    # A monitoring file cut short: neither the quick look nor the full decoder can read it.
+    parts[2][f"{persona.email}_{8_000_999}.fit"] = other_fit("monitoring_b", persona, 99)[:40]
+    parts[0][f"{persona.email}_{8_001_000}.txt"] = f"uploaded by {persona.full_name}".encode()
+    per_file = 10  # entries per list file: two files, as Ákos' export has
+    listed = [_garmin_entry(w, ids[w.key], persona) for w in workouts if w.entry]
+    entries: dict[str, bytes] = {
+        **{f"{GARMIN_UPLOADED}/UploadedFiles_0-_Part{n + 1}.zip": _zip_bytes(members)
+           for n, members in enumerate(parts)},
+        f"{GARMIN_HEALTH_UPLOADED}/UploadedFiles_0-_Part1.zip": _zip_bytes({
+            "Wellness_0f9e8d7c-6b5a-4321-8765-0123456789ab.fit": other_fit(61, persona, 61)}),
+        f"{GARMIN_FITNESS}/{persona.email}_0_summarizedActivities.json":
+            _json([{"summarizedActivitiesExport": listed[:per_file]}]),
+        f"{GARMIN_FITNESS}/{persona.email}_1_summarizedActivities.json":
+            _json([{"summarizedActivitiesExport": listed[per_file:]}]),
+        f"{GARMIN_FITNESS}/{persona.email}_personalRecord.json": _json([{"personalRecords": [
+            {"activityId": ids["run_same_bytes"], "value": 1234.5, "prStartTimeGmt": persona.date}]}]),
+        f"{GARMIN_FITNESS}/{persona.email}_gear.json": _json([{"gearDTOs": [
+            {"displayName": name, "customMakeModel": persona.city} for name in persona.gear]}]),
+        f"{GARMIN_FITNESS}/{persona.email}_courses_0.json": _json([{"courses": [
+            {"courseName": f"{persona.city} loop", "startPoint": {"lat": persona.latitude,
+                                                                   "lon": persona.longitude}}]}]),
+        f"{GARMIN_FITNESS}/{persona.city}_course.gpx": activity_gpx(persona, seconds=60),
+        "DI_CONNECT/DI-Connect-User/user_profile.json": _json({
+            "userName": persona.email, "firstName": persona.first_name, "lastName": persona.last_name,
+            "birthDate": "1990-05-05"}),
+    }
+    _write_zip(path, entries, comment=persona.email.encode())
+    return GarminExport(path, workouts, ids, numbers, activity_files, other, broken_fit_files=1)
+
+
+# ------------------------------------------------------------------ a Strava export sharing Garmin's workouts
+
+
+def _strava_date(moment: datetime) -> str:
+    """``Jul 15, 2031, 6:00:00 AM``: Strava's English shape (UTC)."""
+    hour = moment.hour % 12 or 12
+    return (f"{moment.strftime('%b')} {moment.day}, {moment.year}, {hour}:{moment.minute:02d}:"
+            f"{moment.second:02d} {'AM' if moment.hour < 12 else 'PM'}")
+
+
+_STRAVA_TYPE = {"running": "Run", "cycling": "Ride", "hiking": "Hike", "walking": "Walk", "swimming": "Swim",
+                "training": "Weight Training"}
+
+
+@dataclass(frozen=True)
+class StravaSharing:
+    """What ``build_strava_export_sharing`` wrote: its rows and their made-up ids, the file each row names
+    (``""`` none), and for each row the Garmin workout it shares (``""``: Strava's own)."""
+
+    path: Path
+    rows: tuple[StravaRow, ...]
+    ids: tuple[str, ...]
+    filenames: tuple[str, ...]
+    shares: tuple[str, ...]
+
+
+def build_strava_export_sharing(path: Path, garmin: GarminExport,
+                                persona: Persona = PERSONA) -> StravaSharing:
+    """A Strava export in the real layout (``STRAVA_ACTIVITIES_HEADER``) that holds some of ``garmin``'s
+    workouts the ways ``GarminWorkout.strava`` says, so the compare is tested: the same bytes (gzipped), the
+    same FIT file_id with other bytes, a GPX near in time (once and twice), the full recording of a
+    ``no_samples`` file, rows without a file over a Garmin workout's time; and workouts of its own (a FIT, a
+    row without a file) that match none of Garmin's."""
+    rows: list[StravaRow] = []
+    files: list[tuple[str, bytes] | None] = []
+    shares: list[str] = []
+
+    def add(row: StravaRow, file: tuple[str, bytes] | None, share: str) -> None:
+        rows.append(row)
+        files.append(file)
+        shares.append(share)
+
+    number = 0
+    for workout in garmin.workouts:
+        if not workout.strava:
+            continue
+        scenario = _garmin_scenario(workout, persona)
+        built = synth_build(scenario)
+        kind = _STRAVA_TYPE.get(workout.sport, "Workout")
+        numbers = (f"{built.elapsed_s}", f"{built.elapsed_s}.0")
+        distance = (f"{built.distance_m / 1000:.2f}", f"{built.distance_m:.1f}")
+        base = StravaRow(kind, name=f"{persona.first_name} on Strava", date=_strava_date(workout.start),
+                         elapsed=numbers, distance=distance, moving=f"{built.timer_s}.0")
+        number += 1
+        if workout.strava == "same_bytes":
+            data = gzip.compress(garmin_workout_fit(workout, persona), mtime=0)
+            add(replace(base, file="fit.gz"), (f"activities/7300{number:06d}.fit.gz", data), workout.key)
+        elif workout.strava == "same_file_id":
+            other = replace(scenario, parts=(Leg(workout.seconds - 30, workout.speed,
+                                                 heart_rate=persona.heart_rate - 50),))
+            add(replace(base, file="fit"), (f"activities/7300{number:06d}.fit", to_fit(other)), workout.key)
+        elif workout.strava in ("near", "near_twice"):
+            delays = (40,) if workout.strava == "near" else (30, 50)
+            for delay in delays:
+                later = replace(scenario, start=workout.start + timedelta(seconds=delay), utc_offset_s=None)
+                ending = "gpx" if delay != 50 else "gpx.gz"
+                data = to_gpx(later)
+                add(replace(base, file=ending, date=_strava_date(later.start)),
+                    (f"activities/7300{number:06d}.{ending}", gzip.compress(data, mtime=0)
+                     if ending.endswith(".gz") else data), workout.key)
+                number += 1
+        elif workout.strava == "full_recording":
+            data = gzip.compress(to_fit(scenario), mtime=0)
+            add(replace(base, file="fit.gz"), (f"activities/7300{number:06d}.fit.gz", data), workout.key)
+        elif workout.strava == "entered_copy":
+            add(replace(base, file="", date=_strava_date(workout.start + timedelta(minutes=2))), None,
+                workout.key)
+    # Strava's own: a ride and a row without a file, at times no Garmin workout has.
+    own = _START + timedelta(hours=90)
+    ride = Scenario((Leg(1800, 7.5, heart_rate=persona.heart_rate - 70),), "cycling", start=own,
+                    origin=(persona.latitude, persona.longitude), serial_number=persona.serial + 1)
+    number += 1
+    add(StravaRow("Ride", file="fit.gz", date=_strava_date(own), name=f"{persona.city} ride"),
+        (f"activities/7300{number:06d}.fit.gz", gzip.compress(to_fit(ride), mtime=0)), "")
+    add(StravaRow("Run", file="", date=_strava_date(own + timedelta(hours=5)), name="Own run by hand"), None,
+        "")
+    ids = tuple(f"7391{index:06d}" for index in range(1, len(rows) + 1))
+    entries: dict[str, bytes] = {}
+    filenames: list[str] = []
+    for file in files:
+        if file is None:
+            filenames.append("")
+            continue
+        filenames.append(file[0])
+        entries[file[0]] = file[1]
+    table = [list(STRAVA_ACTIVITIES_HEADER)] + [
+        _cells(row, activity_id, filename, persona)
+        for row, activity_id, filename in zip(rows, ids, filenames, strict=True)]
+    entries["activities.csv"] = _csv_text(table).encode()
+    entries["profile.csv"] = _csv_text([["First Name", "Last Name", "Email Address"],
+                                        [persona.first_name, persona.last_name, persona.email]]).encode()
+    _write_zip(path, entries, comment=f"{persona.full_name} {persona.email}".encode())
+    return StravaSharing(path, tuple(rows), ids, tuple(filenames), tuple(shares))
 
 
 # ------------------------------------------------------------------ writing ZIPs

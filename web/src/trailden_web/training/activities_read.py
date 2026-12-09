@@ -19,7 +19,9 @@ Three things are decided here once, so no page decides them again (design review
   (``SourceRecord.name``, a Strava title): of the source records that name one of the workout's files (or,
   for a workout without a file, the record that made it), the one with the smallest source id that has a name
   (Strava ids are whole numbers, compared as numbers: the first upload of a recording that was uploaded
-  twice). Fixed, whatever the order of a CSV or of the imports.
+  twice), **Strava's records first** (Ákos: the name comes from Strava when a workout is in both; a file
+  both exports hold has a Strava and a Garmin record, importer part 3; the merge, part 4, decides the rest).
+  Fixed, whatever the order of a CSV or of the imports.
 - **Which numbers** (Ákos, 7 Dec): **the cleaned ones everywhere**: the best-efforts row's distance, moving
   time and climbing, the numbers the totals add up, and the average speed worked out from those two. A
   workout whose best efforts or load are not there yet is ``pending``, with **no numbers at all** (step 7a:
@@ -41,12 +43,25 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from django.core.exceptions import ObjectDoesNotExist
-from django.db.models import Count, Exists, Max, Min, OuterRef, Q, QuerySet, Subquery
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    IntegerField,
+    Max,
+    Min,
+    OuterRef,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.functions import Length
 
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, recompute
-from trailden_web.training.codes import RawFileStatus
+from trailden_web.training.codes import ConnectionKind, RawFileStatus
 from trailden_web.training.models import (
     Activity,
     ActivityEdit,
@@ -173,7 +188,10 @@ def source_name(athlete_id: int) -> Subquery:
     activity's own query."""
     names = (SourceRecord.objects.filter(Q(raw_file__source__activity=OuterRef("pk"))
                                          | Q(activity=OuterRef("pk")), athlete_id=athlete_id)
-             .exclude(name="").order_by(Length("source_id"), "source_id", "id").values("name")[:1])
+             .exclude(name="")
+             .order_by(Case(When(connection__kind=ConnectionKind.STRAVA_ARCHIVE.value, then=Value(0)),
+                            default=Value(1), output_field=IntegerField()),
+                       Length("source_id"), "source_id", "id").values("name")[:1])
     return Subquery(names)
 
 

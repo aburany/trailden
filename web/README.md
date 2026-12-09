@@ -1460,7 +1460,8 @@ imported for real until the Garmin importer and the merge exist**, so only the d
   decides.
 - **Where the name lives** (our design, Ákos' rule): in `SourceRecord.name`, never in `ActivityEdit.name`, which
   stays his own and always wins; a re-import or a merge can tell the two apart. A page shows his name when he gave
-  one, else the source's (`activities_read`: a subquery of the list's own query). The edit form (`WorkoutEdit.name`
+  one, else the source's (`activities_read`: a subquery of the list's own query; Strava's records first, since the
+  Garmin importer, part 3). The edit form (`WorkoutEdit.name`
   in the API) shows only his own. The name goes through **the edit form's rule**, one place for both
   (`training/names.py`, which `api/schemas.py` imports): at most 300 characters and none of the refused control,
   separator and bidi characters, else no name is stored (counted `refused_too_long`, `refused_characters`); white
@@ -1533,6 +1534,84 @@ holds the model; the importer makes them (`training/importers/strava.py`), and t
   hand"; its page shows its numbers and, in place of "as recorded", **as entered**: the list's type, elapsed and
   moving time, distance, climb and rating, each that read. No map, no charts, no records (`has_file` in the API's
   `Workout`; `as_recorded.elapsed_s` and `timer_s` may be null, and `perceived_exertion` is the list's rating).
+
+### The Garmin importer (part 3)
+
+`training/importers/garmin.py` (with `garmin_list.py`, `garmin_types.py`, `layout.py`, `compare.py`) and the command
+`trailden-web import_garmin FOLDER (--dry-run [--compare STRAVA-FOLDER] | --real-import-before-the-merge)
+[--athlete-id N] [--number N] [--compare-number N]`. `FOLDER` is Garmin's export as `trailden-engine unpack`
+unpacked it (the ZIPs inside it become folders); `--compare` names Strava's export unpacked the same way. On the NAS
+`ops/import.sh garmin N --dry-run [--compare M]` runs the steps (`ops/README.md`). Ákos' decisions: **nothing is
+imported for real until the merge exists** (then both archives go in together), so only the dry run is for use now;
+the real mode is built and tested behind Strava's switch.
+
+- **The kind first** (`layout.py`): before anything is read, the folder must look like Garmin's export (a
+  `DI_CONNECT` folder with an uploaded-files folder and a `summarizedActivities` list) and the compared one like
+  Strava's (`activities.csv`), else a fixed refusal: `import_garmin: refused: wrong_export: archive #N: this looks
+  like a Strava export` (`... a Garmin export`, `... neither a Garmin nor a Strava export`). The inbox numbers are by
+  file name and shift when a ZIP is added.
+- **The files**: every FIT file under `DI_CONNECT/DI-Connect-*Uploaded-Files` (links not followed). Each is looked at
+  cheaply first (the engine's `fit_peek`: its first 4 KiB, `file_id.type`); one the quick look can't tell is decoded
+  in full for its type. Only `activity` files are read in full, once: decoded, their own summary taken from the
+  messages (`session_facts`: start, totals, sport, the offset the watch recorded), then read by the engine from the
+  same messages. The same content (sha256) in two files is one workout.
+- **Garmin's list** (`garmin_list.py`, the two `<email>_<n>_summarizedActivities.json`): read **by key**, each key
+  checked for its type; `activityType` as a word or as an object with a `typeKey` (both counted). Garmin's type maps
+  to the families from Garmin's public type list, **as recalled** (`garmin_types.py`); an unknown one is counted,
+  never printed. A list file that doesn't read is a code (`list_malformed`, `list_not_utf8`, `list_too_deep`, ...):
+  the dry run counts it, the real mode refuses (`list_file_refused`).
+- **The link rule** (our design): a file and an entry are linked two ways, each counted: **by name** (the number in
+  `<email>_<n>.fit` is the entry's `activityId`) and **by time** (the file's session start, else `time_created`,
+  within **5 s** of the entry's `startTimeGmt`, read as milliseconds or as seconds since 1970, whichever is a
+  plausible date). A link is made only when one content and one entry point at each other: both ways (they must
+  agree), or one way with the other saying nothing against it. Several candidates (`ambiguous`), or the two ways
+  pointing at different entries (`conflict`, also when two contents claim one entry), is **no link**: never a guess.
+  An entry without a link whose start falls inside an unlinked file's time (give or take 2 min) is that file's,
+  likely: it is counted (`near_an_unlinked_file`) and **never made a simple workout too** (a workout twice); the
+  file is stored without an id, and the merge may join them. The dry run also says how far apart the starts of
+  the pairs linked by name are, and how far a file with no entry at its time is from the nearest entry: what the
+  5 s must cover.
+- **Units** (Garmin's are recalled, not known: milliseconds since 1970, `startTimeLocal` the local clock written as
+  UTC, durations in milliseconds, distances in centimetres): per linked pair, `startTimeGmt` and `beginTimestamp`
+  against the file's start (5 s), `duration` against the file's timer time and `elapsedDuration` against its elapsed
+  time (2 s or 1 %, whichever is more), `movingDuration` between half the timer time and the timer time, `distance`
+  against the file's (5 m or 1 %), each in every unit it could be in: `agree_<unit>` (in exactly one), `too_short`
+  (in more than one: too small to tell), `both_zero`, `disagree`, `missing`, `file_has_none`. **The importer reads a
+  value in the unit the counts back** (`verdict`: at least 5 pairs that decide, and 90 % of them agreeing in one
+  unit), never in a recalled one: a value whose unit isn't backed is counted `unit_not_confirmed`, and **the real
+  mode refuses** (`units_not_confirmed`) when a simple workout would need one. The family (the list's type against
+  the file's sport) and the offset (`startTimeLocal - startTimeGmt` against the file's own, and for files and entries
+  without one, whether the list gives one) are counted too; the list's offset is not stored (a simple workout's day
+  is the home zone's, part 2's model).
+- **What comes in** (Ákos' decisions): only workouts (no wellness, gear, courses or Garmin's records; Garmin's own
+  training load, calories and heart rate are not kept: the summary numbers are the engine's, the list's are used
+  only for the dry run's cross-checks and as a simple workout's numbers). Each activity content is stored once
+  (`store.store_file`), with the **Garmin activity id as its source id when it is linked, and none when it is not**
+  (a file name's number is never taken as an id on its own); a linked entry keeps Garmin's **name**
+  (`SourceRecord`, connection `garmin_export`, after `names.checked_source_name`; never `ActivityEdit.name`). A file
+  the engine refuses for another reason is stored as failed, as Strava's are. **A `no_samples` activity file is not
+  stored**: its linked entry comes in as a **simple workout** (`training.entered`; part 2's model: start, elapsed
+  time, else the timer time, moving time, distance, family, no climbing, no rating, so its load is the time alone);
+  one without a linked entry is counted and not imported. An entry with no file at all comes in the same way; one
+  whose link is unclear does not. The batch is of kind `garmin_export` (the connection kind the plan named; no new
+  kind, no migration).
+- **Idempotent**, as Strava's: a second import of the same archive writes nothing; a later export renames; an id
+  whose entry holds a simple workout keeps it (its file is not stored, `files_held_by_a_simple_workout`), and the
+  other way round (`simple_held_by_a_file`): the merge decides.
+- **Strava's name on a shared file**: when both exports hold the same file, its Garmin and its Strava record both
+  name it; a page shows **Strava's** (`activities_read.source_name` orders Strava's records first: Ákos' rule, the
+  name comes from Strava; the merge, part 4, decides the workouts whose files differ).
+- **The compare** (`--compare`, dry run only, counts only; `compare.py` has the fuzzy rule): each Garmin activity
+  content against Strava's files: the same sha256 (after gunzip), else the same FIT file_id (serial number and time
+  created), else the fuzzy tier the merge will need (starts within 2 min, at least 80 % of the longer one's time
+  covered by both, the same family, distances within 5 %, or both without one): one Strava candidate, several, none,
+  or not read. The `no_samples` files by file_id and by their list entry's time (Strava may hold the full
+  recording). Strava's rows without a file that overlap a Garmin workout (a hand-entered copy of a recorded one).
+  Strava's files that match no Garmin file, by type. Each archive's files are read once.
+- **Privacy:** as Strava's: refusals are `import_garmin: refused: <code>`, anything unexpected `import_garmin:
+  internal_error (<class>)`. The file names hold Ákos' e-mail address: none is ever printed, logged or raised. A
+  leak test plants markers in file and folder names, names, ids, type words, times and files, and reads the output
+  of both modes (with the compare) and the log at DEBUG.
 
 ### The made-up athlete
 
@@ -1749,7 +1828,10 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   own over it and the time alone, the edit form, the list, the calendar and the detail, the totals and streaks, no
   record however long, the fitness rows, the threshold and version recomputes, the database's rules, the API's
   answers; and a TCX stored as failed before the tolerant reader, read by the version recompute and by
-  `recompute --all`).
+  `recompute --all`); `training/test_training_garmin_import.py` (part 3: the dry run and its compare with Strava's
+  export, writing nothing, the wrong kind refused before anything is read, the link rule's cases, a unit the counts
+  don't back never read, an entry near an unlinked file never made a simple workout, the real mode once and twice,
+  Strava's name on a shared file, the list read by key, the leak test with the e-mail in file names).
 
 **Fixtures for the API** (`conftest.py`, `api_helpers.py`): `owner` (the athlete of the signed-in address:
 store an API test's rows for this one, or the test passes on no data), `api` (a client that sends the signed

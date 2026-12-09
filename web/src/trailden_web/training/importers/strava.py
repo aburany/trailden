@@ -62,6 +62,7 @@ from trailden_web.training import batches, entered, locks, store
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.importers import strava_csv
+from trailden_web.training.importers.compare import WorkoutSpan, span_of
 from trailden_web.training.importers.strava_csv import DateCode, Flag, HeaderCheck, NumberCode
 from trailden_web.training.importers.strava_types import family_of, is_indoor
 from trailden_web.training.models import RawFile, SourceConnection, SourceRecord
@@ -115,6 +116,8 @@ class FileFacts:
     fit_id: tuple[int, float] | None  # (serial number, time created as epoch seconds) of a FIT activity
     # Read past white space or a BOM before its XML declaration (a TCX: Strava's quirk, read since part 2).
     past_prefix: bool = False
+    # What the engine read of it, for the compare with Garmin's export (part 3); None: it didn't read.
+    summary: WorkoutSpan | None = None
 
 
 @dataclass(frozen=True)
@@ -211,7 +214,8 @@ def _file_facts(path: Path, ending: str) -> FileFacts:
     fit_id = None
     if identity.format is SourceFormat.FIT and identity.serial_number and identity.time_created is not None:
         fit_id = (identity.serial_number, identity.time_created.timestamp())
-    return FileFacts(ending, found.sha256, "ok", None, None, fit_id, past_prefix=past_prefix)
+    return FileFacts(ending, found.sha256, "ok", None, None, fit_id, past_prefix=past_prefix,
+                     summary=span_of(activity))
 
 
 def _entered_facts(cells: dict[str, str], source_id: str | None, repeated: bool, moment: datetime | None,

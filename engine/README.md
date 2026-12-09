@@ -269,6 +269,35 @@ white space; white space before a document **without** a declaration is fine. A 
 XML: the loader then doesn't even take the file for XML (`unknown_format`). `XmlDiagnosis.read_without_prefix` is the
 engine's verdict on the file without its prefix (`ok`, or the reader's code such as `no_samples`).
 
+### A FIT file's type, cheaply (`trailden_engine.readers.fit_peek`; importer part 3)
+
+Garmin's export holds about 13,000 FIT files, 528 of them workouts (Ákos' inventory, 9 Dec); the rest are
+monitoring, sleep, HRV and settings files. `peek_file_id(head)` reads a file's `file_id` from its first bytes
+(`PEEK_BYTES`, 4 KiB): the header (its size, `.FIT`; no CRC), the definition messages up to the first data message
+(little- or big-endian, developer fields skipped), which must be `file_id`. Of it: `type`, `manufacturer`,
+`serial_number` and `time_created`, each only at its own size and as Garmin's SDK reads them (a field's "no value"
+by the base type the file's definition gives: 0 for the `z` types, all bits set for the others; `time_created` in
+seconds since 1989-12-31 UTC). `type_label` shows it as the inventory does (a profile name, `type 44` for a number
+the profile does not name). Anything it can't tell is a fixed `PeekCode` (`not_fit`, `truncated`,
+`compressed_timestamp_first`, `undefined_local_message`, `bad_definition`, `too_many_definitions`,
+`first_message_not_file_id`), never a guess: the importer then decodes the file in full for its type
+(`type_label_of` labels the decoder's answer the same way). A test holds it to the SDK on every made-up FIT file
+(`tests/test_garmin_export_parts.py`); the importer counts, on the NAS, how often it agrees with the full decoder on
+the activity files.
+
+`readers.fit.session_facts(messages)` is what a FIT activity's own summary says (the first session's start, the
+sessions' totals as `DeviceTotals` sums them, the sport and the engine's family for it, the offset the watch recorded,
+how many records), from decoded messages: also for a file the engine refuses as `no_samples` (a session message and
+no records: 4 of Ákos' 528). Nothing here changes what the engine reads, so the engine version stays.
+
+**The made-up exports** (`testing.archives`): `build_garmin_export` writes Garmin's export in the real layout
+(`DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part<n>.zip/<email>_<n>.fit`, non-activity FIT files of
+several types, a `.txt`, the health folder, two `summarizedActivities` files with the real keys and the recalled
+units, and the files that are not imported), its workouts described by `garmin_workouts()` (every case the importer
+counts); `build_strava_export_sharing` a Strava export that holds some of the same workouts (the same bytes, the same
+file_id with other bytes, near in time, rows without a file over a Garmin workout's time). `build_garmin_archive`
+stays the inventory's archive (its tests count it exactly).
+
 ### The inventory (`trailden_engine.inventory`)
 
 Sections of the report: the archive (size, files, nested ZIPs, highest compression); **path patterns** with counts; file
@@ -1805,6 +1834,8 @@ zones: a Monday 00:30 in Budapest, trips with their own offset, and the week the
 `tests/test_fitness_model.py` and `tests/test_fitness_rows.py` are the fitness model, with expected numbers
 worked out by hand from the recursion. `tests/test_load_from_duration.py` is the load of a workout without a
 recording (minutes x rating, the time alone, every family, a fixed policy, invalid input), and
+`tests/test_garmin_export_parts.py` the quick look at a FIT file's `file_id` (held to Garmin's SDK on every made-up
+FIT file, both byte orders, each code), `session_facts` and the made-up Garmin and Strava exports (importer part 3);
 `tests/test_tcx_tolerance.py` the TCX reader past white space before the declaration (each prefix read as the
 file without it, gzipped or not; everything else refused as before).
 `tests/test_records_efforts.py` is stage A of the records (activities from arrays: a steady run, a pause

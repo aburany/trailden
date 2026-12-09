@@ -1,5 +1,6 @@
 """ops/import.sh: the inbox listing, the name checks, the real import held back, the inventory's sandbox for
-the unpacking (the same properties, a test holds the two lists equal), and a run of both steps.
+the unpacking (the same properties, a test holds the two lists equal), a run of both steps, the Garmin dry run
+with its compare (two archives, each unpacked the same way), and the refusal of an archive of the wrong kind.
 
 Step 1 is real: the engine's ``unpack`` runs through a stand-in for systemd-run that runs the program as the
 current user (its options are only recorded). Step 2 goes through ops/manage.sh to systemd-run too; there the
@@ -29,11 +30,19 @@ echo "systemd-run $*" >>"$FAKE_STATE/calls"
 while [[ $1 == --* ]]; do shift; done
 if [[ $1 == */trailden-web ]]; then
     [[ -d $3 ]] && echo "folder there" >>"$FAKE_STATE/web"
-    echo "TRAILDEN STRAVA IMPORT, DRY RUN: made up for the test"
+    for word in "$@"; do
+        [[ $word == */unpacked/* && -d $word ]] && echo "there: ${word##*/}" >>"$FAKE_STATE/web-folders"
+    done
+    name=${2#import_}
+    echo "TRAILDEN ${name^^} IMPORT, DRY RUN: made up for the test"
     [[ -e $FAKE_STATE/web-fails ]] && exit 1
     exit 0
 fi
-tee "$FAKE_STATE/stdin" | "$@"
+# The n-th unpacking fails when $FAKE_STATE/unpack-fails-<n> is there.
+count=$(( $(cat "$FAKE_STATE/unpacks" 2>/dev/null || echo 0) + 1 ))
+echo "$count" >"$FAKE_STATE/unpacks"
+[[ -e $FAKE_STATE/unpack-fails-$count ]] && exit 2
+tee -a "$FAKE_STATE/stdin" | "$@"
 """
 MARKERS = ["Zorbald", "Quixley", "zorbald.quixley", "Pfeffernussville"]
 
@@ -77,6 +86,11 @@ class Box:
     def export(self, name: str = "export_Zorbald_Quixley_zorbald.quixley.zip") -> Path:
         path = self.inbox / name
         archives.build_strava_export(path)
+        return path
+
+    def garmin(self, name: str = "a_garmin_zorbald.quixley@mailzz.example.zip") -> Path:
+        path = self.inbox / name
+        archives.build_garmin_export(path)
         return path
 
     def stamps(self) -> list[Path]:
@@ -171,12 +185,115 @@ def test_the_real_import_is_held_back_without_the_switch(box: Box) -> None:
     assert not box.unpacked.exists()
 
 
-def test_garmin_is_not_built_yet(box: Box) -> None:
-    box.export()
-    result = box.run("garmin", "1", "--dry-run")
+def test_the_garmin_real_import_is_held_back_too(box: Box) -> None:
+    box.garmin()
+    result = box.run("garmin", "1")
     assert result.returncode == 2
-    assert "not built yet" in result.stdout
+    assert "held back" in result.stdout
+    assert "ops/import.sh garmin 1 --dry-run" in result.stdout
     assert not box.calls()
+    assert not box.unpacked.exists()
+
+
+@pytest.mark.parametrize("flags", [
+    ["strava", "1", "--dry-run", "--compare", "2"],  # the compare is Garmin's
+    ["garmin", "1", "--real-import-before-the-merge", "--compare", "2"],  # and the dry run's
+    ["garmin", "1", "--dry-run", "--compare"], ["garmin", "1", "--dry-run", "--compare", "--keep"],
+    ["garmin", "1", "--dry-run", "--compare", "2", "--compare", "2"],
+])
+def test_compare_usage_errors_change_nothing(box: Box, flags: list[str]) -> None:
+    box.garmin()
+    box.export()
+    result = box.run(*flags)
+    assert result.returncode == 2, result.stdout
+    assert not box.calls()
+    assert not box.unpacked.exists()
+
+
+def test_compare_with_the_same_archive_is_refused(box: Box) -> None:
+    box.garmin()
+    result = box.run("garmin", "1", "--dry-run", "--compare", "1")
+    assert result.returncode == 2
+    assert "the same archive" in result.stdout
+    assert not box.calls()
+
+
+def test_the_garmin_dry_run_with_its_compare_unpacks_both_in_the_sandbox(box: Box) -> None:
+    garmin = box.garmin()  # #1 (by name)
+    strava = box.export()  # #2
+    result = box.run("garmin", "1", "--dry-run", "--compare", "2")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr == ""
+    first, second, web_call = box.calls()
+    # Both unpackings in the same sandbox, the one the test above holds equal to the inventory's.
+    for call, number in ((first, 1), (second, 2)):
+        words = call.split()
+        assert "--unit=trailden-import" in words
+        assert f"--property=ReadWritePaths={box.unpacked}" in words
+        assert " unpack --archive-from-stdin --into " in call
+        assert call.endswith(f" --number {number}")
+    found = re.search(r"import_garmin (\S+) --dry-run --number 1 --compare (\S+) --compare-number 2$",
+                      web_call)
+    assert found is not None, web_call
+    stamps = [Path(found.group(1)), Path(found.group(2))]
+    assert stamps[0] != stamps[1]
+    for stamp in stamps:
+        assert re.fullmatch(re.escape(str(box.unpacked)) + r"/\d{8}T\d{6}Z", str(stamp))
+    assert (box.sandbox.fake / "web-folders").read_text().splitlines() == [f"there: {s.name}" for s in stamps]
+    assert "TRAILDEN GARMIN IMPORT, DRY RUN" in result.stdout
+    assert "everything from TRAILDEN GARMIN IMPORT on" in result.stdout
+    # Both folders are gone afterwards, and the ZIPs' names were on no command line and in nothing printed.
+    assert box.stamps() == []
+    assert result.stdout.count("The unpacked files were removed.") == 2
+    for marker in [*MARKERS, "mailzz", f"{box.inbox}/"]:
+        assert marker not in first + second + web_call, marker
+        assert marker not in result.stdout + result.stderr, marker
+    assert (box.sandbox.fake / "stdin").read_bytes() == os.fsencode(garmin) + os.fsencode(strava)
+
+
+def test_a_garmin_dry_run_without_a_compare(box: Box) -> None:
+    box.garmin()
+    result = box.run("garmin", "1", "--dry-run", "--athlete-id", "3")
+    assert result.returncode == 0, result.stdout
+    _unpack_call, web_call = box.calls()
+    assert re.search(r"import_garmin \S+ --dry-run --number 1 --athlete-id 3$", web_call), web_call
+    assert box.stamps() == []
+
+
+@pytest.mark.parametrize(("args", "said", "unpacked"), [
+    (["garmin", "2", "--dry-run"], "archive #2: this looks like a Strava export", 1),
+    (["strava", "1", "--dry-run"], "archive #1: this looks like a Garmin export", 1),
+    (["garmin", "1", "--dry-run", "--compare", "1x"], "", 0),  # no such file: refused before anything
+    (["garmin", "1", "--dry-run", "--compare", "3"], "archive #3: this looks like neither a Garmin nor a "
+                                                     "Strava export", 2),
+    (["garmin", "3", "--dry-run"], "archive #3: this looks like neither", 1),
+])
+def test_an_archive_of_the_wrong_kind_is_refused_right_after_unpacking(box: Box, args: list[str], said: str,
+                                                                      unpacked: int) -> None:
+    box.garmin()  # 1
+    box.export("b_strava.zip")  # 2
+    archives.FINE["headerless_csv"](box.inbox / "c_other_Zorbald.zip")  # 3
+    result = box.run(*args)
+    assert result.returncode == (4 if unpacked else 2), result.stdout
+    assert said in result.stdout
+    if unpacked:
+        assert "Nothing was read." in result.stdout
+    calls = box.calls()
+    assert len(calls) == unpacked  # no step 2, and no second unpacking after a wrong first archive
+    assert not any("trailden-web" in call for call in calls)
+    assert box.stamps() == []  # what was unpacked is removed
+    assert "Zorbald" not in result.stdout + result.stderr
+
+
+def test_a_failed_second_unpacking_removes_the_first_folder_too(box: Box) -> None:
+    box.garmin()
+    box.export()
+    (box.sandbox.fake / "unpack-fails-2").touch()
+    result = box.run("garmin", "1", "--dry-run", "--compare", "2")
+    assert result.returncode == 2
+    assert "import, step 1 (#2)" in result.stdout
+    assert len(box.calls()) == 2
+    assert box.stamps() == []
 
 
 # ------------------------------------------------------------------ a run
@@ -254,6 +371,29 @@ def test_a_stop_during_step_two_keeps_the_folder_and_says_where(box: Box) -> Non
     assert process.returncode == 130
     [stamp] = box.stamps()
     assert f"the unpacked files are in {stamp}: delete them when it has ended" in out
+
+
+def test_a_stop_during_step_two_of_a_compare_names_both_folders(box: Box) -> None:
+    box.garmin()
+    box.export()
+    write_script(box.sandbox.bin / "systemd-run", SLOW_WEB)
+    process = subprocess.Popen([str(OPS / "import.sh"), "garmin", "1", "--dry-run", "--compare", "2"],  # noqa: S603
+                               env=box.sandbox.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not (box.sandbox.fake / "web-started").exists():
+            assert time.monotonic() < deadline, "step 2 never started"
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGINT)
+        out, _ = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert process.returncode == 130
+    first, second = box.stamps()
+    assert f"the unpacked files are in {first} and {second}: delete them when it has ended: " \
+           f"rm -r {first} {second}" in out
 
 
 def test_keep_keeps_the_unpacked_files_and_says_where(box: Box) -> None:

@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Imports one of your export ZIPs. For now: the Strava archive, as a DRY RUN that writes nothing and prints
-# counts and fixed codes only (safe to paste). Run as root, in the container.
+# Imports one of your export ZIPs. For now: the Strava and the Garmin archive, as a DRY RUN that writes nothing
+# and prints counts and fixed codes only (safe to paste). Run as root, in the container.
 #   ops/import.sh                              lists the files in the inbox, as ops/inventory.sh does
 #   ops/import.sh strava 2 --dry-run           the dry run of #2 in that list (or its file name instead of 2)
-#   ops/import.sh strava 2 --dry-run --keep    the same, and the unpacked files are kept (it says where)
+#   ops/import.sh garmin 1 --dry-run           the dry run of Garmin's export, #1
+#   ops/import.sh garmin 1 --dry-run --compare 2
+#                                              the same, and compared with Strava's export, #2 (counts only)
+#   --keep                                     the unpacked files are kept (it says where)
 #   --athlete-id N                             whose files to match against, if the app has more than one athlete
-# The real import waits until the Garmin importer and the merge exist (Akos, 8 Dec). Without --dry-run it is
-# refused; it runs only with the deliberate switch --real-import-before-the-merge (see ops/README.md).
+# The real import waits until the merge exists (Akos, 8 Dec): then both archives go in together. Without
+# --dry-run it is refused; it runs only with the deliberate switch --real-import-before-the-merge (see
+# ops/README.md). An archive of the wrong kind is refused right after it is unpacked (the inbox numbers are by
+# file name, and shift when a ZIP is added): "this looks like a Strava export", "... a Garmin export", "...
+# neither".
 # Optional limits (whole numbers), when the unpacking says an archive was refused for being too big:
 #   --max-members N   --max-total-gb N   --max-member-gb N   --max-ratio N
 # Optional, the memory the unpacking may use (the default is 3 GB):
@@ -16,10 +22,11 @@
 # 1. The ZIP is unpacked into /srv/training/data/unpacked/<UTC yyyymmddTHHMMSSZ>/ by "trailden-engine unpack",
 #    as the app user inside the inventory's systemd sandbox, property for property (no network and no sockets,
 #    so no database; the inbox read-only; only the unpacked folder writable; the database socket, the app's
-#    home and the backups out of sight; a memory limit with no swap, 64 tasks, no core dumps).
-# 2. "trailden-web import_strava" reads the unpacked folder as the app user, with the database, through
-#    ops/manage.sh (the app's settings; no secret on a command line).
-# The unpacked folder is removed at the end (unless --keep). The ZIP's own file name is never printed after the
+#    home and the backups out of sight; a memory limit with no swap, 64 tasks, no core dumps). With --compare,
+#    the second ZIP the same way, into a folder of its own, after the first.
+# 2. "trailden-web import_strava" (or "import_garmin") reads the unpacked folder(s) as the app user, with the
+#    database, through ops/manage.sh (the app's settings; no secret on a command line).
+# The unpacked folders are removed at the end (unless --keep). A ZIP's own file name is never printed after the
 # listing and is on no command line: the program gets the path on standard input.
 set -euo pipefail
 umask 027
@@ -37,7 +44,7 @@ NAMES=()
 SIZES=()
 
 usage() {
-    echo "Usage: ops/import.sh [strava NUMBER|FILE-NAME --dry-run [--keep] [--athlete-id N] [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N] [--memory-gb N]]"
+    echo "Usage: ops/import.sh [strava|garmin NUMBER|FILE-NAME --dry-run [--compare NUMBER|FILE-NAME (garmin only)] [--keep] [--athlete-id N] [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N] [--memory-gb N]]"
 }
 
 # read_inbox: NAMES and SIZES (bytes), the plain files directly in the inbox, sorted by name. Read as the app
@@ -95,6 +102,7 @@ show_list() {
     echo "----- END OF NAMES -----"
     echo
     echo "Next: ops/import.sh strava 1 --dry-run     (the number of the Strava ZIP)"
+    echo "  or: ops/import.sh garmin 1 --dry-run --compare 2   (Garmin's ZIP, compared with Strava's)"
 }
 
 # select_archive SELECTION: sets NUMBER (its place in the list) and NAME. Exits 2 for anything that is not a
@@ -128,15 +136,16 @@ select_archive() {
 }
 
 held_back() {
-    echo "import: the real import is held back: nothing is imported for real until the Garmin importer and the"
-    echo "merge exist. Run the dry run instead (it writes nothing): ops/import.sh strava $1 --dry-run"
+    echo "import: the real import is held back: nothing is imported for real until the merge exists (then both"
+    echo "archives go in together). Run the dry run instead (it writes nothing): ops/import.sh $1 $2 --dry-run"
     echo "(To import for real all the same, the deliberate switch is $REAL_SWITCH; see ops/README.md.)"
 }
 
 # remove_unpacked TARGET KEEP: the unpacked folder goes, unless KEEP is 1; either way the script says where it is
-# when it stays.
+# when it stays. An empty TARGET: nothing to do.
 remove_unpacked() {
     local target=$1 keep=$2
+    [[ -n $target ]] || return 0
     as_app test -d "$target" </dev/null || return 0
     if ((keep == 1)); then
         echo "The unpacked files are kept in $target (delete them when you are done: rm -r $target)"
@@ -147,116 +156,48 @@ remove_unpacked() {
     fi
 }
 
-main() {
-    local source="" selection="" mode="" keep=0 target stamp status=0 memory_gb=$DEFAULT_MEMORY_GB
-    local -a limits=() athlete=()
-    if (($# == 0)); then
-        show_list
-        exit 0
-    fi
-    case $1 in
-        -h | --help)
-            usage
-            exit 0
-            ;;
-        strava)
-            source=$1
-            shift
-            ;;
-        garmin)
-            echo "import: the Garmin importer is not built yet (the inventory of its export comes first)."
-            exit 2
-            ;;
-        *)
-            usage
-            exit 2
-            ;;
-    esac
-    if (($# > 0)) && [[ $1 != --* ]]; then
-        selection=$1
-        shift
-    fi
-    while (($#)); do
-        case $1 in
-            --dry-run | "$REAL_SWITCH")
-                if [[ -n $mode && $mode != "$1" ]]; then
-                    usage
-                    exit 2
-                fi
-                mode=$1
-                shift
-                ;;
-            --keep)
-                keep=1
-                shift
-                ;;
-            --max-members | --max-total-gb | --max-member-gb | --max-ratio)
-                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,8}$ ]]; then
-                    usage
-                    exit 2
-                fi
-                limits+=("$1" "$2")
-                shift 2
-                ;;
-            --memory-gb)
-                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,2}$ ]]; then
-                    usage
-                    exit 2
-                fi
-                memory_gb=$2
-                shift 2
-                ;;
-            --athlete-id)
-                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,8}$ ]]; then
-                    usage
-                    exit 2
-                fi
-                athlete=(--athlete-id "$2")
-                shift 2
-                ;;
-            *)
-                usage
-                exit 2
-                ;;
-        esac
-    done
-    [[ -n $source && -n $selection ]] || {
-        usage
-        exit 2
-    }
-
-    read_inbox
-    select_archive "$selection"
-    if [[ -z $mode ]]; then
-        held_back "$NUMBER"
-        exit 2
-    fi
-
-    # One at a time, and never next to an inventory: both unpack into the same folder, and each removes the
-    # ".partial-*" folders it finds there while it holds this lock. A still-running unit of either (a run whose
-    # terminal was closed) counts too.
-    take_lock inventory 0 || {
-        lock_failure $? "import: an inventory or an import"
-        exit $?
-    }
-    if systemctl is-active --quiet "$UNIT" || systemctl is-active --quiet "$INVENTORY_UNIT"; then
-        echo "import: a previous inventory or import is still running, nothing done"
-        exit 75
-    fi
-    as_app install -d -m 750 -- "$UNPACKED_DIR" </dev/null || {
-        failed "import" "can't make $UNPACKED_DIR as the app user"
-        exit 1
-    }
-    # Holding the lock, any ".partial-*" folder is left over from a run that was killed.
-    as_app find "$UNPACKED_DIR" -maxdepth 1 -type d -name '.partial-*' -exec rm -rf -- {} + </dev/null || true
-
+# new_target: a new folder name under the unpacked folder (a UTC time stamp no folder has yet).
+new_target() {
+    local stamp
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
-    if as_app test -e "$UNPACKED_DIR/$stamp"; then
+    while as_app test -e "$UNPACKED_DIR/$stamp" </dev/null; do
         sleep 1
         stamp=$(date -u +%Y%m%dT%H%M%SZ)
-    fi
-    target=$UNPACKED_DIR/$stamp
+    done
+    echo "$UNPACKED_DIR/$stamp"
+}
 
+# export_kind TARGET: garmin, strava or neither, by the same rule as the importers' (training/importers/layout.py):
+# Garmin's has DI_CONNECT with an uploaded-files folder and a list of the workouts; Strava's an activities.csv at
+# the top. Only fixed names are looked for, as the app user, and nothing found is printed ("x" stands for it).
+export_kind() {
+    local target=$1 uploaded listed
+    uploaded=$(as_app find "$target/DI_CONNECT" -mindepth 1 -maxdepth 1 -type d -name 'DI-Connect-*Uploaded-Files' \
+        -printf x -quit 2>/dev/null || true)
+    listed=$(as_app find "$target/DI_CONNECT/DI-Connect-Fitness" -mindepth 1 -maxdepth 1 -type f \
+        -name '*_summarizedActivities.json' -printf x -quit 2>/dev/null || true)
+    if [[ -n $uploaded && -n $listed ]]; then
+        echo garmin
+    elif [[ -n $(as_app find "$target" -mindepth 1 -maxdepth 1 -type f -name activities.csv -printf x -quit \
+        2>/dev/null || true) ]]; then
+        echo strava
+    else
+        echo neither
+    fi
+}
+
+# looks_like KIND: what a refusal says of an archive of that kind (these sentences, nothing else).
+looks_like() {
+    case $1 in
+        garmin) echo "this looks like a Garmin export" ;;
+        strava) echo "this looks like a Strava export" ;;
+        *) echo "this looks like neither a Garmin nor a Strava export" ;;
+    esac
+}
+
+# unpack_into TARGET NUMBER NAME: step 1 for one archive, in the inventory's sandbox. Returns its exit status.
+unpack_into() {
+    local target=$1 NUMBER=$2 NAME=$3 status=0
     trap 'systemctl stop "$UNIT" >/dev/null 2>&1 || true' INT TERM
     echo "Step 1 of 2: unpacking archive #$NUMBER (this can take a while for a big export)..."
     # The inventory's sandbox, line for line (ops/inventory.sh; a test holds the two lists equal): every property
@@ -300,29 +241,191 @@ main() {
     echo
     if ((status != 0)); then
         failed "import, step 1 (#$NUMBER)" "exit $status. The lines above say why, in fixed words and numbers; paste them."
-        echo "If it says a limit was reached, run it again with the flag it names, for example: ops/import.sh strava $NUMBER $mode --max-total-gb 200"
+        echo "If it says a limit was reached, run it again with the flag it names, for example: ops/import.sh $source $first_number $mode${compare_selection:+ --compare $compare_number} --max-total-gb 200"
         echo "If it stopped at exit 1 with no lines from the program above, it went over the memory limit: add --memory-gb 6"
-        remove_unpacked "$target" "$keep"
         return "$status"
     fi
     ok "import, step 1 (#$NUMBER)"
+}
 
+# check_kind TARGET NUMBER WANTED: refuses (exit 4, after removing what was unpacked) an archive of another kind.
+check_kind() {
+    local kind
+    kind=$(export_kind "$1")
+    [[ $kind == "$3" ]] && return 0
+    echo "import: archive #$2: $(looks_like "$kind"). Nothing was read."
+    echo "(The inbox numbers are by file name and shift when a ZIP is added: run ops/import.sh to see the list.)"
+    remove_unpacked "$target" "$keep"
+    remove_unpacked "$compare_target" "$keep"
+    exit 4
+}
+
+main() {
+    local source="" selection="" mode="" keep=0 target="" compare_target="" status=0 memory_gb=$DEFAULT_MEMORY_GB
+    local compare_selection="" first_number first_name compare_number="" compare_name="" command
+    local -a limits=() athlete=() compare=()
+    if (($# == 0)); then
+        show_list
+        exit 0
+    fi
+    case $1 in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        strava | garmin)
+            source=$1
+            shift
+            ;;
+        *)
+            usage
+            exit 2
+            ;;
+    esac
+    if (($# > 0)) && [[ $1 != --* ]]; then
+        selection=$1
+        shift
+    fi
+    while (($#)); do
+        case $1 in
+            --dry-run | "$REAL_SWITCH")
+                if [[ -n $mode && $mode != "$1" ]]; then
+                    usage
+                    exit 2
+                fi
+                mode=$1
+                shift
+                ;;
+            --compare)
+                if (($# < 2)) || [[ -z $2 || $2 == --* || $source != garmin || -n $compare_selection ]]; then
+                    usage
+                    exit 2
+                fi
+                compare_selection=$2
+                shift 2
+                ;;
+            --keep)
+                keep=1
+                shift
+                ;;
+            --max-members | --max-total-gb | --max-member-gb | --max-ratio)
+                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,8}$ ]]; then
+                    usage
+                    exit 2
+                fi
+                limits+=("$1" "$2")
+                shift 2
+                ;;
+            --memory-gb)
+                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,2}$ ]]; then
+                    usage
+                    exit 2
+                fi
+                memory_gb=$2
+                shift 2
+                ;;
+            --athlete-id)
+                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,8}$ ]]; then
+                    usage
+                    exit 2
+                fi
+                athlete=(--athlete-id "$2")
+                shift 2
+                ;;
+            *)
+                usage
+                exit 2
+                ;;
+        esac
+    done
+    [[ -n $source && -n $selection ]] || {
+        usage
+        exit 2
+    }
+    # The compare is the dry run's: it writes nothing either.
+    if [[ -n $compare_selection && $mode == "$REAL_SWITCH" ]]; then
+        usage
+        exit 2
+    fi
+
+    read_inbox
+    select_archive "$selection"
+    first_number=$NUMBER
+    first_name=$NAME
+    if [[ -n $compare_selection ]]; then
+        select_archive "$compare_selection"
+        compare_number=$NUMBER
+        compare_name=$NAME
+        NUMBER=$first_number
+        NAME=$first_name
+        if ((compare_number == first_number)); then
+            echo "import: --compare names the same archive (#$first_number): give the number of Strava's ZIP."
+            exit 2
+        fi
+    fi
+    if [[ -z $mode ]]; then
+        held_back "$source" "$NUMBER"
+        exit 2
+    fi
+
+    # One at a time, and never next to an inventory: both unpack into the same folder, and each removes the
+    # ".partial-*" folders it finds there while it holds this lock. A still-running unit of either (a run whose
+    # terminal was closed) counts too.
+    take_lock inventory 0 || {
+        lock_failure $? "import: an inventory or an import"
+        exit $?
+    }
+    if systemctl is-active --quiet "$UNIT" || systemctl is-active --quiet "$INVENTORY_UNIT"; then
+        echo "import: a previous inventory or import is still running, nothing done"
+        exit 75
+    fi
+    as_app install -d -m 750 -- "$UNPACKED_DIR" </dev/null || {
+        failed "import" "can't make $UNPACKED_DIR as the app user"
+        exit 1
+    }
+    # Holding the lock, any ".partial-*" folder is left over from a run that was killed.
+    as_app find "$UNPACKED_DIR" -maxdepth 1 -type d -name '.partial-*' -exec rm -rf -- {} + </dev/null || true
+
+    # Step 1, then right away the kind (the inbox numbers shift): a wrong archive is refused before anything
+    # more is unpacked or read. With --compare, Strava's ZIP is unpacked the same way, after the first.
+    target=$(new_target)
+    unpack_into "$target" "$NUMBER" "$NAME" || {
+        status=$?
+        remove_unpacked "$target" "$keep"
+        return "$status"
+    }
+    check_kind "$target" "$NUMBER" "$source"
+    if [[ -n $compare_selection ]]; then
+        compare_target=$(new_target)
+        unpack_into "$compare_target" "$compare_number" "$compare_name" || {
+            status=$?
+            remove_unpacked "$target" "$keep"
+            remove_unpacked "$compare_target" "$keep"
+            return "$status"
+        }
+        check_kind "$compare_target" "$compare_number" strava
+        compare=(--compare "$compare_target" --compare-number "$compare_number")
+    fi
+
+    command=import_$source
     echo "Step 2 of 2: reading it as the app user ($mode)..."
     # A stop here can't stop the command (manage.sh starts it as a unit of its own), which may still be reading
-    # the folder: so the folder is not removed, the script says where it is.
-    trap 'echo; echo "import: stopped. The command may still be running; the unpacked files are in $target: delete them when it has ended: rm -r $target"; exit 130' INT TERM
-    "$here/manage.sh" import_strava "$target" "$mode" --number "$NUMBER" "${athlete[@]}" </dev/null || status=$?
+    # the folders: so they are not removed, the script says where they are.
+    trap 'echo; echo "import: stopped. The command may still be running; the unpacked files are in $target${compare_target:+ and $compare_target}: delete them when it has ended: rm -r $target${compare_target:+ $compare_target}"; exit 130' INT TERM
+    "$here/manage.sh" "$command" "$target" "$mode" --number "$NUMBER" "${compare[@]}" "${athlete[@]}" </dev/null ||
+        status=$?
     trap - INT TERM
     echo
     if ((status == 0)); then
         ok "import, step 2 (#$NUMBER)"
         if [[ $mode == --dry-run ]]; then
-            echo "Paste the report above (everything from TRAILDEN STRAVA IMPORT on): it holds counts and codes only."
+            echo "Paste the report above (everything from TRAILDEN ${source^^} IMPORT on): it holds counts and codes only."
         fi
     else
         failed "import, step 2 (#$NUMBER)" "exit $status. The lines above say why, in fixed words; paste them."
     fi
     remove_unpacked "$target" "$keep"
+    remove_unpacked "$compare_target" "$keep"
     return "$status"
 }
 

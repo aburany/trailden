@@ -775,8 +775,9 @@ export** (each says what it should print):
 
 ## Importing an export
 
-**For now: the Strava archive, as a dry run.** Ákos' decision (8 Dec): nothing is imported for real until the Garmin
-importer and the merge of the same workout from both sources exist; then both exports go in at once. Until then
+**For now: the Strava and the Garmin archive, as dry runs.** Ákos' decision (8 Dec): nothing is imported for real
+until the merge of the same workout from both sources exists; then both exports go in at once. Garmin's dry run
+(importer part 3) and its compare with Strava's export are below, "Garmin's export, and the compare". Until then
 `ops/import.sh` runs the Strava importer as a **dry run**: it reads the whole archive, says what the real import
 would do, and **writes nothing** (no row in the database, no file in the data folder, no report file). It prints
 counts and fixed codes only, so you can paste it. Its first run (9 Dec) answered the inventory's open questions (764
@@ -847,20 +848,29 @@ Garmin importer and the merge are there**: a workout imported now would not be m
 
 What the script does: the inbox list and the number as `inventory.sh` (the same code, the same refusals); it takes the
 **inventory's lock** and refuses while an inventory or an import unit still runs (both unpack into the same folder and
-remove the `.partial-*` folders they find there). Then two steps:
+remove the `.partial-*` folders they find there). Then two steps (with `--compare`, step 1 twice, one archive after
+the other, each into a folder of its own):
 
 1. `trailden-engine unpack` (the inventory's unpacking, its rules and limits, nothing else) as uid 568 with
    `systemd-run`, under the unit name `trailden-import` with the fixed description "Trailden import: unpacking an
    export", in **the inventory's sandbox, property for property** (`ops/tests/test_import_script.py` holds the two
    lists equal; every property is proven on the NAS). No sockets, so no database. The ZIP's path goes on standard
    input, never on a command line. The limit flags (`--max-total-gb` ...) and `--memory-gb` are the inventory's.
-2. `trailden-web import_strava <the unpacked folder> --dry-run --number N` through `ops/manage.sh`: as the app user,
-   with the app's settings and the database. Its command line holds only the folder's time stamp. It reads the
-   unpacked files and the database and writes nothing.
+   **Right after each unpacking, the kind is checked** (the inbox numbers are by file name and shift when a ZIP is
+   added): `strava N` needs Strava's layout (`activities.csv`), `garmin N` Garmin's (an uploaded-files folder and
+   `summarizedActivities`), `--compare M` Strava's. A wrong one is refused with exit 4 and one of three sentences:
+   "archive #N: this looks like a Strava export", "... a Garmin export", "... neither a Garmin nor a Strava export"
+   (nothing else: the check looks for fixed names, as the app user, and prints none it finds). What was unpacked is
+   removed, and nothing more is unpacked or read. The web command checks the same again before it reads.
+2. `trailden-web import_strava <the unpacked folder> --dry-run --number N` (or `import_garmin`, with `--compare <the
+   second folder> --compare-number M`) through `ops/manage.sh`: as the app user, with the app's settings and the
+   database. Its command line holds only the folders' time stamps. It reads the unpacked files and the database and
+   writes nothing.
 
-Then it removes the unpacked folder as the app user (or says where it is). A Ctrl-C during step 1 stops the unit
-(a half-made folder is removed); during step 2 the command goes on to its end (as every `manage.sh` command, which
-is harmless for a dry run), so the script leaves the folder and says where it is. `--athlete-id N` is passed on to
+Then it removes the unpacked folders as the app user (or says where they are). A Ctrl-C during step 1 stops the unit
+(a half-made folder is removed, and with `--compare` a first folder already unpacked too); during step 2 the command
+goes on to its end (as every `manage.sh` command, which is harmless for a dry run), so the script leaves the folders
+and says where they are. `--athlete-id N` is passed on to
 the command, for an app with more than one athlete (it refuses to guess); there is one, you.
 
 What only the NAS can show: the dry run's numbers on your archive (since part 2: whether Elevation Gain is at its
@@ -868,6 +878,73 @@ recalled place, how the rows without a file read, and that the 16 TCX files now 
 step 2 takes on 764 files (the engine reads each once; about the inventory's time);
 that `manage.sh`'s unit can read `/srv/training/data/unpacked` (it is the app user's own folder, as for the inventory's
 report). The unpacking runs in a sandbox already proven by the inventory.
+
+### Garmin's export, and the compare with Strava's (importer part 3)
+
+```
+ops/import.sh garmin 1 --dry-run                 # Garmin's ZIP, #1 in the list today
+ops/import.sh garmin 1 --dry-run --compare 2     # the same, and compared with Strava's ZIP, #2 today
+```
+
+The numbers are the list's (the file names work too), and they shift when a ZIP is added: an archive of the wrong kind
+is refused right after it is unpacked (above). `--compare` is the dry run's only, and only Garmin's. The same flags as
+Strava's (`--keep` keeps both folders, `--athlete-id`, the limits, `--memory-gb`). Step 1 unpacks Garmin's ZIP (13,286
+files, 9 ZIPs inside it, which become folders) and then Strava's; step 2 looks at every FIT file cheaply (its first 4
+KiB: what kind of file it is), reads the activity files in full once (528), reads Garmin's list, and with `--compare`
+Strava's files once. **Paste the report** (everything from `TRAILDEN GARMIN IMPORT` on): counts and fixed codes only,
+never a name, date, id, place, e-mail, file name, type word or value.
+
+**What it prints** (sections, each line a fixed text and a number):
+
+- the export: uploaded-files folders, FIT files in them, the other files there (`txt`, `other`), list files.
+- FIT files by `file_id` type (each file; profile names such as `activity`, `monitoring_b`, or `type 44` for a number
+  Garmin's profile does not name), and how the type was read (the quick look's outcome by code; the files it couldn't
+  tell, decoded in full, by the decoder's code).
+- the activity files, read in full: files, contents (the same content twice is one), groups and extra copies, the
+  engine's outcome by code (`ok`, `no_samples`, ...), how often the quick look agrees with the full decoder, how many
+  have a file_id (serial number and time created) and the offset the watch recorded.
+- Garmin's list: list files and how they are laid out (a refused file by its code), entries, `activityId` by shape
+  (a number, digits as text, missing, other), ids two entries share, `activityType` by shape (a word, an object),
+  how many different keys are not read; then per key read, `present`, `missing`, `null`, `wrong_type`.
+- `activityType` mapped to the families (`mapped`, `unknown`, `missing`, per family: never Garmin's words).
+- **files and entries linked**: contents whose name holds an activity id; contents with one, several or no entry at
+  their time (within 5 s); in which unit the time link matched (`ms`, `s`); where a content's start came from
+  (`session`, `time_created`); **linked one to one**, and by what (`name_and_time`, `name_only`, `time_only`);
+  `ambiguous` and `conflict` (no link: never a guess); contents with no entry; entries `linked`, `unclear`,
+  `near_an_unlinked_file` (its start inside a file's time that has no link: never made a simple workout too),
+  `no_file`.
+- **per linked pair, by unit** (one NAS run should settle Garmin's units): `startTimeGmt`, `beginTimestamp` (`agree_ms`,
+  `agree_s`), `duration`, `elapsedDuration`, `movingDuration` (the same), `distance` (`agree_cm`, `agree_m`,
+  `agree_km`, `both_zero`), each also `too_short`, `disagree`, `missing`, `file_has_none`; then **the unit the counts
+  back** per value (a 1 on that unit's line, or on `none`). The real import reads that unit, or refuses. For the
+  pairs linked by name, how far apart the starts are (within 5 s, 1 min, 1 h, 1 day, further), and for the files
+  with no entry at their time how far the nearest entry's start is: what the link by time's 5 s must cover.
+- the family per linked pair (`agree`, `disagree`, `unknown_type`); the local offset (`startTimeLocal -
+  startTimeGmt`) against the file's own, and for files and entries without one whether the list gives one.
+- **simple workouts from the list** (entries with no file, and entries linked to a `no_samples` file): how many would
+  come in, why the others wouldn't (`unit_not_confirmed`, `date_not_read`, `type_not_mapped`, `no_time`), per value
+  used how it read, and of those that come in: without a moving time, with and without a distance, indoors, per
+  family (none has a rating: Garmin's list has none, so their load is the time alone).
+- names after the edit form's rule; **what the real import would do** (files to store, linked or not, refused ones
+  stored as failed; the `no_samples` files not stored, with and without a linked entry; simple workouts); against
+  what is stored already.
+- **with `--compare`**: Strava's archive (rows, files, contents, rows without a file that would come in); each Garmin
+  activity content against Strava's files: `same_sha256`, `same_fit_file_id`, else the fuzzy tier the merge will need
+  (starts within 2 min, 80 % of the time shared, the same family, distances within 5 %): one Strava candidate,
+  several, none, or not read; the `no_samples` files by file_id and by their list entry's time; Strava's rows without
+  a file that overlap a Garmin workout with a file, only one from Garmin's list, or none; Strava's files that match no
+  Garmin file, by type.
+
+**The real import waits**, as Strava's: `ops/import.sh garmin 1` without `--dry-run` is refused (exit 2); the switch
+is the same `--real-import-before-the-merge` (with `--compare` it is refused). When it runs, it stores each activity
+file once (with its Garmin activity id when it is linked, with none when it is not), keeps Garmin's name for a linked
+entry, does **not** store the `no_samples` files, and makes a simple workout of each entry with no file or with a
+`no_samples` file; it refuses while a unit it would read is not backed by the counts (`units_not_confirmed`).
+
+What only the NAS can show: the real numbers (how many link and how; Garmin's units; whether the quick look agrees with
+the full decoder on all 528; the family and offset counts; the 4 `no_samples` files and whether Strava has them; the
+tiers against Strava's 764 files); how long step 2 takes (13,086 quick looks and 528 full reads, plus Strava's files
+once with `--compare`); that two unpacked exports fit the unpacked folder at once (about 140 MB and 180 MB here).
 
 ## After a disaster
 

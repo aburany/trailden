@@ -19,6 +19,7 @@ Traps found while building it (Garmin SDK 21.221):
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
@@ -28,6 +29,7 @@ from trailden_engine.days import offset_min_from_seconds
 from trailden_engine.errors import EngineError, ErrorCode, Stage
 from trailden_engine.model import DeviceTotals, PauseSource
 from trailden_engine.readers.common import ReaderOutput, SampleBuffer, TimerEventKind, epoch, number
+from trailden_engine.sports import family
 
 SEMICIRCLE_TO_DEG = 180.0 / 2**31
 # FIT times count seconds from 1989-12-31 00:00 (UTC for date_time, the local clock for local_date_time).
@@ -278,3 +280,48 @@ def _timer_weighted(sessions: Iterable[dict[str, Any]], name: str) -> float | No
         weighted += value * w
         weight += w
     return weighted / weight if weight else None
+
+
+@dataclass(frozen=True)
+class SessionFacts:
+    """What a FIT activity's own summary messages say of it, without reading a sample: for an importer that
+    compares a source's list with the file (the Garmin importer), also for a file the engine refuses
+    (``no_samples``: a session message and no records). The totals are the sessions' sums, as
+    ``DeviceTotals``; the sport is the sessions' (as the reader decides it), the family the engine's word for
+    it; the offset is the one the reader takes (``utc_offset_min``)."""
+
+    start_time: datetime | None  # the earliest session start
+    elapsed_s: float | None
+    timer_s: float | None
+    distance_m: float | None
+    ascent_m: float | None
+    family: str
+    sub_sport: str | None
+    utc_offset_min: int | None
+    sessions: int
+    records: int
+    fit_type: str | None
+    serial_number: int | None
+    time_created: datetime | None
+
+
+def session_facts(messages: Mapping[str, list[dict[str, Any]]]) -> SessionFacts:
+    """``SessionFacts`` from decoded messages (``decode_fit``). Never raises on odd values: what isn't of the
+    expected type is no value."""
+    sessions = list(messages.get("session_mesgs") or [])
+    starts = [moment for moment in (s.get("start_time") for s in sessions) if isinstance(moment, datetime)]
+    totals = _device_totals(sessions)
+    sport, sub_sport = _sport(sessions, list(messages.get("sport_mesgs") or []))
+    file_id = (messages.get("file_id_mesgs") or [{}])[0]
+    serial = file_id.get("serial_number")
+    created = file_id.get("time_created")
+    return SessionFacts(
+        start_time=min(starts, key=epoch) if starts else None,
+        elapsed_s=totals.elapsed_s, timer_s=totals.timer_s, distance_m=totals.distance_m,
+        ascent_m=totals.ascent_m, family=family(sport, sub_sport), sub_sport=sub_sport,
+        utc_offset_min=utc_offset_min(messages.get("activity_mesgs") or []),
+        sessions=len(sessions), records=len(messages.get("record_mesgs") or []),
+        fit_type=fit_file_type(messages),
+        serial_number=serial if isinstance(serial, int) and not isinstance(serial, bool) else None,
+        time_created=created if isinstance(created, datetime) else None,
+    )
