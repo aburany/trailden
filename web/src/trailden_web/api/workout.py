@@ -162,7 +162,7 @@ def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
     recorded = found.as_recorded
     return WorkoutDetail(
         workout=workout_of(found.workout),
-        edit=WorkoutEdit(name=found.workout.name,
+        edit=WorkoutEdit(name=found.own_name,  # his own only: the source's name is never an edit
                          sport_override=Sport(found.sport_override) if found.sport_override else None,
                          rpe=found.rpe),
         as_recorded=AsRecorded(

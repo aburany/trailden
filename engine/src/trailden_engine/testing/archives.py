@@ -204,6 +204,188 @@ def build_strava_archive(path: Path, persona: Persona = PERSONA) -> Built:
     return Built(path, files=len(entries), nested_zips=0)
 
 
+# The header of Strava's activities.csv as Ákos' export has it (inventory on the NAS, 8 Dec: 104 columns).
+# Columns 1 to 101 are Strava's names: the inventory showed most of them, and the masked ones (95, 98, 99)
+# are filled in as recalled from Strava's export (their lengths match what the inventory showed). Columns 102
+# to 104 were masked and are not recalled: made-up names stand in for them here (the importer reads none).
+STRAVA_ACTIVITIES_HEADER: tuple[str, ...] = (
+    "Activity ID", "Activity Date", "Activity Name", "Activity Type", "Activity Description", "Elapsed Time",
+    "Distance", "Max Heart Rate", "Relative Effort", "Commute", "Activity Private Note", "Activity Gear",
+    "Filename", "Athlete Weight", "Bike Weight", "Elapsed Time", "Moving Time", "Distance", "Max Speed",
+    "Average Speed", "Elevation Gain", "Elevation Loss", "Elevation Low", "Elevation High", "Max Grade",
+    "Average Grade", "Average Positive Grade", "Average Negative Grade", "Max Cadence", "Average Cadence",
+    "Max Heart Rate", "Average Heart Rate", "Max Watts", "Average Watts", "Calories", "Max Temperature",
+    "Average Temperature", "Relative Effort", "Total Work", "Number of Runs", "Uphill Time", "Downhill Time",
+    "Other Time", "Perceived Exertion", "Type", "Start Time", "Weighted Average Power", "Power Count",
+    "Prefer Perceived Exertion", "Perceived Relative Effort", "Commute", "Total Weight Lifted", "From Upload",
+    "Grade Adjusted Distance", "Weather Observation Time", "Weather Condition", "Weather Temperature",
+    "Apparent Temperature", "Dewpoint", "Humidity", "Weather Pressure", "Wind Speed", "Wind Gust",
+    "Wind Bearing", "Precipitation Intensity", "Sunrise Time", "Sunset Time", "Moon Phase", "Bike", "Gear",
+    "Precipitation Probability", "Precipitation Type", "Cloud Cover", "Weather Visibility", "UV Index",
+    "Weather Ozone", "Jump Count", "Total Grit", "Average Flow", "Flagged", "Average Elapsed Speed",
+    "Dirt Distance", "Newly Explored Distance", "Newly Explored Dirt Distance", "Activity Count",
+    "Total Steps", "Carbon Saved", "Pool Length", "Training Load", "Intensity", "Average Grade Adjusted Pace",
+    "Timer Time", "Total Cycles", "Recovery", "With Pet", "Competition", "Long Run", "For a Cause", "Media",
+    "Downhill Distance", "Total Sets", "Made-up Column", "Made-up", "MU",
+)
+_COLUMN = {name: index for index, name in reversed(list(enumerate(STRAVA_ACTIVITIES_HEADER)))}  # first one
+
+
+@dataclass(frozen=True)
+class StravaRow:
+    """One made-up row of activities.csv and its file. ``file``: the file's kind (``fit.gz``, ``gpx``, ...,
+    ``missing`` for a name that is not in the archive, ``odd`` for a Filename of an unexpected shape, ``""``
+    for none). ``content``: what is in the file (``activity``, ``same_as_first``, ``no_points``, ``spaces``,
+    ``spaces_bom``, ``cut``)."""
+
+    activity_type: str
+    file: str = "fit.gz"
+    content: str = "activity"
+    name: str = "Made-up workout"
+    date: str = "Jul 15, 2031, 6:00:00 AM"
+    perceived_exertion: str = ""
+    # The repeated columns, in the two copies (6/16, 7/18, 8/31, 9/38, 10/51).
+    elapsed: tuple[str, str] = ("5400", "5400.0")
+    distance: tuple[str, str] = ("16.10", "16100.0")
+    max_hr: tuple[str, str] = ("182.0", "182.0")
+    effort: tuple[str, str] = ("55", "55.0")
+    commute: tuple[str, str] = ("false", "0.0")
+
+
+def _strava_rows(persona: Persona) -> tuple[StravaRow, ...]:
+    long_name = f"{persona.first_name} " * 60  # 480 characters: over the name rule's 300
+    return (
+        StravaRow("Run", name=f"{persona.first_name} in {persona.city}"),
+        StravaRow("Ride", name=f"  {persona.last_name} ride \u2003"),  # white space at its ends: cleaned
+        StravaRow("Weight Training", file="", perceived_exertion="7.0"),  # entered by hand
+        StravaRow("Run", file="gpx", name=f"{persona.city} \u202eloop"),  # a bidi override: refused
+        StravaRow("Hike", file="gpx.gz", name=f"{persona.gear[1]} hike"),
+        StravaRow("Run", file="gpx.gz", content="no_points"),
+        StravaRow("Run", file="tcx.gz", content="spaces", name=f"{persona.gear[2]} tcx"),
+        StravaRow("Ride", file="tcx.gz", content="cut"),
+        # The same recording as the first row's file, not gzipped: one content, two rows.
+        StravaRow("Run", file="fit", content="same_as_first", name=f"{persona.last_name} copy"),
+        StravaRow(f"{persona.last_name}ball", name=f"{persona.first_name} plays"),  # a type Strava has not
+        StravaRow("Run", file="missing", name=f"{persona.gear[3]} gone"),
+        StravaRow("Virtual Ride", name=long_name),
+        StravaRow("Swim", file="", date="Jul 15, 2031, 6:00:00\u202fAM", perceived_exertion="5"),
+        StravaRow("Walk", file="", date="2031-07-15 06:00:00"),
+        StravaRow("Run", file="", date=f"15.07.{persona.date[:4]} 06:00"),  # an unknown shape
+        StravaRow("E-Bike Ride", name="\u200b \u200d"),  # shows nothing: no name
+        StravaRow("Ride", elapsed=("5400", "5300.0"), distance=("16.10", "12000.0"),
+                  max_hr=("182.0", "190.0"), effort=("55", "60.0"), commute=("true", "0.0")),  # all disagree
+        StravaRow("Run", distance=("10.00", "16093.4"), name=""),  # miles in the first Distance
+        StravaRow("Workout", file="odd", name="Odd file name"),
+        StravaRow("Run", file="tcx", content="spaces_bom", name="Bom first"),
+        StravaRow("Ride", file="", date="", distance=("", ""), elapsed=("", ""), max_hr=("", ""),
+                  effort=("", ""), commute=("", "")),  # nothing in it
+        StravaRow("Ride", commute=("true", "1.0"), perceived_exertion="8.0", name="Tempo\tride"),  # a tab
+    )
+
+
+@dataclass(frozen=True)
+class StravaExport:
+    """What ``build_strava_export`` wrote: the rows, their made-up ids, and the file each one names."""
+
+    path: Path
+    rows: tuple[StravaRow, ...]
+    ids: tuple[str, ...]
+    filenames: tuple[str, ...]  # the Filename cell of each row ("" none)
+    unreferenced: tuple[str, ...]  # activity files no row names
+
+
+def _strava_file(row: StravaRow, persona: Persona, index: int) -> bytes:
+    start = _START.replace(minute=index % 50)
+    if row.content == "same_as_first":
+        index = 0  # the first row's recording, byte for byte
+    if row.file.startswith("fit"):
+        return activity_fit(persona, index=index + 2)
+    scenario = Scenario((Leg(120, 3.0, heart_rate=persona.heart_rate - 40),), "running", start=start,
+                        origin=(persona.latitude, persona.longitude),
+                        title=f"{persona.full_name} {persona.city}")
+    if row.file.startswith("gpx"):
+        text = to_gpx(scenario)
+        if row.content == "no_points":
+            head, _, rest = text.partition(b"<trkseg>")
+            text = head + b"<trkseg></trkseg>" + rest.rpartition(b"</trkseg>")[2]
+        return text
+    text = to_tcx(scenario)
+    if row.content == "spaces":
+        return b"          " + text  # Strava's quirk, as it is said to be
+    if row.content == "spaces_bom":
+        return b"  \xef\xbb\xbf" + text
+    if row.content == "cut":
+        return text[: len(text) // 2]
+    return text
+
+
+def _cells(row: StravaRow, activity_id: str, filename: str, persona: Persona) -> list[str]:
+    cells = [""] * len(STRAVA_ACTIVITIES_HEADER)
+    values = {
+        "Activity ID": activity_id, "Activity Date": row.date, "Activity Name": row.name,
+        "Activity Type": row.activity_type, "Activity Description": f"with {persona.full_name}",
+        "Activity Private Note": persona.email, "Activity Gear": persona.gear[0], "Filename": filename,
+        "Athlete Weight": "81.5", "Moving Time": "5300.0", "Max Speed": "4.5", "Average Speed": "3.1",
+        "Average Heart Rate": str(persona.heart_rate - 40), "Perceived Exertion": row.perceived_exertion,
+        "Prefer Perceived Exertion": "1.0" if row.perceived_exertion else "0.0",
+    }
+    for name, value in values.items():
+        cells[_COLUMN[name]] = value
+    pairs = (("Elapsed Time", row.elapsed), ("Distance", row.distance), ("Max Heart Rate", row.max_hr),
+             ("Relative Effort", row.effort), ("Commute", row.commute))
+    for name, pair in pairs:
+        places = [index for index, column in enumerate(STRAVA_ACTIVITIES_HEADER) if column == name]
+        cells[places[0]], cells[places[1]] = pair
+    return cells
+
+
+def build_strava_export(path: Path, persona: Persona = PERSONA) -> StravaExport:
+    """Like Ákos' Strava export, as the inventory saw it (8 Dec), for the importer's tests: activities.csv
+    with the 104 columns and every repeated one, rows with and without a file, FIT (gz and plain), GPX (gz and
+    plain, one without points), TCX with white space (and a BOM) before the XML declaration, a damaged TCX,
+    two rows with the same file content, a type Strava does not have, a file a row names that is missing, one
+    no row names, a route, and Strava's other files. Every value is made up; persona markers are in names,
+    descriptions, notes, gear, file contents and the ZIP's comment."""
+    rows = _strava_rows(persona)
+    ids = tuple(f"7391730{index:04d}" for index in range(1, len(rows) + 1))
+    entries: dict[str, bytes] = {}
+    filenames: list[str] = []
+    for index, row in enumerate(rows):
+        if not row.file:
+            filenames.append("")
+            continue
+        number = f"812340{index:04d}"
+        if row.file == "odd":
+            filenames.append(f"media/{number}.fit")
+            continue
+        name = f"activities/{number}.{'fit.gz' if row.file == 'missing' else row.file}"
+        filenames.append(name)
+        if row.file == "missing":
+            continue
+        data = _strava_file(row, persona, index)
+        entries[name] = gzip.compress(data, mtime=0) if row.file.endswith(".gz") else data
+    unreferenced = ("activities/8123409901.fit.gz", "activities/8123409902.gpx")
+    entries[unreferenced[0]] = gzip.compress(activity_fit(persona, index=40), mtime=0)
+    entries[unreferenced[1]] = activity_gpx(persona)
+    table = [list(STRAVA_ACTIVITIES_HEADER)] + [
+        _cells(row, activity_id, filename, persona)
+        for row, activity_id, filename in zip(rows, ids, filenames, strict=True)]
+    entries["activities.csv"] = _csv_text(table).encode()
+    entries["routes/7391739001.gpx"] = activity_gpx(persona)
+    entries["routes/7391739002.gpx"] = activity_gpx(persona, seconds=60)
+    entries["routes.csv"] = _csv_text([
+        ["Route ID", "Route Name", "Route Description", "Filename"],
+        ["7391739001", f"{persona.city} loop", "", "routes/7391739001.gpx"],
+        ["7391739002", f"{persona.first_name} hill", "", "routes/7391739002.gpx"],
+    ]).encode()
+    entries["profile.csv"] = _csv_text([["First Name", "Last Name", "Email Address", "Weight"],
+                                        [persona.first_name, persona.last_name, persona.email, "81.5"]]
+                                       ).encode()
+    entries[f"media/{persona.city}_sunset.jpg"] = _jpeg(3)
+    _write_zip(path, entries, comment=f"{persona.full_name} {persona.email}".encode())
+    return StravaExport(path, rows, ids, tuple(filenames), unreferenced)
+
+
 def build_garmin_archive(path: Path, persona: Persona = PERSONA, small_fit_files: int = 300) -> Built:
     """Like a Garmin export: nested ZIPs, a folder path with an e-mail address, thousands (here
     ``small_fit_files``) of tiny non-activity FIT files, activity FITs, and JSON with dates as keys."""

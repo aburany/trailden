@@ -829,6 +829,7 @@ code to check) (named in the plan).
 | `Activity` | the canonical record (named in the plan): start (UTC), the offset from UTC the watch recorded (`utc_offset_min`, often none: see "Which day a workout belongs to"), sport, sub sport, family, indoor, the engine's summary, the path of its streams, `engine_version` |
 | `ActivitySource` | which raw file gave the activity, and which parts of it (`start_time`, `sport`, `indoor`, `summary`, `streams`) (named in the plan; the part names are our choice). A raw file gives at most one activity |
 | `ActivityEdit` | Ákos' own values, kept apart so a recompute never overwrites them (named in the plan): a name, a sport override, the RPE of a strength session. The sport override names an engine family (`run`, `ride`, `strength` ...), because the load is worked out per family (our choice) |
+| `SourceRecord` | a source's own entry for a workout (our choice of table: Ákos' decision of 8 Dec keeps a source's name apart from his own): for now a row of Strava's `activities.csv`. The connection, the source's id (the Strava activity id), the stored file with that entry's content (none: a row without a file, part 2) and **the source's name**, after the edit form's name rule. One per source id per connection. See "The Strava importer" |
 | `ActivityCurves` | the activity's mean-maximal curves, `curves_of(...).to_dict()` as jsonb, with `engine_version` |
 | `ActivityLoad` | the engine's load result, `to_dict()` as jsonb, plus as columns: picked method, points, confidence, family, the `valid_from` of the threshold set used, `engine_version`. One per activity |
 | `ThresholdEntry` | the engine's `ThresholdEntry`, field for field: key, value, valid_from, basis (`manual` or `accepted_suggestion`), confidence, the Monday the suggestion was made, back-dated. A round trip gives back equal engine objects |
@@ -1289,7 +1290,7 @@ weekly totals often enough to store them.
   (step 7b: its rows out of date by the version recompute's rule; see "A workout's page" above).
 
 Each `Workout` has its start (UTC), the watch's offset, its `day` and `local_start` (from `days.py` only), its
-sport, indoor, the athlete's name for it, `distance_m`, `moving_s`, `climb_m`, `avg_speed_mps` (step 7a: the
+sport, indoor, its name (Ákos' own when he gave one, else the source's: see "The Strava importer"), `distance_m`, `moving_s`, `climb_m`, `avg_speed_mps` (step 7a: the
 cleaned distance over the moving time, None without a distance or with one of 0), `load_points` and `pending`.
 Three rules, decided here once:
 
@@ -1301,8 +1302,8 @@ Three rules, decided here once:
   cadence).
 - **The sport** is the one the derived rows were worked out for (an edit's override counts): the best efforts'
   family, else the load's; a pending workout takes the override, else the file's family.
-- **A list is one query** for the workouts (edit, load and best efforts joined; their jsonb not read), plus the
-  home zone. The review measured 101 queries for a page of 50 read naively.
+- **A list is one query** for the workouts (edit, load and best efforts joined; their jsonb not read; the
+  source's name as a subquery), plus the home zone. The review measured 101 queries for a page of 50 read naively.
 
 ### Route lines and charts (the route-line step)
 
@@ -1397,6 +1398,64 @@ PostgreSQL; a scratch run on the dev box):
 **What only real data will show:** how big ten real years of lines are (7c sends a year at a time: "The
 heatmap" above); how many
 segments auto-pause makes; whether the 20 km around home holds nearly everything, as here.
+
+### The Strava importer (part 1)
+
+`training/importers/` and the command `trailden-web import_strava FOLDER (--dry-run | --real-import-before-the-merge)
+[--athlete-id N] [--number N]`. `FOLDER` is the export as `trailden-engine unpack` unpacked it; on the NAS
+`ops/import.sh` runs both steps (`ops/README.md`, "Importing an export"). Ákos' decisions of 8 Dec: from Strava's
+details only the **name** comes in, for a workout with a file (the numbers come from the file, worked out by our
+engine); rows without a file are counted, not imported (part 2); **nothing is imported for real until the Garmin
+importer and the merge exist**, so only the dry run is for use now.
+
+- **The dry run** reads the folder and, to say how each file would match, the athlete's stored files (sha256, FIT
+  file_id) and Strava records: **only SELECTs** (a test captures every statement), no file written, nothing saved
+  next to the folder. It prints counts under fixed words: the report is listed in `ops/README.md`. No athlete yet:
+  one line says so. Two athletes and no `--athlete-id`: refused.
+- **`activities.csv`** (`strava_csv.py`) is read **by header name**, and the place of each of the 16 columns the
+  importer reads is checked against Ákos' export (inventory, 8 Dec). A moved column is reported (`moved: <our
+  key>`) and the real mode refuses to run (`layout_changed`); a missing one stops both. UTF-8 only, 64 MiB at most,
+  4 MiB a cell; rows of another width are skipped and counted. **The repeated names** (recalled from Strava's
+  export; the dry run checks it on the data): the first copies, columns 6 to 10, are the summary at the start of a
+  row (elapsed time in whole seconds, distance in km, or miles in an imperial account, the maximum heart rate and
+  the Relative Effort as whole numbers, Commute `true`/`false`); the second copies, 16, 18, 31, 38 and 51, are the
+  detailed block (seconds, **metres**, decimals, Commute `0.0`/`1.0`). The dry run counts per pair agree,
+  disagree, missing, unreadable, and for the distance km or miles (column 18 against column 7 × 1000 or × 1609.344).
+  **Activity Date** (UTC, recalled): `Jul 15, 2031, 6:00:00 AM`, also with a narrow no-break space before `AM`,
+  and `2031-07-15 06:00:00`; anything else is a code. **Activity Type** maps to the engine's families from
+  Strava's public sport types (`strava_types.py`: the type's words without spaces and hyphens, plus four recalled
+  aliases), never from the data; an unknown one is counted, never printed. Columns 102 to 104 of Ákos' header were
+  masked by the inventory and are not recalled: nothing reads them.
+- **`Filename` is never opened as a path.** It must be `activities/<digits>.<fit|gpx|tcx>` (`.gz` or not) and is
+  looked up by its last part in a listing of the `activities` folder (regular files only: a link is not in it).
+  Each file a row names is read once by the engine (loader, reader; for an `xml_malformed` GPX or TCX the engine's
+  diagnosis, `engine/README.md`, "Archives and the inventory").
+- **The real mode** (`--real-import-before-the-merge`, the deliberate switch): one `ImportBatch` of kind
+  `strava_archive`, opened only when a file is new; each new content through `store.store_file`, with the Strava
+  activity id as the raw file's source id; then one `SourceRecord` per row with a file (in its own transaction:
+  `store_file` owns one per file). **Idempotent:** a second import of the same archive finds every file stored and
+  every record as it was, so it opens no batch and writes nothing (a test captures the statements). A later export
+  with a renamed workout updates that record's name. A file Strava's export shares with a file stored before (an
+  upload, later a Garmin file) is not stored again: the record names the stored one, whose own source id stays.
+  A file the engine can't read yet (the TCX files) is stored all the same, marked failed by its job: a later engine
+  reads it again through `recompute`.
+- **Where the name lives** (our design, Ákos' rule): in `SourceRecord.name`, never in `ActivityEdit.name`, which
+  stays his own and always wins; a re-import or a merge can tell the two apart. A page shows his name when he gave
+  one, else the source's (`activities_read`: a subquery of the list's own query). The edit form (`WorkoutEdit.name`
+  in the API) shows only his own. The name goes through **the edit form's rule**, one place for both
+  (`training/names.py`, which `api/schemas.py` imports): at most 300 characters and none of the refused control,
+  separator and bidi characters, else no name is stored (counted `refused_too_long`, `refused_characters`); white
+  space at its ends is taken away, and a name of which nothing shows is no name (`cleaned`).
+- **The same content twice** (a recording uploaded to Strava twice; one pair in Ákos' archive): the file is stored
+  once, under the **smallest** Strava activity id of the rows that name it; each row keeps its own record and name,
+  and a page shows the name of the record with the **smallest Strava id that has a name** (ids are whole numbers:
+  compared as numbers; the first upload). The order of the CSV changes neither (a test imports the archive with
+  its rows reversed); the order of imports doesn't change the name shown either, but a file another import stored
+  first keeps that import's source id on its raw file.
+- **Privacy:** nothing it prints, raises or logs holds a name, date, id, type word, file name or path: refusals are
+  `import_strava: refused: <code>`, anything unexpected `import_strava: internal_error (<class>)`. A leak test plants
+  markers in names, descriptions, notes, gear, types, dates, ids, file names and contents and the folder's name, and
+  reads the output of both modes and the log at DEBUG.
 
 ### The made-up athlete
 

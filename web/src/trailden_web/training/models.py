@@ -278,6 +278,39 @@ class ActivityEdit(models.Model):
         return f"ActivityEdit {self.pk}"
 
 
+class SourceRecord(models.Model):
+    """One entry of a source's own list of workouts: for now a row of Strava's ``activities.csv``. It holds
+    the source's id for the workout and the source's **name** for it, kept apart from the athlete's own
+    (``ActivityEdit.name``), so his edit always wins and a re-import or a merge can tell the two apart.
+
+    ``raw_file``: the stored file with this entry's file content, when it has one. That may be a file another
+    source stored first (the same content): the entry still names it. Several entries can name one file (the
+    same recording uploaded twice); which name a page shows is a fixed rule (``activities_read``). ``name`` is
+    the name after the edit form's rule (``names.checked_source_name``): ``""`` when the source gave none or
+    the rule refused it."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    connection = models.ForeignKey(SourceConnection, on_delete=models.PROTECT, related_name="records")
+    source_id = models.CharField(max_length=200)  # the source's own id for the workout (never logged)
+    raw_file = models.ForeignKey(RawFile, on_delete=models.PROTECT, null=True, blank=True,
+                                 related_name="source_records")
+    name = models.TextField(blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "connection", "source_id"],
+                                    name="training_sourcerecord_one_per_id"),
+            models.CheckConstraint(condition=~Q(source_id=""), name="training_sourcerecord_id_given"),
+        ]
+
+    def __str__(self) -> str:
+        return f"SourceRecord {self.pk}"  # never the source's id or name: they would end up in logs
+
+
 class ActivityCurves(models.Model):
     """The activity's mean-maximal curves, ``curves_of(...).to_dict()``: also what the thresholds are
     estimated from."""

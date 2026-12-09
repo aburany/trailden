@@ -15,6 +15,10 @@ Three things are decided here once, so no page decides them again (design review
   the best efforts' family, else the load's; a workout with neither yet takes the rule those rows will use
   (the override, else the file's family).
 - **Which day and which local time**: only ``days.py`` says (``local_start_of``; its date is the day).
+- **Which name**: Ákos' own (``ActivityEdit.name``) when he gave one, else the source's
+  (``SourceRecord.name``, a Strava title): of the source records that name one of the workout's files, the
+  one with the smallest source id that has a name (Strava ids are whole numbers, compared as numbers: the
+  first upload of a recording that was uploaded twice). Fixed, whatever the order of a CSV or of the imports.
 - **Which numbers** (Ákos, 7 Dec): **the cleaned ones everywhere**: the best-efforts row's distance, moving
   time and climbing, the numbers the totals add up, and the average speed worked out from those two. A
   workout whose best efforts or load are not there yet is ``pending``, with **no numbers at all** (step 7a:
@@ -32,12 +36,20 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from django.core.exceptions import ObjectDoesNotExist
-from django.db.models import Count, Exists, Max, Min, OuterRef, Q, QuerySet
+from django.db.models import Count, Exists, Max, Min, OuterRef, Q, QuerySet, Subquery
+from django.db.models.functions import Length
 
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, recompute
 from trailden_web.training.codes import RawFileStatus
-from trailden_web.training.models import Activity, ActivityEdit, ActivityLoad, BestEffort, RawFile
+from trailden_web.training.models import (
+    Activity,
+    ActivityEdit,
+    ActivityLoad,
+    BestEffort,
+    RawFile,
+    SourceRecord,
+)
 
 PAGE_DEFAULT = 50
 PAGE_MAX = 200
@@ -127,6 +139,7 @@ class WorkoutDetail:
     has_gps: bool
     sport_override: str  # the athlete's override ("" none): ``workout.sport`` already follows it
     rpe: float | None
+    own_name: str  # the athlete's own name for it ("" none): ``workout.name`` falls back to the source's
     load_method: str | None  # which method gave the points; None: no load row
     load_confidence: str | None
     as_recorded: AsRecorded
@@ -146,11 +159,19 @@ class Overview:
     files_failed: int  # refused by the engine, or failed for a reason no one expected
 
 
+def source_name(athlete_id: int) -> Subquery:
+    """The source's name a workout shows when Ákos gave it none (the module's text), as a column of the
+    activity's own query."""
+    names = (SourceRecord.objects.filter(athlete_id=athlete_id, raw_file__source__activity=OuterRef("pk"))
+             .exclude(name="").order_by(Length("source_id"), "source_id", "id").values("name")[:1])
+    return Subquery(names)
+
+
 def _rows(athlete_id: int) -> QuerySet[Activity]:
-    """The activity with what a list shows of its edit, load and best efforts: one query (joins), not one per
-    workout. The engine's jsonb results are not read."""
+    """The activity with what a list shows of its edit, load and best efforts, and the source's name: one
+    query (joins and a subquery), not one per workout. The engine's jsonb results are not read."""
     return (Activity.objects.of(athlete_id).select_related("edit", "load", "best_efforts")
-            .defer("load__data", "best_efforts__data"))
+            .defer("load__data", "best_efforts__data").annotate(source_name=source_name(athlete_id)))
 
 
 def _related[R: (ActivityEdit, ActivityLoad, BestEffort)](activity: Activity, name: str,
@@ -174,7 +195,8 @@ def _workout(activity: Activity, home: tzinfo) -> Workout:
     else:
         sport = edit.sport_override if edit is not None and edit.sport_override else activity.family
     local = days.local_start_of(activity, home)
-    name = edit.name if edit is not None else ""
+    own_name = edit.name if edit is not None else ""
+    name = own_name or getattr(activity, "source_name", None) or ""
     if efforts is None or load is None:
         # Pending: no numbers at all, also when one of the two rows is there (a half-made workout would show a
         # distance with no load, or points with no distance, and a week would add up what it can't show).
@@ -268,7 +290,7 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
         workout=workout, file_sport=activity.sport, file_sub_sport=activity.sub_sport,
         has_gps=activity.has_gps,
         sport_override=edit.sport_override if edit is not None else "",
-        rpe=edit.rpe if edit is not None else None,
+        rpe=edit.rpe if edit is not None else None, own_name=edit.name if edit is not None else "",
         load_method=load.picked_method if load is not None else None,
         load_confidence=load.picked_confidence if load is not None else None, as_recorded=recorded,
         outdated=bool(getattr(activity, "stale", False)) or worked_out_for != own)

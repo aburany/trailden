@@ -205,7 +205,46 @@ bigger than `max_members x 300 bytes + 1 MiB`, is refused (`too_many_members`) b
 header that says the data is smaller than it is gives `archive_corrupt` (bad CRC), a header that says it is larger
 gives `size_mismatch` (the stream ends early; `zipfile` itself does not notice), a compressed size that hides a bomb
 inside padding is stopped by the ratio while streaming. Pieces of the test archives that make these are in
-`trailden_engine.testing.archives`.
+`trailden_engine.testing.archives`. So is `build_strava_export`, the made-up Strava export in the real layout of
+Ákos' archive (the 104-column header of `activities.csv` with every repeated column, rows with and without a file,
+FIT, GPX and TCX plain and gzipped, TCX with white space and a BOM before the declaration, a damaged TCX, a GPX
+without points, two rows with the same file content, a type Strava doesn't have, a missing file, an unnamed one, a
+route): the importer's tests run on it.
+
+### Unpacking for an importer (`trailden-engine unpack`)
+
+```
+trailden-engine unpack (ARCHIVE | --archive-from-stdin) --into FOLDER [--number N]
+                       [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N]
+```
+
+Only the unpacking above, with the same rules, limits, flags and stop handling as `inventory` (SIGTERM and SIGHUP end
+it like Ctrl-C, so a half-made `.partial-*` folder is removed), and nothing else: it prints one JSON object of counts
+(`files`, `folders`, `nested_archives`, `nested_unreadable`, `names_not_utf8`, `archive_mb`, `unpacked_mb`) or a
+refusal in fixed words, exit 0 or 2. `ops/import.sh` runs it in the inventory's sandbox; the importer reads the
+folder afterwards, as the app user (`web/README.md`, "The Strava importer").
+
+### Why an XML file was refused (`trailden_engine.diagnosis`)
+
+Strava's TCX export is said to put spaces before the XML declaration (`<?xml ...?>`), which XML allows only at the
+very start of a file: the reader says `xml_malformed` (Ákos' 16 TCX files, inventory of 8 Dec). **The readers are not
+made tolerant yet:** `diagnose(loaded)` only says which case a refused GPX or TCX file is, and whether it would read
+with the prefix taken away, so the importer's dry run can confirm the cause on the NAS first. `XmlDamage` is never
+raised and never stored on a file (a refused file keeps the reader's code, so no new `ErrorCode`):
+
+| Code | What |
+|---|---|
+| `not_damaged` | it parses as it is |
+| `whitespace_before_declaration` | only spaces, tabs or line ends before the declaration (perhaps after one byte order mark at the very start), and without them it parses |
+| `bom_before_declaration` | a byte order mark where the parser refuses one (after white space, or a second one), and without the prefix it parses |
+| `leading_junk_and_other_damage` | such a prefix, and still refused without it |
+| `other_damage` | nothing before the declaration the parser refuses (or more than 4 KB of it): damaged elsewhere |
+
+What the parser does, tried (defusedxml over expat): one BOM right before the declaration is fine; white space before
+it is refused ("declaration not at start of entity"), so is a BOM after white space, a second BOM, or a BOM followed by
+white space; white space before a document **without** a declaration is fine. A no-break space is not white space to
+XML: the loader then doesn't even take the file for XML (`unknown_format`). `XmlDiagnosis.read_without_prefix` is the
+engine's verdict on the file without its prefix (`ok`, or the reader's code such as `no_samples`).
 
 ### The inventory (`trailden_engine.inventory`)
 

@@ -16,6 +16,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `set-config.sh access` | Asks for your Cloudflare team name, the Access application's AUD tag and your email (not secret, so they show as you type; nothing is printed back), checks them with the app's own rules, saves them in `app.env` and restarts the web app. |
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
+| `import.sh strava N --dry-run` | Imports one of your export ZIPs, for now the Strava archive and only as a **dry run**: it writes nothing and prints counts and fixed codes only (safe to paste). The real import waits for the Garmin importer and the merge. Without an argument it lists the inbox. See "Importing an export". |
 | `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
 | `keys/cloudflare-main.gpg` | The key that signs Cloudflare's package repository. The NAS copies it from here and never downloads it (see "The signing key" below). |
@@ -50,7 +51,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/run/trailden/trailden-update.lock`, `trailden-db.lock`, `trailden-bootstrap.lock`, `trailden-inventory.lock` | one update or check at a time (a restore takes this one too); one backup, restore or restore test at a time; one bootstrap at a time (an update holds this one too, from before it changes anything until it is done); one inventory at a time. The folder `/run/trailden` is made by the scripts for root alone when it is missing (after every boot): a lock file in a folder the app user can write (`/run/lock`) could be a link it planted. A folder that is there is looked at first and never put right: if it is a link, not root's own, or writable by anybody else, the script says it can't use it (exit 1); "busy" is exit 75. The lock files are root's alone too, and no program that root starts as the app user gets a descriptor on one (see "What root starts as the app user") | root, 700 (files 600) |
 | `/srv/training/inbox` | NAS dataset: your exports. The app can read but never write | NAS ACL |
 | `/srv/training/data` | NAS dataset: the app's files and the nightly database dump | training, 750 |
-| `/srv/training/data/unpacked/<UTC time>/`, `<UTC time>.inventory.txt`, `.inventory.json` | what `inventory.sh` unpacked, and its report, next to it. Yours to delete | training, 750 |
+| `/srv/training/data/unpacked/<UTC time>/`, `<UTC time>.inventory.txt`, `.inventory.json` | what `inventory.sh` unpacked, and its report, next to it. Yours to delete. `import.sh` unpacks here too and removes its folder when it is done (`--keep` keeps it) | training, 750 |
 | `/var/log/training-bootstrap.log` | output of apt, uv and the database tools during setup | root, 600 |
 
 The three logs in `/var/log` (`training-update.log`, `training-backup.log`, `training-bootstrap.log`) are never rotated:
@@ -771,6 +772,86 @@ export** (each says what it should print):
    ```
    journalctl -u trailden-inventory -n 50 --no-pager | grep -E 'Started|/srv/training/inbox'
    ```
+
+## Importing an export
+
+**For now: the Strava archive, as a dry run.** Ákos' decision (8 Dec): nothing is imported for real until the Garmin
+importer and the merge of the same workout from both sources exist; then both exports go in at once. Until then
+`ops/import.sh` runs the Strava importer as a **dry run**: it reads the whole archive, says what the real import
+would do, and **writes nothing** (no row in the database, no file in the data folder, no report file). It prints
+counts and fixed codes only, so you can paste it. It also answers the open questions of the inventory: how many rows
+have no file, the date format, whether Strava's types are known, why the TCX files fail.
+
+1. The Strava ZIP is in the inbox already (you described it with `ops/inventory.sh`).
+2. In the container, as root, from `/opt/training/app`:
+   ```
+   ops/import.sh                        # the list (as for the inventory)
+   ops/import.sh strava 1 --dry-run     # the dry run of #1
+   ```
+   As for the inventory, the list's first part is safe to paste, the file names after "FILE NAMES BELOW" are not;
+   the file name works instead of the number.
+3. It unpacks (step 1, the inventory's time), then reads every activity file once with the engine (step 2, about the
+   inventory's time again). **Paste the report** (everything from `TRAILDEN STRAVA IMPORT` on). The unpacked files
+   are removed at the end; with `--keep` they stay and the script says where.
+
+**What the dry run prints** (each line a fixed text and a number; never a name, date, id, place, file name, gear or
+type word):
+
+- `activities.csv`: columns in the header, how many of the 16 columns the importer reads are at the place your
+  export has them (a moved one is named by our own key, e.g. `moved: filename`), rows (without the header), rows of
+  another width.
+- rows: with a file and without one (the ones entered by hand: they come in part 2), valid activity ids, ids two
+  rows share, and how many rows the real import would store.
+- the files the rows name: found, missing from the archive, a name of an unexpected shape; the activity files no row
+  names, by type (`fit`, `fit.gz`, `gpx`, `gpx.gz`, `tcx`, `tcx.gz`, `other`); the routes (files, `routes.csv` rows:
+  planned routes, not workouts, not imported).
+- per file type, the engine's outcome by code (`ok`, `no_samples`, `xml_malformed`, ...), each file once; and for a
+  file refused as `xml_malformed`, **why**: `whitespace_before_declaration` (only spaces or line ends before
+  `<?xml`, the suspected Strava quirk), `bom_before_declaration` (a byte order mark where the parser refuses one),
+  `leading_junk_and_other_damage` or `other_damage`, and whether it reads with that prefix taken away. The reader is
+  not changed yet: this only confirms the cause.
+- `Activity Date` by shape: `english` (`Jul 15, 2031, 6:00:00 AM`), `english_narrow_space` (the same with a narrow
+  no-break space before `AM`), `iso`, `missing`, `unknown_shape`, `invalid`.
+- `Activity Type`: `mapped` (a type from Strava's public list), `unknown`, `missing`. Counts only: not even which
+  sports.
+- the repeated columns, first copy against second (`Elapsed Time`, `Distance`, `Max Heart Rate`, `Relative
+  Effort`, `Commute`): agree, disagree, missing, unreadable; for the distance whether the first copy is in km or
+  miles; how each Commute column is written.
+- the names of the rows with a file, after the edit form's rule: present, kept, cleaned, refused (too long, a
+  character the form refuses) or empty.
+- the rows with a perceived exertion (for part 2), and how many of them have no file.
+- the same content twice in the archive (groups, extra copies).
+- each file's content against what is stored already: the same sha256, the same FIT file_id (serial number and time
+  created), none (the fuzzy tier comes with the merge); and how many of the rows' Strava records are stored. With
+  no athlete yet (nobody has logged in): one line that says so.
+
+**The real import waits.** `ops/import.sh strava 1` without `--dry-run` is refused (exit 2) and says so. It runs only
+with the deliberate switch `--real-import-before-the-merge`, which the web command (`trailden-web import_strava`) needs
+too: a long name nobody types by accident. It is built and tested on made-up data, but **don't use it before the
+Garmin importer and the merge are there**: a workout imported now would not be merged with Garmin's copy of it later.
+
+What the script does: the inbox list and the number as `inventory.sh` (the same code, the same refusals); it takes the
+**inventory's lock** and refuses while an inventory or an import unit still runs (both unpack into the same folder and
+remove the `.partial-*` folders they find there). Then two steps:
+
+1. `trailden-engine unpack` (the inventory's unpacking, its rules and limits, nothing else) as uid 568 with
+   `systemd-run`, under the unit name `trailden-import` with the fixed description "Trailden import: unpacking an
+   export", in **the inventory's sandbox, property for property** (`ops/tests/test_import_script.py` holds the two
+   lists equal; every property is proven on the NAS). No sockets, so no database. The ZIP's path goes on standard
+   input, never on a command line. The limit flags (`--max-total-gb` ...) and `--memory-gb` are the inventory's.
+2. `trailden-web import_strava <the unpacked folder> --dry-run --number N` through `ops/manage.sh`: as the app user,
+   with the app's settings and the database. Its command line holds only the folder's time stamp. It reads the
+   unpacked files and the database and writes nothing.
+
+Then it removes the unpacked folder as the app user (or says where it is). A Ctrl-C during step 1 stops the unit
+(a half-made folder is removed); during step 2 the command goes on to its end (as every `manage.sh` command, which
+is harmless for a dry run), so the script leaves the folder and says where it is. `--athlete-id N` is passed on to
+the command, for an app with more than one athlete (it refuses to guess); there is one, you.
+
+What only the NAS can show: the dry run's numbers on your archive (how many rows have no file, the date shape, the
+types, the TCX cause); how long step 2 takes on 764 files (the engine reads each once; about the inventory's time);
+that `manage.sh`'s unit can read `/srv/training/data/unpacked` (it is the app user's own folder, as for the inventory's
+report). The unpacking runs in a sandbox already proven by the inventory.
 
 ## After a disaster
 

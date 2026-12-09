@@ -1,0 +1,323 @@
+"""ops/import.sh: the inbox listing, the name checks, the real import held back, the inventory's sandbox for
+the unpacking (the same properties, a test holds the two lists equal), and a run of both steps.
+
+Step 1 is real: the engine's ``unpack`` runs through a stand-in for systemd-run that runs the program as the
+current user (its options are only recorded). Step 2 goes through ops/manage.sh to systemd-run too; there the
+stand-in only records the call and prints a made-up report, so no web app and no database is started here (the
+web command is tested in web/tests/training/test_training_strava_import.py).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from ops_helpers import OPS, ROOT, Sandbox, hold_lock_file, stop_holder, write_script
+
+from trailden_engine.testing import archives
+
+# Step 1 (trailden-engine): run it. Step 2 (trailden-web): record it, say whether the folder is there, print a
+# made-up report. "web-fails" in $FAKE_STATE makes step 2 fail.
+SYSTEMD_RUN = r"""#!/bin/bash
+echo "systemd-run $*" >>"$FAKE_STATE/calls"
+[[ -e $FAKE_STATE/run-fails ]] && exit 3
+while [[ $1 == --* ]]; do shift; done
+if [[ $1 == */trailden-web ]]; then
+    [[ -d $3 ]] && echo "folder there" >>"$FAKE_STATE/web"
+    echo "TRAILDEN STRAVA IMPORT, DRY RUN: made up for the test"
+    [[ -e $FAKE_STATE/web-fails ]] && exit 1
+    exit 0
+fi
+tee "$FAKE_STATE/stdin" | "$@"
+"""
+MARKERS = ["Zorbald", "Quixley", "zorbald.quixley", "Pfeffernussville"]
+
+
+def _block(script: str, program: str) -> list[str]:
+    """The systemd-run call of ``script`` that starts ``program``: its words, in order."""
+    text = (OPS / script).read_text().replace("\\\n", " ")
+    line = next(line for line in text.splitlines() if "systemd-run" in line and program in line)
+    return line.split()
+
+
+def _properties(words: list[str]) -> list[str]:
+    return [word for word in words if word.startswith("--property")]
+
+
+class Box:
+    def __init__(self, root: Path) -> None:
+        self.sandbox = Sandbox(root)
+        self.inbox = root / "inbox"
+        self.unpacked = root / "data" / "unpacked"
+        self.inbox.mkdir()
+        (root / "data").mkdir()
+        write_script(self.sandbox.bin / "systemd-run", SYSTEMD_RUN)
+        self.sandbox.extra_env.update({
+            "TRAINING_INBOX_DIR": str(self.inbox),
+            "TRAINING_UNPACKED_DIR": str(self.unpacked),
+            "TRAINING_VENV": str(ROOT / ".venv"),
+        })
+
+    def run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return self.sandbox.run("import.sh", *args)
+
+    def calls(self) -> list[str]:
+        return [line for line in self.sandbox.calls() if line.startswith("systemd-run")]
+
+    def put(self, name: str, data: bytes = b"x" * 1500) -> Path:
+        path = self.inbox / name
+        path.write_bytes(data)
+        return path
+
+    def export(self, name: str = "export_Zorbald_Quixley_zorbald.quixley.zip") -> Path:
+        path = self.inbox / name
+        archives.build_strava_export(path)
+        return path
+
+    def stamps(self) -> list[Path]:
+        if not self.unpacked.exists():
+            return []
+        return sorted(p for p in self.unpacked.iterdir() if re.fullmatch(r"\d{8}T\d{6}Z", p.name))
+
+
+@pytest.fixture
+def box(tmp_path: Path) -> Box:
+    return Box(tmp_path)
+
+
+# ------------------------------------------------------------------ the script and its sandbox
+
+
+def test_the_unpacking_has_the_inventorys_sandbox_property_for_property() -> None:
+    mine = _block("import.sh", "trailden-engine")
+    inventory = _block("inventory.sh", "trailden-engine")
+    assert _properties(mine) == _properties(inventory)  # the same lines, in the same order
+    # The rest of the call too, but the unit's name, its description and the program's own words.
+    def plain(words: list[str]) -> list[str]:
+        return [w for w in words if not w.startswith(("--unit=", "--description=", "Trailden", "\"$VENV"))
+                and w not in ("inventory", "unpack", "of", "an", "export\"", "import:", "unpacking")]
+    assert plain(mine) == plain(inventory)
+    assert "--unit=\"${UNIT%.service}\"" in mine
+    assert "unpack" in mine
+    assert "--archive-from-stdin" in mine
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="checks the refusal for non-root users")
+def test_the_script_is_root_only() -> None:
+    env = {key: value for key, value in os.environ.items() if key != "TRAINING_CONF_DIR"}
+    result = subprocess.run(["ops/import.sh", "strava", "1", "--dry-run"], cwd=ROOT,  # noqa: S607
+                            capture_output=True, env=env, text=True, check=False)
+    assert result.returncode == 2
+    assert "as root" in result.stdout
+
+
+def test_the_listing_has_a_part_without_names(box: Box) -> None:
+    box.put("export_Zorbald_Quixley.zip", b"z" * 2_600_000)
+    box.put("small.ZIP", b"z" * 200)
+    result = box.run()
+    assert result.returncode == 0, result.stderr
+    safe, divider, names = result.stdout.partition("FILE NAMES BELOW")
+    assert divider
+    for marker in MARKERS:
+        assert marker not in safe
+    assert "export_Zorbald_Quixley.zip" in names
+    assert "ops/import.sh strava 1 --dry-run" in result.stdout
+    assert not box.calls()
+
+
+@pytest.mark.parametrize("argument", [
+    "../x.zip", "a/b.zip", "/etc/passwd", ".", "..", "", "-rf", "-x.zip", "missing.zip", "folder", "link.zip",
+    "0", "5", "99999999999999999999", "name\nwith newline.zip", "Zorbald Quixley.zip",
+])
+def test_anything_but_a_plain_file_directly_in_the_inbox_is_refused(box: Box, argument: str) -> None:
+    box.put("one.zip")
+    (box.inbox / "folder").mkdir()
+    (box.inbox / "link.zip").symlink_to(box.inbox / "one.zip")
+    result = box.run("strava", argument, "--dry-run")
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert not box.calls()
+    assert not box.unpacked.exists()
+    assert "Zorbald" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("flags", [
+    ["strava"], ["strava", "1", "--max-ratio"], ["strava", "1", "--dry-run", "--max-ratio", "0"],
+    ["strava", "1", "--dry-run", "--memory-gb", "1000"], ["strava", "1", "--dry-run", "--unknown"],
+    ["strava", "1", "--dry-run", "--real-import-before-the-merge"], ["fitbit", "1", "--dry-run"],
+    ["--dry-run"], ["strava", "1", "--dry-run", "x"], ["strava", "1", "--dry-run", "--athlete-id"],
+    ["strava", "1", "--dry-run", "--athlete-id", "0"], ["strava", "1", "--dry-run", "--athlete-id", "a; b"],
+])
+def test_usage_errors_change_nothing(box: Box, flags: list[str]) -> None:
+    box.export()
+    result = box.run(*flags)
+    assert result.returncode == 2
+    assert not box.calls()
+    assert not box.unpacked.exists()
+
+
+def test_the_real_import_is_held_back_without_the_switch(box: Box) -> None:
+    box.export()
+    result = box.run("strava", "1")
+    assert result.returncode == 2
+    assert "held back" in result.stdout
+    assert "ops/import.sh strava 1 --dry-run" in result.stdout
+    assert "--real-import-before-the-merge" in result.stdout
+    assert not box.calls()
+    assert not box.unpacked.exists()
+
+
+def test_garmin_is_not_built_yet(box: Box) -> None:
+    box.export()
+    result = box.run("garmin", "1", "--dry-run")
+    assert result.returncode == 2
+    assert "not built yet" in result.stdout
+    assert not box.calls()
+
+
+# ------------------------------------------------------------------ a run
+
+
+def test_a_dry_run_unpacks_in_the_sandbox_reads_as_the_app_user_and_cleans_up(box: Box) -> None:
+    box.put("a_first.zip", b"PK")  # so that the export is #2 in the sorted list
+    box.export()
+    result = box.run("strava", "2", "--dry-run")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr == ""
+    unpack_call, web_call = box.calls()
+    assert "--unit=trailden-import" in unpack_call.split()
+    assert " --description=Trailden import: unpacking an export " in unpack_call
+    assert "--uid=568" in unpack_call.split()
+    assert f"--property=ReadWritePaths={box.unpacked}" in unpack_call.split()
+    assert " unpack --archive-from-stdin --into " in unpack_call
+    assert unpack_call.endswith(" --number 2")
+    # Step 2: the app user, the app's settings, the dry run of the folder step 1 made, which was there then.
+    words = web_call.split()
+    assert "--uid=568" in words
+    assert "--setenv=DJANGO_SETTINGS_MODULE=trailden_web.settings" in words
+    stamp = re.search(r"import_strava (\S+) --dry-run --number 2$", web_call)
+    assert stamp is not None
+    assert re.fullmatch(re.escape(str(box.unpacked)) + r"/\d{8}T\d{6}Z", stamp.group(1))
+    assert (box.sandbox.fake / "web").read_text() == "folder there\n"
+    assert "TRAILDEN STRAVA IMPORT, DRY RUN" in result.stdout
+    # The folder is gone afterwards, and nothing is left beside it.
+    assert box.stamps() == []
+    assert [p.name for p in box.unpacked.iterdir()] == []
+    assert "The unpacked files were removed." in result.stdout
+    # The ZIP's name is on no command line and in nothing printed.
+    for marker in [*MARKERS, f"{box.inbox}/"]:
+        assert marker not in unpack_call + web_call, marker
+        assert marker not in result.stdout + result.stderr, marker
+    assert (box.sandbox.fake / "stdin").read_bytes() == os.fsencode(
+        box.inbox / "export_Zorbald_Quixley_zorbald.quixley.zip")
+
+
+def test_the_athlete_id_is_passed_on(box: Box) -> None:
+    box.export()
+    assert box.run("strava", "1", "--dry-run", "--athlete-id", "7").returncode == 0
+    assert box.calls()[1].endswith(" --dry-run --number 1 --athlete-id 7")
+
+
+# Step 2 as a command that is still reading when the script is stopped.
+SLOW_WEB = r"""#!/bin/bash
+echo "systemd-run $*" >>"$FAKE_STATE/calls"
+while [[ $1 == --* ]]; do shift; done
+if [[ $1 == */trailden-web ]]; then
+    touch "$FAKE_STATE/web-started"
+    sleep 30
+    exit 0
+fi
+"$@" <&0
+"""
+
+
+def test_a_stop_during_step_two_keeps_the_folder_and_says_where(box: Box) -> None:
+    box.export()
+    write_script(box.sandbox.bin / "systemd-run", SLOW_WEB)
+    process = subprocess.Popen([str(OPS / "import.sh"), "strava", "1", "--dry-run"],  # noqa: S603
+                               env=box.sandbox.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not (box.sandbox.fake / "web-started").exists():
+            assert time.monotonic() < deadline, "step 2 never started"
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGINT)  # Ctrl-C: the terminal sends it to the whole group
+        out, _ = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert process.returncode == 130
+    [stamp] = box.stamps()
+    assert f"the unpacked files are in {stamp}: delete them when it has ended" in out
+
+
+def test_keep_keeps_the_unpacked_files_and_says_where(box: Box) -> None:
+    box.export()
+    result = box.run("strava", "1", "--dry-run", "--keep")
+    assert result.returncode == 0, result.stdout
+    [stamp] = box.stamps()
+    assert (stamp / "activities.csv").is_file()
+    assert f"kept in {stamp}" in result.stdout
+
+
+def test_the_switch_runs_the_real_import(box: Box) -> None:
+    box.export()
+    result = box.run("strava", "1", "--real-import-before-the-merge")
+    assert result.returncode == 0, result.stdout
+    assert box.calls()[1].endswith(" --real-import-before-the-merge --number 1")
+    assert "Paste the report" not in result.stdout
+
+
+def test_a_refused_unpacking_says_so_in_fixed_words_and_reads_nothing(box: Box) -> None:
+    archives.HOSTILE["traversal"](box.inbox / "evil_Zorbald.zip")
+    result = box.run("strava", "1", "--dry-run")
+    assert result.returncode == 2
+    assert '"error": "path_traversal"' in result.stdout
+    assert "FAILED" in result.stdout
+    assert len(box.calls()) == 1  # no step 2
+    assert [p.name for p in box.unpacked.iterdir()] == []
+    assert "Zorbald" not in result.stdout + result.stderr
+
+
+def test_a_failed_step_two_is_a_failure_and_still_cleans_up(box: Box) -> None:
+    box.export()
+    (box.sandbox.fake / "web-fails").touch()
+    result = box.run("strava", "1", "--dry-run")
+    assert result.returncode == 1
+    assert "import, step 2 (#1)" in result.stdout
+    assert "FAILED" in result.stdout
+    assert box.stamps() == []
+
+
+def test_one_at_a_time_and_never_beside_an_inventory(box: Box) -> None:
+    box.export()
+    holder = hold_lock_file(box.sandbox.locks / "trailden-inventory.lock")  # the inventory's own lock
+    try:
+        result = box.run("strava", "1", "--dry-run")
+    finally:
+        stop_holder(holder)
+    assert result.returncode == 75
+    assert not box.calls()
+    for unit in ("trailden-inventory.service", "trailden-import.service"):
+        box.sandbox.switch(f"active-{unit}")
+        result = box.run("strava", "1", "--dry-run")
+        assert result.returncode == 75, unit
+        assert not box.calls()
+        (box.sandbox.fake / f"active-{unit}").unlink()
+
+
+def test_stale_partial_folders_are_cleaned_but_nothing_else(box: Box) -> None:
+    box.export()
+    (box.unpacked / ".partial-abc123").mkdir(parents=True)
+    keep = box.unpacked / "20260101T000000Z"
+    keep.mkdir()
+    (keep / "mine.txt").write_text("an earlier run")
+    assert box.run("strava", "1", "--dry-run").returncode == 0
+    names = sorted(path.name for path in box.unpacked.iterdir())
+    assert names == ["20260101T000000Z"]
+    assert (keep / "mine.txt").read_text() == "an earlier run"

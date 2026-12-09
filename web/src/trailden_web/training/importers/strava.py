@@ -1,0 +1,514 @@
+"""The Strava archive importer, part 1: a **dry run** that writes nothing, and the real mode (built, tested,
+and held back until the Garmin importer and the merge exist: Ákos, 8 Dec).
+
+It reads a folder the engine unpacked the export into (``ops/import.sh``: ``trailden-engine unpack`` in the
+inventory's sandbox, then this as the app user). Nothing in the folder is trusted:
+
+- ``activities.csv`` is read by ``strava_csv`` (header by name, places checked, size caps);
+- a row's ``Filename`` is never opened as a path: it must have the shape ``activities/<digits>.<fit|gpx|tcx>``
+  (``.gz`` or not), and is looked up by its last part in a listing of the ``activities`` folder (regular files
+  only, no links); that listing also gives the files no row names;
+- every file the rows name is read once, through the engine's loader (size limits, gzip) and readers.
+
+**What comes in** (Ákos, 8 Dec): for a row with a file, its file (through ``store.store_file``, with the
+Strava activity id as the source id) and Strava's **name**, kept as the source's (``SourceRecord``), never as
+his own edit. The numbers come from the file. Rows without a file are counted, not imported (part 2).
+
+**The same content twice** (one recording uploaded twice): the file is stored once, with the **smallest**
+Strava activity id of the rows that name it as its source id; each row keeps its own record and name, and a
+page shows the name of the record with the smallest id that has one (``activities_read``). The order of the
+CSV doesn't change either; the order of imports doesn't change the name a page shows (a file another import
+stored first keeps that import's source id).
+
+**Idempotent:** a second import of the same archive finds every file stored (by sha256) and every record as it
+is: it opens no batch and writes nothing. A later export with a renamed workout updates the source's name.
+
+Only counts and fixed words leave this module: no name, date, id, type word, file name or path, in the report,
+an error or a log line.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from django.db import transaction
+from django.utils import timezone
+
+from trailden_engine.diagnosis import diagnose
+from trailden_engine.errors import EngineError
+from trailden_engine.loading import MAX_INPUT_BYTES, load_bytes
+from trailden_engine.model import SourceFormat
+from trailden_engine.pipeline import read_loaded
+from trailden_engine.version import ENGINE_VERSION
+from trailden_web.core.models import Athlete
+from trailden_web.training import batches, store
+from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.importers import strava_csv
+from trailden_web.training.importers.strava_csv import DateCode, Flag, HeaderCheck
+from trailden_web.training.importers.strava_types import family_of
+from trailden_web.training.models import RawFile, SourceConnection, SourceRecord
+from trailden_web.training.names import CheckedName, NameCheck, checked_source_name
+
+LOGGER = logging.getLogger("trailden_web.training")
+
+ACTIVITIES_CSV = "activities.csv"
+ACTIVITIES_DIR = "activities"
+ROUTES_DIR = "routes"
+ROUTES_CSV = "routes.csv"
+_FILENAME = re.compile("activities/([0-9]{1,20}[.](fit|gpx|tcx)([.]gz)?)")
+_ENDING = re.compile("[0-9]{1,20}[.]((fit|gpx|tcx)([.]gz)?)")
+ENDINGS = ("fit", "fit.gz", "gpx", "gpx.gz", "tcx", "tcx.gz")
+_CHUNK = 1000  # ids per query
+
+# The file states of a row.
+NO_FILE = "no_file"  # the Filename cell is empty: entered by hand
+FILE_FOUND = "found"
+FILE_MISSING = "missing"  # the shape is right, but no such file in the archive
+FILE_UNEXPECTED = "unexpected_name"  # not activities/<digits>.<fit|gpx|tcx>[.gz]
+
+
+class ImportRefused(Exception):
+    """The import can't run. ``code`` is a fixed word, safe to print."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+@dataclass(frozen=True)
+class FileFacts:
+    """One activity file a row names, as the engine sees it."""
+
+    ending: str  # "fit.gz", "gpx", ...
+    sha256: str  # as ``store.store_file`` will have it; "" when the file couldn't be read at all
+    read: str  # "ok", or the engine's code (the loader's, or the reader's)
+    damage: str | None  # the XML diagnosis of an ``xml_malformed`` file
+    read_without_prefix: str | None  # the engine's verdict on it without its prefix ("ok" or a code)
+    fit_id: tuple[int, float] | None  # (serial number, time created as epoch seconds) of a FIT activity
+
+
+@dataclass(frozen=True)
+class RowFacts:
+    source_id: str | None  # the Strava activity id, when it is a valid one
+    id_repeated: bool  # another row has the same id
+    date: DateCode
+    type_state: str  # "mapped", "unknown", "missing"
+    family: str | None
+    file_state: str
+    relative: str | None  # "activities/<name>" of a found file
+    name: CheckedName
+    name_present: bool
+    perceived: str  # strava_csv.perceived_exertion
+    pairs: dict[str, str]  # strava_csv.pair_outcome, by pair
+    commute_shapes: tuple[Flag, Flag]
+
+    @property
+    def importable(self) -> bool:
+        """A row whose file the real import stores (part 1)."""
+        return self.source_id is not None and not self.id_repeated and self.file_state == FILE_FOUND
+
+
+@dataclass
+class Analysis:
+    header: HeaderCheck
+    misshaped: int
+    blank: int
+    rows: list[RowFacts]
+    files: dict[str, FileFacts]  # by "activities/<name>": the found files the rows name
+    paths: dict[str, Path]  # the same keys: where each is
+    unreferenced: Counter[str] = field(default_factory=Counter)  # by ending ("other": another name)
+    route_files: Counter[str] = field(default_factory=Counter)  # by ending
+    route_rows: int | None = None  # data rows of routes.csv (None: no such file)
+
+
+# ------------------------------------------------------------------ reading the folder
+
+
+def _listing(folder: Path) -> dict[str, Path]:
+    """The regular files directly in ``folder`` (no links, no folders), by name. Empty when there is no such
+    folder."""
+    try:
+        if folder.is_symlink() or not folder.is_dir():
+            return {}
+        with os.scandir(folder) as entries:
+            return {entry.name: Path(entry.path) for entry in entries if entry.is_file(follow_symlinks=False)}
+    except OSError as exc:
+        raise ImportRefused("folder_unreadable") from exc
+
+
+def _file_facts(path: Path, ending: str) -> FileFacts:
+    try:
+        if path.stat().st_size > MAX_INPUT_BYTES:
+            return FileFacts(ending, "", "file_too_large", None, None, None)
+        data = path.read_bytes()
+    except OSError:
+        return FileFacts(ending, "", "file_unreadable", None, None, None)
+    found = store.identify(data)  # the sha256 store_file will use, also for bytes the loader refuses
+    if found.refused:
+        return FileFacts(ending, found.sha256, found.refused, None, None, None)
+    loaded = load_bytes(data)
+    try:
+        activity = read_loaded(loaded)
+    except EngineError as error:
+        if error.code.value != "xml_malformed":
+            return FileFacts(ending, found.sha256, error.code.value, None, None, None)
+        diagnosis = diagnose(loaded)
+        return FileFacts(ending, found.sha256, error.code.value, diagnosis.damage.value,
+                         diagnosis.read_without_prefix, None)
+    identity = activity.identity
+    fit_id = None
+    if identity.format is SourceFormat.FIT and identity.serial_number and identity.time_created is not None:
+        fit_id = (identity.serial_number, identity.time_created.timestamp())
+    return FileFacts(ending, found.sha256, "ok", None, None, fit_id)
+
+
+def _row_facts(cells: dict[str, str], repeated: set[str], listing: dict[str, Path]) -> RowFacts:
+    raw_id = cells.get("activity_id", "")
+    source_id = raw_id if strava_csv.valid_id(raw_id) else None
+    date_code, _ = strava_csv.parse_date(cells.get("date", ""))
+    activity_type = cells.get("type", "")
+    family = family_of(activity_type) if activity_type else None
+    type_state = "missing" if not activity_type else "mapped" if family is not None else "unknown"
+    filename = cells.get("filename", "")
+    relative = None
+    if not filename:
+        file_state = NO_FILE
+    else:
+        shape = _FILENAME.fullmatch(filename)
+        if shape is None:
+            file_state = FILE_UNEXPECTED
+        elif shape.group(1) in listing:
+            file_state, relative = FILE_FOUND, f"{ACTIVITIES_DIR}/{shape.group(1)}"
+        else:
+            file_state = FILE_MISSING
+    pairs = {pair: strava_csv.pair_outcome(pair, cells.get(first, ""), cells.get(second, ""))
+             for pair, first, second in strava_csv.PAIRS}
+    name_text = cells.get("name", "")
+    return RowFacts(
+        source_id=source_id, id_repeated=source_id is not None and source_id in repeated, date=date_code,
+        type_state=type_state, family=family, file_state=file_state, relative=relative,
+        name=checked_source_name(name_text), name_present=bool(name_text),
+        perceived=strava_csv.perceived_exertion(cells.get("perceived_exertion", "")), pairs=pairs,
+        commute_shapes=(strava_csv.flag(cells.get("commute_1", ""))[0],
+                        strava_csv.flag(cells.get("commute_2", ""))[0]))
+
+
+def _routes(folder: Path) -> tuple[Counter[str], int | None]:
+    """The route files by ending, and the data rows of routes.csv (None: it isn't there or can't be read)."""
+    files: Counter[str] = Counter()
+    for name in _listing(folder / ROUTES_DIR):
+        ending = name.rpartition(".")[2].lower() if "." in name else ""
+        files[ending if ending in ENDINGS else "other"] += 1
+    try:
+        rows = strava_csv.count_rows(folder / ROUTES_CSV)
+    except strava_csv.CsvRefused:
+        return files, None
+    return files, rows
+
+
+def analyse(folder: Path) -> Analysis:
+    """Everything the dry run and the real import need, read from the folder (no database). Raises
+    ``ImportRefused`` (``folder_missing``, ``folder_unreadable``, or a ``strava_csv.CsvRefused`` code). A
+    column that is missing reads as empty in every row: the dry run says which, the real mode refuses."""
+    if folder.is_symlink() or not folder.is_dir():
+        raise ImportRefused("folder_missing")
+    try:
+        table = strava_csv.read_activities(folder / ACTIVITIES_CSV)
+    except strava_csv.CsvRefused as refused:
+        raise ImportRefused(refused.code) from refused
+    listing = _listing(folder / ACTIVITIES_DIR)
+    ids = Counter(cells.get("activity_id", "") for cells in table.rows
+                  if strava_csv.valid_id(cells.get("activity_id", "")))
+    repeated = {source_id for source_id, count in ids.items() if count > 1}
+    rows = [_row_facts(cells, repeated, listing) for cells in table.rows]
+    analysis = Analysis(table.header, table.misshaped, table.blank, rows, {}, {})
+    for relative in sorted({row.relative for row in rows if row.relative is not None}):
+        name = relative.split("/", 1)[1]
+        ending = _ENDING.fullmatch(name)
+        analysis.paths[relative] = listing[name]
+        analysis.files[relative] = _file_facts(listing[name], ending.group(1) if ending else "other")
+    named = {relative.split("/", 1)[1] for relative in analysis.files}
+    for name in listing:
+        if name not in named:
+            ending = _ENDING.fullmatch(name)
+            analysis.unreferenced[ending.group(1) if ending else "other"] += 1
+    analysis.route_files, analysis.route_rows = _routes(folder)
+    return analysis
+
+
+# ------------------------------------------------------------------ what is stored already (reads only)
+
+
+def _chunks(values: Iterable[str]) -> Iterable[list[str]]:
+    items = sorted(set(values))
+    for start in range(0, len(items), _CHUNK):
+        yield items[start:start + _CHUNK]
+
+
+def _stored_hashes(athlete_id: int, hashes: Iterable[str]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for chunk in _chunks(hashes):
+        found.update(RawFile.objects.of(athlete_id).filter(sha256__in=chunk).values_list("sha256", "id"))
+    return found
+
+
+def _stored_fit_ids(athlete_id: int, serials: Iterable[int]) -> set[tuple[int, float]]:
+    found: set[tuple[int, float]] = set()
+    numbers = sorted(set(serials))
+    for start in range(0, len(numbers), _CHUNK):
+        rows = (RawFile.objects.of(athlete_id)
+                .filter(fit_serial_number__in=numbers[start:start + _CHUNK], fit_time_created__isnull=False)
+                .values_list("fit_serial_number", "fit_time_created"))
+        found.update((serial, created.timestamp()) for serial, created in rows
+                     if serial is not None and isinstance(created, datetime))
+    return found
+
+
+def match_stored(athlete_id: int, analysis: Analysis) -> dict[str, int]:
+    """How each file's content (once per content) would match what the athlete has stored: the same sha256,
+    else the same FIT file_id (serial number and time created), else none. The fuzzy tier comes with the
+    merge. Plus how many of the rows' records are stored already."""
+    contents: dict[str, FileFacts] = {}
+    for facts in analysis.files.values():
+        if facts.sha256:
+            contents.setdefault(facts.sha256, facts)
+    hashes = _stored_hashes(athlete_id, contents)
+    fit_ids = _stored_fit_ids(athlete_id, (f.fit_id[0] for f in contents.values() if f.fit_id is not None))
+    counts = {"same_sha256": 0, "same_fit_file_id": 0, "none": 0, "not_read": 0}
+    for sha256, facts in contents.items():
+        if sha256 in hashes:
+            counts["same_sha256"] += 1
+        elif facts.fit_id is not None and facts.fit_id in fit_ids:
+            counts["same_fit_file_id"] += 1
+        else:
+            counts["none"] += 1
+    counts["not_read"] = sum(1 for facts in analysis.files.values() if not facts.sha256)
+    ids = [row.source_id for row in analysis.rows if row.source_id is not None]
+    counts["records_stored_already"] = sum(
+        SourceRecord.objects.of(athlete_id).filter(connection__kind=ConnectionKind.STRAVA_ARCHIVE.value,
+                                                   source_id__in=chunk).count()
+        for chunk in _chunks(ids))
+    return counts
+
+
+# ------------------------------------------------------------------ the report
+
+
+@dataclass(frozen=True)
+class Report:
+    """Counts under fixed words only, in sections. ``to_text`` is what the command prints."""
+
+    title: str
+    sections: tuple[tuple[str, tuple[tuple[str, int], ...]], ...]
+
+    def to_dict(self) -> dict[str, dict[str, int]]:
+        return {title: dict(lines) for title, lines in self.sections}
+
+    def to_text(self) -> str:
+        out = [self.title, ""]
+        for title, lines in self.sections:
+            out.append(title)
+            out.extend(f"  {label}: {value}" for label, value in lines)
+            out.append("")
+        return "\n".join(out)
+
+
+def _counted(counter: Counter[str], order: Iterable[str]) -> tuple[tuple[str, int], ...]:
+    """Every key of ``order`` (0 when absent), then any other key the counter has, sorted."""
+    fixed = list(order)
+    return (*((key, counter.get(key, 0)) for key in fixed),
+            *sorted((key, value) for key, value in counter.items() if key not in fixed))
+
+
+def dry_run_report(analysis: Analysis, matched: dict[str, int] | None, *, number: int) -> Report:
+    """The dry run's report. ``matched``: ``match_stored``'s counts; None when there is no athlete yet."""
+    rows = analysis.rows
+    header = analysis.header
+    csv_lines = [("columns in the header", header.width), ("columns read", len(strava_csv.COLUMNS)),
+                 ("columns read at their known place", len(strava_csv.COLUMNS) - len(header.moved)
+                  - len(header.missing)),
+                 ("columns read at another place", len(header.moved)),
+                 ("columns read that are missing", len(header.missing)),
+                 ("repeated names that are not there twice", len(header.count_unexpected)),
+                 *((f"moved: {key}", 1) for key in header.moved),
+                 *((f"missing: {key}", 1) for key in header.missing),
+                 *((f"not there twice: {key}", 1) for key in header.count_unexpected),
+                 ("rows (without the header)", len(rows)),
+                 ("rows of another width (skipped)", analysis.misshaped),
+                 ("blank lines", analysis.blank)]
+    with_file = [row for row in rows if row.file_state != NO_FILE]
+    id_lines = [("rows with a file", len(with_file)), ("rows without a file", len(rows) - len(with_file)),
+                ("activity id valid", sum(row.source_id is not None for row in rows)),
+                ("activity id not valid", sum(row.source_id is None for row in rows)),
+                ("rows whose activity id another row has too", sum(row.id_repeated for row in rows)),
+                ("rows the real import would store (part 1)", sum(row.importable for row in rows))]
+    states = Counter(row.file_state for row in with_file)
+    file_lines = [("rows naming a file", len(with_file)), ("found", states[FILE_FOUND]),
+                  ("missing from the archive", states[FILE_MISSING]),
+                  ("name of an unexpected shape", states[FILE_UNEXPECTED]),
+                  ("files found (each once)", len(analysis.files)),
+                  ("rows naming a file another row names too",
+                   len([r for r in rows if r.relative is not None])
+                   - len({r.relative for r in rows if r.relative is not None}))]
+    unreferenced = _counted(analysis.unreferenced, ENDINGS)
+    route_lines = [*((f"route files: {key}", value)
+                     for key, value in _counted(analysis.route_files, ("gpx",))),
+                   ("routes.csv rows (without the header)", analysis.route_rows or 0),
+                   ("routes.csv there", int(analysis.route_rows is not None))]
+    read_lines: list[tuple[str, int]] = []
+    diagnosis_lines: list[tuple[str, int]] = []
+    for ending in (*ENDINGS, "other"):
+        group = [facts for facts in analysis.files.values() if facts.ending == ending]
+        if not group:
+            continue
+        read_lines.append((f"{ending}: files", len(group)))
+        read_lines.extend((f"{ending}: {code}", value) for code, value in _counted(
+            Counter(facts.read for facts in group), ("ok",)))
+        damaged = [facts for facts in group if facts.damage is not None]
+        diagnosis_lines.extend((f"{ending}: {damage}", value) for damage, value in _counted(
+            Counter(facts.damage or "" for facts in damaged), ()))
+        diagnosis_lines.extend((f"{ending}: without the prefix it reads: {code}", value) for code, value in
+                               _counted(Counter(facts.read_without_prefix for facts in damaged
+                                                if facts.read_without_prefix is not None), ()))
+    dates = _counted(Counter(row.date.value for row in rows), (code.value for code in DateCode))
+    types = _counted(Counter(row.type_state for row in rows), ("mapped", "unknown", "missing"))
+    pair_lines: list[tuple[str, int]] = []
+    for pair, _, _ in strava_csv.PAIRS:
+        outcomes = Counter(row.pairs[pair] for row in rows)
+        order = (("agree_km", "agree_miles", "agree_metres", "both_zero") if pair == "distance"
+                 else ("agree",)) + ("disagree", "missing", "unreadable", "unreadable_comma")
+        pair_lines.extend((f"{pair}: {key}", value) for key, value in _counted(outcomes, order))
+    for copy in (0, 1):
+        shapes = Counter(row.commute_shapes[copy].value for row in rows)
+        pair_lines.extend((f"commute, copy {copy + 1}, written as: {key}", value)
+                          for key, value in _counted(shapes, (flag.value for flag in Flag)))
+    found_rows = [row for row in rows if row.file_state == FILE_FOUND]
+    name_lines = [("rows with a found file", len(found_rows)),
+                  ("names present", sum(row.name_present for row in found_rows)),
+                  *_counted(Counter(row.name.check.value for row in found_rows),
+                            (check.value for check in NameCheck))]
+    perceived = [("rows with one", sum(row.perceived == "present" for row in rows)),
+                 ("of them without a file", sum(row.perceived == "present" and row.file_state == NO_FILE
+                                                for row in rows)),
+                 ("not a rating from 1 to 10", sum(row.perceived == "invalid" for row in rows))]
+    contents = Counter(facts.sha256 for facts in analysis.files.values() if facts.sha256)
+    duplicate_lines = [("groups of files with the same content", sum(1 for n in contents.values() if n > 1)),
+                       ("extra copies", sum(n - 1 for n in contents.values() if n > 1))]
+    if matched is None:
+        match_lines: tuple[tuple[str, int], ...] = (("no athlete yet: nothing stored to match against", 1),)
+    else:
+        match_lines = tuple(matched.items())
+    sections = (
+        ("activities.csv", tuple(csv_lines)),
+        ("rows", tuple(id_lines)),
+        ("activity files the rows name", tuple(file_lines)),
+        ("activity files no row names, by type", unreferenced),
+        ("routes (planned, not workouts: not imported)", tuple(route_lines)),
+        ("read by the engine, per file type (each file once)", tuple(read_lines)),
+        ("files refused as xml_malformed, diagnosis (the reader is not changed)", tuple(diagnosis_lines)),
+        ("Activity Date", dates),
+        ("Activity Type", types),
+        ("repeated columns, first copy against second", tuple(pair_lines)),
+        ("names (rows with a found file), after the edit form's rule", tuple(name_lines)),
+        ("perceived exertion (for part 2)", tuple(perceived)),
+        ("the same content in this archive", tuple(duplicate_lines)),
+        ("against what is stored already (each content once)", match_lines),
+    )
+    return Report(f"TRAILDEN STRAVA IMPORT, DRY RUN: archive #{number}, engine {ENGINE_VERSION}. "
+                  "Nothing was written.", sections)
+
+
+# ------------------------------------------------------------------ the real import (held back)
+
+
+def _winner_key(source_id: str) -> tuple[int, str]:
+    """Strava ids are whole numbers without leading zeros: by length, then text, is by number."""
+    return len(source_id), source_id
+
+
+@dataclass(frozen=True)
+class _Item:
+    """A row the real import stores: its id, its file, the file's content and the name to keep."""
+
+    source_id: str
+    relative: str
+    sha256: str
+    name: str
+
+
+def _items(analysis: Analysis) -> list[_Item]:
+    items = []
+    for row in analysis.rows:
+        if row.importable and row.source_id is not None and row.relative is not None:
+            sha256 = analysis.files[row.relative].sha256
+            if sha256:  # a file that couldn't be read at all is not stored (counted by the dry run)
+                items.append(_Item(row.source_id, row.relative, sha256, row.name.stored))
+    return items
+
+
+def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
+    """Store the files the rows name and keep each row's id and name (``SourceRecord``). Runs only on the
+    layout it was built for. Returns counts."""
+    if not analysis.header.usable_for_real:
+        raise ImportRefused("layout_changed")
+    items = _items(analysis)
+    by_content: dict[str, list[_Item]] = {}
+    for item in items:
+        by_content.setdefault(item.sha256, []).append(item)
+    stored = _stored_hashes(athlete.pk, by_content)
+    counts = Counter({"files_new": 0, "files_refused_kept": 0, "files_stored_already": 0, "records_new": 0,
+                      "records_updated": 0, "records_unchanged": 0})
+    counts["files_stored_already"] = sum(1 for sha256 in by_content if sha256 in stored)
+    winners = sorted((min(group, key=lambda item: _winner_key(item.source_id))
+                      for sha256, group in by_content.items() if sha256 not in stored),
+                     key=lambda item: _winner_key(item.source_id))
+    if winners:
+        batch = batches.open_batch(athlete, ConnectionKind.STRAVA_ARCHIVE)
+        try:
+            for winner in winners:
+                data = analysis.paths[winner.relative].read_bytes()
+                if store.identify(data).sha256 != winner.sha256:
+                    raise ImportRefused("file_changed")  # since the folder was read
+                outcome = store.store_file(athlete, data, batch, source_id=winner.source_id)
+                stored[winner.sha256] = outcome.raw_file_id
+                counts["files_refused_kept" if outcome.result == "refused" else "files_new"] += 1
+        finally:
+            batches.close_batch(athlete, batch)
+    _keep_records(athlete, items, stored, counts)
+    LOGGER.info("strava import: %s new files, %s records new, %s updated", counts["files_new"],
+                counts["records_new"], counts["records_updated"])
+    return dict(counts)
+
+
+def _keep_records(athlete: Athlete, items: list[_Item], stored: dict[str, int], counts: Counter[str]) -> None:
+    with transaction.atomic():
+        connection, _ = SourceConnection.objects.of(athlete).get_or_create(
+            athlete=athlete, kind=ConnectionKind.STRAVA_ARCHIVE.value)
+        current: dict[str, SourceRecord] = {}
+        for chunk in _chunks(item.source_id for item in items):
+            current.update((record.source_id, record) for record in SourceRecord.objects.of(athlete)
+                           .filter(connection=connection, source_id__in=chunk).select_for_update())
+        now = timezone.now()
+        for item in items:
+            raw_file_id = stored[item.sha256]
+            record = current.get(item.source_id)
+            if record is None:
+                SourceRecord.objects.create(athlete=athlete, connection=connection, source_id=item.source_id,
+                                            raw_file_id=raw_file_id, name=item.name, created_at=now,
+                                            updated_at=now)
+                counts["records_new"] += 1
+            elif record.raw_file_id != raw_file_id or record.name != item.name:
+                record.raw_file_id = raw_file_id
+                record.name = item.name
+                record.updated_at = now
+                record.save(update_fields=["raw_file", "name", "updated_at"])
+                counts["records_updated"] += 1
+            else:
+                counts["records_unchanged"] += 1

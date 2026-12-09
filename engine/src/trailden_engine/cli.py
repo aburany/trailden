@@ -1,10 +1,12 @@
-"""Command line: ``inspect FILE``, ``structure FILE`` and ``inventory ARCHIVE --into FOLDER`` (or, instead of
-ARCHIVE, ``--archive-from-stdin``: the path is read from standard input).
+"""Command line: ``inspect FILE``, ``structure FILE``, ``inventory ARCHIVE --into FOLDER`` and
+``unpack ARCHIVE --into FOLDER`` (or, instead of ARCHIVE, ``--archive-from-stdin``: the path is read from
+standard input).
 
 ``inspect`` shows your numbers (start time, distance, heart rate...): for your eyes only.
-``structure``, ``inventory`` and every error report show no values: safe to paste. Nothing here ever
-echoes a path, a file name or a library's message: argument errors, failures and reports hold fixed words,
-whole numbers and class names only.
+``structure``, ``inventory``, ``unpack`` and every error report show no values: safe to paste. ``unpack``
+only unpacks (the same rules and limits as ``inventory``), for an importer that reads the folder afterwards.
+Nothing here ever echoes a path, a file name or a library's message: argument errors, failures and reports
+hold fixed words, whole numbers and class names only.
 """
 
 from __future__ import annotations
@@ -17,13 +19,14 @@ import signal
 import sys
 import threading
 import traceback
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from types import FrameType
 from typing import Any, NoReturn
 
-from trailden_engine.archive import DEFAULT_LIMITS, ArchiveError, ArchiveLimits
+from trailden_engine.archive import DEFAULT_LIMITS, ArchiveError, ArchiveErrorCode, ArchiveLimits, unpack
 from trailden_engine.errors import EngineError
 from trailden_engine.inventory import inventory_archive, report_paths
 from trailden_engine.loading import load_path
@@ -129,9 +132,21 @@ def _left_behind(into: Path, before: set[str]) -> dict[str, object]:
     return {}
 
 
+def _limits(args: argparse.Namespace) -> ArchiveLimits:
+    return DEFAULT_LIMITS.with_overrides(members=args.max_members, total_gb=args.max_total_gb,
+                                         member_gb=args.max_member_gb, ratio=args.max_ratio)
+
+
 def _inventory(args: argparse.Namespace) -> int:
-    limits = DEFAULT_LIMITS.with_overrides(members=args.max_members, total_gb=args.max_total_gb,
-                                           member_gb=args.max_member_gb, ratio=args.max_ratio)
+    return _guarded(args, lambda kept, before: _run_inventory(args, _limits(args), kept, before))
+
+
+def _unpack(args: argparse.Namespace) -> int:
+    return _guarded(args, lambda kept, before: _run_unpack(args, _limits(args), kept, before))
+
+
+def _guarded(args: argparse.Namespace, body: Callable[[list[bool], set[str]], int]) -> int:
+    """Run ``body`` so that SIGTERM and SIGHUP end it like Ctrl-C, and say in fixed words what was left."""
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     before = _partial_folders(args.into)
@@ -140,7 +155,7 @@ def _inventory(args: argparse.Namespace) -> int:
         previous = {number: signal.signal(number, _stop) for number in (signal.SIGTERM, signal.SIGHUP)}
     kept: list[bool] = []  # not empty once the unpacked tree is in place
     try:
-        return _run_inventory(args, limits, kept, before)
+        return body(kept, before)
     except KeyboardInterrupt:
         _print_interrupted(args, kept, before)
         return 130
@@ -197,6 +212,55 @@ def _run_inventory(args: argparse.Namespace, limits: ArchiveLimits, kept: list[b
     return 3
 
 
+def _run_unpack(args: argparse.Namespace, limits: ArchiveLimits, kept: list[bool], before: set[str]) -> int:
+    try:
+        try:
+            size = args.archive.stat().st_size
+        except OSError as exc:
+            raise ArchiveError(ArchiveErrorCode.ARCHIVE_UNREADABLE, cause=exc) from exc
+        result = unpack(args.archive, args.into, limits)
+        kept.append(True)
+    except ArchiveError as error:
+        print(json.dumps({"archive": args.number, **error.report(), **_left_behind(args.into, before)},
+                         indent=2))
+        if args.debug:
+            traceback.print_exception(error, file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - the last line of defence: a fixed code and the class name
+        print(json.dumps({"archive": args.number, "error": "internal_error", "cause_type": type(exc).__name__,
+                          "engine_version": ENGINE_VERSION, **(_kept(args.into) if kept else {}),
+                          **_left_behind(args.into, before)}, indent=2))
+        if args.debug:
+            traceback.print_exception(exc, file=sys.stderr)
+        return 2
+    print(json.dumps({"archive": args.number, "unpacked": True, "archive_mb": _whole_mb(size),
+                      "files": result.files, "folders": result.folders,
+                      "nested_archives": result.nested_archives,
+                      "nested_unreadable": result.nested_unreadable, "names_not_utf8": result.names_not_utf8,
+                      "unpacked_mb": _whole_mb(result.bytes_written),
+                      "engine_version": ENGINE_VERSION, **_left_behind(args.into, before)}, indent=2))
+    return 0
+
+
+def _whole_mb(size: int) -> int:
+    return (size + 500_000) // 1_000_000
+
+
+def _archive_arguments(command: argparse.ArgumentParser, what: str) -> None:
+    command.add_argument("archive", type=Path, nargs="?", help="the export ZIP (or --archive-from-stdin)")
+    command.add_argument("--archive-from-stdin", action="store_true",
+                         help="read the ZIP's path from standard input instead, the path exactly and "
+                         "nothing after it (ops/inventory.sh and ops/import.sh: the ZIP's name is then not "
+                         "on a command line, which systemd shows)")
+    command.add_argument("--into", type=Path, required=True, help="a new, empty folder to unpack into")
+    command.add_argument("--number", type=_whole_number, default=1, help=f"the archive's number in {what}")
+    command.add_argument("--max-members", type=_whole_number, help="limit on ZIP members (default 250000)")
+    command.add_argument("--max-total-gb", type=_whole_number, help="limit on unpacked GB (default 64)")
+    command.add_argument("--max-member-gb", type=_whole_number, help="limit on one member, GB (default 8)")
+    command.add_argument("--max-ratio", type=_whole_number, help="limit on unpacked bytes per compressed "
+                         "byte (default 200)")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _QuietParser(prog="trailden-engine", description=__doc__,
                           formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -207,30 +271,19 @@ def main(argv: list[str] | None = None) -> int:
                        ("structure", "what the file is made of, no values (safe to paste)")):
         command = commands.add_parser(name, help=text)
         command.add_argument("file", type=Path)
-    inventory = commands.add_parser("inventory", help="unpack an export ZIP and say what is in it, no values "
-                                    "(safe to paste)")
-    inventory.add_argument("archive", type=Path, nargs="?", help="the export ZIP (or --archive-from-stdin)")
-    inventory.add_argument("--archive-from-stdin", action="store_true",
-                           help="read the ZIP's path from standard input instead, the path exactly and "
-                           "nothing after it (ops/inventory.sh: the ZIP's name is then not on a command "
-                           "line, which systemd shows)")
-    inventory.add_argument("--into", type=Path, required=True, help="a new, empty folder to unpack into")
-    inventory.add_argument("--number", type=_whole_number, default=1,
-                           help="the archive's number in the report")
-    inventory.add_argument("--max-members", type=_whole_number, help="limit on ZIP members (default 250000)")
-    inventory.add_argument("--max-total-gb", type=_whole_number, help="limit on unpacked GB (default 64)")
-    inventory.add_argument("--max-member-gb", type=_whole_number, help="limit on one member, GB (default 8)")
-    inventory.add_argument("--max-ratio", type=_whole_number, help="limit on unpacked bytes per compressed "
-                           "byte (default 200)")
+    _archive_arguments(commands.add_parser("inventory", help="unpack an export ZIP and say what is in it, no "
+                                           "values (safe to paste)"), "the report")
+    _archive_arguments(commands.add_parser("unpack", help="only unpack an export ZIP (the inventory's rules "
+                                           "and limits), for an importer; prints counts only"), "the output")
     args = parser.parse_args(argv)
-    if args.command == "inventory":
+    if args.command in ("inventory", "unpack"):
         if (args.archive is None) != args.archive_from_stdin:
             parser.error("give the archive, or --archive-from-stdin, not both")
         if args.archive_from_stdin:
             args.archive = _path_from_stdin()
             if args.archive is None:
                 parser.error("no path on standard input")
-        return _inventory(args)
+        return _inventory(args) if args.command == "inventory" else _unpack(args)
 
     try:
         result = _inspect(args.file) if args.command == "inspect" else describe(load_path(args.file))
