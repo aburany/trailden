@@ -511,6 +511,24 @@ _TIME_ZONE_ID = 124  # Garmin's number for a zone: a made-up one
 
 
 @dataclass(frozen=True)
+class StravaCopy:
+    """How Strava's copy of a Garmin recording differs when it has the same file_id in other bytes: it starts
+    ``delay_s`` later (the time created stays the watch's), is ``trim_s`` shorter at its end (negative:
+    longer), keeps the pause in the middle or is one leg, writes the watch's distance or none. Its heart rate
+    is another, so its bytes always differ. The default is part 3's copy: one leg, 30 s shorter."""
+
+    delay_s: int = 0
+    trim_s: int = 30
+    keep_pause: bool = False
+    device_distance: bool = True
+
+
+# An app that writes one serial number and one time created into every file (the merge must fold nothing).
+PLACEHOLDER_SERIAL = 1
+PLACEHOLDER_CREATED = datetime(2020, 1, 1, tzinfo=UTC)
+
+
+@dataclass(frozen=True)
 class GarminWorkout:
     """One made-up workout of the Garmin export, and how the companion Strava export
     (``build_strava_export_sharing``) holds it.
@@ -527,7 +545,13 @@ class GarminWorkout:
     and start, other bytes), ``near`` (a GPX of it, 40 s later), ``near_twice`` (two GPX of it, 30 and 50 s
     later),
     ``full_recording`` (a FIT with samples and the same file_id: for a ``no_samples`` file), ``entered_copy``
-    (a row without a file over the same time), or ``""`` (not in Strava's export)."""
+    (a row without a file over the same time), ``same_file_id_twice`` (two copies in other bytes on the one
+    key: three files), or ``""`` (not in Strava's export).
+
+    For the combined dry run (importer part 4a): ``offset_s`` moves the start by seconds; ``serial`` is
+    another watch's (None: the persona's); ``placeholder`` writes an app's placeholder serial and time
+    created (``PLACEHOLDER_SERIAL``, ``PLACEHOLDER_CREATED``); ``list_shift_s`` puts the list's start that
+    many seconds off its file's; ``copy`` says how Strava's ``same_file_id`` copy differs (``StravaCopy``)."""
 
     key: str
     garmin_type: str
@@ -548,10 +572,15 @@ class GarminWorkout:
     missing: tuple[str, ...] = ()
     strava: str = ""
     name: str = "Made-up workout"
+    offset_s: int = 0
+    serial: int | None = None
+    placeholder: bool = False
+    list_shift_s: int = 0
+    copy: StravaCopy = StravaCopy()
 
     @property
     def start(self) -> datetime:
-        return _START + timedelta(hours=self.hour)
+        return _START + timedelta(hours=self.hour, seconds=self.offset_s)
 
 
 def garmin_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
@@ -593,6 +622,49 @@ def garmin_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
     )
 
 
+def combined_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
+    """``garmin_workouts`` and the cases the combined dry run of both exports must count (importer part 4a):
+    the same file_id in other bytes with differences in every bucket the dry run prints (start, time,
+    distance, samples), three files on one key, a placeholder serial, two files 30 and 40 s off their list
+    entries (one of them in Strava's export too: the same bytes), and the overlaps inside Garmin's export of
+    each kind (two watches, a list entry inside a recording, two list entries)."""
+    return (
+        *garmin_workouts(persona),
+        GarminWorkout("id_start_1s", "running", hour=57, strava="same_file_id",
+                      copy=StravaCopy(delay_s=1, trim_s=0, keep_pause=True), name="Copy 1 s"),
+        GarminWorkout("id_start_8s", "running", hour=60, strava="same_file_id",
+                      copy=StravaCopy(delay_s=8, trim_s=5, keep_pause=True), name="Copy 8 s"),
+        GarminWorkout("id_start_45s", "running", hour=63, strava="same_file_id",
+                      copy=StravaCopy(delay_s=45, trim_s=40, keep_pause=True), name="Copy 45 s"),
+        GarminWorkout("id_start_100s", "running", hour=66, strava="same_file_id",
+                      copy=StravaCopy(delay_s=100, trim_s=-1, keep_pause=True), name="Copy 100 s"),
+        GarminWorkout("id_indoor", "indoor_cycling", "cycling", "indoor_cycling", hour=69, seconds=1800,
+                      speed=8.0, gps=False, strava="same_file_id", name="Copy without distance",
+                      copy=StravaCopy(trim_s=0, keep_pause=True, device_distance=False)),
+        GarminWorkout("id_strength", "strength_training", "training", "strength_training", hour=72, speed=0.0,
+                      gps=False, strava="same_file_id", copy=StravaCopy(trim_s=0, keep_pause=True),
+                      name="Copy lifts"),
+        GarminWorkout("id_far", "running", hour=75, strava="same_file_id",
+                      copy=StravaCopy(trim_s=300, keep_pause=True), name="Copy cut short"),
+        GarminWorkout("three_on_a_key", "running", hour=78, strava="same_file_id_twice", name="Three copies"),
+        GarminWorkout("placeholder", "running", hour=81, placeholder=True, name="Placeholder app"),
+        GarminWorkout("list_30s_late", "running", hour=84, name_number="other", list_shift_s=30,
+                      name=f"{persona.first_name} late"),
+        GarminWorkout("list_40s_early", "running", hour=87, name_number="other", list_shift_s=-40,
+                      strava="same_bytes", name=f"{persona.first_name} early"),
+        GarminWorkout("watch_a", "running", hour=100, name="Watch one"),
+        GarminWorkout("watch_b", "running", hour=100, offset_s=30, serial=persona.serial + 2,
+                      name="Watch two"),
+        GarminWorkout("gym_ride", "indoor_cycling", "cycling", "indoor_cycling", hour=103, seconds=2400,
+                      speed=8.0, gps=False, name="Gym ride"),
+        GarminWorkout("list_inside", "running", hour=103, offset_s=600, file="", name="Run in the ride"),
+        GarminWorkout("list_pair_a", "cycling", "cycling", hour=106, seconds=1800, speed=6.0, file="",
+                      name="List ride"),
+        GarminWorkout("list_pair_b", "walking", "walking", hour=106, offset_s=900, speed=1.4, file="",
+                      name="List walk"),
+    )
+
+
 def _garmin_id(index: int) -> int:
     return _GARMIN_ID_BASE + index
 
@@ -600,13 +672,31 @@ def _garmin_id(index: int) -> int:
 def _garmin_scenario(workout: GarminWorkout, persona: Persona) -> Scenario:
     half = workout.seconds // 2
     heart_rate = persona.heart_rate - 60
+    serial = workout.serial if workout.serial is not None else persona.serial
     return Scenario(
         (Leg(half, workout.speed, heart_rate=heart_rate), Pause(60),
          Leg(workout.seconds - half, workout.speed, heart_rate=heart_rate)),
         workout.sport, workout.sub_sport, start=workout.start,
-        origin=(persona.latitude, persona.longitude) if workout.gps else None, serial_number=persona.serial,
+        origin=(persona.latitude, persona.longitude) if workout.gps else None,
+        serial_number=PLACEHOLDER_SERIAL if workout.placeholder else serial,
         product_name=persona.gear[0], title=f"{persona.full_name} {persona.city}",
-        utc_offset_s=workout.file_offset_s)
+        utc_offset_s=workout.file_offset_s, time_created=PLACEHOLDER_CREATED if workout.placeholder else None)
+
+
+def _strava_copy(workout: GarminWorkout, persona: Persona, copy: StravaCopy) -> bytes:
+    """Strava's copy of a Garmin recording with the same file_id in other bytes (``StravaCopy``)."""
+    scenario = _garmin_scenario(workout, persona)
+    heart_rate = persona.heart_rate - 50
+    if copy.keep_pause:
+        half = workout.seconds // 2
+        parts: tuple[Leg | Pause, ...] = (
+            Leg(half, workout.speed, heart_rate=heart_rate), Pause(60),
+            Leg(workout.seconds - half - copy.trim_s, workout.speed, heart_rate=heart_rate))
+    else:
+        parts = (Leg(workout.seconds - copy.trim_s, workout.speed, heart_rate=heart_rate),)
+    created = scenario.start if scenario.time_created is None else scenario.time_created
+    return to_fit(replace(scenario, parts=parts, start=scenario.start + timedelta(seconds=copy.delay_s),
+                          time_created=created, device_distance=copy.device_distance))
 
 
 def no_samples_fit(scenario: Scenario) -> bytes:
@@ -617,7 +707,8 @@ def no_samples_fit(scenario: Scenario) -> bytes:
     encoder = Encoder()
     encoder.write_mesg({"mesg_num": mesg["FILE_ID"], "type": "activity", "manufacturer": "development",
                         "product": 0, "serial_number": scenario.serial_number,
-                        "time_created": scenario.start})
+                        "time_created": scenario.start if scenario.time_created is None
+                        else scenario.time_created})
     end = scenario.start + timedelta(seconds=built.elapsed_s)
     encoder.write_mesg({"mesg_num": mesg["SESSION"], "timestamp": end, "start_time": scenario.start,
                         "sport": scenario.sport, "sub_sport": scenario.sub_sport,
@@ -643,7 +734,7 @@ def _garmin_entry(workout: GarminWorkout, activity_id: int, persona: Persona) ->
     recalled for them: times in milliseconds since 1970 (``startTimeLocal`` the local clock written as if it
     were UTC), durations in milliseconds, distances in centimetres."""
     built = synth_build(_garmin_scenario(workout, persona))
-    gmt = round(workout.start.timestamp() * 1000)
+    gmt = round((workout.start.timestamp() + workout.list_shift_s) * 1000)
     entry: dict[str, object] = {
         "activityId": activity_id,
         "name": workout.name,
@@ -695,7 +786,8 @@ _GARMIN_OTHER_FIT: tuple[tuple[str | int, int], ...] = (
     ("monitoring_b", 4), (44, 4), (49, 2), (68, 2), (41, 2), (79, 1), (73, 1), ("segment_list", 1))
 
 
-def build_garmin_export(path: Path, persona: Persona = PERSONA) -> GarminExport:
+def build_garmin_export(path: Path, persona: Persona = PERSONA,
+                        workouts: tuple[GarminWorkout, ...] | None = None) -> GarminExport:
     """Like Ákos' Garmin export, as the inventory saw it (9 Dec), for the importer's tests: ZIPs inside the
     ZIP (``UploadedFiles_0-_Part<n>.zip``) holding ``<email>_<n>.fit`` activity files and non-activity FIT
     files of several types (profile names and numbers the profile does not name), a ``.txt`` among them, a
@@ -707,8 +799,8 @@ def build_garmin_export(path: Path, persona: Persona = PERSONA) -> GarminExport:
     have, an offset the list and the file disagree on, a file without an offset, ``activityType`` as an
     object, a distance the list and the file disagree on, an entry missing keys. Every value is made up;
     persona markers in file and folder names, names, the list's values (ids, the device's serial, positions,
-    the place) and the files."""
-    workouts = garmin_workouts(persona)
+    the place) and the files. ``workouts``: others than ``garmin_workouts`` (``combined_workouts``)."""
+    workouts = garmin_workouts(persona) if workouts is None else workouts
     ids = {w.key: _garmin_id(index) for index, w in enumerate(workouts) if w.entry}
     numbers: dict[str, int] = {}
     for index, workout in enumerate(workouts):
@@ -794,13 +886,14 @@ class StravaSharing:
     shares: tuple[str, ...]
 
 
-def build_strava_export_sharing(path: Path, garmin: GarminExport,
-                                persona: Persona = PERSONA) -> StravaSharing:
+def build_strava_export_sharing(path: Path, garmin: GarminExport, persona: Persona = PERSONA,
+                                extras: tuple[tuple[StravaRow, bytes | None], ...] = ()) -> StravaSharing:
     """A Strava export in the real layout (``STRAVA_ACTIVITIES_HEADER``) that holds some of ``garmin``'s
     workouts the ways ``GarminWorkout.strava`` says, so the compare is tested: the same bytes (gzipped), the
     same FIT file_id with other bytes, a GPX near in time (once and twice), the full recording of a
     ``no_samples`` file, rows without a file over a Garmin workout's time; and workouts of its own (a FIT, a
-    row without a file) that match none of Garmin's."""
+    row without a file) that match none of Garmin's. ``extras``: more rows of its own, each with its file's
+    bytes (named by the row's ``file`` ending) or None (``strava_own_extras``)."""
     rows: list[StravaRow] = []
     files: list[tuple[str, bytes] | None] = []
     shares: list[str] = []
@@ -826,9 +919,16 @@ def build_strava_export_sharing(path: Path, garmin: GarminExport,
             data = gzip.compress(garmin_workout_fit(workout, persona), mtime=0)
             add(replace(base, file="fit.gz"), (f"activities/7300{number:06d}.fit.gz", data), workout.key)
         elif workout.strava == "same_file_id":
-            other = replace(scenario, parts=(Leg(workout.seconds - 30, workout.speed,
-                                                 heart_rate=persona.heart_rate - 50),))
-            add(replace(base, file="fit"), (f"activities/7300{number:06d}.fit", to_fit(other)), workout.key)
+            copy_start = workout.start + timedelta(seconds=workout.copy.delay_s)
+            data = _strava_copy(workout, persona, workout.copy)
+            add(replace(base, file="fit", date=_strava_date(copy_start)),
+                (f"activities/7300{number:06d}.fit", data), workout.key)
+        elif workout.strava == "same_file_id_twice":
+            for shorter in (0, 30):
+                copy = replace(workout.copy, trim_s=workout.copy.trim_s + shorter)
+                add(replace(base, file="fit"),
+                    (f"activities/7300{number:06d}.fit", _strava_copy(workout, persona, copy)), workout.key)
+                number += 1
         elif workout.strava in ("near", "near_twice"):
             delays = (40,) if workout.strava == "near" else (30, 50)
             for delay in delays:
@@ -854,6 +954,9 @@ def build_strava_export_sharing(path: Path, garmin: GarminExport,
         (f"activities/7300{number:06d}.fit.gz", gzip.compress(to_fit(ride), mtime=0)), "")
     add(StravaRow("Run", file="", date=_strava_date(own + timedelta(hours=5)), name="Own run by hand"), None,
         "")
+    for row, extra in extras:
+        number += 1
+        add(row, None if extra is None else (f"activities/7300{number:06d}.{row.file}", extra), "")
     ids = tuple(f"7391{index:06d}" for index in range(1, len(rows) + 1))
     entries: dict[str, bytes] = {}
     filenames: list[str] = []
@@ -871,6 +974,57 @@ def build_strava_export_sharing(path: Path, garmin: GarminExport,
                                         [persona.first_name, persona.last_name, persona.email]]).encode()
     _write_zip(path, entries, comment=f"{persona.full_name} {persona.email}".encode())
     return StravaSharing(path, tuple(rows), ids, tuple(filenames), tuple(shares))
+
+
+def strava_own_extras(persona: Persona = PERSONA) -> tuple[tuple[StravaRow, bytes | None], ...]:
+    """Strava's own workouts for the combined dry run (importer part 4a), each a row and its file's bytes
+    (None: a row without a file): a FIT with the placeholder serial and time created Garmin's ``placeholder``
+    has too (hours apart), a FIT whose name says GPX, a FIT without samples (stored as failed), two rows by
+    hand a minute apart (one swim entered twice), and a row by hand inside Strava's own ride (the walk
+    during it)."""
+    origin = (persona.latitude, persona.longitude)
+
+    def at(hours: float) -> datetime:
+        return _START + timedelta(hours=hours)
+
+    run = (Leg(1200, 3.0, heart_rate=persona.heart_rate - 65),)
+    placeholder = Scenario(run, "running", start=at(110), origin=origin, serial_number=PLACEHOLDER_SERIAL,
+                           time_created=PLACEHOLDER_CREATED)
+    misnamed = Scenario((Leg(1500, 7.0, heart_rate=persona.heart_rate - 65),), "cycling", start=at(113),
+                        origin=origin, serial_number=persona.serial + 3)
+    empty = Scenario(run, "running", start=at(116), origin=origin, serial_number=persona.serial + 4)
+    swim = StravaRow("Swim", file="", elapsed=("1800", "1800.0"), distance=("1.50", "1500.0"),
+                     moving="1750.0")
+    return (
+        (StravaRow("Run", file="fit", date=_strava_date(at(110)), name="Placeholder on Strava"),
+         to_fit(placeholder)),
+        (StravaRow("Ride", file="gpx", date=_strava_date(at(113)), name="Fit named gpx"), to_fit(misnamed)),
+        (StravaRow("Run", file="fit", date=_strava_date(at(116)), name="No samples on Strava"),
+         no_samples_fit(empty)),
+        (replace(swim, date=_strava_date(at(119)), name="Swim by hand"), None),
+        (replace(swim, date=_strava_date(at(119) + timedelta(minutes=1)), name="Swim again"), None),
+        (StravaRow("Walk", file="", date=_strava_date(at(90) + timedelta(minutes=10)),
+                   name="Walk in the ride", elapsed=("1200", "1200.0"), distance=("1.50", "1500.0"),
+                   moving="1200.0"), None),
+    )
+
+
+@dataclass(frozen=True)
+class CombinedExports:
+    """The made-up exports for the combined dry run: Garmin's (``combined_workouts``) and Strava's sharing it
+    (with ``strava_own_extras``)."""
+
+    garmin: GarminExport
+    strava: StravaSharing
+
+
+def build_combined_exports(garmin_path: Path, strava_path: Path,
+                           persona: Persona = PERSONA) -> CombinedExports:
+    """Both made-up exports of the combined dry run (importer part 4a): every case its merge section counts
+    (``combined_workouts``, ``strava_own_extras``)."""
+    garmin = build_garmin_export(garmin_path, persona, combined_workouts(persona))
+    strava = build_strava_export_sharing(strava_path, garmin, persona, strava_own_extras(persona))
+    return CombinedExports(garmin, strava)
 
 
 # ------------------------------------------------------------------ writing ZIPs

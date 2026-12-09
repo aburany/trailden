@@ -29,16 +29,18 @@ from training_helpers import queued, run_jobs
 from trailden_engine.archive import unpack
 from trailden_engine.testing.archives import (
     PERSONA,
+    CombinedExports,
     GarminExport,
     StravaSharing,
+    build_combined_exports,
     build_garmin_export,
     build_strava_export_sharing,
     garmin_workout_fit,
 )
 from trailden_web.core.models import Athlete
-from trailden_web.training import activities_read, files, merge, merge_entered, store
+from trailden_web.training import activities_read, files, merge, merge_entered, merge_store, store
 from trailden_web.training.codes import ConnectionKind
-from trailden_web.training.importers import garmin, strava
+from trailden_web.training.importers import both, garmin, strava
 from trailden_web.training.models import (
     Achievement,
     Activity,
@@ -297,34 +299,98 @@ def test_what_the_merge_makes_of_the_made_up_exports(exports: Exports, athlete: 
     assert merge_entered.audit(athlete.pk) == CLEAN
 
 
+@dataclass(frozen=True)
+class Combined:
+    """The combined dry run's made-up exports (``build_combined_exports``), unpacked and read."""
+
+    exports: CombinedExports
+    strava_analysis: strava.Analysis
+    garmin_analysis: garmin.Analysis
+
+
+@pytest.fixture
+def combined(tmp_path: Path) -> Combined:
+    exports = build_combined_exports(tmp_path / "garmin.zip", tmp_path / "strava.zip")
+    unpack(exports.garmin.path, tmp_path / "unpacked-garmin")
+    unpack(exports.strava.path, tmp_path / "unpacked-strava")
+    return Combined(exports, strava.analyse(tmp_path / "unpacked-strava"),
+                    garmin.analyse(tmp_path / "unpacked-garmin"))
+
+
+def facts(member: merge.Member) -> tuple[object, ...]:
+    """A member's facts, without its ``ref`` (a sha256 in the dry run, a row's id in the database)."""
+    return (member.source, member.entered, member.fmt, member.sha256, member.file_id, member.start,
+            member.elapsed_s, member.family, member.distance_m, member.read)
+
+
+def unmatched(one: list[merge.Member], other: list[merge.Member]) -> list[str]:
+    """The members ``one`` has and ``other`` has not: their source and whether a file, never a value."""
+    missing = Counter(map(facts, one)) - Counter(map(facts, other))
+    return sorted(f"{found[0]} {'entry' if found[1] else 'file'}" for found in missing.elements())
+
+
 @pytest.mark.django_db
-def test_the_rule_over_the_two_folders_says_what_the_import_stores(exports: Exports,
-                                                                  athlete: Athlete) -> None:
-    """The combined dry run's facts (no database) against the stored rows after the real import of both."""
-    members = [*strava.merge_members(exports.strava_analysis),
-               *garmin.merge_members(exports.garmin_analysis)]
-    dry = merge.decide(members)
-    strava.import_for_real(athlete, exports.strava_analysis)
-    garmin.import_for_real(athlete, exports.garmin_analysis)
-    run_jobs()
+@pytest.mark.parametrize("order", ["strava first, jobs between", "garmin first, jobs shuffled at the end"])
+def test_the_rule_over_the_two_folders_says_what_the_import_stores(combined: Combined, athlete: Athlete,
+                                                                  order: str) -> None:
+    """The combined dry run's facts and merge section (no database) against the stored rows after the real
+    import of both, in either order, every job run until none is left (a reread or settle job saves
+    others: a queue that was empty once is not settled)."""
+    dry_members = [*strava.merge_members(combined.strava_analysis),
+                   *garmin.merge_members(combined.garmin_analysis)]
+    dry = merge.decide(dry_members)
+    if order.startswith("strava"):
+        strava.import_for_real(athlete, combined.strava_analysis)
+        run_jobs()
+        garmin.import_for_real(athlete, combined.garmin_analysis)
+        run_jobs()
+    else:
+        garmin.import_for_real(athlete, combined.garmin_analysis)
+        strava.import_for_real(athlete, combined.strava_analysis)
+        run_jobs_shuffled(11)
+    assert queued() == []
     stored = merge_entered.stored_decision(athlete.pk)
-    assert dry.summary() == stored.summary()
-    assert len(dry.groups) == Activity.objects.of(athlete).count() == WORKOUTS
     assert merge_entered.audit(athlete.pk) == CLEAN
+
+    # Every record as the rule sees it: the same facts, member for member (the format the loader reads, a
+    # refused file with none of the engine's facts, no no_samples file, the entries that come in).
+    files_stored = list(RawFile.objects.of(athlete).order_by("id"))
+    stored_members = [m for found in merge_store.members_of(athlete.pk, files_stored).values() for m in found]
+    stored_members += merge_entered.stored_entered(athlete.pk)[0]
+    assert unmatched(dry_members, stored_members) == []
+    assert unmatched(stored_members, dry_members) == []
+
+    # The rule's answer, and the whole merge section the combined dry run prints, read over the stored rows.
+    assert dry.summary() == stored.summary()
+    links = garmin.link_kinds(combined.garmin_analysis)
+    samples = both.samples_of(combined.strava_analysis, combined.garmin_analysis)
+    assert both.merge_sections(dry, links, samples) == both.merge_sections(stored, links, samples)
+    assert len(dry.groups) == Activity.objects.of(athlete).count() == 48
+
     # The same workouts, file by file: each group's contents and its primary's content.
     with_files = sorted((tuple(sorted(group.contents)), group.primary.sha256, group.link_tier)
                         for group in dry.groups if not group.entered)
     in_database = []
     for activity in Activity.objects.of(athlete).filter(has_file=True):
-        links = list(ActivitySource.objects.of(athlete).filter(activity=activity).select_related("raw_file"))
-        in_database.append((tuple(sorted(link.raw_file.sha256 for link in links)),
-                            next(link.raw_file.sha256 for link in links if link.primary), links[0].tier))
-    assert with_files == sorted(in_database)
+        found = list(ActivitySource.objects.of(athlete).filter(activity=activity).select_related("raw_file"))
+        in_database.append((tuple(sorted(link.raw_file.sha256 for link in found)),
+                            next(link.raw_file.sha256 for link in found if link.primary), found[0].tier))
+    assert digest(with_files) == digest(sorted(in_database))
     simple = Counter(group.tier for group in dry.groups if group.entered)
     assert simple[merge.TIER_ENTERED_PAIR] == SourceRecord.objects.of(athlete).filter(
         tier=merge.TIER_ENTERED_PAIR, connection__kind=ConnectionKind.GARMIN_EXPORT.value).count() == 1
     assert sum(simple.values()) == Activity.objects.of(athlete).filter(has_file=False).count()
-    # Only fixed words and counts in what a dry run would print.
-    text = "\\n".join(f"{label}: {value}" for label, value in dry.summary())
+
+    # Garmin's links (both passes) are what is stored: a linked file's Garmin record names its row.
+    named = set(SourceRecord.objects.of(athlete).filter(
+        connection__kind=ConnectionKind.GARMIN_EXPORT.value, raw_file__isnull=False)
+        .values_list("raw_file__sha256", flat=True))
+    linked = {sha for sha, kind in links.items()
+              if kind in (garmin.LINK_KIND_FIRST, garmin.LINK_KIND_SECOND)}
+    assert (len(named), digest(sorted(named))) == (len(linked), digest(sorted(linked)))
+    assert Counter(links.values())[garmin.LINK_KIND_SECOND] == 2
+    # Only fixed words and counts in what the dry run prints.
+    text = "\n".join(f"{label}: {value}" for _, lines in both.merge_sections(dry, links, samples)
+                      for label, value in lines)
     for marker in (PERSONA.first_name, PERSONA.last_name, PERSONA.city, PERSONA.email, str(PERSONA.serial)):
         assert marker not in text

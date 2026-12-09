@@ -23,6 +23,18 @@ A link is made only when exactly one content and one entry point at each other: 
 agree), or by one way while the other says nothing against it. Two candidates, or the two ways pointing at
 different entries, is **no link** (``ambiguous`` / ``conflict``): a link is never a guess between two.
 
+**A second pass** (importer part 4a; Ákos' export had 3 files with no entry within 5 s but one within a
+minute) then links what the first left: a content the first pass found **no entry** for (never an ambiguous
+or a conflicting one) and an entry it left without a file (never an unclear one, nor one whose id is not
+valid or repeated), when their starts are at most ``NEAR_LINK_S`` (60 s) apart and each is the other's
+**only** candidate within 60 s among what is left. It never changes a link of the first pass. Such a link
+(``time_within_1_min``) is a link in everything after it: the entry's id and name go with the file, the
+entry is no longer ``near_an_unlinked_file``, a ``no_samples`` file's entry comes in as its simple workout;
+its start counts ``disagree`` in the unit checks (more than 5 s off), as a name link's may. Another entry
+inside that file's time was ``near_an_unlinked_file`` while the file had no link; once the file is linked it
+is not, so it comes in as a simple workout of its own (the merge counts it as an overlap inside Garmin's
+export, for part 4b's review list).
+
 **Units** (Garmin's are recalled, not known: times in milliseconds since 1970, ``startTimeLocal`` the local
 clock written as if it were UTC, durations in milliseconds, distances in centimetres): per linked pair, each
 value is checked against the file in every unit it could be in, with fixed tolerances (``UNIT_RULES``), and
@@ -129,10 +141,19 @@ NEAR_UNLINKED = "near_an_unlinked_file"
 LINK_BOTH = "name_and_time"
 LINK_NAME = "name_only"
 LINK_TIME = "time_only"
+LINK_NEAR = "time_within_1_min"  # the second pass (the module's text)
 AMBIGUOUS = "ambiguous"  # several candidates
 CONFLICT = "conflict"  # the name and the time point at different entries
 NO_ENTRY = "no_entry"
-LINKED = (LINK_BOTH, LINK_NAME, LINK_TIME)
+FIRST_PASS = (LINK_BOTH, LINK_NAME, LINK_TIME)
+LINKED = (*FIRST_PASS, LINK_NEAR)
+
+# The second pass (the module's text): its window, and what it did with each content the first left.
+NEAR_LINK_S = 60.0
+SECOND_LINKED = "second pass: linked within 1 min (one to one)"
+SECOND_TWO = "second pass: two candidates within 1 min (no link)"
+SECOND_NONE = "second pass: still unlinked (no candidate within 1 min)"
+SECOND_PASS = (SECOND_LINKED, SECOND_TWO, SECOND_NONE)
 
 # Why an entry of the list would not come in as a simple workout (as part 2's codes, in this order).
 NOT_IN_UNIT = "unit_not_confirmed"
@@ -172,6 +193,8 @@ class ActivityFacts:
     span: WorkoutSpan | None  # the engine's reading (None unless ``read`` is "ok")
     peek_agrees: bool | None  # the quick look said what the full decoder says (None: not decoded)
     fit_id: tuple[int, float] | None  # (serial number, time created as epoch seconds)
+    fmt: str = ""  # the format the store records (``store.identify``)
+    samples: int | None = None  # how many samples the engine read (None: it didn't read)
 
 
 @dataclass
@@ -284,14 +307,14 @@ def _activity_facts(data: bytes, peek: FileIdPeek | None) -> ActivityFacts:
     """``peek``: what the quick look said (None: it couldn't tell, the full decoder found the type)."""
     peeked = ((peek.serial_number, peek.time_created.timestamp())
               if peek is not None and peek.serial_number and peek.time_created is not None else None)
-    found = store.identify(data)  # the sha256 store_file will use, also for bytes the loader refuses
+    found = store.identify(data)  # the sha256 and the format store_file will use, also for refused bytes
     if found.refused:
-        return ActivityFacts(found.sha256, found.refused, None, None, None, peeked)
+        return ActivityFacts(found.sha256, found.refused, None, None, None, peeked, found.fmt)
     loaded = load_bytes(data)
     try:
         messages = decode_fit(loaded.data)
     except EngineError as error:
-        return ActivityFacts(found.sha256, error.code.value, None, None, None, peeked)
+        return ActivityFacts(found.sha256, error.code.value, None, None, None, peeked, found.fmt)
     facts = session_facts(messages)
     agrees = None if peek is None else (facts.fit_type == "activity"
                                         and facts.serial_number == peek.serial_number
@@ -301,8 +324,9 @@ def _activity_facts(data: bytes, peek: FileIdPeek | None) -> ActivityFacts:
     try:
         activity = read_loaded(loaded, messages)
     except EngineError as error:
-        return ActivityFacts(found.sha256, error.code.value, facts, None, agrees, fit_id)
-    return ActivityFacts(found.sha256, "ok", facts, span_of(activity), agrees, fit_id)
+        return ActivityFacts(found.sha256, error.code.value, facts, None, agrees, fit_id, found.fmt)
+    return ActivityFacts(found.sha256, "ok", facts, span_of(activity), agrees, fit_id, found.fmt,
+                         activity.summary.sample_count)
 
 
 def _classify(file: FitFile, analysis: Analysis) -> ActivityFacts | None:
@@ -445,6 +469,8 @@ def _link(analysis: Analysis) -> None:
     claims = Counter(index for index, _ in proposed if index is not None)
     analysis.links = [(None, CONFLICT) if index is not None and claims[index] > 1 else (index, how)
                       for index, how in proposed]
+    touched = set(name_of) | set(time_of)
+    _second_pass(analysis, by_second, touched)
     for (linked_to, how), units in zip(analysis.links, time_units, strict=True):
         analysis.link_counts[how] += 1
         if linked_to is not None and linked_to in units:
@@ -454,7 +480,6 @@ def _link(analysis: Analysis) -> None:
     analysis.link_counts["contents with several entries at their time"] = sum(len(t) > 1 for t in times)
     analysis.link_counts["contents with no entry at their time"] = sum(not timed for timed in times)
     linked = {index for index, _ in analysis.links if index is not None}
-    touched = set(name_of) | set(time_of)
     near = _near_unlinked_files(analysis, by_second)
     analysis.entry_state = [
         "id_not_valid" if entries[index].activity_id is None
@@ -470,6 +495,38 @@ def _link(analysis: Analysis) -> None:
         start, _ = content.start
         if not timed and start is not None:
             analysis.unlinked_gaps[_gap_label(_nearest(moments, start))] += 1
+
+
+def _second_pass(analysis: Analysis, by_second: dict[int, list[tuple[int, str, float]]],
+                 touched: set[int]) -> None:
+    """The second pass (the module's text), over the first pass's ``analysis.links``: a content with no
+    entry and an entry left without a file are linked when their starts are at most ``NEAR_LINK_S`` apart and
+    each is the other's only candidate within it, among what the first pass left. Counts what it did with
+    each content the first pass found no entry for (``SECOND_PASS``)."""
+    linked = {index for index, _ in analysis.links if index is not None}
+    left = sorted({(moment, index) for found in by_second.values() for index, _unit, moment in found
+                   if index not in linked and index not in touched})
+    moments = [moment for moment, _ in left]
+    candidates: dict[int, set[int]] = {}  # a content (its place) -> the entries within the window
+    contents_of: dict[int, set[int]] = defaultdict(set)  # an entry -> the contents it is within the window of
+    for position, (content, (_index, how)) in enumerate(zip(analysis.contents, analysis.links, strict=True)):
+        if how != NO_ENTRY:
+            continue
+        start, _ = content.start
+        found: set[int] = set()
+        if start is not None:
+            first = bisect_left(moments, start - NEAR_LINK_S)
+            last = bisect_right(moments, start + NEAR_LINK_S)
+            found = {index for _, index in left[first:last]}
+        candidates[position] = found
+        for index in found:
+            contents_of[index].add(position)
+    for position, found in candidates.items():
+        if len(found) == 1 and contents_of[next(iter(found))] == {position}:
+            analysis.links[position] = (next(iter(found)), LINK_NEAR)
+            analysis.link_counts[SECOND_LINKED] += 1
+        else:
+            analysis.link_counts[SECOND_TWO if found else SECOND_NONE] += 1
 
 
 def _nearest(moments: list[float], start: float) -> float | None:
@@ -995,6 +1052,7 @@ def dry_run_report(analysis: Analysis, matched: dict[str, int] | None, *, number
                   ("not linked: ambiguous (several candidates)", links[AMBIGUOUS]),
                   ("not linked: conflict (the name and the time point at different entries)",
                    links[CONFLICT]),
+                  *((label, links[label]) for label in SECOND_PASS),
                   ("contents with no entry", links[NO_ENTRY]),
                   *((f"entries: {state}", value) for state, value in _counted(
                       Counter(analysis.entry_state), ("linked", "unclear", NEAR_UNLINKED, "no_file",
@@ -1266,22 +1324,40 @@ def _keep_simple(athlete: Athlete, analysis: Analysis, simple: list[SimpleFacts]
 # ------------------------------------------------------------------ the merge's facts (no database)
 
 
+# How a file Garmin's import stores linked to Garmin's list (the combined dry run's merge section).
+LINK_KIND_FIRST = "linked within 5 s, or by name (the first pass)"
+LINK_KIND_SECOND = "linked only within 1 min (the second pass)"
+LINK_KIND_UNCLEAR = "not linked: ambiguous or conflict"
+LINK_KIND_NONE = "no entry"
+LINK_KINDS = (LINK_KIND_FIRST, LINK_KIND_SECOND, LINK_KIND_UNCLEAR, LINK_KIND_NONE)
+
+
+def link_kinds(analysis: Analysis) -> dict[str, str]:
+    """Each content the real import stores (by its sha256): how it linked to Garmin's list (``LINK_KINDS``).
+    For the combined dry run, which counts them against the merge."""
+    found: dict[str, str] = {}
+    for content, (_index, how) in zip(analysis.contents, analysis.links, strict=True):
+        if not content.facts.sha256 or content.facts.read == "no_samples":
+            continue  # not stored (``_stored_contents``)
+        found[content.facts.sha256] = (LINK_KIND_FIRST if how in FIRST_PASS else LINK_KIND_SECOND
+                                       if how == LINK_NEAR else LINK_KIND_NONE if how == NO_ENTRY
+                                       else LINK_KIND_UNCLEAR)
+    return found
+
+
 def merge_members(analysis: Analysis) -> list[merge.Member]:
     """The export's records as the merge's rule sees them (``merge.decide``), from the folder alone: each
-    activity content the real import stores (``ref``: its sha256, as ``store_file`` has it), and each entry
-    that comes in as a simple workout (``ref``: ``garmin_export:<entry number>``). For the combined dry run of
-    both archives (the second brief of part 4a)."""
+    activity content the real import stores (``ref``: its sha256, as ``store_file`` has it; never a
+    ``no_samples`` file), with the facts the store will hold (``merge_entered.file_member``), and each entry
+    that comes in as a simple workout (``ref``: ``garmin_export:<entry number>``), the second link pass's
+    included. For the combined dry run of both archives (``importers.both``)."""
     source = ConnectionKind.GARMIN_EXPORT.value
     found: list[merge.Member] = []
     for content, _index in _stored_contents(analysis):
         facts = content.facts
-        span, fit_id = facts.span, facts.fit_id
-        found.append(merge.Member(
-            ref=facts.sha256, source=source, fmt=merge.FORMAT_FIT, sha256=facts.sha256,
-            fit_serial=fit_id[0] if fit_id else None, fit_created=fit_id[1] if fit_id else None,
-            start=span.start if span else None, elapsed_s=span.elapsed_s if span else None,
-            family=span.family if span else None, distance_m=span.distance_m if span else None,
-            read=facts.read == "ok"))
+        found.append(merge_entered.file_member(
+            facts.sha256, source, fmt=facts.fmt, sha256=facts.sha256, read=facts.read == "ok",
+            fit_id=facts.fit_id, span=facts.span))
     for simple in analysis.simple:
         if simple.workout is not None:
             found.append(merge_entered.entered_member(f"{source}:{simple.entry}", source, simple.workout))

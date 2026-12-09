@@ -1581,6 +1581,20 @@ the real mode is built and tested behind Strava's switch.
   file is stored without an id, and the merge may join them. The dry run also says how far apart the starts of
   the pairs linked by name are, and how far a file with no entry at its time is from the nearest entry: what the
   5 s must cover.
+- **The second link pass** (importer part 4a; Ákos' export had 3 files with no entry within 5 s but one within a
+  minute, and 3 entries left near an unlinked file): after the 5 s pass, a file the first pass found **no
+  entry** for (never an `ambiguous` or a `conflict` one) and an entry it left without a file (`no_file` or
+  `near_an_unlinked_file`; never `unclear`, an id that is not valid or that two entries have) are linked when
+  their starts are **at most 60 s apart** and each is the other's **only** candidate within 60 s among what is
+  left (one to one both ways). It never changes a link of the first pass, and a file whose name holds an id is
+  never in it. Such a link (`time_within_1_min`) is a link in everything after it, in the dry run and the real
+  import alike: the entry's id and name are stored with the file, the entry is no longer
+  `near_an_unlinked_file`, a `no_samples` file's entry comes in as its simple workout. Its start counts
+  `disagree` in the unit checks (it is more than 5 s off, as a name link's start may be), which the 90 % of the
+  verdict absorbs. Another entry inside such a file's time is no longer near an unlinked file, so it comes in
+  as a simple workout of its own (and the merge counts the overlap). The dry run counts the two passes apart:
+  `linked by: time_within_1_min`, and `second pass:` linked within 1 min, two candidates within 1 min (no
+  link: the file has two, or its one candidate has two files), still unlinked.
 - **Units** (Garmin's are recalled, not known: milliseconds since 1970, `startTimeLocal` the local clock written as
   UTC, durations in milliseconds, distances in centimetres): per linked pair, `startTimeGmt` and `beginTimestamp`
   against the file's start (5 s), `duration` against the file's timer time and `elapsedDuration` against its elapsed
@@ -1722,10 +1736,54 @@ after importing either export again (a second import writes nothing): tested on 
 comparing every workout's values, files, primary, tier codes, entries, name, rating and derived rows, the
 fitness rows and the records.
 
-**What part 4b adds**: the review list (everything counted above, with the stored reasons), joining what the
-fuzzy rule finds once Ákos has said yes, merging two workouts that exist (with a rule for two edits), and
-undo. The combined dry run of both archives, `ops/import.sh` and the second Garmin link pass are the second
-half of part 4a.
+**The combined dry run of both archives** (the second half of part 4a: `training/importers/both.py`, the command
+`trailden-web import_both --strava STRAVA-FOLDER --garmin GARMIN-FOLDER --dry-run [--strava-number N]
+[--garmin-number M] [--athlete-id N]`; on the NAS `ops/import.sh both --strava N --garmin M --dry-run`): it
+reads both unpacked exports once each (the kinds checked first, as the single commands do), prints each
+export's own dry run as `import_strava` and `import_garmin --compare` print it, then **the merge section**:
+`merge.decide` over `strava.merge_members` + `garmin.merge_members`, as if both went into an empty database.
+It writes nothing; without `--dry-run` it is refused (`dry_run_only`: the real import of both is part 4b's).
+The merge section (`both.merge_sections`, pure: the decision and two tables by sha256, so the same function
+reads a decision over the stored rows):
+
+- the rule's own summary (`Decision.summary`, as it is);
+- the workouts by what they hold: in both exports, only Garmin's, only Strava's, each with a file or without;
+- Garmin's files by how they linked to Garmin's list (`garmin.link_kinds`: within 5 s or by name, only within
+  1 min by the second pass, ambiguous or conflict, no entry), each in a workout with a Strava file or Garmin's
+  only (so the NAS run says whether the files 30 s off their entries are the recordings Strava lacks);
+- how the same recording in other bytes differs (tier `same_file_id`, Garmin's file against Strava's): start
+  (0 s, up to 1, 10, 60, 120 s), elapsed time (0 s, up to 1, 10, 60 s, more), distance (both missing, one
+  missing, up to 0.1 %, 1 %, 5 %, more; none or 0 is missing, as in the fuzzy rule, and a difference is a share
+  of the larger one) and which file has more samples (the engine's `sample_count`, kept from the one reading of
+  each file: one number per file, no second decode). "0 s" is a difference under a millisecond;
+- the overlaps inside one export (counted, never joined: part 4b decides), by export and kind (files, a file
+  and an entry, entries), each split into "starts within 2 min, same family" (a double upload, two devices, a
+  workout entered twice) and "other overlap", from the primaries of the two workouts. Two workouts that are
+  each in both exports (most of Ákos' Garmin recordings are) overlap inside both: such a pair is counted once,
+  on lines of their own ("both exports (each workout in both)"), so the lines add up to the rule's three
+  `overlap_in_one_source_*` counts.
+
+**Its facts are what the import stores** (`merge_entered.file_member`, used by both importers'
+`merge_members`): a file's format is the one the loader reads the bytes as (`store.identify`, what the store
+records), never the file's name (Strava's dry run now counts the files whose bytes are another format than
+their name says); a file the engine refuses has none of the engine's facts (its stored row has none), a
+distance that is not finite is none (as `processing` stores it); a `no_samples` Garmin file is not a member
+(not stored); the entries are the ones that come in, the second link pass's included. A test imports the
+made-up exports of every case (`build_combined_exports`) for real in either order, runs every job until none
+is left, and compares the members fact by fact, the rule's summary and the whole merge section with the dry
+run's (`test_training_merge_exports.py`).
+
+**Memory**: both analyses are held at once; each keeps small facts per file, row and entry (no file's bytes,
+messages or samples), about 0.2 MB for the made-up exports' 50 files, 26 rows and 34 entries, so a few MB at
+the real scale (about 1,300 files, 890 rows, 528 entries). The peak is one reading at a time, as in the single
+dry runs: a capped read reserves its cap before it knows the size (Garmin's `_read_all`, `read(MAX_INPUT_BYTES
++ 1)`, per activity file; `strava_csv`'s `read(MAX_CSV_BYTES + 1)` for `activities.csv`; both 64 MiB, let go at
+once and never filled: tracemalloc's peak on the made-up exports, 67 MB, is that), then one file's decode;
+nothing of it grows with the number of files.
+
+**What part 4b adds**: the real import of both together, the review list (everything counted above, with the
+stored reasons), joining what the fuzzy rule finds once Ákos has said yes, merging two workouts that exist
+(with a rule for two edits), and undo.
 
 ### The made-up athlete
 
@@ -1875,7 +1933,24 @@ after the lookup); the simple pair in both orders with an edit, a start that mov
 either order and a later one; the migrations on rows as they were before. On the made-up exports: ten orders
 of the two imports and their jobs (shuffled, imported twice and three times) end in the same state, and a
 further import of both writes nothing; what the merge makes of them (24 workouts of 27 records); the rule over
-the two folders alone against the stored rows.
+the two folders alone against the stored rows, on the combined dry run's exports (`build_combined_exports`: 48
+workouts), in either order of the two imports, every job run until none is left: the members fact by fact, the
+rule's summary, the whole merge section, the workouts file by file, and Garmin's links (both passes) as stored.
+
+The combined dry run (`test_training_both_import.py`, about 20 s, on `build_combined_exports`: the same bytes, the
+same file_id with differences in every bucket, a placeholder serial, three files on one key, the simple pair,
+an overlap inside each export of each kind, files 30 and 40 s off their list entries, a FIT named `.gpx`, a FIT
+without samples): the whole output line by line (each export's own dry run as its command prints it, and the
+merge section written out in the test, each count explained); without an athlete; the refusals (not a dry run,
+a missing name, a folder of the wrong kind or none, before anything is read); it writes nothing (SELECTs only,
+no file); no name, date, id, serial number, sha256 (whole or its first 12 characters), path or start in the
+output, the log at DEBUG or an unexpected failure's error. The merge section alone, on made-up facts: two
+workouts each in both exports that overlap (counted once, on the "both exports" lines), every overlap line adding
+up to the rule's counts, a same file_id of another source; and a refused file's member without the engine's facts. The second link pass (`test_training_garmin_import.py`):
+on made-up facts (30 s and 60 s apart linked, 60.5 s not, two candidates either way, a first-pass link and a name
+link never moved, a conflict, an ambiguous file, an unclear entry and a repeated id never taken) and on the made-up
+export (30 s off: linked in the dry run's counts and stored with its id and name; two candidates: nothing; 90 s
+off: still `near_an_unlinked_file`, never a simple workout).
 
 ## Tests
 

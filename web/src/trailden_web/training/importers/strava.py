@@ -126,6 +126,10 @@ class FileFacts:
     past_prefix: bool = False
     # What the engine read of it, for the compare with Garmin's export (part 3); None: it didn't read.
     summary: WorkoutSpan | None = None
+    # The format the store records (``store.identify``: what the loader reads the bytes as, never the file's
+    # name), and how many samples the engine read (the combined dry run, part 4a; None: it didn't read).
+    fmt: str = ""
+    samples: int | None = None
 
 
 @dataclass(frozen=True)
@@ -205,25 +209,25 @@ def _file_facts(path: Path, ending: str) -> FileFacts:
         data = path.read_bytes()
     except OSError:
         return FileFacts(ending, "", "file_unreadable", None, None, None)
-    found = store.identify(data)  # the sha256 store_file will use, also for bytes the loader refuses
+    found = store.identify(data)  # the sha256 and the format store_file will use, also for refused bytes
     if found.refused:
-        return FileFacts(ending, found.sha256, found.refused, None, None, None)
+        return FileFacts(ending, found.sha256, found.refused, None, None, None, fmt=found.fmt)
     loaded = load_bytes(data)
     past_prefix = loaded.format is SourceFormat.TCX and xmlsafe.refused_prefix(loaded.data) is not None
     try:
         activity = read_loaded(loaded)
     except EngineError as error:
         if error.code.value != "xml_malformed":
-            return FileFacts(ending, found.sha256, error.code.value, None, None, None)
+            return FileFacts(ending, found.sha256, error.code.value, None, None, None, fmt=found.fmt)
         diagnosis = diagnose(loaded)
         return FileFacts(ending, found.sha256, error.code.value, diagnosis.damage.value,
-                         diagnosis.read_without_prefix, None)
+                         diagnosis.read_without_prefix, None, fmt=found.fmt)
     identity = activity.identity
     fit_id = None
     if identity.format is SourceFormat.FIT and identity.serial_number and identity.time_created is not None:
         fit_id = (identity.serial_number, identity.time_created.timestamp())
     return FileFacts(ending, found.sha256, "ok", None, None, fit_id, past_prefix=past_prefix,
-                     summary=span_of(activity))
+                     summary=span_of(activity), fmt=found.fmt, samples=activity.summary.sample_count)
 
 
 def _entered_facts(cells: dict[str, str], source_id: str | None, repeated: bool, moment: datetime | None,
@@ -492,7 +496,11 @@ def dry_run_report(analysis: Analysis, matched: dict[str, int] | None, *, number
                   ("files found (each once)", len(analysis.files)),
                   ("rows naming a file another row names too",
                    len([r for r in rows if r.relative is not None])
-                   - len({r.relative for r in rows if r.relative is not None}))]
+                   - len({r.relative for r in rows if r.relative is not None})),
+                  # The store records the format the loader reads the bytes as (the merge ranks by it).
+                  ("files whose bytes are another format than their name says",
+                   sum(1 for facts in analysis.files.values()
+                       if facts.fmt and facts.fmt != facts.ending.split(".")[0]))]
     unreferenced = _counted(analysis.unreferenced, ENDINGS)
     route_lines = [*((f"route files: {key}", value)
                      for key, value in _counted(analysis.route_files, ("gpx",))),
@@ -744,22 +752,19 @@ def _keep_entered(athlete: Athlete, rows: list[RowFacts], counts: Counter[str]) 
 
 def merge_members(analysis: Analysis) -> list[merge.Member]:
     """The export's records as the merge's rule sees them (``merge.decide``), from the folder alone: each
-    content the real import stores, once (``ref``: its sha256, as ``store_file`` has it), and each row without
-    a file that comes in (``ref``: ``strava_archive:<row number>``). For the combined dry run of both
-    archives (the second brief of part 4a): its numbers are then what the import does."""
+    content the real import stores, once (``ref``: its sha256, as ``store_file`` has it), with the facts the
+    store will hold (``merge_entered.file_member``: the format the loader reads, not the file's name), and
+    each row without a file that comes in (``ref``: ``strava_archive:<row number>``). For the combined dry
+    run of both archives (``importers.both``): its numbers are then what the import does."""
     source = ConnectionKind.STRAVA_ARCHIVE.value
     members: dict[str, merge.Member] = {}
     for item in _items(analysis):
         facts = analysis.files[item.relative]
         if item.sha256 in members:
             continue
-        span, fit_id = facts.summary, facts.fit_id
-        members[item.sha256] = merge.Member(
-            ref=item.sha256, source=source, fmt=facts.ending.split(".")[0], sha256=item.sha256,
-            fit_serial=fit_id[0] if fit_id else None, fit_created=fit_id[1] if fit_id else None,
-            start=span.start if span else None, elapsed_s=span.elapsed_s if span else None,
-            family=span.family if span else None, distance_m=span.distance_m if span else None,
-            read=facts.read == "ok")
+        members[item.sha256] = merge_entered.file_member(
+            item.sha256, source, fmt=facts.fmt, sha256=item.sha256, read=facts.read == "ok",
+            fit_id=facts.fit_id, span=facts.summary)
     found = list(members.values())
     for number, row in enumerate(analysis.rows):
         workout = row.entered.workout if row.entered is not None else None

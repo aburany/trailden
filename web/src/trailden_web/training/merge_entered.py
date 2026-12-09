@@ -20,6 +20,7 @@ Nothing here logs a value.
 
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from dataclasses import dataclass
 from trailden_web.training import entered, merge
 from trailden_web.training.codes import TIER_ALONE, TIER_ENTERED_PAIR
 from trailden_web.training.entered import EnteredWorkout
+from trailden_web.training.importers.compare import WorkoutSpan
 from trailden_web.training.merge import Member
 from trailden_web.training.merge_store import best_file, members_of
 from trailden_web.training.models import Activity, ActivitySource, RawFile, SourceConnection, SourceRecord
@@ -49,6 +51,23 @@ def entered_member(ref: str, source: str, workout: EnteredWorkout) -> Member:
     return Member(ref=ref, source=source, entered=True, start=workout.start.timestamp(),
                   elapsed_s=workout.elapsed_s or workout.moving_s or 0.0, family=workout.family,
                   distance_m=workout.distance_m)
+
+
+def file_member(ref: str, source: str, *, fmt: str, sha256: str, read: bool,
+                fit_id: tuple[int, float] | None, span: WorkoutSpan | None) -> Member:
+    """A file an import stores, as the rule's member, with the facts the stored row will hold
+    (``merge_store.members_of``) once its job has run: the format the loader reads the bytes as
+    (``store.identify``, never the file's name); when the engine reads the file, its file_id and its span as
+    ``processing`` writes them (a distance that is not a finite number is none); when it refuses it, none of
+    them (a refused file's row keeps none). For the combined dry run of both archives."""
+    if not read:
+        return Member(ref=ref, source=source, fmt=fmt, sha256=sha256, read=False)
+    distance = span.distance_m if span is not None else None
+    return Member(ref=ref, source=source, fmt=fmt, sha256=sha256,
+                  fit_serial=fit_id[0] if fit_id else None, fit_created=fit_id[1] if fit_id else None,
+                  start=span.start if span else None, elapsed_s=span.elapsed_s if span else None,
+                  family=span.family if span else None,
+                  distance_m=distance if distance is not None and math.isfinite(distance) else None)
 
 
 def _of_activity(activity: Activity, rating: float | None) -> EnteredWorkout | None:

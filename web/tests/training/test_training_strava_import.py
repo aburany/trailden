@@ -127,7 +127,8 @@ def test_the_dry_run_of_the_made_up_export(unpacked: Unpacked, athlete: Athlete)
     assert report["activity files the rows name"] == {
         "rows naming a file": 18, "found": 16, "missing from the archive": 1,
         "name of an unexpected shape": 1, "files found (each once)": 16,
-        "rows naming a file another row names too": 0}
+        "rows naming a file another row names too": 0,
+        "files whose bytes are another format than their name says": 0}
     assert report["activity files no row names, by type"] == {"fit": 0, "fit.gz": 1, "gpx": 1, "gpx.gz": 0,
                                                               "tcx": 0, "tcx.gz": 0}
     assert report["routes (planned, not workouts: not imported)"] == {

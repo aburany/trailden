@@ -129,6 +129,9 @@ class Scenario:
     utc_offset_s: int | None = None
     # The shape of the route (the module's text). None: due north from the origin, as before.
     course: Course | None = None
+    # FIT only: the file_id's time created. None: the start, as before. Another time: the same recording in
+    # other bytes that starts later (a trimmed copy), or an app's placeholder written into every file.
+    time_created: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -265,7 +268,8 @@ def to_fit(scenario: Scenario) -> bytes:
     encoder = Encoder()
     file_id: dict[str, object] = {
         "mesg_num": mesg["FILE_ID"], "type": "activity", "manufacturer": "development", "product": 0,
-        "serial_number": scenario.serial_number, "time_created": scenario.start,
+        "serial_number": scenario.serial_number,
+        "time_created": scenario.start if scenario.time_created is None else scenario.time_created,
     }
     if scenario.product_name:
         file_id["product_name"] = scenario.product_name

@@ -777,7 +777,8 @@ export** (each says what it should print):
 
 **For now: the Strava and the Garmin archive, as dry runs.** Ákos' decision (8 Dec): nothing is imported for real
 until the merge of the same workout from both sources exists; then both exports go in at once. Garmin's dry run
-(importer part 3) and its compare with Strava's export are below, "Garmin's export, and the compare". Until then
+(importer part 3) and its compare with Strava's export are below, "Garmin's export, and the compare"; the dry run
+of both together, with the merge, after it, "Both exports together". Until then
 `ops/import.sh` runs the Strava importer as a **dry run**: it reads the whole archive, says what the real import
 would do, and **writes nothing** (no row in the database, no file in the data folder, no report file). It prints
 counts and fixed codes only, so you can paste it. Its first run (9 Dec) answered the inventory's open questions (764
@@ -945,6 +946,68 @@ What only the NAS can show: the real numbers (how many link and how; Garmin's un
 the full decoder on all 528; the family and offset counts; the 4 `no_samples` files and whether Strava has them; the
 tiers against Strava's 764 files); how long step 2 takes (13,086 quick looks and 528 full reads, plus Strava's files
 once with `--compare`); that two unpacked exports fit the unpacked folder at once (about 140 MB and 180 MB here).
+
+**The second link pass** (importer part 4a): your run of 9 Dec found 3 files with no list entry within 5 s but one
+within a minute. After the 5 s pass, a file with no entry and an entry left without a file are now linked when their
+starts are at most 60 s apart and each is the other's only candidate within the minute (never a file whose link was
+ambiguous or a conflict, never an entry the first pass found `unclear`). Such a link is a link like any other: the
+entry's id and name go with the file in the real import, and the entry is no longer `near_an_unlinked_file`. The
+dry run counts it apart: `linked by: time_within_1_min`, and three `second pass:` lines (linked within 1 min, two
+candidates within 1 min, still unlinked). Its start counts as `disagree` in the unit checks (it is more than 5 s
+off); with 3 of 528, the verdict stays.
+
+### Both exports together: the merge's dry run (importer part 4a)
+
+```
+ops/import.sh both --strava 2 --garmin 1 --dry-run     # Strava's ZIP, #2 today; Garmin's, #1 today
+```
+
+The two names are flags (either order; the number or the file name, as for the other modes), so the two exports
+can't be mixed up; both are needed, and the same archive twice is refused. **A dry run only**: `ops/import.sh both`
+without `--dry-run`, or with the real switch, is refused (exit 2): the real import of both together comes with
+importer part 4b. The same options as the others (`--keep`, `--athlete-id`, the limits, `--memory-gb`); not
+`--compare` (both are read anyway). Step 1 unpacks Strava's ZIP, checks it looks like Strava's, then unpacks
+Garmin's and checks it looks like Garmin's (a wrong one: exit 4, the same three sentences, and nothing more is
+unpacked or read). Step 2 is `trailden-web import_both --strava <folder> --garmin <folder> --dry-run
+--strava-number N --garmin-number M`: it reads each export once, as the other two do, and **writes nothing**. Then
+the folders are removed. **Paste the report** (everything from `TRAILDEN BOTH IMPORTS` on): counts and fixed words
+only.
+
+**What it prints**: first each export's own dry run, as `ops/import.sh strava` and `ops/import.sh garmin --compare`
+print them (Strava's gained one line: the files whose bytes are another format than their name says, which the
+merge goes by); then **the merge section**: what the real import of both would make of them **as one**, as if both
+went into an empty database. Its numbers come from the merge's own rule, the one the import uses, over the facts the
+import would store (a test checks them against a real import of made-up exports, in either order). How to read it:
+
+- **the rule over both exports**: workouts in all; by why their records are together (`alone`, `same_bytes`: the
+  same file in both exports, `same_file_id`: the same recording in other bytes, `entered_pair`: a hand-entered row
+  and a Garmin list entry of one session); which copy shows (the primary) by export and format; the files the engine
+  can't read (in no workout); and what is **counted, not joined**: `file_id_same_source` (one export has two files
+  of one recording), `file_id_starts_differ` (a placeholder serial number), `entered_several_candidates`,
+  `fuzzy_files_of_two_sources` and `fuzzy_file_and_entered_of_two_sources` (near in time, the same kind, but no
+  shared id: part 4b asks you), `overlap_of_two_sources`, and the overlaps inside one export (below).
+- **the workouts by what they hold**: in both exports, only Garmin's, only Strava's, each with a file or without
+  (a hand-entered row or a list entry). Your 9 Dec numbers estimated about 892 workouts: this says it exactly.
+- **Garmin's files by how they linked to Garmin's list**: within 5 s (or by the file's name), only within 1 min (the
+  second pass), not linked (ambiguous or a conflict), no entry; each split into "in a workout with a Strava file"
+  and "Garmin's only". The 3 files 30-ish s off their entries: whether they are the 3 recordings Strava lacks.
+- **the same recording in other bytes** (`same_file_id`, your 143), Garmin's file against Strava's: how far apart
+  the starts are (0 s, up to 1, 10, 60, 120 s), the elapsed times (0 s, up to 1, 10, 60 s, more), the distances
+  (both missing, one missing, up to 0.1 %, 1 %, 5 %, more), and which file has more samples (Garmin's, Strava's,
+  equal). Garmin's copy is the one shown either way; this says how different Strava's is.
+- **the overlaps inside one export** (counted, never joined: **you decide in part 4b**): per export, two files, a
+  file and a hand-entered row (or list entry), or two entries, whose times meet; each split into "starts within 2
+  min, same family" (most likely one workout twice: a double upload, phone and watch, a row entered twice) and
+  "other overlap" (two different things at once, or a pause: a walk inside a ride). Two workouts that are **each in
+  both exports** (most of your Garmin recordings are) overlap inside Strava's and inside Garmin's at once: such a
+  pair is counted once, on the "both exports (each workout in both)" lines, not on Strava's or Garmin's. All these
+  lines add up to the three `overlap_in_one_source_*` counts above.
+
+What only the NAS can show: all of the merge section's numbers on your exports (how many workouts in all; whether the
+second pass links your 3 files and whether they are the 3 Strava lacks; how the 143 pairs differ; the overlaps
+inside each export, which part 4b will ask you about); how long step 2 takes (both readings, about the two single dry
+runs' time together); that it fits the memory of `manage.sh`'s unit (each reading keeps small facts per file, about
+a few MB for both at once; the peak is one file's reading).
 
 ## After a disaster
 

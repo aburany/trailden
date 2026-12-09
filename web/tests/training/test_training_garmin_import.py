@@ -419,24 +419,33 @@ def test_name_only_and_ambiguous_links(unpacked: Unpacked, athlete: Athlete) -> 
     assert (gaps["within 1 min"], gaps["within 1 day"]) == (1, 1)
 
 
+def _move_entry(unpacked: Unpacked, key: str, milliseconds: int) -> None:
+    """Move one entry's start (and its other moments) by ``milliseconds`` (made-up values only)."""
+    activity_id = unpacked.garmin.ids[key]
+
+    def change(entry: dict[str, object]) -> None:
+        if entry["activityId"] == activity_id:
+            for name in ("startTimeGmt", "startTimeLocal", "beginTimestamp"):
+                entry[name] = entry[name] + milliseconds  # type: ignore[operator]
+
+    _rewrite_list(unpacked.folder, change)
+
+
 @pytest.mark.django_db
 def test_an_entry_near_an_unlinked_file_is_never_made_a_simple_workout_too(unpacked: Unpacked,
                                                                           athlete: Athlete) -> None:
-    """If the links fail (a name that holds no id, a start more than 5 s off its file's), the entry must not
-    come in as a simple workout next to its file: that would be one workout twice."""
+    """If the links fail (a name that holds no id, a start more than a minute off its file's), the entry must
+    not come in as a simple workout next to its file: that would be one workout twice."""
     late = unpacked.garmin.ids["number_not_id"]
-
-    def change(entry: dict[str, object]) -> None:
-        if entry["activityId"] == late:
-            entry["startTimeGmt"] = entry["startTimeGmt"] + 30_000  # type: ignore[operator]
-
-    _rewrite_list(unpacked.folder, change)
+    _move_entry(unpacked, "number_not_id", 90_000)  # 90 s: beyond the second pass's minute
     report = garmin.dry_run_report(garmin.analyse(unpacked.folder), None, number=1).to_dict()
     links = report["files and entries linked"]
     assert links["linked one to one"] == 12
+    assert links["linked by: time_within_1_min"] == 0
+    assert (links[garmin.SECOND_LINKED], links[garmin.SECOND_TWO], links[garmin.SECOND_NONE]) == (0, 0, 3)
     assert links["entries: near_an_unlinked_file"] == 1
     assert links["entries: no_file"] == 2  # the two list-only entries, as before
-    assert report[GAPS]["contents with no entry at their time: nearest entry within 1 min"] == 1
+    assert report[GAPS]["contents with no entry at their time: nearest entry within 1 h"] == 1
     would = report["what the real import would do"]
     assert would["simple workouts from the list"] == 3
     assert would["files to store (each content once)"] == 14
@@ -444,6 +453,95 @@ def test_an_entry_near_an_unlinked_file_is_never_made_a_simple_workout_too(unpac
     output = real_run(unpacked.folder)
     assert "simple_new: 3" in output
     assert str(late) not in _records(athlete)
+
+
+@pytest.mark.django_db
+def test_a_file_30_s_off_its_entry_is_linked_by_the_second_pass(unpacked: Unpacked, athlete: Athlete) -> None:
+    """The second pass (importer part 4a): a file with no entry within 5 s and an entry left without a file,
+    30 s apart and each the other's only candidate within a minute, are linked; the link is a link in all
+    that follows (the dry run's counts, the id and the name stored with the file)."""
+    late = unpacked.garmin.ids["number_not_id"]
+    _move_entry(unpacked, "number_not_id", 30_000)
+    report = garmin.dry_run_report(garmin.analyse(unpacked.folder), None, number=1).to_dict()
+    links = report["files and entries linked"]
+    assert links["linked one to one"] == 13
+    assert (links["linked by: time_only"], links["linked by: time_within_1_min"]) == (0, 1)
+    assert (links[garmin.SECOND_LINKED], links[garmin.SECOND_TWO], links[garmin.SECOND_NONE]) == (1, 0, 2)
+    assert links["contents with no entry"] == 2  # a file without an entry, a no_samples one without
+    assert links["contents with no entry at their time"] == 3  # the first pass's
+    assert (links["entries: linked"], links["entries: near_an_unlinked_file"]) == (13, 0)
+    units = report["per linked pair: the list against the file, by unit"]
+    assert units["startTimeGmt: disagree"] == 1  # 30 s off: more than the 5 s of the unit check
+    would = report["what the real import would do"]
+    assert would["of them linked to an entry (stored with its activity id, and its name kept)"] == 12
+    assert would["simple workouts from the list"] == 3
+    output = real_run(unpacked.folder)
+    assert "simple_new: 3" in output
+    record = _records(athlete)[str(late)]
+    assert record.raw_file_id is not None
+    assert record.activity_id is None
+    assert record.name == "Number not id"
+    assert RawFile.objects.of(athlete).get(pk=record.raw_file_id).source_id == str(late)
+    run_jobs()
+    assert Activity.objects.of(athlete).filter(has_file=True).count() == 14
+
+
+@pytest.mark.django_db
+def test_two_candidates_within_a_minute_link_nothing(unpacked: Unpacked, athlete: Athlete) -> None:
+    ids = unpacked.garmin.ids
+    starts: dict[object, int] = {}
+
+    def capture(entry: dict[str, object]) -> None:
+        starts[entry["activityId"]] = int(entry["startTimeGmt"])  # type: ignore[call-overload]
+
+    _rewrite_list(unpacked.folder, capture)
+    _move_entry(unpacked, "number_not_id", 30_000)
+    # A list-only entry 40 s before the same file: two candidates within the minute.
+    before = starts[ids["number_not_id"]] - 40_000
+    _move_entry(unpacked, "list_only_run", before - starts[ids["list_only_run"]])
+    report = garmin.dry_run_report(garmin.analyse(unpacked.folder), None, number=1).to_dict()
+    links = report["files and entries linked"]
+    assert links["linked one to one"] == 12
+    assert (links[garmin.SECOND_LINKED], links[garmin.SECOND_TWO], links[garmin.SECOND_NONE]) == (0, 1, 2)
+    assert (links["entries: near_an_unlinked_file"], links["entries: no_file"]) == (2, 1)
+    assert report["what the real import would do"]["simple workouts from the list"] == 2
+    output = real_run(unpacked.folder)
+    assert "simple_new: 2" in output
+    records = _records(athlete)
+    assert str(ids["number_not_id"]) not in records
+    assert str(ids["list_only_run"]) not in records
+
+
+@pytest.mark.django_db
+def test_the_second_pass_never_moves_a_link_of_the_first(unpacked: Unpacked, athlete: Athlete) -> None:
+    """A list-only entry 20 s from a file linked within 5 s, and a file linked by its name alone (its entry
+    30 s off): the second pass takes neither, in the dry run's counts and in what the real import stores."""
+    ids = unpacked.garmin.ids
+    starts: dict[object, int] = {}
+
+    def capture(entry: dict[str, object]) -> None:
+        starts[entry["activityId"]] = int(entry["startTimeGmt"])  # type: ignore[call-overload]
+
+    _rewrite_list(unpacked.folder, capture)
+    after = starts[ids["run_same_bytes"]] + 20_000
+    _move_entry(unpacked, "list_only_run", after - starts[ids["list_only_run"]])
+    _move_entry(unpacked, "object_type", 30_000)
+    report = garmin.dry_run_report(garmin.analyse(unpacked.folder), None, number=1).to_dict()
+    links = report["files and entries linked"]
+    assert links["linked one to one"] == 13
+    assert (links["linked by: name_and_time"], links["linked by: name_only"]) == (11, 1)
+    assert links["linked by: time_within_1_min"] == 0
+    assert (links[garmin.SECOND_LINKED], links[garmin.SECOND_TWO], links[garmin.SECOND_NONE]) == (0, 0, 2)
+    assert links["entries: no_file"] == 2  # the list-only entry near the linked file stays an entry
+    real_run(unpacked.folder)
+    records = _records(athlete)
+    for key in ("run_same_bytes", "object_type"):
+        record = records[str(ids[key])]
+        assert record.raw_file_id is not None
+        assert RawFile.objects.of(athlete).get(pk=record.raw_file_id).source_id == str(ids[key])
+    alone = records[str(ids["list_only_run"])]
+    assert alone.raw_file_id is None
+    assert alone.activity_id is not None  # its own simple workout
 
 
 @pytest.mark.django_db
@@ -617,3 +715,87 @@ def test_a_strava_export_is_not_read_as_garmins(tmp_path: Path) -> None:
     unpack(export.path, tmp_path / "unpacked")
     assert layout.kind_of(tmp_path / "unpacked") is ExportKind.STRAVA
     assert layout.refusal(2, ExportKind.STRAVA) == "wrong_export: archive #2: this looks like a Strava export"
+
+
+# ------------------------------------------------------------------ the second link pass, on made-up facts
+
+T = 1_900_000_000.0  # a made-up start (epoch seconds)
+
+
+def linked(contents: list[tuple[float, tuple[str, ...]]],
+           entries: list[tuple[str, float]]) -> garmin.Analysis:
+    """Made-up contents (their start, the numbers in their files' names) and list entries (an activity id, a
+    start), linked as the importer links them."""
+    analysis = garmin.Analysis(ExportKind.GARMIN)
+    for place, (start, numbers) in enumerate(contents):
+        facts = garmin.ActivityFacts(f"{place:064x}", "ok", None, None, None, (5, start))
+        analysis.contents.append(garmin.Content([], facts, set(numbers)))
+    analysis.listed.entries = [garmin_list.ListEntry(
+        activity_id=activity_id, id_shape="number", name="", name_code=garmin_list.KeyCode.MISSING,
+        type_key="running", type_shape="text", numbers={"startTimeGmt": start * 1000},
+        codes={key: garmin_list.KeyCode.MISSING for key in garmin_list.READ_KEYS})
+        for activity_id, start in entries]
+    analysis.linkable = garmin._linkable(analysis.listed.entries)
+    garmin._link(analysis)
+    return analysis
+
+
+def second_pass(analysis: garmin.Analysis) -> tuple[int, int, int]:
+    return tuple(analysis.link_counts[label] for label in garmin.SECOND_PASS)  # type: ignore[return-value]
+
+
+@pytest.mark.parametrize(("apart", "links"), [(30.0, True), (-30.0, True), (60.0, True), (-60.0, True),
+                                               (60.5, False), (5.5, True)])
+def test_the_second_pass_links_one_to_one_within_a_minute(apart: float, links: bool) -> None:
+    analysis = linked([(T, ())], [("11", T + apart)])
+    if links:
+        assert analysis.links == [(0, garmin.LINK_NEAR)]
+        assert analysis.entry_state == ["linked"]
+        assert second_pass(analysis) == (1, 0, 0)
+    else:
+        assert analysis.links == [(None, garmin.NO_ENTRY)]
+        assert analysis.entry_state == [garmin.NEAR_UNLINKED]
+        assert second_pass(analysis) == (0, 0, 1)
+
+
+def test_two_candidates_within_a_minute_link_nothing_either_way() -> None:
+    # One content, two entries within the minute.
+    analysis = linked([(T, ())], [("11", T + 20), ("12", T - 40)])
+    assert analysis.links == [(None, garmin.NO_ENTRY)]
+    assert analysis.entry_state == [garmin.NEAR_UNLINKED, garmin.NEAR_UNLINKED]
+    assert second_pass(analysis) == (0, 1, 0)
+    # One entry, two contents within the minute.
+    analysis = linked([(T, ()), (T + 50, ())], [("11", T + 25)])
+    assert analysis.links == [(None, garmin.NO_ENTRY)] * 2
+    assert second_pass(analysis) == (0, 2, 0)
+
+
+def test_a_link_of_the_first_pass_is_never_moved_by_the_second() -> None:
+    # The entry 4.5 s from its file is linked; a file 5.5 s from that entry finds no entry left for it.
+    analysis = linked([(T, ()), (T + 10, ())], [("11", T + 4.5)])
+    assert analysis.links == [(0, garmin.LINK_TIME), (None, garmin.NO_ENTRY)]
+    assert second_pass(analysis) == (0, 0, 1)
+    # A file linked by its name keeps that link, though an entry left over is 20 s from it.
+    analysis = linked([(T, ("11",))], [("11", T + 3000), ("12", T + 20)])
+    assert analysis.links == [(0, garmin.LINK_NAME)]
+    assert analysis.entry_state == ["linked", "no_file"]
+    assert second_pass(analysis) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("case", ["conflict", "ambiguous", "unclear entry", "id repeated"])
+def test_the_second_pass_takes_only_what_the_first_found_nothing_for(case: str) -> None:
+    if case == "conflict":  # its name says one entry, its time another: never a second-pass link
+        analysis = linked([(T, ("11",))], [("11", T + 3000), ("12", T + 2), ("13", T + 30)])
+        assert analysis.links == [(None, garmin.CONFLICT)]
+    elif case == "ambiguous":  # two entries within 5 s: no link, and none in the second pass
+        analysis = linked([(T, ())], [("11", T + 1), ("12", T - 2), ("13", T + 30)])
+        assert analysis.links == [(None, garmin.AMBIGUOUS)]
+    elif case == "unclear entry":  # two files within 5 s of one entry: it is never a second-pass candidate
+        analysis = linked([(T, ()), (T + 3, ()), (T + 50, ())], [("11", T + 1)])
+        assert analysis.links == [(None, garmin.AMBIGUOUS), (None, garmin.AMBIGUOUS), (None, garmin.NO_ENTRY)]
+        assert analysis.entry_state == ["unclear"]
+    else:  # an id two entries have: no link of either pass
+        analysis = linked([(T, ())], [("11", T + 30), ("11", T + 3000)])
+        assert analysis.links == [(None, garmin.NO_ENTRY)]
+        assert analysis.entry_state == ["id_repeated", "id_repeated"]
+    assert analysis.link_counts[garmin.SECOND_LINKED] == 0

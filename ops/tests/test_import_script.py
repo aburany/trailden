@@ -461,3 +461,116 @@ def test_stale_partial_folders_are_cleaned_but_nothing_else(box: Box) -> None:
     names = sorted(path.name for path in box.unpacked.iterdir())
     assert names == ["20260101T000000Z"]
     assert (keep / "mine.txt").read_text() == "an earlier run"
+
+
+# ------------------------------------------------------------------ both exports together (importer part 4a)
+
+
+@pytest.mark.parametrize("flags", [
+    ["both", "--dry-run"], ["both", "--strava", "2", "--dry-run"], ["both", "--garmin", "1", "--dry-run"],
+    ["both", "1", "--strava", "2", "--garmin", "1", "--dry-run"],  # a number without its name
+    ["both", "--strava", "2", "--garmin", "1", "--dry-run", "--compare", "2"],
+    ["both", "--strava", "--garmin", "1", "--dry-run"], ["both", "--strava", "2", "--garmin"],
+    ["both", "--strava", "2", "--strava", "2", "--garmin", "1", "--dry-run"],
+    ["both", "--strava", "2", "--garmin", "1", "--garmin", "1", "--dry-run"],
+    ["strava", "1", "--dry-run", "--strava", "2"], ["garmin", "1", "--dry-run", "--garmin", "1"],
+    ["garmin", "1", "--dry-run", "--strava", "2"],
+])
+def test_both_usage_errors_change_nothing(box: Box, flags: list[str]) -> None:
+    box.garmin()
+    box.export()
+    result = box.run(*flags)
+    assert result.returncode == 2, result.stdout
+    assert not box.calls()
+    assert not box.unpacked.exists()
+
+
+@pytest.mark.parametrize("mode", [[], ["--real-import-before-the-merge"]])
+def test_both_is_a_dry_run_only(box: Box, mode: list[str]) -> None:
+    box.garmin()  # #1
+    box.export()  # #2
+    result = box.run("both", "--strava", "2", "--garmin", "1", *mode)
+    assert result.returncode == 2, result.stdout
+    assert "dry run only" in result.stdout
+    assert "part 4b" in result.stdout
+    assert "ops/import.sh both --strava 2 --garmin 1 --dry-run" in result.stdout
+    assert not box.calls()
+    assert not box.unpacked.exists()
+
+
+@pytest.mark.parametrize("names", [("1", "1"), ("a_garmin_zorbald.quixley@mailzz.example.zip", "1")])
+def test_both_with_the_same_archive_twice_is_refused(box: Box, names: tuple[str, str]) -> None:
+    box.garmin()
+    box.export()
+    result = box.run("both", "--strava", names[0], "--garmin", names[1], "--dry-run")
+    assert result.returncode == 2
+    assert "--strava and --garmin name the same archive (#1)" in result.stdout
+    assert not box.calls()
+    assert "Zorbald" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("args", "said", "unpacked"), [
+    (["--strava", "1", "--garmin", "2"], "archive #1: this looks like a Garmin export", 1),  # mixed up
+    (["--strava", "2", "--garmin", "3"], "archive #3: this looks like neither a Garmin nor a Strava", 2),
+    (["--strava", "3", "--garmin", "1"], "archive #3: this looks like neither", 1),
+])
+def test_both_refuses_an_archive_of_the_wrong_kind_right_after_unpacking(box: Box, args: list[str], said: str,
+                                                                          unpacked: int) -> None:
+    box.garmin()  # 1
+    box.export("b_strava.zip")  # 2
+    archives.FINE["headerless_csv"](box.inbox / "c_other_Zorbald.zip")  # 3
+    result = box.run("both", *args, "--dry-run")
+    assert result.returncode == 4, result.stdout
+    assert said in result.stdout
+    assert "Nothing was read." in result.stdout
+    calls = box.calls()
+    assert len(calls) == unpacked  # Strava's first: a wrong one stops before Garmin's is unpacked
+    assert not any("trailden-web" in call for call in calls)
+    assert box.stamps() == []
+    assert "Zorbald" not in result.stdout + result.stderr
+
+
+def test_both_unpacks_stravas_then_garmins_and_reads_them_together(box: Box) -> None:
+    garmin = box.garmin()  # #1 (by name)
+    strava = box.export()  # #2
+    result = box.run("both", "--garmin", "1", "--strava", "2", "--dry-run", "--athlete-id", "3")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr == ""
+    first, second, web_call = box.calls()
+    for call, number in ((first, 2), (second, 1)):  # Strava's first, whatever the order of the flags
+        words = call.split()
+        assert "--unit=trailden-import" in words
+        assert f"--property=ReadWritePaths={box.unpacked}" in words
+        assert " unpack --archive-from-stdin --into " in call
+        assert call.endswith(f" --number {number}")
+    found = re.search(r"import_both --strava (\S+) --garmin (\S+) --dry-run --strava-number 2 "
+                      r"--garmin-number 1 --athlete-id 3$", web_call)
+    assert found is not None, web_call
+    stamps = [Path(found.group(1)), Path(found.group(2))]
+    assert stamps[0] != stamps[1]
+    for stamp in stamps:
+        assert re.fullmatch(re.escape(str(box.unpacked)) + r"/\d{8}T\d{6}Z", str(stamp))
+    assert (box.sandbox.fake / "web-folders").read_text().splitlines() == [f"there: {s.name}" for s in stamps]
+    assert "Step 2 of 2: reading it as the app user (--dry-run)" in result.stdout
+    assert "everything from TRAILDEN BOTH IMPORTS on" in result.stdout
+    assert box.stamps() == []
+    assert result.stdout.count("The unpacked files were removed.") == 2
+    for marker in [*MARKERS, "mailzz", f"{box.inbox}/"]:
+        assert marker not in first + second + web_call, marker
+        assert marker not in result.stdout + result.stderr, marker
+    assert (box.sandbox.fake / "stdin").read_bytes() == os.fsencode(strava) + os.fsencode(garmin)
+
+
+@pytest.mark.parametrize(("args", "again"), [
+    (["both", "--strava", "2", "--garmin", "1", "--dry-run"],
+     "ops/import.sh both --strava 2 --garmin 1 --dry-run"),
+    (["garmin", "1", "--dry-run", "--compare", "2"], "ops/import.sh garmin 1 --dry-run --compare 2"),
+])
+def test_a_failed_unpacking_says_how_to_run_it_again(box: Box, args: list[str], again: str) -> None:
+    box.garmin()
+    box.export()
+    (box.sandbox.fake / "unpack-fails-1").touch()
+    result = box.run(*args)
+    assert result.returncode == 2
+    assert f"for example: {again} --max-total-gb 200" in result.stdout
+    assert box.stamps() == []
