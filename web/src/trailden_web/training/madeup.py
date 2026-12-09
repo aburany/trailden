@@ -28,6 +28,12 @@ trip), the trip's workouts at a made-up **park** there (its loops as laps of the
 as laps in its world. The places were picked to be nobody's address (open country, high mountains, inside a
 large public park, open sea). The indoor rides and the pool swims have no positions.
 
+**Workouts entered by hand** (no file; importer part 2): every Monday, a rest day for the files, has one, as
+a row of a source's list would give it (``plan_entered``, its own random generator, so the files above stay
+what they were): a gym session with a rating in even weeks, a walk without a rating (a distance, some
+climbing) in the weeks after them, and a circuit with a rating and no distance in the weeks before. Their day
+comes from the home zone (no offset is recorded).
+
 Where the athlete was (``days.day_of`` decides the day from it). At home, in Budapest (the default home
 zone), the start times are as planned, and a file from the watch (FIT, but not the indoor rides: they come
 from an app) records Budapest's offset. **A trip**: nine days from 10 % of the span on (so a short span has it
@@ -43,6 +49,7 @@ import math
 import random
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from trailden_engine.testing.synth import (
@@ -57,6 +64,9 @@ from trailden_engine.testing.synth import (
     to_gpx,
     to_tcx,
 )
+
+if TYPE_CHECKING:
+    from trailden_web.training.entered import EnteredWorkout
 
 EASY_BLOCK = (0.30, 0.45)
 HARD_BLOCK = (0.60, 0.80)
@@ -332,3 +342,55 @@ def _day(when: date, week: int, weekday: int, block: str, j: list[float],
     parts = _car_drive(run) if variant == CAR_DRIVE else (run, Leg(600, 3.1, 144, cadence=83, climb_m=-80.0))
     return "run", "fit", False, Scenario(parts, "running", start=_start(when, 9, j[2]), origin=ORIGIN,
                                         serial_number=serial)
+
+
+@dataclass(frozen=True)
+class EnteredPlanned:
+    """A workout entered by hand, as a row of a source's list gives it (``training.entered``)."""
+
+    day: int  # days from the start
+    name: str
+    start: datetime
+    family: str
+    sport: str  # the list's word for the type
+    elapsed_s: float
+    moving_s: float
+    distance_m: float | None
+    climb_m: float | None
+    rating: float | None
+
+    def workout(self) -> EnteredWorkout:
+        from trailden_web.training.entered import EnteredWorkout  # the web's model: loaded only here
+
+        return EnteredWorkout(start=self.start, family=self.family, sport=self.sport, indoor=False,
+                              elapsed_s=self.elapsed_s, moving_s=self.moving_s, distance_m=self.distance_m,
+                              climb_m=self.climb_m, rating=self.rating)
+
+
+def plan_entered(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
+                 days: int = DEFAULT_DAYS) -> list[EnteredPlanned]:
+    """The workouts entered by hand of ``days`` days from ``start`` (the module's text), in order. Pure: the
+    same arguments, the same plan; its own random generator, so ``plan`` is not changed by it."""
+    rng = random.Random(f"made-up entered {seed}")  # noqa: S311 (made-up workouts, not a secret)
+    out: list[EnteredPlanned] = []
+    for day in range(days):
+        when = start + timedelta(days=day)
+        jitter = [rng.uniform(-1.0, 1.0) for _ in range(3)]
+        if when.weekday() != 0:
+            continue
+        week = day // 7
+        if week % 2 == 0:
+            seconds = float(_seconds(45, jitter[0]))
+            out.append(EnteredPlanned(day, "Gym by hand", _start(when, 17, jitter[1]), "strength",
+                                      "Weight Training", seconds, seconds, None, None,
+                                      6.0 + round(2 * (jitter[2] + 1)) / 2))
+        elif week % 4 == 1:
+            moving = float(_seconds(50, jitter[0]))
+            out.append(EnteredPlanned(day, "Evening walk", _start(when, 16, jitter[1]), "walk_hike", "Walk",
+                                      moving + 300.0, moving, round(4500.0 + 300.0 * jitter[2], 1), 30.0,
+                                      None))
+        else:
+            seconds = float(_seconds(30, jitter[0]))
+            out.append(EnteredPlanned(day, "Circuit", _start(when, 17, jitter[1]), "other", "Workout",
+                                      seconds, seconds, None, None, 7.0))
+    return out

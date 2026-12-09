@@ -12,6 +12,14 @@ Strava's export, and the dry run checks it on the data (``pair_outcome``):
 - the second copies (16, 18, 31, 38, 51) belong to the detailed block: seconds, **metres**, beats per minute
   and the effort as decimals, Commute as ``0.0``/``1.0`` (recalled; the dry run counts the shapes).
 
+Ákos' export (dry run, 9 Dec) confirmed the second Distance (18) is metres, and showed the first (7) mixing
+units: kilometres, metres, and numbers written with a comma (swims in metres with a thousands separator).
+So a workout without a file (part 2) takes its distance from 18 only, never from 7; its times from 16 (6 only
+when 16 is missing) and Moving Time (17, where the inventory showed it); its climbing from Elevation Gain (21,
+the same detailed block, in metres: its place and unit are recalled, never shown, so a moved one stops the
+real mode like any other). Each number is read by ``entered_number``: a plain decimal in its range, else a
+code.
+
 Each column read has the place (one-based) Ákos' export has it in (inventory, 8 Dec). A column at another
 place is ``moved``: the dry run says so, and the real import refuses to run (``HeaderCheck.usable_for_real``).
 
@@ -68,7 +76,9 @@ COLUMNS: tuple[Column, ...] = (
     Column("commute_1", "Commute", 1, 10),
     Column("filename", "Filename", 1, 13),
     Column("elapsed_time_2", "Elapsed Time", 2, 16),
+    Column("moving_time", "Moving Time", 1, 17),
     Column("distance_2", "Distance", 2, 18),
+    Column("elevation_gain", "Elevation Gain", 1, 21),
     Column("max_heart_rate_2", "Max Heart Rate", 2, 31),
     Column("relative_effort_2", "Relative Effort", 2, 38),
     Column("perceived_exertion", "Perceived Exertion", 1, 44),
@@ -326,12 +336,54 @@ def pair_outcome(pair: str, first: str, second: str) -> str:
     return "agree" if abs(one_value - two_value) <= tolerance else "disagree"
 
 
+# What a number of a row without a file (part 2) may be: from 0 to these. Over: ``too_large`` (not the
+# quirk of a unit, a number that is no time, distance or climb of a workout).
+MAX_SECONDS = 14 * 24 * 3600.0  # the engine's longest workout (``trailden_engine.track.MAX_DURATION_S``)
+MAX_METRES = 10_000_000.0  # 10,000 km
+MAX_CLIMB_METRES = 100_000.0
+
+
+class NumberCode(StrEnum):
+    """How a number of a row without a file read."""
+
+    READ = "read"
+    MISSING = "missing"  # an empty cell
+    UNREADABLE = "unreadable"  # not a plain decimal number
+    UNREADABLE_COMMA = "unreadable_comma"  # written with a comma (a thousands separator, a decimal comma)
+    NEGATIVE = "negative"
+    TOO_LARGE = "too_large"
+
+
+def entered_number(text: str, upper: float) -> tuple[NumberCode, float | None]:
+    """A number of a row without a file: a plain decimal from 0 to ``upper``, else its code (never a guess:
+    "1,500" is not read as 1500)."""
+    stripped = text.strip()
+    if not stripped:
+        return NumberCode.MISSING, None
+    value = number(stripped)
+    if value is None:
+        return (NumberCode.UNREADABLE_COMMA if _with_comma(stripped) else NumberCode.UNREADABLE), None
+    if value < 0:
+        return NumberCode.NEGATIVE, None
+    if value > upper:
+        return NumberCode.TOO_LARGE, None
+    return NumberCode.READ, value
+
+
 PERCEIVED_EXERTION_MAX = 10.0
 
 
 def perceived_exertion(text: str) -> str:
     """``empty``, ``present`` (a number over 0 and at most 10) or ``invalid``."""
+    return rating(text)[0]
+
+
+def rating(text: str) -> tuple[str, float | None]:
+    """The Perceived Exertion: ``empty``, ``present`` with its value (a number over 0 and at most 10), or
+    ``invalid``."""
     if not text.strip():
-        return "empty"
+        return "empty", None
     value = number(text.strip())
-    return "present" if value is not None and 0 < value <= PERCEIVED_EXERTION_MAX else "invalid"
+    if value is not None and 0 < value <= PERCEIVED_EXERTION_MAX:
+        return "present", value
+    return "invalid", None

@@ -24,6 +24,10 @@ stage-A row, from the row's columns (start, offset, family, distance, moving tim
 Ten years of a workout a day are read in tens of milliseconds (web README, "Best efforts, records, streaks
 and totals").
 
+A workout without a file (entered by hand, importer part 2) is in the streaks and the totals through its
+stage-A row (its totals only, as its list gives them: ``records.store_entered``), and never in the records
+(``records.stored_items`` leaves it out).
+
 Every result says whether it is up to date (``Freshness``): something that will change it may still wait for
 the worker (``pending``), or stored rows are of another engine version or other settings (``outdated``: the
 next update's recompute works them out again). Nothing here writes, and nothing is logged.

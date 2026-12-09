@@ -116,6 +116,9 @@ class Workout(Schema):
     avg_speed_mps: float | None  # cleaned distance over moving time; None: no distance (or 0), or pending
     load_points: float | None  # None: pending
     pending: bool  # its rows wait for the worker: no numbers until they are there
+    # False: a workout without a file, entered by hand (a row of Strava's list): its numbers are the list's,
+    # and it has no map, no charts and no records.
+    has_file: bool
 
 
 class WorkoutPage(Schema):
@@ -217,13 +220,14 @@ class WorkoutEditIn(Schema):
 
 class AsRecorded(Schema):
     """What the workout's file said about itself: not cleaned (a car drive is in it), never a page's main
-    number. A page shows it apart, named as such."""
+    number. A page shows it apart, named as such. For a workout without a file (``has_file`` false): what the
+    source's list said, as it read cleanly (either time may be missing), and its rating."""
 
-    sport: str | None  # the sport and sub sport as the file names them
+    sport: str | None  # the sport and sub sport as the file names them (without a file: the list's type)
     sub_sport: str | None
     has_gps: bool
-    elapsed_s: float
-    timer_s: float
+    elapsed_s: float | None  # None: a workout without a file whose list gave none
+    timer_s: float | None  # the timer's time; without a file, the list's moving time (None: none)
     distance_m: float | None
     distance_source: str  # "device", "gps" or "none"
     ascent_m: float | None
@@ -234,6 +238,7 @@ class AsRecorded(Schema):
     avg_power: float | None
     max_power: float | None
     avg_cadence: float | None
+    perceived_exertion: float | None  # the list's rating of a workout without a file (CR-10); None: none
 
 
 class RecordUnit(StrEnum):
@@ -346,7 +351,10 @@ class ChartData(Schema):
 
 
 class WorkoutChart(Schema):
-    chart: ChartData | None  # None when the streams can't be read: see problem
+    """None, with no problem: a workout without a file (it has no streams). None with a problem: its streams
+    can't be read."""
+
+    chart: ChartData | None  # None when the streams can't be read (see problem), or there are none
     problem: str | None  # a fixed code, such as "streams_missing"
 
 

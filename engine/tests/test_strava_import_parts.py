@@ -59,8 +59,11 @@ def test_the_diagnosis_tells_white_space_and_a_bom_before_the_declaration_from_o
         prefix: bytes, damage: XmlDamage, code: str, document: bytes) -> None:
     data = prefix + document
     assert xml_damage(data) is damage
-    # The readers are not tolerant: every prefix but the harmless ones is refused as before.
-    assert code_of(data) == code
+    # Since part 2 the TCX reader reads past white space and BOMs before the declaration; the GPX reader does
+    # not, and every other prefix is refused as before.
+    tolerated = document is TCX and damage in (XmlDamage.WHITESPACE_BEFORE_DECLARATION,
+                                                 XmlDamage.BOM_BEFORE_DECLARATION)
+    assert code_of(data) == ("ok" if tolerated else code)
     if damage in (XmlDamage.WHITESPACE_BEFORE_DECLARATION, XmlDamage.BOM_BEFORE_DECLARATION):
         assert without_prefix(data) == document
         assert diagnose(load_bytes(data)).read_without_prefix == "ok"
@@ -86,10 +89,11 @@ def test_a_prefix_that_reads_into_a_file_with_no_samples_says_so() -> None:
     assert found.read_without_prefix == "no_samples"
 
 
-def test_the_reader_itself_is_unchanged() -> None:
-    with pytest.raises(EngineError) as raised:
-        read_tcx(b"  " + TCX)
-    assert raised.value.code.value == "xml_malformed"
+def test_the_tcx_reader_reads_past_the_prefix_and_the_gpx_reader_does_not() -> None:
+    assert read_tcx(b"  " + TCX).segments == read_tcx(TCX).segments
+    assert code_of(b"  " + GPX) == "xml_malformed"
+    # Damage behind the prefix is still damage.
+    assert code_of(b"   " + TCX[: len(TCX) // 2]) == "xml_malformed"
 
 
 # ------------------------------------------------------------------ the made-up export
@@ -121,7 +125,14 @@ def test_the_made_up_export_has_the_real_header_and_every_case(tmp_path: Path) -
     kinds = {row.file for row in export.rows}
     assert {"", "fit", "fit.gz", "gpx", "gpx.gz", "tcx", "tcx.gz", "missing", "odd"} <= kinds
     contents = {row.content for row in export.rows}
-    assert contents >= {"same_as_first", "no_points", "spaces", "spaces_bom", "cut"}
+    assert contents >= {"same_as_first", "no_points", "spaces", "spaces_bom", "newlines", "cut"}
+    # Rows without a file of every family Strava's types map to (the web app maps them), with and without a
+    # rating.
+    by_hand = [row for row in export.rows if not row.file]
+    assert {"Run", "Ride", "Swim", "Walk", "Hike", "Nordic Ski", "Rowing", "Weight Training", "Yoga",
+            "Workout"} <= {row.activity_type for row in by_hand}
+    assert any(row.perceived_exertion for row in by_hand)
+    assert any(not row.perceived_exertion for row in by_hand)
     assert {"routes/7391739001.gpx", "routes/7391739002.gpx", "routes.csv", *export.unreferenced} <= names
     assert all(not name or name in names for row, name in zip(export.rows, export.filenames, strict=True)
                if row.file not in ("missing", "odd"))

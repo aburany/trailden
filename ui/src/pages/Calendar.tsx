@@ -3,6 +3,7 @@
 // what it gets. The month is in the address (`/calendar?month=2026-11`); without one, the server's today decides.
 // Today is marked from `me` (the server's today). On a phone: the block's small form, a grid of days with a dot
 // per workout and the chosen day's list below; on a large screen the list shows when a day's "+ N more" is chosen.
+// A workout entered by hand (no file) has a hollow dot, and its badge in the day's list.
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ApiError } from '../api/client'
@@ -14,7 +15,7 @@ import { Heading, Subheading } from '../catalyst/heading'
 import { Link } from '../catalyst/link'
 import { Text, TextLink } from '../catalyst/text'
 import { NONE, dayOfMonth, duration, formatDay, formatMonth, isMonth, km, points, wallClock } from '../format/units'
-import { SPORTS, rateText, workoutName } from '../sport'
+import { ENTERED_BY_HAND, SPORTS, rateText, workoutName } from '../sport'
 import { Problem } from './Problem'
 
 function monthHref(month: string | null): string | null {
@@ -37,17 +38,27 @@ function details(workout: Workout): string {
   return parts.join(' · ')
 }
 
-/** One line of a large cell: the sport and its distance or time, a link to the workout. */
+/** A workout's dot: its sport's colour, hollow when it was entered by hand. */
+function dotOf(workout: Workout): string {
+  const sport = SPORTS[workout.sport]
+  return workout.has_file ? sport.dot : `bg-transparent ring-1 ring-inset ${sport.ring}`
+}
+
+/** One line of a large cell: the sport and its distance or time, a link to the workout. A workout entered by hand
+ * has a hollow dot, and says so to a screen reader and in its title (the cell has no room for a badge). */
 function Entry({ workout }: { workout: Workout }) {
   const sport = SPORTS[workout.sport]
+  const byHand = !workout.has_file
   return (
     <Link
       href={`/workouts/${workout.id}`}
-      title={workoutName(workout)}
+      title={byHand ? `${workoutName(workout)} (${ENTERED_BY_HAND.toLowerCase()})` : workoutName(workout)}
       data-entry={workout.id}
+      data-by-hand={byHand ? '' : undefined}
       className="group flex min-w-0 items-center gap-1.5 rounded-sm hover:text-zinc-950 dark:hover:text-white"
     >
-      <span aria-hidden="true" className={`size-1.5 flex-none rounded-full ${sport.dot}`} />
+      <span aria-hidden="true" className={`size-1.5 flex-none rounded-full ${dotOf(workout)}`} />
+      {byHand && <span className="sr-only">{ENTERED_BY_HAND}:</span>}
       <span className="min-w-0 truncate font-medium text-zinc-950 group-hover:underline dark:text-white">{sport.label}</span>
       <span className="ml-auto flex-none text-zinc-500 tabular-nums dark:text-zinc-400">{measure(workout)}</span>
     </Link>
@@ -108,6 +119,7 @@ function DayPanel({ calendar, day }: { calendar: CalendarAnswer; day: string }) 
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs/5 text-zinc-500 dark:text-zinc-400">
                     <Badge color={sport.badge}>{sport.label}</Badge>
                     <time dateTime={workout.local_start}>{wallClock(workout.local_start)}</time>
+                    {!workout.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
                     {workout.pending && <Badge color="amber">Pending</Badge>}
                   </div>
                 </div>
@@ -157,7 +169,7 @@ function Month({ calendar, today, empty }: { calendar: CalendarAnswer; today: st
       today: day.day === today,
       selected: day.day === selected,
       entries: day.workouts.map((workout) => ({ key: String(workout.id), content: <Entry workout={workout} /> })),
-      dots: day.workouts.map((workout) => ({ key: String(workout.id), className: SPORTS[workout.sport].dot })),
+      dots: day.workouts.map((workout) => ({ key: String(workout.id), className: dotOf(workout) })),
     })),
     aside: <Totals totals={week.totals} />,
   }))

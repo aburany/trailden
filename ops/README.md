@@ -779,8 +779,9 @@ export** (each says what it should print):
 importer and the merge of the same workout from both sources exist; then both exports go in at once. Until then
 `ops/import.sh` runs the Strava importer as a **dry run**: it reads the whole archive, says what the real import
 would do, and **writes nothing** (no row in the database, no file in the data folder, no report file). It prints
-counts and fixed codes only, so you can paste it. It also answers the open questions of the inventory: how many rows
-have no file, the date format, whether Strava's types are known, why the TCX files fail.
+counts and fixed codes only, so you can paste it. Its first run (9 Dec) answered the inventory's open questions (764
+rows with a file, 126 without; the date shape; every type known; the TCX cause, since fixed). Since importer part 2 it
+also says what the rows without a file would come in with (they come in as simple workouts, entered by hand).
 
 1. The Strava ZIP is in the inbox already (you described it with `ops/inventory.sh`).
 2. In the container, as root, from `/opt/training/app`:
@@ -797,19 +798,23 @@ have no file, the date format, whether Strava's types are known, why the TCX fil
 **What the dry run prints** (each line a fixed text and a number; never a name, date, id, place, file name, gear or
 type word):
 
-- `activities.csv`: columns in the header, how many of the 16 columns the importer reads are at the place your
-  export has them (a moved one is named by our own key, e.g. `moved: filename`), rows (without the header), rows of
-  another width.
-- rows: with a file and without one (the ones entered by hand: they come in part 2), valid activity ids, ids two
-  rows share, and how many rows the real import would store.
+- `activities.csv`: columns in the header, how many of the 18 columns the importer reads are at the place your
+  export has them (a moved one is named by our own key, e.g. `moved: filename`; part 2 added `moving_time`, column
+  17, where the inventory showed it, and `elevation_gain`, column 21, recalled but never shown: a `moved:
+  elevation_gain` line would mean the real import refuses until the code is put right), rows (without the
+  header), rows of another width.
+- rows: with a file and without one (the ones entered by hand), valid activity ids, ids two rows share, and how many
+  rows the real import would store: **with a file** (their files and names) and **without a file** (simple workouts,
+  part 2).
 - the files the rows name: found, missing from the archive, a name of an unexpected shape; the activity files no row
   names, by type (`fit`, `fit.gz`, `gpx`, `gpx.gz`, `tcx`, `tcx.gz`, `other`); the routes (files, `routes.csv` rows:
   planned routes, not workouts, not imported).
-- per file type, the engine's outcome by code (`ok`, `no_samples`, `xml_malformed`, ...), each file once; and for a
-  file refused as `xml_malformed`, **why**: `whitespace_before_declaration` (only spaces or line ends before
-  `<?xml`, the suspected Strava quirk), `bom_before_declaration` (a byte order mark where the parser refuses one),
-  `leading_junk_and_other_damage` or `other_damage`, and whether it reads with that prefix taken away. The reader is
-  not changed yet: this only confirms the cause.
+- per file type, the engine's outcome by code (`ok`, `no_samples`, `xml_malformed`, ...), each file once, and for
+  the TCX files how many were read past white space before the declaration (Strava's quirk: the TCX reader reads
+  past it since part 2, so your 16 should now be `ok` and counted on this line); and for a file still refused as
+  `xml_malformed`, **why**: `whitespace_before_declaration` (only spaces or line ends before `<?xml`: now only a GPX
+  file would say it), `bom_before_declaration` (a byte order mark where the parser refuses one),
+  `leading_junk_and_other_damage` or `other_damage`, and whether it reads with that prefix taken away.
 - `Activity Date` by shape: `english` (`Jul 15, 2031, 6:00:00 AM`), `english_narrow_space` (the same with a narrow
   no-break space before `AM`), `iso`, `missing`, `unknown_shape`, `invalid`.
 - `Activity Type`: `mapped` (a type from Strava's public list), `unknown`, `missing`. Counts only: not even which
@@ -819,7 +824,17 @@ type word):
   miles; how each Commute column is written.
 - the names of the rows with a file, after the edit form's rule: present, kept, cleaned, refused (too long, a
   character the form refuses) or empty.
-- the rows with a perceived exertion (for part 2), and how many of them have no file.
+- **the rows without a file (entered by hand): simple workouts** (part 2): how many; how many would come in, and
+  why the others wouldn't (`id_not_valid`, `id_repeated`, `date_not_read`, `type_not_mapped`, `no_time`: neither a
+  moving nor an elapsed time over 0); per column used, how it read: `Elapsed Time (16)`, `Elapsed Time (6, where 16
+  is missing)`, `Moving Time (17)`, `Distance (18, metres)` (never the first Distance, whose unit varies),
+  `Elevation Gain (21)`, each `read`, `missing`, `unreadable`, `unreadable_comma`, `negative` or `too_large` (a value
+  that doesn't read is left empty, never guessed), and `Perceived Exertion` `present`, `empty` or `invalid`; and of
+  those that would come in: with a rating (their load from it) and without (from the time alone), without a moving
+  time (the elapsed time counts), with a distance from column 18 and without one, indoors (a virtual type), and how
+  many per sport family (the engine's family words, never Strava's type words).
+- the rows with a perceived exertion, and how many of them have no file (only those keep it: a workout with a file
+  keeps its name only).
 - the same content twice in the archive (groups, extra copies).
 - each file's content against what is stored already: the same sha256, the same FIT file_id (serial number and time
   created), none (the fuzzy tier comes with the merge); and how many of the rows' Strava records are stored. With
@@ -848,8 +863,9 @@ Then it removes the unpacked folder as the app user (or says where it is). A Ctr
 is harmless for a dry run), so the script leaves the folder and says where it is. `--athlete-id N` is passed on to
 the command, for an app with more than one athlete (it refuses to guess); there is one, you.
 
-What only the NAS can show: the dry run's numbers on your archive (how many rows have no file, the date shape, the
-types, the TCX cause); how long step 2 takes on 764 files (the engine reads each once; about the inventory's time);
+What only the NAS can show: the dry run's numbers on your archive (since part 2: whether Elevation Gain is at its
+recalled place, how the rows without a file read, and that the 16 TCX files now read); how long
+step 2 takes on 764 files (the engine reads each once; about the inventory's time);
 that `manage.sh`'s unit can read `/srv/training/data/unpacked` (it is the app user's own folder, as for the inventory's
 report). The unpacking runs in a sandbox already proven by the inventory.
 

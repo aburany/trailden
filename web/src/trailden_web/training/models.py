@@ -176,9 +176,23 @@ class RawFile(models.Model):
         return f"RawFile {self.pk}"  # never the hash, a path or a serial number: it would end up in logs
 
 
+def with_file() -> Q:
+    """The activities (a filter on ``Activity``) that came from a file: the only ones with streams, curves,
+    best efforts of their own, a route and charts. **One test for "has a file"**: every rule about a row that
+    is missing or stale for want of a file (the version recompute, the freshness answers, the route readers)
+    asks it, so a workout without a file is never read as pending, missing or outdated for that."""
+    return Q(has_file=True)
+
+
 class Activity(models.Model):
     """One workout: the canonical record. The values are the engine's; the athlete's own are apart
-    (ActivityEdit)."""
+    (ActivityEdit).
+
+    **A workout without a file** (``has_file`` False, importer part 2: a row of Strava's list entered by
+    hand) is a simple workout: its values are the source's list's (``training.entered``), with no streams
+    (``streams_path`` ""), no positions, no samples. It counts in the list, the calendar, the totals, the
+    streaks and the fitness model; it has no curves, no route, no charts and no records. Its source's entry
+    (``SourceRecord.activity``) holds its identity and the source's name and rating."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     start_time = models.DateTimeField()  # UTC
@@ -186,13 +200,16 @@ class Activity(models.Model):
     # file recorded none, and the athlete's home zone decides the day. No local date is stored: for a file
     # without an offset it would go stale when the home zone changes. Which day: days.day_of.
     utc_offset_min = models.SmallIntegerField(null=True, blank=True)
-    sport = models.TextField(null=True, blank=True)  # as the file says
+    sport = models.TextField(null=True, blank=True)  # as the file says (without a file: as the source's list)
     sub_sport = models.TextField(null=True, blank=True)
     family = models.CharField(max_length=16, choices=choices(SPORT_FAMILIES))
     indoor = models.BooleanField()
-    # The engine's Summary.
-    elapsed_s = models.FloatField()
-    timer_s = models.FloatField()
+    # True: it came from a file (``ActivitySource``). False: a workout without a file (see above).
+    has_file = models.BooleanField(default=True)
+    # The engine's Summary. Without a file: the source's elapsed and moving time, each None when the source
+    # gave none that reads cleanly (never both: ``training.entered``).
+    elapsed_s = models.FloatField(null=True, blank=True)
+    timer_s = models.FloatField(null=True, blank=True)
     distance_m = models.FloatField(null=True, blank=True)
     distance_source = models.CharField(max_length=16)
     ascent_m = models.FloatField(null=True, blank=True)
@@ -220,6 +237,14 @@ class Activity(models.Model):
                                    name="training_activity_family_known"),
             models.CheckConstraint(condition=_relative_path("streams_path"),
                                    name="training_activity_streams_relative"),
+            # A workout from a file has its summary's times and a streams file; one without a file has no
+            # streams, no samples, no positions, and at least one of its two times.
+            models.CheckConstraint(
+                condition=Q(has_file=True, elapsed_s__isnull=False, timer_s__isnull=False)
+                & ~Q(streams_path="")
+                | (Q(has_file=False, streams_path="", sample_count=0, has_gps=False)
+                   & (Q(elapsed_s__isnull=False) | Q(timer_s__isnull=False))),
+                name="training_activity_file_or_entered"),
             # The engine's bounds (trailden_engine.days): UTC-12:00 to UTC+14:00, in 15-minute steps.
             models.CheckConstraint(
                 condition=Q(utc_offset_min__isnull=True)
@@ -287,14 +312,23 @@ class SourceRecord(models.Model):
     source stored first (the same content): the entry still names it. Several entries can name one file (the
     same recording uploaded twice); which name a page shows is a fixed rule (``activities_read``). ``name`` is
     the name after the edit form's rule (``names.checked_source_name``): ``""`` when the source gave none or
-    the rule refused it."""
+    the rule refused it.
+
+    ``activity``: the workout this entry made when it has **no file** (entered by hand: importer part 2), one
+    workout per entry. Never both a file and such a workout. ``perceived_exertion``: the source's rating of
+    the session (CR-10), kept for such a workout only (its load counts it unless the athlete gave his own:
+    ``ActivityEdit.rpe``); an entry with a file keeps its name only (Ákos, 8 Dec)."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     connection = models.ForeignKey(SourceConnection, on_delete=models.PROTECT, related_name="records")
     source_id = models.CharField(max_length=200)  # the source's own id for the workout (never logged)
     raw_file = models.ForeignKey(RawFile, on_delete=models.PROTECT, null=True, blank=True,
                                  related_name="source_records")
+    # Set to NULL when the workout is deleted: a later import of the entry then makes it again.
+    activity = models.ForeignKey(Activity, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name="source_records")
     name = models.TextField(blank=True)
+    perceived_exertion = models.FloatField(null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(default=timezone.now)
 
@@ -305,6 +339,14 @@ class SourceRecord(models.Model):
             models.UniqueConstraint(fields=["athlete", "connection", "source_id"],
                                     name="training_sourcerecord_one_per_id"),
             models.CheckConstraint(condition=~Q(source_id=""), name="training_sourcerecord_id_given"),
+            models.UniqueConstraint(fields=["activity"], condition=Q(activity__isnull=False),
+                                    name="training_sourcerecord_one_per_workout"),
+            models.CheckConstraint(condition=Q(raw_file__isnull=True) | Q(activity__isnull=True),
+                                   name="training_sourcerecord_file_or_workout"),
+            models.CheckConstraint(
+                condition=Q(perceived_exertion__isnull=True)
+                | (Q(raw_file__isnull=True) & Q(perceived_exertion__gt=0) & Q(perceived_exertion__lte=10)),
+                name="training_sourcerecord_rating"),
         ]
 
     def __str__(self) -> str:

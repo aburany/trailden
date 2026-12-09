@@ -10,6 +10,10 @@ request (the new sport, the new load), and the records and the fitness rows wait
 freshness answer says "pending"); a new name alone is written and nothing else (``processing.save_edit``).
 It waits a few seconds at most for the athlete's lock (a recompute may hold it for minutes): ``409 busy``.
 
+A workout without a file (entered by hand, importer part 2) answers the same: its numbers are its list's, its
+route is ``none`` and its chart is ``null`` with no problem (it has no streams: never an error), and the edit
+form works (his own RPE counts for its load over the list's).
+
 Through the readers only (``activities_read.detail``, ``records_read.activity_entries``, ``display_read``).
 Another athlete's workout is a 404, the same as no such workout. The id is the one value in the path: a
 number, never a date, a name or a place (a path is logged). **The route answer holds positions**: it is the
@@ -148,7 +152,7 @@ def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
     found = _found(activities_read.detail(who, workout_id))
     entries = records_read.activity_entries(who, workout_id)
     heart_rate = power = None
-    if not found.workout.pending:
+    if not found.workout.pending and found.workout.has_file:
         # The whole workout as one bucket: the mean of its cleaned streams on the training seconds. A chart
         # the engine refuses costs the page its averages, never the page itself.
         try:
@@ -171,7 +175,8 @@ def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
             distance_source=recorded.distance_source, ascent_m=recorded.ascent_m,
             descent_m=recorded.descent_m, avg_speed_mps=recorded.avg_speed_mps,
             avg_heart_rate=recorded.avg_heart_rate, max_heart_rate=recorded.max_heart_rate,
-            avg_power=recorded.avg_power, max_power=recorded.max_power, avg_cadence=recorded.avg_cadence),
+            avg_power=recorded.avg_power, max_power=recorded.max_power, avg_cadence=recorded.avg_cadence,
+            perceived_exertion=recorded.perceived_exertion),
         avg_heart_rate=heart_rate, avg_power=power, load_method=found.load_method,
         load_confidence=found.load_confidence, outdated=found.outdated,
         records=[_badge(record) for record in entries.records],

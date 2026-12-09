@@ -2,6 +2,10 @@
 
 Garmin writes a new <Track> inside a lap when the timer is paused, so each Track counts as a stretch when
 the timer ran. Only the first <Activity> is read; more are counted.
+
+Strava's TCX export puts white space before the XML declaration (perhaps with a byte order mark): the file is
+read from its declaration on (``xmlsafe.from_declaration``: only white space and BOMs, at most 4 KB). The
+file's sha256 is the loader's, of the bytes as they came: leaving the prefix out changes nothing else.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ _EXTENSIONS = {"Speed", "Watts", "RunCadence"}
 
 
 def read_tcx(data: bytes) -> ReaderOutput:
-    root = xmlsafe.parse(data, Stage.TCX)
+    root = xmlsafe.parse(xmlsafe.from_declaration(data), Stage.TCX)
     if xmlsafe.local(root.tag) != "TrainingCenterDatabase":
         raise EngineError(ErrorCode.XML_UNEXPECTED_ROOT, Stage.TCX)
 

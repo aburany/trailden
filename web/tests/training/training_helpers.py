@@ -30,6 +30,7 @@ from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.days import home_zone_of
 from trailden_web.training.models import (
     Achievement,
+    Activity,
     ActivityLoad,
     ActivityRoute,
     ActivitySource,
@@ -174,8 +175,11 @@ def stage_a_items(athlete: Athlete) -> list[HistoryItem]:
 
 
 def fresh_records(athlete: Athlete, settings: RecordSettings | None = None) -> list[RecordEntry]:
-    """The records of a fresh ``records_of`` over the stored best efforts, by key."""
-    found = engine_records_of(stage_a_items(athlete), home_zone_of(athlete), settings)
+    """The records of a fresh ``records_of`` over the stored best efforts of the workouts from a file (one
+    without a file has a row for the streaks and totals, and never a record: importer part 2), by key."""
+    from_files = set(Activity.objects.of(athlete).filter(has_file=True).values_list("id", flat=True))
+    items = [item for item in stage_a_items(athlete) if item.ref in from_files]
+    found = engine_records_of(items, home_zone_of(athlete), settings)
     return sorted(found, key=lambda entry: entry.key)
 
 

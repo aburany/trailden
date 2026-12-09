@@ -435,6 +435,8 @@ export interface components {
             load_points: number | null;
             /** Pending */
             pending: boolean;
+            /** Has File */
+            has_file: boolean;
         };
         /** WorkoutPage */
         WorkoutPage: {
@@ -508,7 +510,8 @@ export interface components {
         /**
          * AsRecorded
          * @description What the workout's file said about itself: not cleaned (a car drive is in it), never a page's main
-         *     number. A page shows it apart, named as such.
+         *     number. A page shows it apart, named as such. For a workout without a file (``has_file`` false): what the
+         *     source's list said, as it read cleanly (either time may be missing), and its rating.
          */
         AsRecorded: {
             /** Sport */
@@ -518,9 +521,9 @@ export interface components {
             /** Has Gps */
             has_gps: boolean;
             /** Elapsed S */
-            elapsed_s: number;
+            elapsed_s: number | null;
             /** Timer S */
-            timer_s: number;
+            timer_s: number | null;
             /** Distance M */
             distance_m: number | null;
             /** Distance Source */
@@ -541,6 +544,8 @@ export interface components {
             max_power: number | null;
             /** Avg Cadence */
             avg_cadence: number | null;
+            /** Perceived Exertion */
+            perceived_exertion: number | null;
         };
         /**
          * RecordBadge
@@ -708,7 +713,11 @@ export interface components {
             /** High */
             high: (number | null)[];
         };
-        /** WorkoutChart */
+        /**
+         * WorkoutChart
+         * @description None, with no problem: a workout without a file (it has no streams). None with a problem: its streams
+         *     can't be read.
+         */
         WorkoutChart: {
             chart: components["schemas"]["ChartData"] | null;
             /** Problem */

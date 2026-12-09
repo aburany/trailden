@@ -5,7 +5,9 @@
 // chunk), the charts only with their numbers (ECharts' own chunk); while the line is pending (a recompute waits or
 // runs) the page asks for it again by itself (api/workout.ts), so the map appears when the worker has made it; a
 // line that is missing (nothing will make it before the next update) is said so, and not asked for again. The
-// second under a chart's pointer is marked on the map (`hover`).
+// second under a chart's pointer is marked on the map (`hover`). A workout without a file (entered by hand: a row
+// of Strava's list) is marked so: its numbers are its list's, it has no map, no charts and no records, and in place
+// of "as recorded" its page says what the list gave ("as entered").
 import { ChevronLeftIcon, MapIcon } from '@heroicons/react/20/solid'
 import { Suspense, useState } from 'react'
 import { useParams } from 'react-router'
@@ -21,7 +23,7 @@ import { Text } from '../catalyst/text'
 import { NONE, duration, formatDay, km, metres, points, speed, wallClock } from '../format/units'
 import { lazyPage } from '../lazyPage'
 import { badgeText, badgeValue } from '../records'
-import { SPORTS, rateLabel, rateText, workoutName } from '../sport'
+import { ENTERED_BY_HAND, SPORTS, rateLabel, rateText, workoutName } from '../sport'
 import { Problem } from './Problem'
 import { WorkoutEdit } from './WorkoutEdit'
 
@@ -100,6 +102,7 @@ function RowsNotice({ found, updating }: { found: WorkoutDetail; updating: boole
 }
 
 function Records({ found }: { found: WorkoutDetail }) {
+  if (!found.workout.has_file) return null // entered by hand: never in the records
   if (found.records.length === 0 && !found.records_pending) return null
   return (
     <section className="mt-10" aria-labelledby="records-heading">
@@ -153,6 +156,37 @@ function MapSection({ route, hover }: { route: WorkoutRoute | undefined; hover: 
           <RouteMap route={route} hover={hover} />
         </Suspense>
       </div>
+    </section>
+  )
+}
+
+/** What the list said of a workout entered by hand (no file): its type, times, distance, climb and rating, each as
+ * it read (a value that didn't is not there). */
+function AsEntered({ found }: { found: WorkoutDetail }) {
+  const r = found.as_recorded
+  const rows: [string, string][] = [
+    ['Type in the list', r.sport ?? NONE],
+    ['Elapsed time', duration(r.elapsed_s)],
+    ['Moving time', duration(r.timer_s)],
+    ['Distance', r.distance_m === null ? NONE : km(r.distance_m)],
+    ['Climb', metres(r.ascent_m)],
+    ['Rating (RPE)', r.perceived_exertion === null ? NONE : String(r.perceived_exertion)],
+  ]
+  return (
+    <section className="mt-12 rounded-lg bg-zinc-50 px-4 py-4 sm:px-6 dark:bg-white/5" aria-labelledby="entered-heading" data-as-entered>
+      <h2 id="entered-heading" className="text-sm/6 font-semibold text-zinc-950 dark:text-white">As entered</h2>
+      <p className="text-xs/5 text-zinc-500 dark:text-zinc-400">
+        This workout was entered by hand, without a file: the numbers above are what its list gave, and it has no
+        map, no charts and no records. Its load comes from a rating (yours, else the list&apos;s), else from its time.
+      </p>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
+        {rows.filter(([, value]) => value !== NONE).map(([name, value]) => (
+          <div key={name} className="min-w-0">
+            <dt className="truncate text-xs/5 text-zinc-500 dark:text-zinc-400">{name}</dt>
+            <dd className="truncate text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">{value}</dd>
+          </div>
+        ))}
+      </dl>
     </section>
   )
 }
@@ -223,6 +257,7 @@ export default function Workout() {
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm/6 text-zinc-500 dark:text-zinc-400">
         <Badge color={sport.badge}>{sport.label}</Badge>
         {w.indoor && <Badge color="zinc">Indoors</Badge>}
+        {!w.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
         <time dateTime={w.local_start}>
           {formatDay(w.day)}, {wallClock(w.local_start)}
         </time>
@@ -242,7 +277,7 @@ export default function Workout() {
       )}
       <Records found={found} />
       <MapSection route={route.data} hover={hover} />
-      {!w.pending && (
+      {!w.pending && w.has_file && (
         <section className="mt-10" aria-labelledby="charts-heading">
           <Subheading id="charts-heading">Charts</Subheading>
           <Text className="mt-1">
@@ -260,7 +295,7 @@ export default function Workout() {
       {route.isError && route.data === undefined && (
         <div className="mt-10"><Problem error={route.error} retry={() => void route.refetch()} /></div>
       )}
-      <AsRecorded found={found} />
+      {w.has_file ? <AsRecorded found={found} /> : <AsEntered found={found} />}
     </article>
   )
 }

@@ -14,6 +14,15 @@
   records: those made by other settings or another engine version are marked to be worked out again by their
   jobs (``fitness.mark_if_outdated``, ``records.mark_if_outdated``). Idempotent: run twice, the second run
   finds nothing to do.
+- A workout without a file (importer part 2) has no raw file to read again: its rows (its load and stage-A
+  row) are worked out again from its stored values when one is missing or of another engine version, and its
+  own engine version is brought up (``stale_entered``, ``recompute_entered``). A threshold recompute works
+  its load out again too (``processing.rederive``): no threshold counts there, so it comes out the same.
+
+**A TCX file stored as failed** before the reader read past the white space before its declaration (part 2)
+is read again by this same path: ``stale_raw_files`` takes every failed file of another engine version (the
+release that ships the tolerant reader sets a new ``ENGINE_VERSION``: the update's ``recompute --defer``),
+and with ``everything`` (``recompute --all``) every failed file whatever its version.
 
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
@@ -26,13 +35,21 @@ from datetime import datetime
 
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
-from trailden_engine.errors import ErrorCode
+from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import files, fitness, history, locks, processing, records, routes
 from trailden_web.training.codes import RawFileStatus
-from trailden_web.training.models import Activity, ActivityLoad, ActivitySource, LoadRecomputeMark, RawFile
+from trailden_web.training.models import (
+    Activity,
+    ActivityLoad,
+    ActivitySource,
+    LoadRecomputeMark,
+    RawFile,
+    with_file,
+)
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -134,9 +151,11 @@ def outdated_rows() -> Q:
 
 
 def missing_rows() -> Q:
-    """The activities whose curves, load, best efforts or route row is not there."""
-    return (Q(curves__isnull=True) | Q(load__isnull=True) | Q(best_efforts__isnull=True)
-            | Q(route__isnull=True))
+    """The activities whose curves, load, best efforts or route row is not there. A workout without a file has
+    a load and a stage-A row only (``processing.derive_entered``): no curves and no route are ever missing
+    there (``models.with_file``)."""
+    return (Q(load__isnull=True) | Q(best_efforts__isnull=True)
+            | (with_file() & (Q(curves__isnull=True) | Q(route__isnull=True))))
 
 
 def stale_activity() -> Q:
@@ -161,9 +180,38 @@ def stale_raw_files(athlete_id: int, *, everything: bool) -> list[int]:
     return sorted(ids)
 
 
+def stale_entered(athlete_id: int, *, everything: bool) -> list[int]:
+    """The workouts without a file whose rows the version recompute works out again, oldest first: every one
+    with ``everything``, else those with a row missing or out of date (``stale_activity``: for them, the load,
+    the stage-A row, or the activity's own engine version). They have no raw file to read again."""
+    found = Activity.objects.of(athlete_id).filter(has_file=False)
+    if not everything:
+        found = found.filter(stale_activity())
+    return list(found.order_by("start_time", "id").values_list("id", flat=True))
+
+
+def recompute_entered(athlete_id: int, activity_id: int) -> bool:
+    """The rows of one workout without a file worked out again from its stored values, and its engine version
+    brought up to this one (its values are the source's, so nothing else of it changes). False: no such
+    workout. Its own transaction, under the athlete's lock."""
+    with transaction.atomic():
+        locks.lock_athlete(athlete_id)
+        activity = Activity.objects.of(athlete_id).select_for_update().filter(pk=activity_id,
+                                                                              has_file=False).first()
+        if activity is None:
+            return False
+        if activity.engine_version != ENGINE_VERSION:
+            activity.engine_version = ENGINE_VERSION
+            activity.updated_at = timezone.now()
+            activity.save(update_fields=["engine_version", "updated_at"])
+        processing.derive_entered(activity, processing.edit_of(activity))
+    return True
+
+
 def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
     """Read again the raw files of stale activities, and retry failed or waiting files. Each file in a
-    transaction of its own."""
+    transaction of its own. Then the workouts without a file whose rows are stale (``stale_entered``): their
+    rows again from their stored values, each in a transaction of its own."""
     counts = Counts()
     for raw_file_id in stale_raw_files(athlete_id, everything=everything):
         had_activity = ActivitySource.objects.of(athlete_id).filter(raw_file_id=raw_file_id).exists()
@@ -183,6 +231,17 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
                 counts.activities += 1
             else:
                 counts.retried += 1
+    for activity_id in stale_entered(athlete_id, everything=everything):
+        try:
+            done = recompute_entered(athlete_id, activity_id)
+        except EngineError as exc:
+            counts.add_error(exc.code.value)
+            continue
+        except Exception as exc:  # noqa: BLE001 (one workout's failure stops no other: its class name only)
+            LOGGER.error("recompute of activity %s failed: %s", activity_id, type(exc).__name__)
+            counts.add_error(ErrorCode.INTERNAL.value)
+            continue
+        counts.activities += done
     # The fitness rows and the records: those of other settings or another engine version, or all with
     # ``everything``. The activities read again above marked them already.
     fitness.mark_if_outdated(athlete_id, everything=everything)
@@ -192,5 +251,7 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
 
 
 def athletes_with_data() -> list[int]:
-    """The athletes that have raw files: the ones a recompute of everybody looks at."""
-    return sorted(set(RawFile.objects.values_list("athlete_id", flat=True).distinct()))
+    """The athletes that have raw files or workouts (one without a file has no raw file): the ones a recompute
+    of everybody looks at."""
+    return sorted(set(RawFile.objects.values_list("athlete_id", flat=True).distinct())
+                  | set(Activity.objects.values_list("athlete_id", flat=True).distinct()))

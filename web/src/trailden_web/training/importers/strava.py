@@ -12,7 +12,12 @@ inventory's sandbox, then this as the app user). Nothing in the folder is truste
 
 **What comes in** (Ákos, 8 Dec): for a row with a file, its file (through ``store.store_file``, with the
 Strava activity id as the source id) and Strava's **name**, kept as the source's (``SourceRecord``), never as
-his own edit. The numbers come from the file. Rows without a file are counted, not imported (part 2).
+his own edit. The numbers come from the file. A row **without a file** (entered by hand, part 2) comes in as a
+simple workout (``training.entered``): its type, start, elapsed and moving time, distance (the second
+Distance column, in metres: never the first, whose unit varies), climbing (Elevation Gain) and Strava's
+rating, each as it reads cleanly (a number that doesn't is left empty and counted, never guessed), with
+Strava's name. It needs a valid id of its own, a date that reads, a type Strava has, and a moving or elapsed
+time over 0; a row without one of those is counted by its code and not imported.
 
 **The same content twice** (one recording uploaded twice): the file is stored once, with the **smallest**
 Strava activity id of the rows that name it as its source id; each row keeps its own record and name, and a
@@ -21,7 +26,10 @@ CSV doesn't change either; the order of imports doesn't change the name a page s
 stored first keeps that import's source id).
 
 **Idempotent:** a second import of the same archive finds every file stored (by sha256) and every record as it
-is: it opens no batch and writes nothing. A later export with a renamed workout updates the source's name.
+is: it opens no batch and writes nothing. A later export with a renamed workout updates the source's name. A
+workout without a file keeps the numbers of its first import (a later export changes its name only: the merge,
+part 3, decides what a source may change). An id whose entry already holds a file is never given a workout
+without one, nor the other way round (each counted).
 
 Only counts and fixed words leave this module: no name, date, id, type word, file name or path, in the report,
 an error or a log line.
@@ -43,16 +51,19 @@ from django.utils import timezone
 
 from trailden_engine.diagnosis import diagnose
 from trailden_engine.errors import EngineError
+from trailden_engine.load.codes import FAMILIES
 from trailden_engine.loading import MAX_INPUT_BYTES, load_bytes
 from trailden_engine.model import SourceFormat
 from trailden_engine.pipeline import read_loaded
+from trailden_engine.readers import xmlsafe
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, store
+from trailden_web.training import batches, entered, locks, store
 from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.importers import strava_csv
-from trailden_web.training.importers.strava_csv import DateCode, Flag, HeaderCheck
-from trailden_web.training.importers.strava_types import family_of
+from trailden_web.training.importers.strava_csv import DateCode, Flag, HeaderCheck, NumberCode
+from trailden_web.training.importers.strava_types import family_of, is_indoor
 from trailden_web.training.models import RawFile, SourceConnection, SourceRecord
 from trailden_web.training.names import CheckedName, NameCheck, checked_source_name
 
@@ -73,6 +84,16 @@ FILE_FOUND = "found"
 FILE_MISSING = "missing"  # the shape is right, but no such file in the archive
 FILE_UNEXPECTED = "unexpected_name"  # not activities/<digits>.<fit|gpx|tcx>[.gz]
 
+# Why a row without a file would not come in (part 2), in this order.
+NOT_IN_ID = "id_not_valid"
+NOT_IN_ID_REPEATED = "id_repeated"  # another row has the same id
+NOT_IN_DATE = "date_not_read"  # missing, of an unknown shape, or not a real time
+NOT_IN_TYPE = "type_not_mapped"  # missing, or a type Strava has not
+NOT_IN_TIME = "no_time"  # neither a moving nor an elapsed time over 0 that reads
+NOT_IN = (NOT_IN_ID, NOT_IN_ID_REPEATED, NOT_IN_DATE, NOT_IN_TYPE, NOT_IN_TIME)
+NUMBER_CODES = tuple(code.value for code in NumberCode)
+RATING_CODES = ("present", "empty", "invalid")
+
 
 class ImportRefused(Exception):
     """The import can't run. ``code`` is a fixed word, safe to print."""
@@ -92,6 +113,23 @@ class FileFacts:
     damage: str | None  # the XML diagnosis of an ``xml_malformed`` file
     read_without_prefix: str | None  # the engine's verdict on it without its prefix ("ok" or a code)
     fit_id: tuple[int, float] | None  # (serial number, time created as epoch seconds) of a FIT activity
+    # Read past white space or a BOM before its XML declaration (a TCX: Strava's quirk, read since part 2).
+    past_prefix: bool = False
+
+
+@dataclass(frozen=True)
+class EnteredFacts:
+    """What a row without a file comes in with (part 2), cell by cell, and the workout it makes (None: it
+    would not come in, ``not_in`` says why)."""
+
+    elapsed_16: NumberCode  # the second Elapsed Time
+    elapsed_6: NumberCode | None  # the first one: read only when the second is missing
+    moving: NumberCode
+    distance: NumberCode  # the second Distance (metres); the first is never read
+    climb: NumberCode  # Elevation Gain
+    rating: str  # "present", "empty" or "invalid"
+    not_in: str | None  # None: it would come in; else one of ``NOT_IN``
+    workout: EnteredWorkout | None
 
 
 @dataclass(frozen=True)
@@ -108,11 +146,17 @@ class RowFacts:
     perceived: str  # strava_csv.perceived_exertion
     pairs: dict[str, str]  # strava_csv.pair_outcome, by pair
     commute_shapes: tuple[Flag, Flag]
+    entered: EnteredFacts | None = None  # a row without a file (part 2); None for a row naming a file
 
     @property
     def importable(self) -> bool:
         """A row whose file the real import stores (part 1)."""
         return self.source_id is not None and not self.id_repeated and self.file_state == FILE_FOUND
+
+    @property
+    def importable_entered(self) -> bool:
+        """A row without a file the real import makes a workout of (part 2)."""
+        return self.entered is not None and self.entered.workout is not None
 
 
 @dataclass
@@ -154,6 +198,7 @@ def _file_facts(path: Path, ending: str) -> FileFacts:
     if found.refused:
         return FileFacts(ending, found.sha256, found.refused, None, None, None)
     loaded = load_bytes(data)
+    past_prefix = loaded.format is SourceFormat.TCX and xmlsafe.refused_prefix(loaded.data) is not None
     try:
         activity = read_loaded(loaded)
     except EngineError as error:
@@ -166,13 +211,49 @@ def _file_facts(path: Path, ending: str) -> FileFacts:
     fit_id = None
     if identity.format is SourceFormat.FIT and identity.serial_number and identity.time_created is not None:
         fit_id = (identity.serial_number, identity.time_created.timestamp())
-    return FileFacts(ending, found.sha256, "ok", None, None, fit_id)
+    return FileFacts(ending, found.sha256, "ok", None, None, fit_id, past_prefix=past_prefix)
+
+
+def _entered_facts(cells: dict[str, str], source_id: str | None, repeated: bool, moment: datetime | None,
+                   family: str | None) -> EnteredFacts:
+    """What a row without a file comes in with: each number read by ``strava_csv.entered_number`` (left
+    empty when it doesn't read cleanly), and whether the row makes a workout at all (the module's text)."""
+    elapsed_16, from_16 = strava_csv.entered_number(cells.get("elapsed_time_2", ""), strava_csv.MAX_SECONDS)
+    elapsed_6: NumberCode | None = None
+    elapsed = from_16
+    if elapsed_16 is NumberCode.MISSING:  # the first copy only when the second is missing (whole seconds)
+        elapsed_6, elapsed = strava_csv.entered_number(cells.get("elapsed_time_1", ""),
+                                                       strava_csv.MAX_SECONDS)
+    moving_code, moving = strava_csv.entered_number(cells.get("moving_time", ""), strava_csv.MAX_SECONDS)
+    distance_code, distance = strava_csv.entered_number(cells.get("distance_2", ""), strava_csv.MAX_METRES)
+    climb_code, climb = strava_csv.entered_number(cells.get("elevation_gain", ""),
+                                                  strava_csv.MAX_CLIMB_METRES)
+    rating_code, rating = strava_csv.rating(cells.get("perceived_exertion", ""))
+    not_in: str | None = None
+    if source_id is None:
+        not_in = NOT_IN_ID
+    elif repeated:
+        not_in = NOT_IN_ID_REPEATED
+    elif moment is None:
+        not_in = NOT_IN_DATE
+    elif family is None:
+        not_in = NOT_IN_TYPE
+    elif not any(value is not None and value > 0 for value in (elapsed, moving)):
+        not_in = NOT_IN_TIME
+    workout = None
+    if not_in is None and moment is not None and family is not None:
+        activity_type = cells.get("type", "").strip()
+        workout = EnteredWorkout(start=moment, family=family, sport=activity_type or None,
+                                 indoor=is_indoor(activity_type), elapsed_s=elapsed, moving_s=moving,
+                                 distance_m=distance, climb_m=climb, rating=rating)
+    return EnteredFacts(elapsed_16, elapsed_6, moving_code, distance_code, climb_code, rating_code, not_in,
+                        workout)
 
 
 def _row_facts(cells: dict[str, str], repeated: set[str], listing: dict[str, Path]) -> RowFacts:
     raw_id = cells.get("activity_id", "")
     source_id = raw_id if strava_csv.valid_id(raw_id) else None
-    date_code, _ = strava_csv.parse_date(cells.get("date", ""))
+    date_code, moment = strava_csv.parse_date(cells.get("date", ""))
     activity_type = cells.get("type", "")
     family = family_of(activity_type) if activity_type else None
     type_state = "missing" if not activity_type else "mapped" if family is not None else "unknown"
@@ -191,13 +272,16 @@ def _row_facts(cells: dict[str, str], repeated: set[str], listing: dict[str, Pat
     pairs = {pair: strava_csv.pair_outcome(pair, cells.get(first, ""), cells.get(second, ""))
              for pair, first, second in strava_csv.PAIRS}
     name_text = cells.get("name", "")
+    id_repeated = source_id is not None and source_id in repeated
     return RowFacts(
-        source_id=source_id, id_repeated=source_id is not None and source_id in repeated, date=date_code,
+        source_id=source_id, id_repeated=id_repeated, date=date_code,
         type_state=type_state, family=family, file_state=file_state, relative=relative,
         name=checked_source_name(name_text), name_present=bool(name_text),
         perceived=strava_csv.perceived_exertion(cells.get("perceived_exertion", "")), pairs=pairs,
         commute_shapes=(strava_csv.flag(cells.get("commute_1", ""))[0],
-                        strava_csv.flag(cells.get("commute_2", ""))[0]))
+                        strava_csv.flag(cells.get("commute_2", ""))[0]),
+        entered=(_entered_facts(cells, source_id, id_repeated, moment, family) if file_state == NO_FILE
+                 else None))
 
 
 def _routes(folder: Path) -> tuple[Counter[str], int | None]:
@@ -327,6 +411,44 @@ def _counted(counter: Counter[str], order: Iterable[str]) -> tuple[tuple[str, in
             *sorted((key, value) for key, value in counter.items() if key not in fixed))
 
 
+def _entered_lines(rows: list[RowFacts]) -> tuple[tuple[str, int], ...]:
+    """The dry run's counts for the rows without a file (part 2): how many come in and why the others don't;
+    per column used, read, missing or unreadable (by code); the ratings; and of those that come in, which time
+    counts, the families, indoors and the distance."""
+    without = [row for row in rows if row.entered is not None]
+    facts = [row.entered for row in without if row.entered is not None]
+    coming = [found.workout for found in facts if found.workout is not None]
+    lines: list[tuple[str, int]] = [("rows without a file", len(facts)), ("would come in", len(coming))]
+    refused = Counter(found.not_in for found in facts if found.not_in)
+    lines.extend((f"would not come in: {code}", value) for code, value in _counted(refused, NOT_IN))
+    lines.extend((f"Activity Date: {code}", value) for code, value in _counted(
+        Counter(row.date.value for row in without), (code.value for code in DateCode)))
+    lines.extend((f"Activity Type: {state}", value) for state, value in _counted(
+        Counter(row.type_state for row in without), ("mapped", "unknown", "missing")))
+    columns = (("Elapsed Time (16)", [found.elapsed_16 for found in facts]),
+               ("Elapsed Time (6, where 16 is missing)",
+                [found.elapsed_6 for found in facts if found.elapsed_6 is not None]),
+               ("Moving Time (17)", [found.moving for found in facts]),
+               ("Distance (18, metres)", [found.distance for found in facts]),
+               ("Elevation Gain (21)", [found.climb for found in facts]))
+    for label, codes in columns:
+        lines.extend((f"{label}: {code}", value)
+                     for code, value in _counted(Counter(code.value for code in codes), NUMBER_CODES))
+    lines.extend((f"Perceived Exertion: {code}", value)
+                 for code, value in _counted(Counter(found.rating for found in facts), RATING_CODES))
+    lines.extend([
+        ("coming in with a rating (load from it)", sum(w.rating is not None for w in coming)),
+        ("coming in without one (load from the time alone)", sum(w.rating is None for w in coming)),
+        ("coming in without a moving time: the elapsed time counts",
+         sum(not (w.moving_s is not None and w.moving_s > 0) for w in coming)),
+        ("coming in with a distance from column 18", sum(w.distance_m is not None for w in coming)),
+        ("coming in without a distance", sum(w.distance_m is None for w in coming)),
+        ("coming in indoors (a virtual type)", sum(w.indoor for w in coming))])
+    lines.extend((f"coming in, family: {family}", value)
+                 for family, value in _counted(Counter(w.family for w in coming), FAMILIES))
+    return tuple(lines)
+
+
 def dry_run_report(analysis: Analysis, matched: dict[str, int] | None, *, number: int) -> Report:
     """The dry run's report. ``matched``: ``match_stored``'s counts; None when there is no athlete yet."""
     rows = analysis.rows
@@ -348,7 +470,9 @@ def dry_run_report(analysis: Analysis, matched: dict[str, int] | None, *, number
                 ("activity id valid", sum(row.source_id is not None for row in rows)),
                 ("activity id not valid", sum(row.source_id is None for row in rows)),
                 ("rows whose activity id another row has too", sum(row.id_repeated for row in rows)),
-                ("rows the real import would store (part 1)", sum(row.importable for row in rows))]
+                ("rows the real import would store, with a file", sum(row.importable for row in rows)),
+                ("rows the real import would store, without a file", sum(row.importable_entered
+                                                                          for row in rows))]
     states = Counter(row.file_state for row in with_file)
     file_lines = [("rows naming a file", len(with_file)), ("found", states[FILE_FOUND]),
                   ("missing from the archive", states[FILE_MISSING]),
@@ -371,6 +495,9 @@ def dry_run_report(analysis: Analysis, matched: dict[str, int] | None, *, number
         read_lines.append((f"{ending}: files", len(group)))
         read_lines.extend((f"{ending}: {code}", value) for code, value in _counted(
             Counter(facts.read for facts in group), ("ok",)))
+        if ending.startswith("tcx"):
+            read_lines.append((f"{ending}: read past white space before the declaration",
+                               sum(facts.read == "ok" and facts.past_prefix for facts in group)))
         damaged = [facts for facts in group if facts.damage is not None]
         diagnosis_lines.extend((f"{ending}: {damage}", value) for damage, value in _counted(
             Counter(facts.damage or "" for facts in damaged), ()))
@@ -394,6 +521,7 @@ def dry_run_report(analysis: Analysis, matched: dict[str, int] | None, *, number
                   ("names present", sum(row.name_present for row in found_rows)),
                   *_counted(Counter(row.name.check.value for row in found_rows),
                             (check.value for check in NameCheck))]
+    entered_lines = _entered_lines(rows)
     perceived = [("rows with one", sum(row.perceived == "present" for row in rows)),
                  ("of them without a file", sum(row.perceived == "present" and row.file_state == NO_FILE
                                                 for row in rows)),
@@ -412,12 +540,13 @@ def dry_run_report(analysis: Analysis, matched: dict[str, int] | None, *, number
         ("activity files no row names, by type", unreferenced),
         ("routes (planned, not workouts: not imported)", tuple(route_lines)),
         ("read by the engine, per file type (each file once)", tuple(read_lines)),
-        ("files refused as xml_malformed, diagnosis (the reader is not changed)", tuple(diagnosis_lines)),
+        ("files refused as xml_malformed, diagnosis", tuple(diagnosis_lines)),
         ("Activity Date", dates),
         ("Activity Type", types),
         ("repeated columns, first copy against second", tuple(pair_lines)),
         ("names (rows with a found file), after the edit form's rule", tuple(name_lines)),
-        ("perceived exertion (for part 2)", tuple(perceived)),
+        ("rows without a file (entered by hand): simple workouts", entered_lines),
+        ("perceived exertion", tuple(perceived)),
         ("the same content in this archive", tuple(duplicate_lines)),
         ("against what is stored already (each content once)", match_lines),
     )
@@ -453,18 +582,47 @@ def _items(analysis: Analysis) -> list[_Item]:
     return items
 
 
+def _held(athlete_id: int, ids: Iterable[str]) -> tuple[set[str], set[str]]:
+    """Of these Strava ids, the ones whose entry holds a file already, and the ones whose entry holds a
+    workout without a file (reads only)."""
+    with_file: set[str] = set()
+    without: set[str] = set()
+    for chunk in _chunks(ids):
+        rows = (SourceRecord.objects.of(athlete_id)
+                .filter(connection__kind=ConnectionKind.STRAVA_ARCHIVE.value, source_id__in=chunk)
+                .values_list("source_id", "raw_file_id", "activity_id"))
+        for source_id, raw_file_id, activity_id in rows:
+            if raw_file_id is not None:
+                with_file.add(source_id)
+            elif activity_id is not None:
+                without.add(source_id)
+    return with_file, without
+
+
 def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
-    """Store the files the rows name and keep each row's id and name (``SourceRecord``). Runs only on the
-    layout it was built for. Returns counts."""
+    """Store the files the rows name and keep each row's id and name (``SourceRecord``), and make the
+    workouts of the rows without a file (part 2, ``training.entered``). Runs only on the layout it was built
+    for. Returns counts."""
     if not analysis.header.usable_for_real:
         raise ImportRefused("layout_changed")
-    items = _items(analysis)
+    candidates = _items(analysis)
+    entered_rows = [row for row in analysis.rows if row.importable_entered and row.source_id is not None]
+    held_file, held_entered = _held(athlete.pk, [*(item.source_id for item in candidates),
+                                                 *(row.source_id or "" for row in entered_rows)])
+    # An id whose entry holds a workout without a file keeps it (a later export with a file for it is the
+    # merge's: part 3), and the other way round.
+    items = [item for item in candidates if item.source_id not in held_entered]
+    entered_rows = [row for row in entered_rows if row.source_id not in held_file]
     by_content: dict[str, list[_Item]] = {}
     for item in items:
         by_content.setdefault(item.sha256, []).append(item)
     stored = _stored_hashes(athlete.pk, by_content)
     counts = Counter({"files_new": 0, "files_refused_kept": 0, "files_stored_already": 0, "records_new": 0,
-                      "records_updated": 0, "records_unchanged": 0})
+                      "records_updated": 0, "records_unchanged": 0,
+                      "files_held_by_a_workout_without_a_file": len(candidates) - len(items),
+                      "entered_new": 0, "entered_renamed": 0, "entered_unchanged": 0,
+                      "entered_held_by_a_file": sum(1 for row in analysis.rows if row.importable_entered
+                                                    and row.source_id in held_file)})
     counts["files_stored_already"] = sum(1 for sha256 in by_content if sha256 in stored)
     winners = sorted((min(group, key=lambda item: _winner_key(item.source_id))
                       for sha256, group in by_content.items() if sha256 not in stored),
@@ -482,8 +640,9 @@ def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
         finally:
             batches.close_batch(athlete, batch)
     _keep_records(athlete, items, stored, counts)
-    LOGGER.info("strava import: %s new files, %s records new, %s updated", counts["files_new"],
-                counts["records_new"], counts["records_updated"])
+    _keep_entered(athlete, entered_rows, counts)
+    LOGGER.info("strava import: %s new files, %s records new, %s updated, %s workouts without a file new",
+                counts["files_new"], counts["records_new"], counts["records_updated"], counts["entered_new"])
     return dict(counts)
 
 
@@ -504,11 +663,49 @@ def _keep_records(athlete: Athlete, items: list[_Item], stored: dict[str, int], 
                                             raw_file_id=raw_file_id, name=item.name, created_at=now,
                                             updated_at=now)
                 counts["records_new"] += 1
-            elif record.raw_file_id != raw_file_id or record.name != item.name:
+            elif (record.raw_file_id != raw_file_id or record.name != item.name
+                  or record.perceived_exertion is not None):
                 record.raw_file_id = raw_file_id
                 record.name = item.name
+                # An entry with a file keeps its name only: a rating kept from a workout without a file (since
+                # deleted) goes.
+                record.perceived_exertion = None
                 record.updated_at = now
-                record.save(update_fields=["raw_file", "name", "updated_at"])
+                record.save(update_fields=["raw_file", "name", "perceived_exertion", "updated_at"])
                 counts["records_updated"] += 1
             else:
                 counts["records_unchanged"] += 1
+
+
+def _keep_entered(athlete: Athlete, rows: list[RowFacts], counts: Counter[str]) -> None:
+    """The workouts of the rows without a file (part 2), in one transaction under the athlete's lock: a new id
+    makes its workout (``entered.create``: its rows and the fitness mark too); a known one is left as it is,
+    but for the source's name (a later export with a renamed workout). A second import writes nothing."""
+    if not rows:
+        return
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        connection, _ = SourceConnection.objects.of(athlete).get_or_create(
+            athlete=athlete, kind=ConnectionKind.STRAVA_ARCHIVE.value)
+        current: dict[str, SourceRecord] = {}
+        for chunk in _chunks(row.source_id or "" for row in rows):
+            current.update((record.source_id, record) for record in SourceRecord.objects.of(athlete)
+                           .filter(connection=connection, source_id__in=chunk).select_for_update())
+        now = timezone.now()
+        for row in rows:
+            facts = row.entered
+            if row.source_id is None or facts is None or facts.workout is None:
+                continue  # pragma: no cover - only such rows are given
+            record = current.get(row.source_id)
+            if record is None or (record.raw_file_id is None and record.activity_id is None):
+                entered.create(connection, row.source_id, row.name.stored, facts.workout, record=record)
+                counts["entered_new"] += 1
+            elif record.raw_file_id is not None:
+                counts["entered_held_by_a_file"] += 1  # stored meanwhile (``_held`` read before the lock)
+            elif record.name != row.name.stored:
+                record.name = row.name.stored
+                record.updated_at = now
+                record.save(update_fields=["name", "updated_at"])
+                counts["entered_renamed"] += 1
+            else:
+                counts["entered_unchanged"] += 1

@@ -506,7 +506,12 @@ def _heart_rate_method(prepared: PreparedActivity, th: ThresholdSet, settings: L
 
 
 def _rpe_method(prepared: PreparedActivity, settings: LoadSettings, rpe: float | None) -> MethodResult:
-    active = prepared.seconds_active
+    return _rpe_result(prepared.seconds_active, settings, rpe)
+
+
+def _rpe_result(active: int, settings: LoadSettings, rpe: float | None) -> MethodResult:
+    """Session-RPE (Foster): minutes x rating, an hour at ``rpe_at_threshold`` being 100 points. The training
+    seconds are ``active``: a recorded workout's, or the duration of one without a recording."""
     if rpe is None:
         return _impossible(Method.RPE, active, [Reason.NO_RPE.value])
     if not math.isfinite(rpe) or not 0 < rpe <= 10:
@@ -520,8 +525,12 @@ def _rpe_method(prepared: PreparedActivity, settings: LoadSettings, rpe: float |
 
 
 def _fallback_method(prepared: PreparedActivity, settings: LoadSettings) -> MethodResult:
-    active = prepared.seconds_active
-    rate = settings.rate_for(prepared.family)
+    return _fallback_result(prepared.seconds_active, prepared.family, settings)
+
+
+def _fallback_result(active: int, family: str, settings: LoadSettings) -> MethodResult:
+    """The time alone: hours x the family's points per hour (a guess per sport, ``LoadSettings``)."""
+    rate = settings.rate_for(family)
     return MethodResult(
         Method.FALLBACK, True, active / 3600.0 * rate, None, active, active, Confidence.LOW,
         (Reason.FALLBACK_DEFAULT_RATE.value,), {"points_per_hour": rate})
@@ -621,6 +630,63 @@ def load_for_activity(
     expect(isinstance(activity, Activity) and isinstance(history, ThresholdHistory), Stage.POINTS)
     prepared = prepare_activity(activity)
     return compute_load(prepared, thresholds_at(history, prepared.start), settings, policy, rpe=rpe)
+
+
+# ---------------------------------------------------------------- a workout without a recording
+
+
+@guard(Stage.POINTS)
+def load_from_duration(
+    start: datetime,
+    family: str,
+    seconds: int,
+    settings: LoadSettings | None = None,
+    policy: LoadPolicy | None = None,
+    *,
+    rpe: float | None = None,
+) -> ActivityLoad:
+    """The load of a workout known only by its duration, and perhaps a rating: one entered by hand, with no
+    file. ``seconds`` are its training seconds (whole, 0 or more); ``rpe`` is the session's rating (CR-10),
+    None: none.
+
+    The points come from the **rating** when there is one, by the strength method (session-RPE, Foster:
+    minutes x rating, an hour at ``rpe_at_threshold`` being 100 points; low confidence while that is a guess),
+    else from **the time alone** (the fallback: hours x the family's points per hour, a guess per sport). No
+    method of the family's cascade that reads samples (power, pace, swim pace, heart rate) is possible: each
+    says ``no_recording``. ``methods`` lists the rating first, then the family's cascade (strength's has the
+    rating already), so the result names every method, as a recorded workout's does. No threshold is read
+    (``thresholds_valid_from`` None), no cleaning ran (``cleaning`` empty).
+
+    A ``fixed`` policy can't be followed here: such a workout has no method but these two. When the family's
+    fixed method is another one, the picked one says ``not_the_sport_method``."""
+    expect(is_aware(start) and isinstance(family, str) and family in CASCADE and is_whole(seconds)
+           and seconds >= 0 and (settings is None or isinstance(settings, LoadSettings))
+           and (policy is None or isinstance(policy, LoadPolicy))
+           and (rpe is None or (isinstance(rpe, (int, float)) and not isinstance(rpe, bool))), Stage.POINTS)
+    chosen_settings = settings or LoadSettings()
+    chosen_policy = policy or LoadPolicy()
+    active = int(seconds)
+    order = (Method.RPE, *(method for method in cascade_for(family) if method is not Method.RPE))
+    results: dict[Method, MethodResult] = {}
+    for method in order:
+        if method is Method.RPE:
+            results[method] = _rpe_result(active, chosen_settings, rpe)
+        elif method is Method.FALLBACK:
+            results[method] = _fallback_result(active, family, chosen_settings)
+        else:
+            results[method] = _impossible(method, active, [Reason.NO_RECORDING.value])
+    picked = Method.RPE if results[Method.RPE].possible else Method.FALLBACK
+    chosen = results[picked]
+    wanted = chosen_policy.fixed.get(family) if chosen_policy.mode == MODE_FIXED else None
+    reasons = list(chosen.reasons)
+    if wanted is not None and wanted != picked.value:
+        reasons.append(Reason.NOT_THE_SPORT_METHOD.value)
+    return ActivityLoad(
+        start=start, family=family, picked_method=picked,
+        picked_points=chosen.points if chosen.points is not None else 0.0,  # a possible method has points
+        picked_confidence=chosen.confidence or Confidence.LOW, picked_reasons=_unique(reasons),
+        methods=tuple(results[method] for method in order), policy_mode=chosen_policy.mode,
+        thresholds_valid_from=None, seconds_active=active, cleaning={}, engine_version=ENGINE_VERSION)
 
 
 @dataclass(frozen=True)

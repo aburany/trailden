@@ -16,7 +16,11 @@
 // Step 7b's workout page: a run with its route, the run with a car drive (its dimmed stretch drawn, read from
 // what the map rendered), the virtual ride (indoors, with a route), a pool swim and a strength session (no
 // map at all), a pending workout (no numbers), a name with markup, an address with no workout, and a route that
-// is pending (a recompute waiting) and appears by itself when the worker has made it. The map's worker runs
+// is pending (a recompute waiting) and appears by itself when the worker has made it.
+//
+// Importer part 2: two workouts entered by hand (no file) on the crowded day, marked so in the list, in the
+// calendar's day list (and a hollow dot in its cells) and on their page, which has their numbers, "as entered",
+// no map, no charts and no records, and asks for no chart. The map's worker runs
 // under the exact app policy there, and the page file taken away is the workout page's (the probe of 7.0 is
 // gone: the real page carries the map now).
 //
@@ -329,7 +333,7 @@ async function watch(context, base, where) {
       expectedErrors.add(`${where}: ${text.slice(0, 160)}`) // listed at the end: what was let through
       return
     }
-    fail(where, `console error: ${text.slice(0, 300)}`)
+    fail(where, `console error${currentStep ? ` (in the step "${currentStep}")` : ''}: ${text.slice(0, 300)}`)
   })
   context.on('weberror', (error) => fail(where, `uncaught: ${error.error().message.slice(0, 300)}`))
 }
@@ -364,6 +368,8 @@ async function shot(page, screens, size, name) {
 const underWay = new WeakMap()
 // Calls cancelled by a page load the check itself started (go): not failures of the app.
 const cancelledByCheck = new WeakSet()
+// The step that runs now (`step`): a console error names it.
+let currentStep = ''
 
 function tracked(page) {
   let calls = underWay.get(page)
@@ -725,6 +731,9 @@ async function workoutPages(page, size, screens) {
   const first = await page.locator('[data-records] [data-record]').first().innerText()
   if (!/at the time/.test(first)) throw new Error(`a record badge reads ${JSON.stringify(first)}`)
   await shot(page, screens, size, 'workout-records')
+  // Settled before the check leaves it (its map and its charts: a page load would cut their calls short).
+  await workoutSettled(page, extras.records)
+  await chartReady(page)
   // A pool swim and a strength session: no route, so no map at all.
   for (const [id, name] of [[extras.swim, 'workout-swim'], [extras.strength, 'workout-strength']]) {
     if ((await openWorkout(page, id)) !== 'none') throw new Error(`${name}: the route isn't "none"`)
@@ -738,6 +747,23 @@ async function workoutPages(page, size, screens) {
     await noSidewaysScroll(page, name) // the swim has the very long name
     await shot(page, screens, size, name)
   }
+  // Two workouts entered by hand (no file): marked so, their numbers and "as entered", no map, no charts (none
+  // asked for) and no records.
+  for (const [id, name] of [[extras.by_hand, 'workout-by-hand'], [extras.by_hand_walk, 'workout-by-hand-walk']]) {
+    if ((await openWorkout(page, id)) !== 'none') throw new Error(`${name}: the route isn't "none"`)
+    const article = page.locator(`[data-workout-page="${id}"]`)
+    await article.locator('[data-by-hand]').waitFor()
+    await article.locator('[data-workout-numbers]').waitFor()
+    await article.locator('[data-as-entered]').waitFor()
+    await article.locator('[data-load-method]').waitFor()
+    for (const [selector, what] of [['[data-map], [data-route]', 'a map'], ['[data-chart], #charts-heading', 'charts'],
+      ['[data-as-recorded]', '"as recorded"'], ['[data-records]', 'records']]) {
+      if ((await article.locator(selector).count()) !== 0) throw new Error(`${name}: ${what} shown`)
+    }
+    if (appRequests.has(`GET /api/v1/workouts/${id}/chart`)) throw new Error(`${name}: a chart was asked for`)
+    await noSidewaysScroll(page, name)
+    await shot(page, screens, size, name)
+  }
   // A pending workout: no numbers, and says why.
   await openWorkout(page, extras.pending)
   await page.locator('[data-workout-state="pending"]').waitFor()
@@ -748,6 +774,8 @@ async function workoutPages(page, size, screens) {
   await markupIsText(page, page.locator('main'), 'the workout page')
   await noSidewaysScroll(page, 'the workout page')
   await shot(page, screens, size, 'workout-markup')
+  await workoutSettled(page, extras.markup) // its map and its charts drawn before the next page load
+  await chartReady(page)
   // An address with no workout (the API's 404), and one that is no workout's at all (nothing asked).
   try {
     expected = [{ status: 404, path: '/api/v1/workouts/987654321' }]
@@ -1443,6 +1471,7 @@ async function walk(browser, base, size, screens) {
   tracked(page)
   await workersListen(page)
   const step = async (name, action) => {
+    currentStep = name
     try {
       await action()
     } catch (error) {
@@ -1469,6 +1498,14 @@ async function walk(browser, base, size, screens) {
     if ((await pending.getAttribute('data-pending')) === null) throw new Error('the pending workout is not marked pending')
     if ((await pending.locator('dl').count()) !== 0) throw new Error('the pending workout shows numbers')
     await markupIsText(page, page.locator(`[data-workout="${extras.markup}"]`), 'the list')
+    // The workouts entered by hand are marked so; one from a file is not.
+    for (const id of [extras.by_hand, extras.by_hand_walk]) {
+      await page.locator(`[data-workout="${id}"] [data-by-hand]`).waitFor()
+      if ((await page.locator(`[data-workout="${id}"] dl`).count()) !== 1) throw new Error('a workout entered by hand shows no numbers')
+    }
+    if ((await page.locator(`[data-workout="${extras.markup}"] [data-by-hand]`).count()) !== 0) {
+      throw new Error('a workout from a file is marked as entered by hand')
+    }
     const long = await page.locator(`[data-workout="${extras.long}"]`).boundingBox()
     if (!long || long.height > (size === 'desktop' ? 120 : 200)) throw new Error(`the long name's row is ${long?.height}px high`)
     await noSidewaysScroll(page, 'the list')
@@ -1490,6 +1527,10 @@ async function walk(browser, base, size, screens) {
     await page.locator(`[data-workout="${extras.markup}"] a`).click()
     await page.locator(`[data-workout-page="${extras.markup}"]`).waitFor()
     if (new URL(page.url()).pathname !== `/workouts/${extras.markup}`) throw new Error(`the row led to ${page.url()}`)
+    // The first workout page of the run (its map's and charts' chunks loaded cold): settled before the next step
+    // leaves it, or a page load cuts its map's style fetches and its chart call short.
+    await workoutSettled(page, extras.markup)
+    await chartReady(page)
   })
   await step('workout pages', () => workoutPages(page, size, screens))
   await step('workout edit', () => editForm(page, size, screens))
@@ -1506,6 +1547,10 @@ async function walk(browser, base, size, screens) {
     await page.locator(`[data-day="${today}"][data-today]:visible`).waitFor() // the server's today, from me
     await gridHolds(page, size)
     await noSidewaysScroll(page, 'the calendar')
+    // The made-up athlete's Mondays hold a workout entered by hand: its line in a cell is marked (desktop).
+    if (size === 'desktop' && (await page.locator('[data-entry][data-by-hand]').count()) === 0) {
+      throw new Error('no workout entered by hand is marked in the calendar')
+    }
     await shot(page, screens, size, 'calendar')
     // The month is in the address: the previous one, then back.
     await page.locator('[data-month-nav="prev"]').click()
@@ -1528,6 +1573,13 @@ async function walk(browser, base, size, screens) {
     await panel.waitFor()
     const listed = await panel.locator('[data-panel-workout]').count()
     if (listed !== extras.crowded_count) throw new Error(`the day lists ${listed} workouts, not ${extras.crowded_count}`)
+    // The two entered by hand are marked (on a Monday the made-up plan has one more); one from a file is not.
+    for (const id of [extras.by_hand, extras.by_hand_walk]) {
+      await panel.locator(`[data-panel-workout="${id}"] [data-by-hand]`).waitFor()
+    }
+    if ((await panel.locator(`[data-panel-workout="${extras.markup}"] [data-by-hand]`).count()) !== 0) {
+      throw new Error('the day\'s list marks a workout from a file as entered by hand')
+    }
     await markupIsText(page, panel, 'the calendar')
     await noSidewaysScroll(page, 'the calendar')
     await shot(page, screens, size, 'calendar-crowded-day')
@@ -1832,6 +1884,8 @@ async function main() {
     notes.push(`step 7b workouts: a run with a route ${extras.run}, the car drive ${extras.car}, the virtual ride `
       + `${extras.virtual}, a pool swim ${extras.swim}, a strength session ${extras.strength}, the most records `
       + `${extras.records}`)
+    notes.push(`importer part 2: workouts entered by hand ${extras.by_hand} (a rating) and ${extras.by_hand_walk} `
+      + '(none), on the crowded day')
 
     const { base, log } = await startServer(env, ATHLETE)
 

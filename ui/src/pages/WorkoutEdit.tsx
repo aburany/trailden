@@ -26,6 +26,8 @@ export function WorkoutEdit({ found }: { found: WorkoutDetail }) {
   const [sport, setSport] = useState('')
   const [rpe, setRpe] = useState('')
   const fileSport = found.as_recorded.sport
+  // A workout entered by hand has no file: its own sport is the list's.
+  const ownSport = found.workout.has_file ? 'As the file says' : 'As entered'
 
   const start = () => {
     setName(found.edit.name)
@@ -71,7 +73,7 @@ export function WorkoutEdit({ found }: { found: WorkoutDetail }) {
                 <Label>Sport</Label>
                 <Select name="sport_override" value={sport} invalid={errors.sport_override !== undefined}
                   onChange={(event) => setSport(event.target.value)}>
-                  <option value="">As the file says{fileSport ? ` (${fileSport})` : ''}</option>
+                  <option value="">{ownSport}{fileSport ? ` (${fileSport})` : ''}</option>
                   {sports.map((key) => <option key={key} value={key}>{SPORTS[key].label}</option>)}
                 </Select>
                 {shown('sport_override')}

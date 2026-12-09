@@ -5,7 +5,8 @@ chart streams"); this module stores its result. What the pages read is ``display
 **Written where the best efforts are written** (``processing.derive``, not with ``curves=False``): on the
 same prepared activity, after the sport override, so the line is made for the family the other rows were
 worked out for. One row per activity, also when it has no route (both lines and the box None): "no route"
-differs from "not worked out yet" (no row).
+differs from "not worked out yet" (no row). A workout without a file (importer part 2) has no row and never
+will: its readers answer "no route" for it (``display_read``), and no rule reads it as missing.
 
 **Stale** (part 1's rule): another ``settings_version`` (it holds the engine version, the tolerances, the gap
 rule, ``keep_cut``, the caps and the precision), another engine version, a family that is not the one the
@@ -39,7 +40,7 @@ from trailden_engine.errors import EngineError
 from trailden_engine.load import PreparedActivity
 from trailden_engine.model import Activity as EngineActivity
 from trailden_engine.version import ENGINE_VERSION
-from trailden_web.training.models import Activity, ActivityRoute
+from trailden_web.training.models import Activity, ActivityRoute, with_file
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -90,8 +91,10 @@ def outdated_route() -> Q:
 
 def stale_route() -> Q:
     """The activities whose route row is missing or stale: the one definition the version recompute
-    (``recompute.stale_raw_files``) and the athlete's freshness answer (``freshness_read``) both read."""
-    return Q(route__isnull=True) | outdated_route()
+    (``recompute.stale_raw_files``) and the athlete's freshness answer (``freshness_read``) both read. Only a
+    workout from a file has a route (``models.with_file``): one without a file never has a row, and that is
+    never a missing one."""
+    return with_file() & (Q(route__isnull=True) | outdated_route())
 
 
 def store_route(activity: Activity, engine: EngineActivity, prepared: PreparedActivity,

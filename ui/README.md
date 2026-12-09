@@ -72,6 +72,12 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   the map; the charts; the edit form; and, apart and named as such, **as recorded**: what the file itself said
   (a car drive is in it). An address that isn't a workout's id asks nothing (`api/workout.ts`, `workoutId`); a
   404 says "No such workout".
+- **A workout entered by hand** (no file, `has_file` false in the API: importer part 2): one short phrase marks it,
+  `ENTERED_BY_HAND` in `src/sport.ts` ("Entered by hand"), as a badge in the list, in the calendar's day list and
+  on its page, and as a hollow dot (its sport's colour as a ring, `SportInfo.ring`) in the calendar's cells and
+  phone dots. Its page shows its numbers, no map (its route is "none"), no charts (none asked for), no records,
+  and **as entered** in place of "as recorded": the list's type, times, distance, climb and rating, each that read.
+  The edit form's sport says "As entered" for it. The browser check opens two (with a rating and without).
 - **The charts: one shared module, `src/chart/`** (7c's fitness and records charts use it too). `setup.ts`
   imports ECharts piece by piece (`echarts/core`, the line chart, grid, tooltip, axis pointer, zoom, the mark
   line (step 7c), canvas renderer), and every chart starts from it: `useUTC`, no animation, and **the tooltip

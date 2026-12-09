@@ -79,7 +79,8 @@ def markers(unpacked: Unpacked) -> list[str]:
     """Everything of the archive that must never be printed or logged."""
     found = [*PERSONA.text_markers(), *unpacked.export.ids, STAMP, str(unpacked.folder.parent),
              "Made-up workout", "Odd file name", "Bom first", "Tempo", "ball", "Jul 15", "15.07.",
-             "2031-07-15", "Weight Training", "E-Bike"]
+             "2031-07-15", "Weight Training", "E-Bike", "Jul 1", "Jul 2", "Pool session", "Tcx newlines",
+             "Nordic Ski", "Rowing", "Yoga", "Virtual Run", "lots", "5,000"]
     found += [name.rsplit("/", 1)[1].split(".")[0] for name in unpacked.export.filenames if name]
     found += [name.rsplit("/", 1)[1].split(".")[0] for name in unpacked.export.unreferenced]
     return found
@@ -116,46 +117,51 @@ def test_the_dry_run_of_the_made_up_export(unpacked: Unpacked, athlete: Athlete)
                                    strava.match_stored(athlete.pk, strava.analyse(unpacked.folder)),
                                    number=2).to_dict()
     assert report["activities.csv"]["columns in the header"] == 104
-    assert report["activities.csv"]["columns read at their known place"] == 16
-    assert report["activities.csv"]["rows (without the header)"] == 22
-    assert report["rows"] == {"rows with a file": 17, "rows without a file": 5, "activity id valid": 22,
+    assert report["activities.csv"]["columns read"] == 18  # part 2: Moving Time and Elevation Gain too
+    assert report["activities.csv"]["columns read at their known place"] == 18
+    assert report["activities.csv"]["rows (without the header)"] == 35
+    assert report["rows"] == {"rows with a file": 18, "rows without a file": 17, "activity id valid": 35,
                               "activity id not valid": 0, "rows whose activity id another row has too": 0,
-                              "rows the real import would store (part 1)": 15}
+                              "rows the real import would store, with a file": 16,
+                              "rows the real import would store, without a file": 13}
     assert report["activity files the rows name"] == {
-        "rows naming a file": 17, "found": 15, "missing from the archive": 1,
-        "name of an unexpected shape": 1, "files found (each once)": 15,
+        "rows naming a file": 18, "found": 16, "missing from the archive": 1,
+        "name of an unexpected shape": 1, "files found (each once)": 16,
         "rows naming a file another row names too": 0}
     assert report["activity files no row names, by type"] == {"fit": 0, "fit.gz": 1, "gpx": 1, "gpx.gz": 0,
                                                               "tcx": 0, "tcx.gz": 0}
     assert report["routes (planned, not workouts: not imported)"] == {
         "route files: gpx": 2, "routes.csv rows (without the header)": 2, "routes.csv there": 1}
+    # Part 2: the TCX files with white space or a BOM before the declaration read; the damaged one doesn't.
     assert report["read by the engine, per file type (each file once)"] == {
         "fit: files": 1, "fit: ok": 1, "fit.gz: files": 8, "fit.gz: ok": 8, "gpx: files": 1, "gpx: ok": 1,
-        "gpx.gz: files": 2, "gpx.gz: ok": 1, "gpx.gz: no_samples": 1, "tcx: files": 1, "tcx: ok": 0,
-        "tcx: xml_malformed": 1, "tcx.gz: files": 2, "tcx.gz: ok": 0, "tcx.gz: xml_malformed": 2}
-    assert report["files refused as xml_malformed, diagnosis (the reader is not changed)"] == {
-        "tcx: bom_before_declaration": 1, "tcx: without the prefix it reads: ok": 1,
-        "tcx.gz: other_damage": 1, "tcx.gz: whitespace_before_declaration": 1,
-        "tcx.gz: without the prefix it reads: ok": 1}
-    assert report["Activity Date"] == {"english": 18, "english_narrow_space": 1, "iso": 1, "missing": 1,
+        "gpx.gz: files": 2, "gpx.gz: ok": 1, "gpx.gz: no_samples": 1, "tcx: files": 2, "tcx: ok": 2,
+        "tcx: read past white space before the declaration": 2, "tcx.gz: files": 2, "tcx.gz: ok": 1,
+        "tcx.gz: xml_malformed": 1, "tcx.gz: read past white space before the declaration": 1}
+    assert report["files refused as xml_malformed, diagnosis"] == {"tcx.gz: other_damage": 1}
+    assert report["Activity Date"] == {"english": 31, "english_narrow_space": 1, "iso": 1, "missing": 1,
                                        "unknown_shape": 1, "invalid": 0}
-    assert report["Activity Type"] == {"mapped": 21, "unknown": 1, "missing": 0}
+    assert report["Activity Type"] == {"mapped": 33, "unknown": 2, "missing": 0}
     pairs = report["repeated columns, first copy against second"]
-    for pair in ("elapsed_time", "max_heart_rate", "relative_effort", "commute"):
-        assert (pairs[f"{pair}: agree"], pairs[f"{pair}: disagree"], pairs[f"{pair}: missing"]) == (20, 1, 1)
-    distance = (pairs["distance: agree_km"], pairs["distance: agree_miles"], pairs["distance: disagree"])
-    assert distance == (19, 1, 1)
-    assert pairs["commute, copy 1, written as: true_false"] == 21
-    assert pairs["commute, copy 2, written as: zero_one"] == 21
+    elapsed = (pairs["elapsed_time: agree"], pairs["elapsed_time: disagree"], pairs["elapsed_time: missing"])
+    assert elapsed == (31, 1, 3)
+    for pair in ("max_heart_rate", "relative_effort", "commute"):
+        assert (pairs[f"{pair}: agree"], pairs[f"{pair}: disagree"], pairs[f"{pair}: missing"]) == (33, 1, 1)
+    distance = (pairs["distance: agree_km"], pairs["distance: agree_miles"], pairs["distance: disagree"],
+                pairs["distance: both_zero"], pairs["distance: unreadable_comma"], pairs["distance: missing"])
+    assert distance == (28, 1, 1, 1, 2, 2)
+    assert pairs["commute, copy 1, written as: true_false"] == 34
+    assert pairs["commute, copy 2, written as: zero_one"] == 34
     assert report["names (rows with a found file), after the edit form's rule"] == {
-        "rows with a found file": 15, "names present": 14, "empty": 1, "kept": 9, "cleaned": 2,
+        "rows with a found file": 16, "names present": 15, "empty": 1, "kept": 10, "cleaned": 2,
         "refused_too_long": 1, "refused_characters": 2}
-    assert report["perceived exertion (for part 2)"] == {"rows with one": 3, "of them without a file": 2,
-                                                         "not a rating from 1 to 10": 0}
+    assert report["perceived exertion"] == {"rows with one": 7, "of them without a file": 6,
+                                            "not a rating from 1 to 10": 1}
+    assert report["rows without a file (entered by hand): simple workouts"]["would come in"] == 13
     assert report["the same content in this archive"] == {"groups of files with the same content": 1,
                                                           "extra copies": 1}
     assert report["against what is stored already (each content once)"] == {
-        "same_sha256": 0, "same_fit_file_id": 0, "none": 14, "not_read": 0, "records_stored_already": 0}
+        "same_sha256": 0, "same_fit_file_id": 0, "none": 15, "not_read": 0, "records_stored_already": 0}
 
 
 def _tree(folder: Path) -> dict[str, tuple[int, int]]:
@@ -197,7 +203,7 @@ def test_the_dry_run_tells_how_each_file_matches_what_is_stored(unpacked: Unpack
     run_jobs()
     assert RawFile.objects.of(athlete).filter(fit_serial_number=PERSONA.serial).count() == 2
     matched = strava.match_stored(athlete.pk, strava.analyse(unpacked.folder))
-    assert matched == {"same_sha256": 1, "same_fit_file_id": 1, "none": 12, "not_read": 0,
+    assert matched == {"same_sha256": 1, "same_fit_file_id": 1, "none": 13, "not_read": 0,
                        "records_stored_already": 0}
 
 
@@ -212,7 +218,7 @@ def test_without_an_athlete_the_dry_run_says_so_and_the_real_mode_refuses(unpack
 def test_two_athletes_need_an_id(unpacked: Unpacked, athlete: Athlete, other_athlete: Athlete) -> None:
     with pytest.raises(CommandError, match="athlete_ambiguous"):
         dry_run(unpacked.folder)
-    assert "none: 14" in dry_run(unpacked.folder, "--athlete-id", str(other_athlete.pk))
+    assert "none: 15" in dry_run(unpacked.folder, "--athlete-id", str(other_athlete.pk))
     with pytest.raises(CommandError, match="no_such_athlete"):
         dry_run(unpacked.folder, "--athlete-id", "999999")
 
@@ -228,24 +234,25 @@ def _by_id(unpacked: Unpacked, index: int) -> str:
 def test_the_real_mode_stores_each_file_once_and_keeps_every_name(unpacked: Unpacked,
                                                                    athlete: Athlete) -> None:
     output = real_run(unpacked.folder)
-    assert "files_new: 14" in output
-    assert "records_new: 15" in output
+    assert "files_new: 15" in output
+    assert "records_new: 16" in output
+    assert "entered_new: 13" in output  # the rows without a file (part 2: test_training_entered.py)
     batch = ImportBatch.objects.of(athlete).get()
     assert batch.connection.kind == ConnectionKind.STRAVA_ARCHIVE.value
-    assert batch.report["received"] == 14
+    assert batch.report["received"] == 15
     raw_ids = set(RawFile.objects.of(athlete).values_list("source_id", flat=True))
     # The duplicate pair (rows 1 and 9): stored once, under the smaller Strava id.
     assert _by_id(unpacked, 0) in raw_ids
     assert _by_id(unpacked, 8) not in raw_ids
-    records = {r.source_id: r for r in SourceRecord.objects.of(athlete)}
-    assert len(records) == 15
+    records = {r.source_id: r for r in SourceRecord.objects.of(athlete).filter(activity__isnull=True)}
+    assert len(records) == 16
     assert records[_by_id(unpacked, 0)].raw_file_id == records[_by_id(unpacked, 8)].raw_file_id
     assert records[_by_id(unpacked, 0)].name == f"{PERSONA.first_name} in {PERSONA.city}"
     assert records[_by_id(unpacked, 1)].name == f"{PERSONA.last_name} ride"  # cleaned
     assert records[_by_id(unpacked, 3)].name == ""  # refused: a bidi override
     assert records[_by_id(unpacked, 11)].name == ""  # refused: too long
     assert records[_by_id(unpacked, 15)].name == ""  # nothing in it shows
-    assert _by_id(unpacked, 2) not in records  # no file: part 2
+    assert _by_id(unpacked, 2) not in records  # no file: a workout of its own (part 2)
     assert _by_id(unpacked, 10) not in records  # its file is missing
     assert _by_id(unpacked, 18) not in records  # an odd file name
 
@@ -258,7 +265,8 @@ def test_a_second_import_of_the_same_archive_adds_nothing(unpacked: Unpacked, at
     with CaptureQueriesContext(connection) as queries:
         output = real_run(unpacked.folder)
     assert "files_new: 0" in output
-    assert "records_unchanged: 15" in output
+    assert "records_unchanged: 16" in output
+    assert "entered_unchanged: 13" in output
     assert _row_counts() == before
     writes = [q["sql"] for q in queries.captured_queries
               if q["sql"].lstrip().split(None, 1)[0].upper() in ("INSERT", "UPDATE", "DELETE")]
@@ -339,7 +347,7 @@ def test_a_file_another_source_stored_first_gets_the_name_but_keeps_its_source(u
                                                                               athlete: Athlete) -> None:
     _, outcomes = store_all(athlete, (unpacked.folder / unpacked.export.filenames[1]).read_bytes())
     output = real_run(unpacked.folder)
-    assert "files_new: 13" in output
+    assert "files_new: 14" in output
     assert "files_stored_already: 1" in output
     record = SourceRecord.objects.of(athlete).get(source_id=_by_id(unpacked, 1))
     assert record.raw_file_id == outcomes[0].raw_file_id
@@ -353,9 +361,9 @@ def test_a_moved_column_is_reported_and_stops_the_real_mode(unpacked: Unpacked, 
     # The Filename column moved to the end of the row.
     rewrite_csv(unpacked.folder, lambda rows: [[*row[:12], *row[13:], row[12]] for row in rows])
     text = dry_run(unpacked.folder)
-    assert "columns read at another place: 7" in text  # Filename, and the six after it
+    assert "columns read at another place: 9" in text  # Filename, and the eight after it
     assert "moved: filename: 1" in text
-    assert "found: 15" in text  # still read by its name
+    assert "found: 16" in text  # still read by its name
     with pytest.raises(CommandError, match="refused: layout_changed"):
         real_run(unpacked.folder)
     assert SourceRecord.objects.of(athlete).count() == 0
@@ -368,7 +376,7 @@ def test_a_missing_column_is_named_and_stops_the_real_mode(unpacked: Unpacked, a
     text = dry_run(unpacked.folder)
     assert "columns read that are missing: 1" in text
     assert "missing: activity_id: 1" in text
-    assert "activity id not valid: 22" in text
+    assert "activity id not valid: 35" in text
     with pytest.raises(CommandError, match="refused: layout_changed"):
         real_run(unpacked.folder)
     assert RawFile.objects.of(athlete).count() == 0

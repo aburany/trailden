@@ -25,6 +25,11 @@ The four states a page needs:
   was never seen. A job is this athlete's when its arguments name them (``athlete_id``: every training job
   takes it): another athlete's job, or the worker's own heartbeat, never makes this one look alive.
 
+**A workout without a file** (entered by hand, importer part 2) never makes this answer pending, missing or
+outdated for want of what a file gives: it has a stage-A row and a load (``processing.derive_entered``), and
+the route rule asks only workouts from a file (``routes.stale_route``, ``models.with_file``). Its rows of
+another engine version are outdated like any other (the version recompute brings them up).
+
 The status page reads the same two things for everyone (the heartbeat, the failed jobs); this reads them for
 one athlete, in one query, with ``now`` from the caller (``trailden_web.clock``). Nothing here writes, and
 nothing is logged.

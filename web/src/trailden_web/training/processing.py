@@ -13,6 +13,11 @@ Every load row written here marks the athlete's fitness rows as stale from the w
 (``fitness.mark_workouts``), in the same transaction; a workout whose day moved when its file was read again
 marks its old day too. With the curves, the activity's best efforts (stage A of the records, step 5c) are
 written too, and the athlete's records are marked as stale (``records``); and its route line (``routes``).
+
+**A workout without a file** (importer part 2, ``training.entered``) has no streams to read: its rows are its
+stage-A row (its totals only, which the records leave out) and its load, from its duration and a rating
+(``derive_entered``, the engine's ``load_from_duration``). ``rederive``, and so an edit and a threshold
+recompute, work them out the same way; nothing that needs streams is asked of it.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ from trailden_engine.load import (
     ThresholdHistory,
     compute_load,
     curves_of,
+    load_from_duration,
     prepare_activity,
     thresholds_at,
 )
@@ -59,6 +65,7 @@ from trailden_web.training.models import (
     ActivityLoad,
     ActivitySource,
     RawFile,
+    SourceRecord,
 )
 
 LOGGER = logging.getLogger("trailden_web.training")
@@ -69,6 +76,9 @@ LOAD_SETTINGS = LoadSettings()
 LOAD_POLICY = LoadPolicy()
 # A file is refused for these (besides any EngineError): it is gone, or it is no longer the file of its row.
 REFUSALS = frozenset({StoreError.RAW_FILE_MISSING.value, StoreError.RAW_FILE_CHANGED.value})
+# Asked for something only a workout from a file has (its raw file, its streams): never asked by this app's
+# own paths, which tell the two apart (``rederive``).
+NO_FILE = "no_file"
 
 
 class ProcessingRefused(Exception):
@@ -116,6 +126,8 @@ def rebuilt(activity: Activity, raw: RawFile, stream_data: Streams1Hz) -> Engine
 
     The load code reads the streams, the sport family, whether it was indoors, the format (GPX altitude) and
     the start. The raw track is not kept (the streams are made from it), so an empty one stands in."""
+    if not activity.has_file or activity.elapsed_s is None or activity.timer_s is None:
+        raise ProcessingRefused(NO_FILE)  # a workout without a file has no streams (the constraint's rule)
     summary = Summary(
         start_time=activity.start_time, elapsed_s=activity.elapsed_s, timer_s=activity.timer_s,
         distance_m=activity.distance_m, distance_source=activity.distance_source, ascent_m=activity.ascent_m,
@@ -177,6 +189,46 @@ def derive(activity: Activity, engine: EngineActivity, threshold_history: Thresh
         records.mark_stale(activity.athlete_id)
 
 
+def counted_seconds(activity: Activity) -> int:
+    """The training seconds of a workout without a file: its moving time, else its elapsed time (the source's
+    list may lack one of the two, never both: the constraint), in whole seconds. What its load, its stage-A
+    row (the streaks and totals) and its list entry count."""
+    moving = activity.timer_s
+    seconds = moving if moving is not None and moving > 0 else activity.elapsed_s
+    return max(0, round(seconds or 0.0))
+
+
+def entered_rating(activity: Activity) -> float | None:
+    """The source's rating of a workout without a file (``SourceRecord.perceived_exertion``), None: none."""
+    found = (SourceRecord.objects.of(activity.athlete_id).filter(activity=activity)
+             .values_list("perceived_exertion", flat=True).first())
+    return float(found) if found is not None else None
+
+
+def derive_entered(activity: Activity, edit: ActivityEdit | None) -> None:
+    """The rows of a workout without a file: its stage-A row (its totals only: the streaks and the totals read
+    it, the records never do) and its load, by the engine's ``load_from_duration`` on its training seconds
+    (``counted_seconds``) and a rating: **his own** (``ActivityEdit.rpe``) when he gave one, else **the
+    source's** (``SourceRecord.perceived_exertion``), else none (the time alone). The family is his override,
+    else the source's. Marks the fitness rows from its day; the records are not marked (they never read it).
+    Raises ``EngineError`` (nothing stored: the caller's transaction). The caller holds the athlete's lock, in
+    a transaction."""
+    family = edit.sport_override if edit is not None and edit.sport_override else activity.family
+    own = edit.rpe if edit is not None else None
+    rpe = own if own is not None else entered_rating(activity)
+    seconds = counted_seconds(activity)
+    load = load_from_duration(activity.start_time, family, seconds, LOAD_SETTINGS, LOAD_POLICY, rpe=rpe)
+    now = timezone.now()
+    records.store_entered(activity, load.family, seconds, now)
+    ActivityLoad.objects.update_or_create(
+        athlete_id=activity.athlete_id, activity=activity,
+        defaults={"family": load.family, "picked_method": load.picked_method.value,
+                  "picked_points": load.picked_points, "picked_confidence": load.picked_confidence.value,
+                  "thresholds_valid_from": load.thresholds_valid_from, "data": load.to_dict(),
+                  "engine_version": load.engine_version, "computed_at": now})
+    fitness.mark_workouts(activity.athlete_id, [(activity.start_time, activity.utc_offset_min)])
+
+
 def source_raw_file(activity: Activity) -> RawFile:
     """The raw file an activity's streams came from."""
     source = (ActivitySource.objects.of(activity.athlete_id).filter(activity=activity)
@@ -187,8 +239,12 @@ def source_raw_file(activity: Activity) -> RawFile:
 
 
 def rederive(activity: Activity, threshold_history: ThresholdHistory, *, curves: bool) -> None:
-    """Work out the derived rows again from the stored streams (no re-reading of the raw file). The caller
-    holds the athlete's lock."""
+    """Work out the derived rows again from the stored streams (no re-reading of the raw file). A workout
+    without a file: its rows again from its stored values (``derive_entered``; no threshold counts there). The
+    caller holds the athlete's lock."""
+    if not activity.has_file:
+        derive_entered(activity, edit_of(activity))
+        return
     raw = source_raw_file(activity)
     engine = rebuilt(activity, raw, streams.read(activity.streams_path))
     derive(activity, engine, threshold_history, edit_of(activity), curves=curves)

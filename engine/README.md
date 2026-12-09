@@ -207,9 +207,12 @@ gives `size_mismatch` (the stream ends early; `zipfile` itself does not notice),
 inside padding is stopped by the ratio while streaming. Pieces of the test archives that make these are in
 `trailden_engine.testing.archives`. So is `build_strava_export`, the made-up Strava export in the real layout of
 Ákos' archive (the 104-column header of `activities.csv` with every repeated column, rows with and without a file,
-FIT, GPX and TCX plain and gzipped, TCX with white space and a BOM before the declaration, a damaged TCX, a GPX
-without points, two rows with the same file content, a type Strava doesn't have, a missing file, an unnamed one, a
-route): the importer's tests run on it.
+FIT, GPX and TCX plain and gzipped, TCX with white space and a BOM (or line ends and tabs) before the declaration,
+a damaged TCX, a GPX without points, two rows with the same file content, a type Strava doesn't have, a missing
+file, an unnamed one, a route; and since part 2 rows without a file of every family Strava's types map to, with and
+without a rating, and the cases of their numbers: no distance, a swim in metres with a thousands comma in the first
+Distance, no moving time, no second Elapsed Time, numbers that don't read, no time at all): the importer's tests
+run on it.
 
 ### Unpacking for an importer (`trailden-engine unpack`)
 
@@ -224,13 +227,33 @@ it like Ctrl-C, so a half-made `.partial-*` folder is removed), and nothing else
 refusal in fixed words, exit 0 or 2. `ops/import.sh` runs it in the inventory's sandbox; the importer reads the
 folder afterwards, as the app user (`web/README.md`, "The Strava importer").
 
+### White space before the declaration: the tolerant TCX reader (importer part 2)
+
+Strava's TCX export puts spaces before the XML declaration (`<?xml ...?>`), which XML allows only at the very start
+of a file, so the parser refused them as `xml_malformed`. **Confirmed on Ákos' archive** (the importer's dry run, 9
+Dec: all 16 TCX files were `whitespace_before_declaration`, and all 16 read with it left out). Since part 2 **the
+TCX reader reads the file from its declaration on** when only white space (spaces, tabs, line ends) and byte order
+marks come before it, at most 4 KB of them: the BOM cases the diagnosis below names (a BOM after white space, a
+second BOM, a BOM before white space) are taken too. One rule for the reader and the diagnosis
+(`readers.xmlsafe.refused_prefix`, `from_declaration`). **Everything else stays refused as before**: anything other
+than white space and BOMs before the declaration (a comment, a no-break space: `unknown_format`), more than 4 KB of
+white space, a file damaged behind the prefix, and a GPX file with the prefix (no export is known to write one: the
+GPX reader is not changed). The file's sha256 is still that of its bytes as they came (the loader's): leaving the
+prefix out changes nothing stored. Known-answer tests: a TCX with each prefix reads exactly as it does without it,
+gzipped or not (`tests/test_tcx_tolerance.py`); the public samples read as before.
+
+**The engine version**: the rule is "bump it when a result changes", and this changes results (files that were
+refused now read), so `ENGINE_VERSION` must change with the release that ships it. As with every step before, it is
+not bumped here: the version is decided at release. That bump is also what makes the update's recompute read the
+TCX files again that were stored as failed (it retries failed files of another engine version); until then
+`recompute --all` does (`web/README.md`, "Recompute").
+
 ### Why an XML file was refused (`trailden_engine.diagnosis`)
 
-Strava's TCX export is said to put spaces before the XML declaration (`<?xml ...?>`), which XML allows only at the
-very start of a file: the reader says `xml_malformed` (Ákos' 16 TCX files, inventory of 8 Dec). **The readers are not
-made tolerant yet:** `diagnose(loaded)` only says which case a refused GPX or TCX file is, and whether it would read
-with the prefix taken away, so the importer's dry run can confirm the cause on the NAS first. `XmlDamage` is never
-raised and never stored on a file (a refused file keeps the reader's code, so no new `ErrorCode`):
+`diagnose(loaded)` says which case a refused GPX or TCX file is, and whether it would read with the prefix taken
+away (written for the importer's dry run, which confirmed the cause on the NAS; since the TCX reader is tolerant it
+explains what is still refused). `XmlDamage` is never raised and never stored on a file (a refused file keeps the
+reader's code, so no new `ErrorCode`):
 
 | Code | What |
 |---|---|
@@ -460,6 +483,8 @@ curves = curves_of(prepared)                           # mean-maximal curves: al
 history = build_history(entries)                       # the thresholds I set, each with a valid_from
 load = compute_load(prepared, thresholds_at(history, prepared.start), settings, policy, rpe=...)
 # or, in one call: load_for_activity(activity, history, settings, policy, rpe=...)
+# a workout without a recording (entered by hand): its rating, else its time alone
+load = load_from_duration(start, family, seconds, settings, policy, rpe=...)
 
 open_now = suggest(all_curves, history, as_of, home=home)   # what the activities say now: one per value at most
 steps = suggest_history(all_curves, history, home=home)     # at an import: the steps of the past
@@ -537,6 +562,20 @@ method and takes the choice as an input, `LoadPolicy`:
   (that is what `fixed` on that method would cover), how many each was picked for, and how many were marked
   `not_the_sport_method`. Use it to show what `fixed` would mean before choosing.
 - Strength never uses heart rate: it is not even worked out for that family.
+- **A workout without a recording** (entered by hand, importer part 2: Ákos' rule of 8 Dec):
+  `load_from_duration(start, family, seconds, settings, policy, rpe=...)`. It has no samples, so it can take only
+  the two methods that need none: **the rating** when there is one, by the strength method (session-RPE x minutes,
+  calibrated the same way: an hour at `rpe_at_threshold` is 100 points, low confidence and `rpe_calibration_guess`
+  while that is a guess), else **the time alone**, the fallback (hours x the family's `fallback_points_per_hour`,
+  the same guesses as any fallback: no second table). `seconds` are its training seconds (the caller's rule; the
+  web app takes the moving time, else the elapsed time). Its `methods` list the rating first, then the family's
+  cascade, every method that reads samples not possible with `no_recording`. No threshold is read
+  (`thresholds_valid_from` None) and no cleaning ran. **How it sits with "one method per sport"**: it doesn't
+  follow it and can't. Under the default cascade a sport already mixes methods (grade-adjusted pace once a critical
+  speed is set, heart rate before it, the fallback without either), and these workouts add the rating or the
+  fallback to that mix, each load naming its method; under a `fixed` policy the picked one says
+  `not_the_sport_method` (unless the fixed method is the one it took). Known answers in
+  `tests/test_load_from_duration.py`.
 
 **Power and heart rate do not agree on one ride, and the 0.95 on heart rate is a guess.** FTP is 95 % of the
 best 20-minute power (Allen & Coggan); the threshold heart rate is 95 % of the best 20-minute heart rate, by
@@ -873,7 +912,8 @@ Reason codes (`load.codes.Reason`): `missing_threshold`, `invalid_threshold`, `a
 `gpx_altitude`, `grade_assumed_flat`, `indoor_grade_flat`, `too_few_valid_seconds`, `some_seconds_missing`,
 `no_power_data`, `no_speed_data`, `no_heart_rate_data`, `no_rpe`, `rpe_out_of_range`, `threshold_low_confidence`,
 `thresholds_back_dated`, `not_the_sport_method`, `fallback_default_rate`, `rpe_calibration_guess`,
-`implausible_speed`, `implausible_climb`, `swim_rests_unknown`. The confidence of a method is the weakest of its
+`implausible_speed`, `implausible_climb`, `swim_rests_unknown`, `no_recording` (a workout without a recording:
+`load_from_duration`). The confidence of a method is the weakest of its
 data and its thresholds (so a load by heart rate stays *low* while the resting heart rate is assumed; a
 threshold is low only as a copy of a medium one). Cleaning counts (`load.codes.CleaningRule`): `hr_impossible`,
 `hr_cold_start_spike`, `hr_cadence_lock`, `power_impossible`, `grade_clamped`, `grade_unknown`, `speed_glitch`,
@@ -1763,7 +1803,10 @@ and were worked out for weeks that start on Monday 00:00 UTC, so they run with *
 (`load_helpers.suggest`): every expected number is unchanged. `tests/test_load_local_weeks.py` has the other
 zones: a Monday 00:30 in Budapest, trips with their own offset, and the week the clocks change.
 `tests/test_fitness_model.py` and `tests/test_fitness_rows.py` are the fitness model, with expected numbers
-worked out by hand from the recursion.
+worked out by hand from the recursion. `tests/test_load_from_duration.py` is the load of a workout without a
+recording (minutes x rating, the time alone, every family, a fixed policy, invalid input), and
+`tests/test_tcx_tolerance.py` the TCX reader past white space before the declaration (each prefix read as the
+file without it, gzipped or not; everything else refused as before).
 `tests/test_records_efforts.py` is stage A of the records (activities from arrays: a steady run, a pause
 inside a stretch, a GPS jump, a car, a lift, pool lengths in jumps), `tests/test_records_history.py` the
 ranks, the years and the keys, and `tests/test_records_streaks_totals.py` the streaks, the totals and ten

@@ -1,5 +1,6 @@
 // Workouts: the list, newest first, a page at a time (step 7a). Every number is the server's cleaned one; a
-// workout still being worked out is pending, with no numbers. The page is in the address (`/workouts?page=2`),
+// workout still being worked out is pending, with no numbers. A workout without a file (entered by hand) is marked
+// so, with the numbers its list gave. The page is in the address (`/workouts?page=2`),
 // with absolute links, so a page can be bookmarked and the back button works.
 import { ChevronRightIcon, QueueListIcon } from '@heroicons/react/20/solid'
 import { useSearchParams } from 'react-router'
@@ -12,7 +13,7 @@ import { Heading } from '../catalyst/heading'
 import { Pagination, PaginationList, PaginationNext, PaginationPrevious } from '../catalyst/pagination'
 import { Text, TextLink } from '../catalyst/text'
 import { NONE, duration, formatDay, km, metres, points, wallClock } from '../format/units'
-import { SPORTS, rateLabel, rateText, workoutName } from '../sport'
+import { ENTERED_BY_HAND, SPORTS, rateLabel, rateText, workoutName } from '../sport'
 import { Problem } from './Problem'
 
 export const PAGE_SIZE = 25
@@ -82,6 +83,7 @@ function Row({ workout }: { workout: Workout }) {
             <time dateTime={workout.local_start}>
               {formatDay(workout.day)}, {wallClock(workout.local_start)}
             </time>
+            {!workout.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
             {workout.pending && <Badge color="amber">Pending</Badge>}
           </div>
         </div>

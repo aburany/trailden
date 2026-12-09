@@ -12,6 +12,9 @@ so the update's ``recompute --defer`` fills in the rows of workouts stored befor
 refuses the efforts of one activity (it never should), the activity keeps its curves and load, has no row,
 and is tried again by every version recompute (our choice: a bug in the records must not lose a workout).
 
+A workout without a file (importer part 2) has a stage-A row too (``store_entered``): its totals only, no
+effort, which the streaks and the totals read; stage B leaves it out (no records: Ákos, 8 Dec).
+
 **Stage B** (``recompute``): the athlete's records (``records_of`` over every stored stage-A row) kept in
 ``Achievement``, one row per key. Our choices:
 
@@ -157,6 +160,21 @@ def store_efforts(activity: Activity, engine: EngineActivity, prepared: Prepared
                                         defaults={**effort_columns(found), "computed_at": now})
 
 
+def store_entered(activity: Activity, family: str, seconds: int, now: datetime) -> None:
+    """The stage-A row of a workout without a file (importer part 2): its totals only, no effort (it has no
+    samples): its start, family (the override counts), training seconds, distance and climbing, as the
+    source's list gives them. The streaks and the totals read it as they read any row (``records_read``);
+    **the records never do** (``stored_items`` leaves it out: Ákos, 8 Dec), so writing it marks nothing. The
+    caller holds the athlete's lock, in a transaction."""
+    found = ActivityEfforts(
+        start=activity.start_time, utc_offset_min=activity.utc_offset_min, family=family,
+        indoor=activity.indoor, cut=None, gpx_altitude=False, distance_source=activity.distance_source,
+        distance_m=activity.distance_m, moving_s=seconds, climb_m=activity.ascent_m, efforts=(),
+        engine_version=ENGINE_VERSION, settings_version=EFFORT_SETTINGS.version())
+    BestEffort.objects.update_or_create(athlete_id=activity.athlete_id, activity=activity,
+                                        defaults={**effort_columns(found), "computed_at": now})
+
+
 # ------------------------------------------------------------------ the mark and the job
 
 
@@ -198,7 +216,8 @@ def best_effort_removed(sender: type[BestEffort], instance: BestEffort, **kwargs
 def mark_if_days_move(athlete_id: int, old: tzinfo, new: tzinfo) -> bool:
     """After a home-zone change: mark the records when the local day of a stored stage-A row moves (an entry
     stores its day, and a day can cross New Year). True: marked. The caller holds the athlete's lock."""
-    rows = BestEffort.objects.of(athlete_id).values_list("start", "utc_offset_min")
+    rows = (BestEffort.objects.of(athlete_id).filter(activity__has_file=True)
+            .values_list("start", "utc_offset_min"))
     if any(local_day(start, offset, old) != local_day(start, offset, new) for start, offset in rows):
         mark_stale(athlete_id)
         return True
@@ -213,7 +232,8 @@ def mark_if_outdated(athlete_id: int, *, everything: bool = False) -> bool:
     with transaction.atomic():
         locks.lock_athlete(athlete_id)
         current = Achievement.objects.of(athlete_id).filter(retired_at__isnull=True)
-        has_rows = BestEffort.objects.of(athlete_id).exists()
+        # Only the rows the records read: a workout without a file has a row, and never an entry.
+        has_rows = BestEffort.objects.of(athlete_id).filter(activity__has_file=True).exists()
         outdated = (everything
                     or (has_rows and not Achievement.objects.of(athlete_id).exists())
                     or (not has_rows and current.exists())
@@ -246,9 +266,12 @@ def recompute_marked(athlete_id: int) -> RecordsRecompute:
 
 
 def stored_items(athlete_id: int) -> list[HistoryItem]:
-    """Every stored stage-A row as the engine's ``HistoryItem`` (the activity's id as ``ref``), whatever its
-    version (see the module's text). No points: the records don't read them."""
-    rows = BestEffort.objects.of(athlete_id).order_by("activity_id").values_list("activity_id", "data")
+    """Every stored stage-A row of a workout from a file as the engine's ``HistoryItem`` (the activity's id as
+    ``ref``), whatever its version (see the module's text). No points: the records don't read them. **A
+    workout without a file is left out** (Ákos, 8 Dec: no records): its row holds its totals only, for the
+    streaks and the totals (``store_entered``)."""
+    rows = (BestEffort.objects.of(athlete_id).filter(activity__has_file=True).order_by("activity_id")
+            .values_list("activity_id", "data"))
     return [HistoryItem(ref, ActivityEfforts.from_dict(data)) for ref, data in rows]
 
 

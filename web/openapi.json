@@ -1551,6 +1551,10 @@
           "pending": {
             "title": "Pending",
             "type": "boolean"
+          },
+          "has_file": {
+            "title": "Has File",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1567,7 +1571,8 @@
           "climb_m",
           "avg_speed_mps",
           "load_points",
-          "pending"
+          "pending",
+          "has_file"
         ],
         "title": "Workout",
         "type": "object"
@@ -1750,7 +1755,7 @@
         "type": "object"
       },
       "AsRecorded": {
-        "description": "What the workout's file said about itself: not cleaned (a car drive is in it), never a page's main\nnumber. A page shows it apart, named as such.",
+        "description": "What the workout's file said about itself: not cleaned (a car drive is in it), never a page's main\nnumber. A page shows it apart, named as such. For a workout without a file (``has_file`` false): what the\nsource's list said, as it read cleanly (either time may be missing), and its rating.",
         "properties": {
           "sport": {
             "anyOf": [
@@ -1779,12 +1784,26 @@
             "type": "boolean"
           },
           "elapsed_s": {
-            "title": "Elapsed S",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed S"
           },
           "timer_s": {
-            "title": "Timer S",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timer S"
           },
           "distance_m": {
             "anyOf": [
@@ -1888,6 +1907,17 @@
               }
             ],
             "title": "Avg Cadence"
+          },
+          "perceived_exertion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Perceived Exertion"
           }
         },
         "required": [
@@ -1905,7 +1935,8 @@
           "max_heart_rate",
           "avg_power",
           "max_power",
-          "avg_cadence"
+          "avg_cadence",
+          "perceived_exertion"
         ],
         "title": "AsRecorded",
         "type": "object"
@@ -2460,6 +2491,7 @@
         "type": "object"
       },
       "WorkoutChart": {
+        "description": "None, with no problem: a workout without a file (it has no streams). None with a problem: its streams\ncan't be read.",
         "properties": {
           "chart": {
             "anyOf": [

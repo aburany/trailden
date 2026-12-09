@@ -826,10 +826,10 @@ code to check) (named in the plan).
 | `SourceConnection` | where files come from: `made_up`, `file_upload`, `strava_archive`, `garmin_export`, `garmin_api` (named in the plan). One per kind per athlete (our choice) |
 | `ImportBatch` | one import: its connection, status (`storing`, `processing`, `done`), start and finish time, and a report (named in the plan). The report holds counts and fixed codes only: `received`, `new`, `duplicate`, `processed`, `failed`, `waiting`, and `errors` (code -> count) (our choice of keys) |
 | `RawFile` | one file as it came: sha256 (one per athlete), size, format, gzipped, the stored path (relative to `TRAILDEN_DATA_DIR`), the source's own id, the FIT file_id (type, maker, product, serial number, time created), status (`waiting`, `processed`, `failed`) and error code, and the engine version that gave the outcome (named in the plan, apart from the version: our choice) |
-| `Activity` | the canonical record (named in the plan): start (UTC), the offset from UTC the watch recorded (`utc_offset_min`, often none: see "Which day a workout belongs to"), sport, sub sport, family, indoor, the engine's summary, the path of its streams, `engine_version` |
+| `Activity` | the canonical record (named in the plan): start (UTC), the offset from UTC the watch recorded (`utc_offset_min`, often none: see "Which day a workout belongs to"), sport, sub sport, family, indoor, the engine's summary, the path of its streams, `engine_version`. **`has_file`** (importer part 2): false for a workout without a file, entered by hand: no streams (`streams_path` empty), no samples, no positions, its times as its list gave them (either may be missing, never both). See "Workouts without a file" |
 | `ActivitySource` | which raw file gave the activity, and which parts of it (`start_time`, `sport`, `indoor`, `summary`, `streams`) (named in the plan; the part names are our choice). A raw file gives at most one activity |
 | `ActivityEdit` | Ákos' own values, kept apart so a recompute never overwrites them (named in the plan): a name, a sport override, the RPE of a strength session. The sport override names an engine family (`run`, `ride`, `strength` ...), because the load is worked out per family (our choice) |
-| `SourceRecord` | a source's own entry for a workout (our choice of table: Ákos' decision of 8 Dec keeps a source's name apart from his own): for now a row of Strava's `activities.csv`. The connection, the source's id (the Strava activity id), the stored file with that entry's content (none: a row without a file, part 2) and **the source's name**, after the edit form's name rule. One per source id per connection. See "The Strava importer" |
+| `SourceRecord` | a source's own entry for a workout (our choice of table: Ákos' decision of 8 Dec keeps a source's name apart from his own): for now a row of Strava's `activities.csv`. The connection, the source's id (the Strava activity id), the stored file with that entry's content, or **the workout it made when it has no file** (`activity`, part 2; never both), **the source's name**, after the edit form's name rule, and the source's rating of the session (`perceived_exertion`, kept for a workout without a file only). One per source id per connection; one per workout without a file. See "The Strava importer" and "Workouts without a file" |
 | `ActivityCurves` | the activity's mean-maximal curves, `curves_of(...).to_dict()` as jsonb, with `engine_version` |
 | `ActivityLoad` | the engine's load result, `to_dict()` as jsonb, plus as columns: picked method, points, confidence, family, the `valid_from` of the threshold set used, `engine_version`. One per activity |
 | `ThresholdEntry` | the engine's `ThresholdEntry`, field for field: key, value, valid_from, basis (`manual` or `accepted_suggestion`), confidence, the Monday the suggestion was made, back-dated. A round trip gives back equal engine objects |
@@ -838,7 +838,7 @@ code to check) (named in the plan).
 | `FitnessRecomputeMark` | one per athlete: the earliest local day whose fitness rows must be worked out again, or none for all of them (our choice: see "Fitness, fatigue and form") |
 | `AthleteProfile` | the athlete's own settings: for now only the home time zone (see "Which day a workout belongs to"). At most one row; no row means the defaults (our choice) |
 | `MetricSnapshot` | long and narrow (named in the plan): date, scope, key, value, low, high, model_version, explanation. The engine's fitness, fatigue and form rows, one per day, scope (`all` or `sport:<family>`) and key (`load`, `fitness`, `fatigue`, `form`), kept up to date by a job (see "Fitness, fatigue and form"). A `date` is the local day `days.day_of` gives |
-| `BestEffort` | the plan's table, as one row per activity (our choice): its best efforts and own totals, `efforts_of(...).to_dict()` as jsonb, `engine_version`, `settings_version`, and as columns the values streaks and totals read (family, start, offset, distance, moving time, climbing). See "Best efforts, records, streaks and totals" |
+| `BestEffort` | the plan's table, as one row per activity (our choice): its best efforts and own totals, `efforts_of(...).to_dict()` as jsonb, `engine_version`, `settings_version`, and as columns the values streaks and totals read (family, start, offset, distance, moving time, climbing). A workout without a file has one too, with its totals only (no effort): the streaks and totals read it, **the records never do**. See "Best efforts, records, streaks and totals" |
 | `ActivityRoute` | the route line of each workout (our name: after the engine's `route_of` result, as `ActivityCurves` and `ActivityLoad`; the plan names no table): one row per activity, also when it has no route. The two lines in two jsonb columns (`detail` for the workout's map, `overview` for the heatmap), and as columns the box (`south`, `west`, `north`, `east`), `indoor`, the family, the grid's length, the counts, `engine_version`, `settings_version`. **It holds positions.** See "Route lines and charts" |
 | `Achievement` | named in the plan: one row per athlete and record key (the engine's `RecordEntry`, column for column: family, effort, period, activity, start, day, value, score, ranks, versions), with when the key was first found, whether it was announced as new, and when it was retired. Kept up to date by a job |
 | `RecordsRecomputeMark` | one per athlete: its records must be worked out again (our choice, as `FitnessRecomputeMark`) |
@@ -851,7 +851,9 @@ confidence, an accepted one has its suggestion's date and is not low; an RPE is 
 offset is none, or from UTC-12:00 to UTC+14:00 in 15-minute steps; a home time zone has the shape of a zone
 name; a route's box is four finite numbers or none, south not above north and both within ±90, west not above
 east (no range on west and east: past the date line they go beyond ±180), and a route has both lines and a box
-or none of them.
+or none of them. A workout from a file has both its times and a streams path; one without a file has neither
+streams nor samples nor positions, and at least one time. A source's entry has a file or a workout without one,
+never both, and a rating (over 0, at most 10) only without a file.
 **A child row's athlete is always its parent's**: besides Django's foreign key, each child table has a second
 one on (parent id, athlete id) (migration 0002). So a raw file can't sit in another athlete's batch, a
 source can't join one athlete's activity to another's file, a load row can't belong to another athlete's
@@ -1012,7 +1014,17 @@ before it), and entries of other record settings or another engine version are m
 And at the route lines: an activity without a route row, or with one of another engine version, other route
 settings, or made for another sport than its rows are worked out for (an override it wasn't made for), is
 read again, so the first update with that step fills in the routes of the workouts stored before it (see
-"Route lines and charts").
+"Route lines and charts"). **A workout without a file** (importer part 2) has no raw file to read again: when its
+load or stage-A row is missing or of another engine version, or its own row is, both are worked out again from
+its stored values and its engine version is brought up (`recompute.stale_entered`); a threshold recompute works
+its load out again too (no threshold counts there, so it comes out the same).
+
+**A TCX file stored as failed before the reader was tolerant** (part 2, `engine/README.md`) is read again by this
+same path: a failed file of **another** engine version is tried again, so the release that ships the tolerant
+reader (its `ENGINE_VERSION` is decided at release: the rule "bump it when a result changes" says it must change,
+since files that were refused now read) gets them read by the update's `recompute --defer`. Under the **same**
+version a failed file stays failed for the plain recompute (it would fail the same way); `recompute --all` reads
+every failed file again whatever its version. Both are tested (`test_training_entered.py`).
 
 ### Fitness, fatigue and form (step 5b)
 
@@ -1399,21 +1411,23 @@ PostgreSQL; a scratch run on the dev box):
 heatmap" above); how many
 segments auto-pause makes; whether the 20 km around home holds nearly everything, as here.
 
-### The Strava importer (part 1)
+### The Strava importer (parts 1 and 2)
 
 `training/importers/` and the command `trailden-web import_strava FOLDER (--dry-run | --real-import-before-the-merge)
 [--athlete-id N] [--number N]`. `FOLDER` is the export as `trailden-engine unpack` unpacked it; on the NAS
 `ops/import.sh` runs both steps (`ops/README.md`, "Importing an export"). Ákos' decisions of 8 Dec: from Strava's
 details only the **name** comes in, for a workout with a file (the numbers come from the file, worked out by our
-engine); rows without a file are counted, not imported (part 2); **nothing is imported for real until the Garmin
-importer and the merge exist**, so only the dry run is for use now.
+engine); a row without a file comes in as a simple workout (part 2: "Workouts without a file"); **nothing is
+imported for real until the Garmin importer and the merge exist**, so only the dry run is for use now.
 
 - **The dry run** reads the folder and, to say how each file would match, the athlete's stored files (sha256, FIT
   file_id) and Strava records: **only SELECTs** (a test captures every statement), no file written, nothing saved
   next to the folder. It prints counts under fixed words: the report is listed in `ops/README.md`. No athlete yet:
   one line says so. Two athletes and no `--athlete-id`: refused.
-- **`activities.csv`** (`strava_csv.py`) is read **by header name**, and the place of each of the 16 columns the
-  importer reads is checked against Ákos' export (inventory, 8 Dec). A moved column is reported (`moved: <our
+- **`activities.csv`** (`strava_csv.py`) is read **by header name**, and the place of each of the 18 columns the
+  importer reads is checked against Ákos' export (inventory, 8 Dec; part 2 added Moving Time, 17, where the
+  inventory showed it, and Elevation Gain, 21, **recalled, not shown**: if it is elsewhere, the dry run says
+  `moved: elevation_gain` and the real mode refuses until its place is put right here). A moved column is reported (`moved: <our
   key>`) and the real mode refuses to run (`layout_changed`); a missing one stops both. UTF-8 only, 64 MiB at most,
   4 MiB a cell; rows of another width are skipped and counted. **The repeated names** (recalled from Strava's
   export; the dry run checks it on the data): the first copies, columns 6 to 10, are the summary at the start of a
@@ -1437,8 +1451,13 @@ importer and the merge exist**, so only the dry run is for use now.
   every record as it was, so it opens no batch and writes nothing (a test captures the statements). A later export
   with a renamed workout updates that record's name. A file Strava's export shares with a file stored before (an
   upload, later a Garmin file) is not stored again: the record names the stored one, whose own source id stays.
-  A file the engine can't read yet (the TCX files) is stored all the same, marked failed by its job: a later engine
-  reads it again through `recompute`.
+  Since part 2 the engine reads Strava's TCX files (white space before the declaration); one stored as failed
+  before is read again through `recompute` (see "Recompute"). The rows without a file make their workouts in one
+  transaction under the athlete's lock (`entered.create`): a known id is left as it is but for its name, so a second
+  import writes nothing (a test captures the statements). **An id never holds both**: a later export whose row
+  names a file for an id that holds a workout without one leaves both as they are (counted
+  `files_held_by_a_workout_without_a_file`), and the other way round (`entered_held_by_a_file`): the merge (part 3)
+  decides.
 - **Where the name lives** (our design, Ákos' rule): in `SourceRecord.name`, never in `ActivityEdit.name`, which
   stays his own and always wins; a re-import or a merge can tell the two apart. A page shows his name when he gave
   one, else the source's (`activities_read`: a subquery of the list's own query). The edit form (`WorkoutEdit.name`
@@ -1456,6 +1475,64 @@ importer and the merge exist**, so only the dry run is for use now.
   `import_strava: refused: <code>`, anything unexpected `import_strava: internal_error (<class>)`. A leak test plants
   markers in names, descriptions, notes, gear, types, dates, ids, file names and contents and the folder's name, and
   reads the output of both modes and the log at DEBUG.
+
+### Workouts without a file (importer part 2)
+
+A row of Strava's list without a file was entered by hand (126 of Ákos' 890, dry run of 9 Dec). Ákos' decision
+(8 Dec): it comes in as a **simple workout**. It counts in the calendar, the list, the totals, the streaks and
+the fitness model; it has no map, no charts and no records (no best efforts, curves or route). `training/entered.py`
+holds the model; the importer makes them (`training/importers/strava.py`), and the made-up athlete has some.
+
+- **The model** (our design): an `Activity` with `has_file` false, no streams, no samples, no positions, no
+  offset (its day is the home zone's, as for GPX and TCX), and its source's entry (`SourceRecord.activity`) with
+  its identity, the source's name and the source's rating. Its rows: a load row, and a `BestEffort` row with its
+  totals only (no effort), which the streaks and totals read like any other; the records pass leaves it out
+  (`records.stored_items`), so it never earns an entry, however long it was.
+- **Identity**: one workout per Strava row, by the Strava activity id through `SourceRecord` (unique per
+  connection and id, and one entry per workout). A second import adds nothing and writes nothing. It never joins a
+  workout from a file: an entry holds a file or a workout without one, never both (the database says so). A later
+  export with a renamed row changes its name only; its numbers stay those of the first import (the merge, part 3,
+  decides what a source may change). A workout deleted since comes back with the next import.
+- **The numbers it takes from the row** (each as it reads cleanly, else left empty and counted by the dry run,
+  never guessed): its type (the family, and Strava's word for it, shown as "type in the list"; a virtual ride, run
+  or row is indoors), its start (Activity Date, UTC), **elapsed time from column 16** (column 6 only when 16 is
+  missing), **moving time from column 17**, **distance from column 18 (metres), never from column 7** (its unit
+  varies: kilometres, metres, numbers with a thousands separator), climbing from Elevation Gain (21, the same
+  detailed block, in metres: recalled; our choice, because a hand-entered climb counts in the totals' climbing like
+  any other, and it is read only as a plain number from 0 to 100 km) and Strava's rating (Perceived Exertion, over
+  0 and at most 10). A number reads cleanly when it is a plain decimal in its range (`strava_csv.entered_number`):
+  else `unreadable`, `unreadable_comma`, `negative` or `too_large`. **A row comes in** when it has a valid id of its
+  own, a date that reads, a type Strava has, and a moving or elapsed time over 0; else it is counted by its code
+  (`id_not_valid`, `id_repeated`, `date_not_read`, `type_not_mapped`, `no_time`) and not imported.
+- **Its training seconds** (`processing.counted_seconds`): its moving time, else its elapsed time (the stored
+  moving time stays empty: the page shows it as the list gave it). They are what its list entry's moving time, its
+  load, the totals and the streaks count.
+- **Its load** (Ákos, 8 Dec; `processing.derive_entered`, the engine's `load_from_duration`): from **his own
+  rating** when he gave one in the edit form, else **Strava's**, by the strength method (session-RPE: minutes x
+  rating, an hour at 7 being 100 points, low confidence while that is a guess); without a rating, **the time
+  alone** (minutes x the sport's points per hour, the engine's fallback: run 60, ride 50, swim 50, walk/hike 30,
+  ski 50, row 55, other 30, strength 40 an hour, all guesses). No threshold counts. Every method that reads samples
+  says `no_recording`. **How this sits with "one method per sport across the whole history"** (plan, Appendix F):
+  that rule is `LoadPolicy`'s `fixed` mode, which no profile sets yet; the app runs the cascade, which already
+  mixes methods inside a sport (a run is scored by grade-adjusted pace once a critical speed is set, by heart rate
+  before, by the fallback without either). A workout without a file can only take the two methods that need no
+  samples, so a sport's history mixes them with its recorded methods; each load row names its method (the page
+  says it, `method_coverage` counts it). Under a `fixed` policy it would say `not_the_sport_method`.
+- **The "a row is missing" rules never fire for it** (one test of "has a file": `models.with_file`): the version
+  recompute's missing and stale rows (`recompute.missing_rows`, `routes.stale_route`), the athlete's freshness
+  answer (`freshness_read`: its route is never missing; it has a stage-A row, so no best efforts are missing
+  either), `records_read.freshness`, the heatmap's flags (`display_read._flags`, `_flags_of_days`). The route
+  reader answers `none` for it (worked out, nothing to draw: never `pending` or `missing`, also while a recompute
+  runs), the chart reader a chart of `None` with no problem (the API: `{"chart": null, "problem": null}`), and the
+  workout page asks for no average from the streams. `processing.rederive` (the edit form, a threshold
+  recompute) works its rows out from its stored values and never asks for a raw file or streams; the version
+  recompute brings it up to a new engine version (see "Recompute"). `sweep_files` keeps no path for it.
+- **The edit form works for it**: a name (his own, over Strava's), a sport (its load and stage-A row follow), an
+  RPE (it overrides Strava's for the load; cleared, Strava's counts again).
+- **The pages**: the list, the calendar (its day's list; a hollow dot in a cell) and its page mark it "Entered by
+  hand"; its page shows its numbers and, in place of "as recorded", **as entered**: the list's type, elapsed and
+  moving time, distance, climb and rating, each that read. No map, no charts, no records (`has_file` in the API's
+  `Workout`; `as_recorded.elapsed_s` and `timer_s` may be null, and `perceived_exertion` is the list's rating).
 
 ### The made-up athlete
 
@@ -1486,6 +1563,11 @@ home, the hikes as loops from a made-up trailhead in the hills, the trip's worko
 13 from the trailhead, 5 at the park, the virtual ride); the indoor rides and the pool swims have no route.
 The places were picked to be nobody's address (home in open country, the trailhead in the high mountains,
 the park inside a large public park in New York, the virtual world in open sea), without a map at hand.
+**Workouts entered by hand** (importer part 2, `madeup.plan_entered`, a random generator of its own so the files
+stay what they were): every Monday, through the real path of a source's list (`entered.create`, connection
+`made_up`): a gym session with a rating in even weeks, a walk without one (a distance, some climbing) in the weeks
+after them, a circuit with a rating and no distance in the weeks before. A year has 53 (27 gym sessions, 13 walks,
+13 circuits); the command prints how many (`entered=N`).
 
 It refuses: unless the settings allow made-up data (`TRAILDEN_MADE_UP_DATA_ALLOWED`, only in
 `settings_dev`), and always under the production settings or with the production data folder; an email outside
@@ -1660,6 +1742,14 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   streams; the edit stored and answered, every refusal storing nothing, another athlete's never edited, an edit the
   engine refuses rolled back; query counts), the route lines in `training/test_training_freshness_read.py`, and the made-up routes in
   `training/test_training_madeup.py` (part 0).
+- The importers: `training/test_training_strava_import.py` (part 1: the dry run, the real mode, the name, the
+  leak test) and `training/test_training_entered.py` (part 2, workouts without a file: one per Strava row and a
+  second import that writes nothing, an id never holding a file and a workout without one, the numbers taken from
+  the row, the dry run's counts, every "a row is missing" rule kept from firing, the load from Strava's rating, his
+  own over it and the time alone, the edit form, the list, the calendar and the detail, the totals and streaks, no
+  record however long, the fitness rows, the threshold and version recomputes, the database's rules, the API's
+  answers; and a TCX stored as failed before the tolerant reader, read by the version recompute and by
+  `recompute --all`).
 
 **Fixtures for the API** (`conftest.py`, `api_helpers.py`): `owner` (the athlete of the signed-in address:
 store an API test's rows for this one, or the test passes on no data), `api` (a client that sends the signed

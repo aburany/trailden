@@ -17,9 +17,10 @@ from trailden_web.training.models import Activity, RawFile
 
 
 def referenced(athlete_id: int) -> set[str]:
-    """Every path the database knows for one athlete: raw files and streams."""
+    """Every path the database knows for one athlete: raw files and streams (a workout without a file has
+    none)."""
     raw = RawFile.objects.of(athlete_id).exclude(stored_path=None).values_list("stored_path", flat=True)
-    streams = Activity.objects.of(athlete_id).values_list("streams_path", flat=True)
+    streams = Activity.objects.of(athlete_id).filter(has_file=True).values_list("streams_path", flat=True)
     return {path for path in raw if path is not None} | set(streams)
 
 

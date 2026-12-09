@@ -113,6 +113,24 @@ def test_the_plan_of_three_weeks_counted_by_hand() -> None:
     assert shapes == {"out_and_back": 7, "loop": 6}  # the car drive is a loop (step 7b)
 
 
+def test_the_workouts_entered_by_hand_counted_by_hand() -> None:
+    """Every Monday (a rest day for the files): a gym session with a rating in even weeks, a walk without one
+    in the weeks after them, a circuit with a rating in the weeks before. Their own random generator: the
+    files' plan is the same with or without them."""
+    three_weeks = madeup.plan_entered(days=DAYS)
+    assert [(w.day, w.family, w.rating is not None, w.distance_m is not None) for w in three_weeks] == [
+        (0, "strength", True, False), (7, "walk_hike", False, True), (14, "strength", True, False)]
+    year = madeup.plan_entered()
+    assert Counter(w.family for w in year) == {"strength": 27, "walk_hike": 13, "other": 13}
+    assert sum(w.rating is None for w in year) == 13
+    assert all((madeup.DEFAULT_START + timedelta(days=w.day)).weekday() == 0 for w in year)
+    same = madeup.plan_entered(days=DAYS) == three_weeks
+    assert same
+    workout = three_weeks[0].workout()
+    shape = (workout.family, workout.indoor, workout.elapsed_s == workout.moving_s)
+    assert shape == ("strength", False, True)
+
+
 def test_the_browser_checks_span_has_both_single_workouts_from_any_weekday() -> None:
     """The browser check makes 84 days up to today, so its span can start on any weekday: both single
     workouts are in it every time, and the car drive is cut out of its run (also when it falls on the
@@ -244,11 +262,16 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     out = make("--days", str(DAYS))
     athlete = Athlete.objects.get(email=EMAIL)
     assert out == (f"made-up athlete {athlete.pk}: received=17 new=17 duplicate=0 processed=17 failed=0 "
-                   "waiting=0\n")
+                   "waiting=0 entered=3\n")
+    # The files' 17, and the three workouts entered by hand (Mondays: two gym sessions, a walk).
     families = Counter(Activity.objects.of(athlete).values_list("family", flat=True))
-    assert families == {"run": 8, "ride": 6, "swim": 2, "walk_hike": 1}
-    assert ActivityLoad.objects.of(athlete).count() == 17
+    assert families == {"run": 8, "ride": 6, "swim": 2, "walk_hike": 2, "strength": 2}
+    by_hand = Activity.objects.of(athlete).filter(has_file=False)
+    assert sorted(by_hand.values_list("family", flat=True)) == ["strength", "strength", "walk_hike"]
+    assert ActivityLoad.objects.of(athlete).count() == 20
     assert ActivityCurves.objects.of(athlete).count() == 17
+    assert sorted(ActivityLoad.objects.of(athlete).filter(activity__has_file=False)
+                  .values_list("picked_method", flat=True)) == ["fallback", "rpe", "rpe"]
     assert set(RawFile.objects.of(athlete).values_list("status", flat=True)) == {"processed"}
     assert RawFile.objects.of(athlete).filter(gzipped=True).count() >= 1
     # Typed-in thresholds (not suggestions): the first set, and the higher FTP after the hard block.
@@ -256,7 +279,7 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     assert set(entries.values_list("basis", flat=True)) == {"manual"}
     later = datetime(2025, 12, 18, tzinfo=UTC)  # day 17
     assert entries.get(key="ride.ftp", valid_from=later).value == madeup.FTP_AFTER_HARD_BLOCK
-    for load in ActivityLoad.objects.of(athlete).select_related("activity"):
+    for load in ActivityLoad.objects.of(athlete).filter(activity__has_file=True).select_related("activity"):
         expected = later if load.activity.start_time >= later else datetime(2025, 12, 1, tzinfo=UTC)
         assert load.thresholds_valid_from == expected
         if load.family == "ride":
@@ -266,11 +289,13 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     # Which day: every workout on the day it was planned for (the trip's runs too, at 04:15 UTC the next day),
     # except the GPX run on the trip: its file recorded no offset, so the home zone puts it on the next day.
     activities = list(Activity.objects.of(athlete))
-    assert Counter(a.utc_offset_min for a in activities) == {60: 7, None: 6, -300: 4}
+    assert Counter(a.utc_offset_min for a in activities) == {60: 7, None: 9, -300: 4}
     found = days.days_of(athlete, activities)
     by_start = {a.start_time: found[a.pk] for a in activities}
     planned = {w.scenario.start: madeup.DEFAULT_START + timedelta(days=w.day) for w in madeup.plan(days=DAYS)}
     planned[datetime(2025, 12, 12, 4, 15, tzinfo=UTC)] = date(2025, 12, 12)  # day 10 is the 11th
+    planned.update({w.start: madeup.DEFAULT_START + timedelta(days=w.day)
+                    for w in madeup.plan_entered(days=DAYS)})  # no offset: the home zone's day
     assert by_start == planned
     assert by_start[datetime(2025, 12, 5, 4, 15, tzinfo=UTC)] == date(2025, 12, 4)  # it crosses midnight
     # The fitness rows (step 5b): there, a full run's, from the first workout's day to the last one's.
@@ -278,20 +303,22 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     rows = [fitness.metric_row(r) for r in stored]
     assert rows == scratch(athlete)
     assert (rows[0].date, rows[-1].date) == (min(found.values()), max(found.values()))
-    assert {r.scope for r in rows} == {"all", "sport:run", "sport:ride", "sport:swim", "sport:walk_hike"}
+    assert {r.scope for r in rows} == {"all", "sport:run", "sport:ride", "sport:swim", "sport:walk_hike",
+                                       "sport:strength"}
     assert not FitnessRecomputeMark.objects.of(athlete).exists()
     # And what a page reads goes on to today.
     today = fitness_read.local_today(days.home_zone_of(athlete))
     assert fitness_read.series(athlete, madeup.DEFAULT_START, today).days[-1].date == today
     # The best efforts and the records (step 5c): there, a fresh records_of's; streaks and totals read.
-    assert BestEffort.objects.of(athlete).count() == 17
+    assert BestEffort.objects.of(athlete).count() == 20  # a workout without a file: its totals only
     assert Achievement.objects.of(athlete).filter(retired_at__isnull=True).exists()
+    assert not Achievement.objects.of(athlete).filter(activity__has_file=False).exists()
     assert stored_records(athlete) == fresh_records(athlete)
     assert not RecordsRecomputeMark.objects.of(athlete).exists()
     assert records_read.family_records(athlete, "run").efforts
     assert records_read.streaks(athlete).streaks.days_longest.length >= 2
     months = records_read.totals(athlete, "month", madeup.DEFAULT_START, max(found.values())).totals
-    assert sum(t.count for t in months) == 17
+    assert sum(t.count for t in months if t.scope == "all") == 20
     # The route lines (step 7): one row per workout, a line for each one with positions (the runs, the outdoor
     # rides, the hike, the virtual ride), none for the indoor rides and the pool swims; the heatmap draws the
     # outdoor lines, the virtual ride's not (indoors). The made-up routes are loops and out-and-backs (step
@@ -302,6 +329,7 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     assert sorted(lines.filter(detail__isnull=True).values_list("family", "indoor")) == [
         ("ride", True)] * 2 + [("swim", True)] * 2  # a pool is indoors
     assert recompute.stale_raw_files(athlete.pk, everything=False) == []
+    assert recompute.stale_entered(athlete.pk, everything=False) == []
     heatmap = display_read.heatmap(athlete, (-90.0, -180.0, 90.0, 180.0))
     assert (len(heatmap.lines), heatmap.pending, heatmap.outdated) == (12, False, False)
     fewest = min(len(segment) for line in heatmap.lines for segment in line.segments)

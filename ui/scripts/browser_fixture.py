@@ -5,10 +5,11 @@ Run by ``browser-check.mjs`` through Django with the real systemctl out of reach
 up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on its own:
 
 - ``setup EMAIL START DAYS``: six more workouts two days before today (seven on one day: the calendar's cell
-  must hold them; a strength session among them), stored and processed through the real store path and jobs;
-  one named with markup in it and one with a very long name (the first strings a user typed that reach a
-  page), through the real edit path; the newest workout's best efforts taken away (a pending row, with no
-  numbers).
+  must hold them; a strength session among them), stored and processed through the real store path and jobs,
+  and two entered by hand on that day (no file, importer part 2: a gym session with a rating, a walk without
+  one), through the real path of a source's list (``entered.create``); one named with markup in it and one
+  with a very long name (the first strings a user typed that reach a page), through the real edit path; the
+  newest workout from a file has its best efforts taken away (a pending row, with no numbers).
   ``START`` and ``DAYS`` are what the made-up athlete was made with: the made-up plan says which of its
   workouts is the run with a car drive and which the virtual ride (``madeup.PlannedWorkout.variant``). Prints
   what it made and found, as JSON (ids only).
@@ -63,14 +64,17 @@ from trailden_web.training import (
     batches,
     days,
     display_read,
+    entered,
     fitness,
     jobs,
+    locks,
     madeup,
     processing,
     records,
     store,
 )
 from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.madeup import ORIGIN
 from trailden_web.training.models import (
     Achievement,
@@ -82,6 +86,7 @@ from trailden_web.training.models import (
     LoadRecomputeMark,
     MetricSnapshot,
     RecordsRecomputeMark,
+    SourceConnection,
 )
 
 # The version the "outdated" mode writes on the fitness rows: another engine's, made up. The
@@ -147,6 +152,24 @@ def _files(day: date) -> list[bytes]:
             to_fit(gym)]
 
 
+def _by_hand(athlete: Athlete, day: date) -> dict[str, int]:
+    """Two workouts entered by hand on ``day`` (whole seconds: never found by ``MARK_SECOND``): a gym session
+    with a rating and no distance, and a walk without a rating, as a row of a source's list gives them."""
+    gym = EnteredWorkout(start=datetime.combine(day, time(19, 0), tzinfo=UTC), family="strength",
+                         sport="Weight Training", indoor=False, elapsed_s=2700.0, moving_s=2700.0,
+                         distance_m=None, climb_m=None, rating=7.0)
+    walk = EnteredWorkout(start=datetime.combine(day, time(20, 0), tzinfo=UTC), family="walk_hike",
+                          sport="Walk", indoor=False, elapsed_s=3300.0, moving_s=3000.0, distance_m=4200.0,
+                          climb_m=25.0, rating=None)
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        connection_, _ = SourceConnection.objects.of(athlete).get_or_create(
+            athlete=athlete, kind=ConnectionKind.MADE_UP.value)
+        gym_id = entered.create(connection_, "browser-check-hand-1", "Gym by hand", gym).pk
+        walk_id = entered.create(connection_, "browser-check-hand-2", "", walk).pk
+    return {"by_hand": gym_id, "by_hand_walk": walk_id}
+
+
 def _made_up(athlete: Athlete, start: date, span: int) -> dict[str, int]:
     """The made-up plan's two single workouts (part 0 of step 7b) by their start: the run with a car drive and
     the virtual ride."""
@@ -164,6 +187,7 @@ def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
     for number, data in enumerate(_files(crowded), start=1):
         store.store_file(athlete, data, batch, source_id=f"browser-check-{number}")
     batches.close_batch(athlete, batch)
+    by_hand = _by_hand(athlete, crowded)
     call_command("procrastinate", "worker", "--one-shot")
     on_day = activities_read.between(athlete, crowded, crowded).items
     by_sport = {w.sport: w for w in on_day if w.start.second == MARK_SECOND}
@@ -172,7 +196,8 @@ def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
         activity = Activity.objects.of(athlete).get(pk=by_sport[sport].id)
         processing.save_edit(activity, name=name, sport_override="", rpe=None)
         named[sport] = activity.pk
-    newest = activities_read.page(athlete, 0, 1).items[0]
+    # The newest workout from a file (one entered by hand has no best efforts of its own to take away).
+    newest = next(w for w in activities_read.page(athlete, 0, 50).items if w.has_file)
     BestEffort.objects.of(athlete).filter(activity_id=newest.id).delete()  # marks the records: a job waits
     call_command("procrastinate", "worker", "--one-shot")  # the jobs the edits and the deletion left
     clear(athlete)
@@ -187,7 +212,7 @@ def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
             "long": named["swim"], "pending": newest.id, "pending_day": newest.day.isoformat(),
             "markup_name": MARKUP_NAME, "long_name": LONG_NAME, "run": plain, "car": single[madeup.CAR_DRIVE],
             "virtual": single[madeup.VIRTUAL_RIDE], "swim": by_sport["swim"].id,
-            "strength": by_sport["strength"].id, "records": _most_records(athlete)}
+            "strength": by_sport["strength"].id, "records": _most_records(athlete), **by_hand}
 
 
 def _most_records(athlete: Athlete) -> int:
@@ -288,7 +313,8 @@ def heatmap_facts(athlete: Athlete, start: date, span: int, car: int, virtual: i
     on_trip = [planned.scenario.start for planned in madeup.plan(start=start, days=span)
                if planned.day in away]
     trip = list(Activity.objects.of(athlete).filter(start_time__in=on_trip).values_list("pk", flat=True))
-    newest = activities_read.page(athlete, 0, 1).items[0]
+    # The newest workout from a file (one entered by hand has no best efforts of its own to take away).
+    newest = next(w for w in activities_read.page(athlete, 0, 50).items if w.has_file)
     return {"virtual_line": virtual_row.indoor and virtual_row.overview is not None,
             "car_cut": "cut" in kinds, "car_route_segments": kinds.count("route"), "trip": trip,
             "last_year": newest.day.year, "years": _heatmap_years(athlete)}

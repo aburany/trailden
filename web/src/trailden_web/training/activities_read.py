@@ -16,14 +16,19 @@ Three things are decided here once, so no page decides them again (design review
   (the override, else the file's family).
 - **Which day and which local time**: only ``days.py`` says (``local_start_of``; its date is the day).
 - **Which name**: Ákos' own (``ActivityEdit.name``) when he gave one, else the source's
-  (``SourceRecord.name``, a Strava title): of the source records that name one of the workout's files, the
-  one with the smallest source id that has a name (Strava ids are whole numbers, compared as numbers: the
-  first upload of a recording that was uploaded twice). Fixed, whatever the order of a CSV or of the imports.
+  (``SourceRecord.name``, a Strava title): of the source records that name one of the workout's files (or,
+  for a workout without a file, the record that made it), the one with the smallest source id that has a name
+  (Strava ids are whole numbers, compared as numbers: the first upload of a recording that was uploaded
+  twice). Fixed, whatever the order of a CSV or of the imports.
 - **Which numbers** (Ákos, 7 Dec): **the cleaned ones everywhere**: the best-efforts row's distance, moving
   time and climbing, the numbers the totals add up, and the average speed worked out from those two. A
   workout whose best efforts or load are not there yet is ``pending``, with **no numbers at all** (step 7a:
   also when one of the two rows is there; a page shows a workout whole or not at all): it never falls back to
   the file's summary. The summary is only on the detail, as ``as_recorded``.
+- **A workout without a file** (``has_file`` False: entered by hand, importer part 2) is read the same way:
+  its stage-A row holds its totals as the source's list gives them (``processing.derive_entered``), so its
+  numbers, its sport and its day come out as any workout's. ``as_recorded`` is then what the source's list
+  said (its elapsed and moving time, either may be missing; its distance; its climbing; its rating).
 
 A list is read in one query (the activity with its edit, load and best efforts, joined), plus the home zone:
 two queries for any size of page, month or range (one when the caller has the home zone already). Nothing here
@@ -88,6 +93,7 @@ class Workout:
     avg_speed_mps: float | None  # cleaned distance over moving time; None: no distance (or 0), or pending
     load_points: float | None  # the stored load's points; None: pending
     pending: bool  # its best efforts or its load wait for the worker: no numbers until both are there
+    has_file: bool = True  # False: entered by hand (no file: no map, no charts, no records)
 
 
 @dataclass(frozen=True)
@@ -115,10 +121,12 @@ class WorkoutMonth:
 @dataclass(frozen=True)
 class AsRecorded:
     """What the workout's file said about itself (the engine's summary of the raw track). Never a page's main
-    number: it is not cleaned (a car drive is in it), so it doesn't add up to the totals."""
+    number: it is not cleaned (a car drive is in it), so it doesn't add up to the totals. For a workout
+    without a file: what the source's list said (the times may be missing; no heart rate, power or cadence),
+    and its rating (``perceived_exertion``)."""
 
-    elapsed_s: float
-    timer_s: float
+    elapsed_s: float | None  # None: only a workout without a file whose list gave none
+    timer_s: float | None  # the timer's time; without a file, the list's moving time
     distance_m: float | None
     distance_source: str
     ascent_m: float | None
@@ -129,6 +137,7 @@ class AsRecorded:
     avg_power: float | None
     max_power: float | None
     avg_cadence: float | None
+    perceived_exertion: float | None = None  # the source's rating of a workout without a file (CR-10)
 
 
 @dataclass(frozen=True)
@@ -162,7 +171,8 @@ class Overview:
 def source_name(athlete_id: int) -> Subquery:
     """The source's name a workout shows when Ákos gave it none (the module's text), as a column of the
     activity's own query."""
-    names = (SourceRecord.objects.filter(athlete_id=athlete_id, raw_file__source__activity=OuterRef("pk"))
+    names = (SourceRecord.objects.filter(Q(raw_file__source__activity=OuterRef("pk"))
+                                         | Q(activity=OuterRef("pk")), athlete_id=athlete_id)
              .exclude(name="").order_by(Length("source_id"), "source_id", "id").values("name")[:1])
     return Subquery(names)
 
@@ -203,7 +213,8 @@ def _workout(activity: Activity, home: tzinfo) -> Workout:
         return Workout(
             id=activity.pk, start=activity.start_time, utc_offset_min=activity.utc_offset_min,
             day=local.date(), local_start=local, sport=sport, indoor=activity.indoor, name=name,
-            distance_m=None, moving_s=None, climb_m=None, avg_speed_mps=None, load_points=None, pending=True)
+            distance_m=None, moving_s=None, climb_m=None, avg_speed_mps=None, load_points=None, pending=True,
+            has_file=activity.has_file)
     # No distance (indoors, the cleaned distance is 0 or none): no speed either, never a speed of 0.
     speed = (efforts.distance_m / efforts.moving_s
              if efforts.distance_m is not None and efforts.distance_m > 0 and efforts.moving_s > 0 else None)
@@ -211,7 +222,7 @@ def _workout(activity: Activity, home: tzinfo) -> Workout:
         id=activity.pk, start=activity.start_time, utc_offset_min=activity.utc_offset_min, day=local.date(),
         local_start=local, sport=sport, indoor=activity.indoor, name=name, distance_m=efforts.distance_m,
         moving_s=efforts.moving_s, climb_m=efforts.climb_m, avg_speed_mps=speed,
-        load_points=load.picked_points, pending=False)
+        load_points=load.picked_points, pending=False, has_file=activity.has_file)
 
 
 def page(athlete: Athlete | int, offset: int = 0, limit: int = PAGE_DEFAULT) -> WorkoutPage:
@@ -280,12 +291,16 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
         # and no numbers until they are worked out again (step 7b; a list shows the rows' sport until then).
         workout = replace(workout, sport=own, distance_m=None, moving_s=None, climb_m=None,
                           avg_speed_mps=None, load_points=None, pending=True)
+    rating = None
+    if not activity.has_file:
+        rating = (SourceRecord.objects.of(athlete_id).filter(activity=activity)
+                  .values_list("perceived_exertion", flat=True).first())
     recorded = AsRecorded(
         elapsed_s=activity.elapsed_s, timer_s=activity.timer_s, distance_m=activity.distance_m,
         distance_source=activity.distance_source, ascent_m=activity.ascent_m, descent_m=activity.descent_m,
         avg_speed_mps=activity.avg_speed_mps, avg_heart_rate=activity.avg_heart_rate,
         max_heart_rate=activity.max_heart_rate, avg_power=activity.avg_power, max_power=activity.max_power,
-        avg_cadence=activity.avg_cadence)
+        avg_cadence=activity.avg_cadence, perceived_exertion=rating)
     return WorkoutDetail(
         workout=workout, file_sport=activity.sport, file_sub_sport=activity.sub_sport,
         has_gps=activity.has_gps,

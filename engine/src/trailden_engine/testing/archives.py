@@ -236,7 +236,8 @@ class StravaRow:
     """One made-up row of activities.csv and its file. ``file``: the file's kind (``fit.gz``, ``gpx``, ...,
     ``missing`` for a name that is not in the archive, ``odd`` for a Filename of an unexpected shape, ``""``
     for none). ``content``: what is in the file (``activity``, ``same_as_first``, ``no_points``, ``spaces``,
-    ``spaces_bom``, ``cut``)."""
+    ``spaces_bom``, ``newlines``, ``cut``). ``moving`` is the Moving Time (17), ``climb`` the Elevation Gain
+    (21): what a row without a file comes in with (importer part 2)."""
 
     activity_type: str
     file: str = "fit.gz"
@@ -250,6 +251,8 @@ class StravaRow:
     max_hr: tuple[str, str] = ("182.0", "182.0")
     effort: tuple[str, str] = ("55", "55.0")
     commute: tuple[str, str] = ("false", "0.0")
+    moving: str = "5300.0"
+    climb: str = ""
 
 
 def _strava_rows(persona: Persona) -> tuple[StravaRow, ...]:
@@ -280,6 +283,40 @@ def _strava_rows(persona: Persona) -> tuple[StravaRow, ...]:
         StravaRow("Ride", file="", date="", distance=("", ""), elapsed=("", ""), max_hr=("", ""),
                   effort=("", ""), commute=("", "")),  # nothing in it
         StravaRow("Ride", commute=("true", "1.0"), perceived_exertion="8.0", name="Tempo\tride"),  # a tab
+        # Importer part 2: rows without a file (entered by hand) of every family Strava's types map to (there
+        # is no Strava type for "multisport"), with and without a rating, and the cases of their numbers.
+        StravaRow("Run", file="", date="Jul 16, 2031, 7:00:00 AM", perceived_exertion="6",
+                  name=f"{persona.first_name} by hand", elapsed=("3000", "3000.0"),
+                  distance=("8.00", "8000.0"), moving="2950.0", climb="45.0"),
+        StravaRow("Ride", file="", date="Jul 17, 2031, 7:00:00 AM", name=f"{persona.city} spin",
+                  elapsed=("4500", "4500.0"), distance=("30.00", "30000.0"), moving="4400.0", climb="300.0"),
+        # Metres in the first Distance, with a thousands separator: never read; the second copy is.
+        StravaRow("Swim", file="", date="Jul 18, 2031, 7:00:00 AM", name="Pool session",
+                  elapsed=("2400", "2400.0"), distance=("1,500", "1500.0"), moving="2100.0"),
+        StravaRow("Nordic Ski", file="", date="Jul 19, 2031, 7:00:00 AM", perceived_exertion="4",
+                  elapsed=("3600", "3600.0"), distance=("12.00", "12000.0"), moving="3500.0", climb="120.0"),
+        StravaRow("Rowing", file="", date="Jul 20, 2031, 7:00:00 AM", elapsed=("1800", "1800.0"),
+                  distance=("5.00", "5000.0"), moving="1800.0"),
+        StravaRow("Yoga", file="", date="Jul 21, 2031, 7:00:00 AM", name=f"{persona.gear[1]} yoga",
+                  elapsed=("3600", "3600.0"), distance=("", ""), moving="3600.0"),  # no distance at all
+        # No moving time: the elapsed time counts.
+        StravaRow("Workout", file="", date="Jul 22, 2031, 7:00:00 AM", perceived_exertion="8.5",
+                  elapsed=("1800", "1800.0"), distance=("0.00", "0.0"), moving=""),
+        # No second Elapsed Time: the first one is read.
+        StravaRow("Hike", file="", date="Jul 23, 2031, 7:00:00 AM", elapsed=("7200", ""),
+                  distance=("9.00", "9000.0"), moving="6800.0", climb="650.0"),
+        StravaRow("Virtual Run", file="", date="Jul 24, 2031, 7:00:00 AM", perceived_exertion="5",
+                  elapsed=("2700", "2700.0"), distance=("10.00", "10000.0"), moving="2700.0"),
+        # Numbers that don't read cleanly are left empty (a rating over 10 is no rating).
+        StravaRow("Run", file="", date="Jul 25, 2031, 7:00:00 AM", perceived_exertion="11",
+                  elapsed=("1900", "1900.0"), distance=("5.00", "5,000.0"), moving="1800.0", climb="lots"),
+        # No duration at all: not a workout to count.
+        StravaRow("Run", file="", date="Jul 26, 2031, 7:00:00 AM", elapsed=("", ""),
+                  distance=("3.00", "3000.0"), moving=""),
+        StravaRow(f"{persona.last_name}ball", file="", date="Jul 26, 2031, 9:00:00 AM",
+                  name=f"{persona.last_name} game"),  # a type Strava has not
+        # TCX with line ends and tabs before the declaration: read since part 2.
+        StravaRow("Ride", file="tcx", content="newlines", name="Tcx newlines"),
     )
 
 
@@ -314,6 +351,8 @@ def _strava_file(row: StravaRow, persona: Persona, index: int) -> bytes:
         return b"          " + text  # Strava's quirk, as it is said to be
     if row.content == "spaces_bom":
         return b"  \xef\xbb\xbf" + text
+    if row.content == "newlines":
+        return b"\r\n\t \r\n" + text
     if row.content == "cut":
         return text[: len(text) // 2]
     return text
@@ -325,7 +364,8 @@ def _cells(row: StravaRow, activity_id: str, filename: str, persona: Persona) ->
         "Activity ID": activity_id, "Activity Date": row.date, "Activity Name": row.name,
         "Activity Type": row.activity_type, "Activity Description": f"with {persona.full_name}",
         "Activity Private Note": persona.email, "Activity Gear": persona.gear[0], "Filename": filename,
-        "Athlete Weight": "81.5", "Moving Time": "5300.0", "Max Speed": "4.5", "Average Speed": "3.1",
+        "Athlete Weight": "81.5", "Moving Time": row.moving, "Elevation Gain": row.climb, "Max Speed": "4.5",
+        "Average Speed": "3.1",
         "Average Heart Rate": str(persona.heart_rate - 40), "Perceived Exertion": row.perceived_exertion,
         "Prefer Perceived Exertion": "1.0" if row.perceived_exertion else "0.0",
     }
@@ -342,10 +382,14 @@ def _cells(row: StravaRow, activity_id: str, filename: str, persona: Persona) ->
 def build_strava_export(path: Path, persona: Persona = PERSONA) -> StravaExport:
     """Like Ákos' Strava export, as the inventory saw it (8 Dec), for the importer's tests: activities.csv
     with the 104 columns and every repeated one, rows with and without a file, FIT (gz and plain), GPX (gz and
-    plain, one without points), TCX with white space (and a BOM) before the XML declaration, a damaged TCX,
-    two rows with the same file content, a type Strava does not have, a file a row names that is missing, one
-    no row names, a route, and Strava's other files. Every value is made up; persona markers are in names,
-    descriptions, notes, gear, file contents and the ZIP's comment."""
+    plain, one without points), TCX with white space (and a BOM, or line ends and tabs) before the XML
+    declaration, a damaged TCX, two rows with the same file content, a type Strava does not have, a file a row
+    names that is missing, one no row names, a route, and Strava's other files; rows without a file of every
+    family, with and without a rating, and the cases of their numbers (no distance, a swim in metres with a
+    comma in the first Distance, no moving time, no second Elapsed Time, numbers that don't read, no
+    duration).
+    Every value is made up; persona markers are in names, descriptions, notes, gear, file contents and the
+    ZIP's comment."""
     rows = _strava_rows(persona)
     ids = tuple(f"7391730{index:04d}" for index in range(1, len(rows) + 1))
     entries: dict[str, bytes] = {}

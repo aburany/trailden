@@ -9,6 +9,9 @@ The steps (see the README, "Load and thresholds"):
 
 ``load_for_activity(activity, history, ...)`` does the first and last steps in one call.
 
+A workout without a recording (entered by hand) has no samples: ``load_from_duration(start, family, seconds,
+rpe=...)`` gives its load from its rating (as strength's) or, without one, from its time alone.
+
 The thresholds change only when the athlete says so. What the activities say is offered as suggestions:
 
     open_now = suggest(all_curves, history, as_of, home=home)   # at most one per value, with its evidence
@@ -68,6 +71,7 @@ from trailden_engine.load.points import (
     MethodResult,
     compute_load,
     load_for_activity,
+    load_from_duration,
     method_coverage,
     normalized,
     trimp,
@@ -99,6 +103,6 @@ __all__ = [
     "ThresholdSettings", "ThresholdValue", "accept", "build_history", "cascade_for", "checked_speed",
     "clean_heart_rate", "compute_load", "cost_ratio", "curves_of", "estimate_thresholds", "fill_short_holes",
     "fit_critical_speed", "grade_adjusted_speed", "hr_group", "hr_key", "lift_seconds", "load_for_activity",
-    "mean_maximal", "method_coverage", "minetti_cost", "normalized", "prepare_activity", "suggest",
-    "suggest_history", "thresholds_at", "trimp",
+    "load_from_duration", "mean_maximal", "method_coverage", "minetti_cost", "normalized", "prepare_activity",
+    "suggest", "suggest_history", "thresholds_at", "trimp",
 ]

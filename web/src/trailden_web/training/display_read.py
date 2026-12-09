@@ -5,15 +5,16 @@ plain functions, no views. The maths is the engine's (``trailden_engine.display`
 - ``route(athlete, activity_id)``: one workout's route for its map: the engine's ``ActivityRoute``, whose
   ``detail`` line is the segments with their kinds (``route``, and ``cut``: a car drive or a lift, for the
   map to draw dimmed), with each point's second; the box; indoor or not. Or "no route" (worked out, nothing
-  to draw), "pending" (not worked out yet, and a recompute of the athlete waits or runs: it will be there in
-  a moment) or "missing" (not worked out, and nothing will make it until the next update). One query.
+  to draw; always for a workout without a file), "pending" (not worked out yet, and a recompute of the
+  athlete waits or runs: it will be there in a moment) or "missing" (not worked out, and nothing will make it
+  until the next update). One query.
 - ``heatmap(athlete, box, *, sport=None, first=None, last=None)``: the overview lines of every outdoor
   workout whose box meets ``box`` (and of one sport, and from the local day ``first`` to ``last``), without
   their cut segments. **It never loads a detail line**: the query names its columns, and a test runs it
   under a database role that may not read the ``detail`` column. Two queries, three with days.
 - ``chart(athlete, activity_id, *, max_points=1000, first_s=0, last_s=None)``: the engine's ``chart_of`` on
   the workout's stored streams, as its rows are worked out (the athlete's sport override counts). No table:
-  worked out when asked. One query and the streams file.
+  worked out when asked. One query and the streams file. A workout without a file: no chart, no problem.
 
 Rules decided here once:
 
@@ -66,7 +67,13 @@ from trailden_web.core.models import Athlete
 from trailden_web.training import days, files, processing, routes, streams
 from trailden_web.training.activities_read import RANGE_BOUNDS
 from trailden_web.training.freshness_read import recompute_alive
-from trailden_web.training.models import Activity, ActivityEdit, ActivityRoute, ActivitySource
+from trailden_web.training.models import (
+    Activity,
+    ActivityEdit,
+    ActivityRoute,
+    ActivitySource,
+    with_file,
+)
 
 ROUTE = "route"  # worked out: a line to draw
 NO_ROUTE = "none"  # worked out: nothing to draw (no position, or nothing that makes a line)
@@ -127,14 +134,17 @@ def route(athlete: Athlete | int, activity_id: int) -> WorkoutRoute | None:
     whether a recompute of the athlete waits or runs (no row: ``pending`` then, else ``missing``)."""
     athlete_id = _athlete_id(athlete)
     activity_id = _activity_id(activity_id)
-    names = ("route__id", *(f"route__{name}" for name in routes.COLUMNS))
+    names = ("has_file", "route__id", *(f"route__{name}" for name in routes.COLUMNS))
     found = (Activity.objects.of(athlete_id).filter(pk=activity_id)
              .values_list(*names, Exists(recompute_alive(athlete_id))).first())
     if found is None:
         return None
-    if found[0] is None:
+    if not found[0]:
+        # A workout without a file: no positions, ever. Nothing to draw (never pending or missing).
+        return WorkoutRoute(activity_id, NO_ROUTE, None, outdated=False)
+    if found[1] is None:
         return WorkoutRoute(activity_id, PENDING if found[-1] else MISSING, None, outdated=False)
-    values = dict(zip(routes.COLUMNS, found[1:-1], strict=True))
+    values = dict(zip(routes.COLUMNS, found[2:-1], strict=True))
     stored = EngineRoute.from_dict(routes.route_dict(values))  # EngineError (a fixed code) if broken
     return WorkoutRoute(activity_id, ROUTE if stored.has_route else NO_ROUTE, stored,
                         outdated=not routes.is_current(stored.engine_version, stored.settings_version))
@@ -324,7 +334,7 @@ def _flags(athlete_id: int) -> tuple[bool, bool, bool]:
     (pending), whether a row is of another engine version or other settings (outdated), and whether a workout
     has no route row with nothing waiting to make it (missing). One query."""
     found = Athlete.objects.filter(pk=athlete_id).values_list(
-        Exists(Activity.objects.of(athlete_id).filter(route__isnull=True)),
+        Exists(Activity.objects.of(athlete_id).filter(with_file(), route__isnull=True)),
         Exists(ActivityRoute.objects.of(athlete_id).exclude(
             engine_version=ENGINE_VERSION, settings_version=routes.ROUTE_SETTINGS.version())),
         Exists(recompute_alive(athlete_id))).first()
@@ -342,7 +352,7 @@ def _flags_of_days(athlete_id: int, first: date | None, last: date | None,
     route row and whether that row is current, and whether a recompute of the athlete waits or runs (the
     same answer on every row)."""
     route_settings = routes.ROUTE_SETTINGS.version()
-    found = (Activity.objects.of(athlete_id).filter(**_starts_between("start_time", first, last))
+    found = (Activity.objects.of(athlete_id).filter(with_file(), **_starts_between("start_time", first, last))
              .values_list("start_time", "utc_offset_min", "route__id", "route__engine_version",
                           "route__settings_version", Exists(recompute_alive(athlete_id))))
     without_row = outdated = recomputing = False
@@ -364,7 +374,8 @@ def _flags_of_days(athlete_id: int, first: date | None, last: date | None,
 class WorkoutChart:
     """One workout's thinned streams: the engine's ``ActivityChart`` (prints as counts), or None when its
     streams can't be read (``problem``: a fixed code, such as ``streams_missing`` after a restore of the
-    database alone; the next version recompute reads the raw file again)."""
+    database alone; the next version recompute reads the raw file again), or when it is a workout without a
+    file (``problem`` empty: it has no streams, and that is no problem)."""
 
     activity_id: int
     chart: ActivityChart | None
@@ -412,6 +423,10 @@ def chart(athlete: Athlete | int, activity_id: int, *, max_points: int = DEFAULT
     source = (ActivitySource.objects.of(athlete_id).filter(activity_id=activity_id)
               .select_related("activity", "activity__edit", "raw_file").order_by("id").first())
     if source is None:
+        # A workout without a file has no streams: no chart, and that is no problem (never an error). No such
+        # workout: None.
+        if Activity.objects.of(athlete_id).filter(pk=activity_id, has_file=False).exists():
+            return WorkoutChart(activity_id, None, "")
         return None
     activity = source.activity
     try:

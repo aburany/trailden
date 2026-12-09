@@ -41,7 +41,8 @@ def workout_of(found: activities_read.Workout) -> Workout:
         id=found.id, start=found.start, utc_offset_min=found.utc_offset_min, day=found.day,
         local_start=found.local_start, sport=Sport(found.sport), indoor=found.indoor, name=found.name,
         distance_m=found.distance_m, moving_s=found.moving_s, climb_m=found.climb_m,
-        avg_speed_mps=found.avg_speed_mps, load_points=found.load_points, pending=found.pending)
+        avg_speed_mps=found.avg_speed_mps, load_points=found.load_points, pending=found.pending,
+        has_file=found.has_file)
 
 
 @router.get("/workouts", operation_id="workouts", response=responses(WorkoutPage, 422))

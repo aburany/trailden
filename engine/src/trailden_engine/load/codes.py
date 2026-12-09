@@ -79,6 +79,9 @@ class Reason(StrEnum):
     IMPLAUSIBLE_SPEED = "implausible_speed"
     IMPLAUSIBLE_CLIMB = "implausible_climb"  # a stretch that climbed like a lift was cut out of the activity
     SWIM_RESTS_UNKNOWN = "swim_rests_unknown"  # the file doesn't show the rests: pace over all active time
+    # A workout without a recording (entered by hand): no samples, so no method that reads them is possible
+    # (``points.load_from_duration``).
+    NO_RECORDING = "no_recording"
 
 
 class CleaningRule(StrEnum):

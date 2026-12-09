@@ -1,10 +1,13 @@
 """Why an XML workout file was refused as ``xml_malformed``: a diagnosis, for the import's dry run only.
 
-Strava's TCX export is said to put white space before the XML declaration (``<?xml ...?>``), which XML
-allows nowhere but at the very start of a file: the parser stops with "declaration not at start of entity",
-and the reader says ``xml_malformed``. That is a known Strava quirk, **not confirmed** for Ákos' archive. So
-the readers are not made tolerant of it (yet): this module only says which case a refused file is, and whether
-the file would read with that prefix taken away, so a dry run on the NAS can confirm the cause first.
+Strava's TCX export puts white space before the XML declaration (``<?xml ...?>``), which XML allows nowhere
+but at the very start of a file: the parser stops with "declaration not at start of entity". Ákos' archive
+confirmed it (dry run, 9 Dec: all 16 TCX files, and all read without the prefix), and since then the **TCX
+reader reads past that prefix** (``readers.xmlsafe.from_declaration``). The GPX reader does not. So this
+module now explains what is still refused: a GPX file with the prefix, a file damaged elsewhere too, or one
+with something else in front. It says which case a refused file is, and whether the file would read with the
+prefix taken away. The prefix itself is found by ``readers.xmlsafe.refused_prefix``: one rule for the reader
+and the diagnosis.
 
 What the parser does (defusedxml over expat, tried 9 Dec): a byte order mark (BOM) right before the
 declaration is fine; spaces, tabs or line ends before it are refused; so is a BOM after them, a second BOM, or
@@ -25,11 +28,8 @@ from trailden_engine.model import SourceFormat
 from trailden_engine.pipeline import read_loaded
 from trailden_engine.readers import xmlsafe
 
-_BOM = b"\xef\xbb\xbf"
-_WHITE_SPACE = frozenset(b" \t\r\n")
-_DECLARATION = b"<?xml"
-# How far the prefix is looked for. Strava's is said to be some spaces; more than this is not that quirk.
-MAX_PREFIX_BYTES = 4096
+# How far the prefix is looked for (the reader's rule).
+MAX_PREFIX_BYTES = xmlsafe.MAX_PREFIX_BYTES
 
 
 class XmlDamage(StrEnum):
@@ -46,35 +46,6 @@ class XmlDamage(StrEnum):
     OTHER_DAMAGE = "other_damage"
 
 
-@dataclass(frozen=True)
-class _Prefix:
-    end: int  # where the declaration starts
-    bom: bool  # a BOM is part of what the parser refuses
-
-
-def _prefix(data: bytes) -> _Prefix | None:
-    """The bytes before the declaration, when they are only white space and BOMs and the parser would refuse
-    them; None when there is no declaration after them, or nothing the parser refuses."""
-    index = boms = spaces = 0
-    bom_after_start = False
-    limit = min(len(data), MAX_PREFIX_BYTES)
-    while index < limit:
-        if data.startswith(_BOM, index):
-            boms += 1
-            bom_after_start = bom_after_start or index > 0
-            index += len(_BOM)
-        elif data[index] in _WHITE_SPACE:
-            spaces += 1
-            index += 1
-        else:
-            break
-    if not data.startswith(_DECLARATION, index):
-        return None
-    if spaces == 0 and boms <= 1:
-        return None  # nothing, or one BOM at the very start: the parser takes that
-    return _Prefix(index, bom=bom_after_start)
-
-
 def _parses(data: bytes) -> bool:
     try:
         xmlsafe.parse(data, Stage.LOAD)
@@ -87,7 +58,7 @@ def xml_damage(data: bytes) -> XmlDamage:
     """Which case an XML file is (``data`` after gunzip). Parses the file at most twice."""
     if _parses(data):
         return XmlDamage.NOT_DAMAGED
-    prefix = _prefix(data)
+    prefix = xmlsafe.refused_prefix(data)
     if prefix is None:
         return XmlDamage.OTHER_DAMAGE
     if not _parses(data[prefix.end:]):
@@ -97,8 +68,8 @@ def xml_damage(data: bytes) -> XmlDamage:
 
 def without_prefix(data: bytes) -> bytes | None:
     """The file from its declaration on, when only white space and BOMs the parser refuses come before it;
-    else None. For the diagnosis only: no reader uses it."""
-    prefix = _prefix(data)
+    else None. For the diagnosis (the TCX reader leaves the prefix out with the same rule)."""
+    prefix = xmlsafe.refused_prefix(data)
     return data[prefix.end:] if prefix is not None else None
 
 

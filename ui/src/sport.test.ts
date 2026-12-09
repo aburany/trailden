@@ -31,5 +31,7 @@ describe('the sport module', () => {
     expect(new Set(infos.map((info) => info.badge)).size).toBe(infos.length)
     expect(new Set(infos.map((info) => info.dot)).size).toBe(infos.length)
     expect(infos.every((info) => /^bg-[a-z]+-\d{3}$/.test(info.dot))).toBe(true)
+    // The hollow dot of a workout entered by hand: the same colour as a ring.
+    expect(infos.every((info) => info.ring === info.dot.replace(/^bg-/, 'ring-'))).toBe(true)
   })
 })

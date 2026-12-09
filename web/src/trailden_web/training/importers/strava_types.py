@@ -45,9 +45,18 @@ TYPE_FAMILY: dict[str, str] = {_key(name): family for family, names in _BY_FAMIL
 TYPE_FAMILY.update({alias: TYPE_FAMILY[_key(name)] for alias, name in _ALIASES.items()})
 
 
+# The types done in an app's world or on a machine: a workout without a file of one of these is indoors.
+INDOOR_TYPES = frozenset(_key(name) for name in ("VirtualRide", "VirtualRun", "VirtualRow"))
+
+
 def family_of(activity_type: str) -> str | None:
     """The family of a type as ``activities.csv`` writes it; None when the type is not Strava's (or empty)."""
     if not activity_type.isascii() or len(activity_type) > 64:
         return None
     return TYPE_FAMILY.get(_key(activity_type))
+
+
+def is_indoor(activity_type: str) -> bool:
+    """Whether a type Strava has is done indoors (a virtual ride, run or row). False for any other text."""
+    return family_of(activity_type) is not None and _key(activity_type) in INDOOR_TYPES
 
