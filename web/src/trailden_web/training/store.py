@@ -8,6 +8,11 @@
 3. Else the bytes are written, as they came, under ``TRAILDEN_DATA_DIR`` (content-addressed, a temporary
    name renamed into place, owner-only) and the ``RawFile`` row is made, and the processing job is saved, all
    in **one transaction**.
+
+In both cases the same transaction notes that the batch's source holds the content (``FileOrigin``: the
+merge's "which source a file is", importer part 4a), so the processing job never runs before its file's
+source is known. A duplicate whose source is new saves a job that asks the merge's rule again for the file's
+group (``merge_store.settle``; a job, because the athlete's lock may not be taken after the batch's row).
 4. Bytes the loader refuses (an empty file, over 64 MiB, a broken gzip, not FIT, GPX or TCX) get a
    ``RawFile`` marked ``failed`` with the engine's code, and no job. They are kept (a later engine may read
    them), except an empty file and one over the size limit: there is nothing to keep, or too much.
@@ -30,7 +35,7 @@ from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.loading import load_bytes
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, files, jobs, locks
+from trailden_web.training import batches, files, jobs, locks, merge_store
 from trailden_web.training.codes import FORMAT_UNKNOWN, BatchStatus, RawFileStatus
 from trailden_web.training.models import ImportBatch, RawFile
 
@@ -92,6 +97,8 @@ def store_file(athlete: Athlete, data: bytes, batch: ImportBatch, *, source_id: 
                     raise BatchClosed
                 existing = RawFile.objects.of(athlete).filter(sha256=found.sha256).only("id").first()
                 if existing is not None:
+                    if merge_store.note_origin(athlete.pk, existing.pk, row.connection_id):
+                        merge_store.defer_settle(athlete.pk, existing.pk)
                     batches.count_received(row, duplicate=True)
                     return StoreOutcome("duplicate", existing.pk)
                 if relative is not None:
@@ -102,6 +109,7 @@ def store_file(athlete: Athlete, data: bytes, batch: ImportBatch, *, source_id: 
                     status=RawFileStatus.FAILED.value if found.refused else RawFileStatus.WAITING.value,
                     error_code=found.refused, engine_version=ENGINE_VERSION if found.refused else "",
                     processed_at=timezone.now() if found.refused else None)
+                merge_store.note_origin(athlete.pk, raw.pk, row.connection_id)
                 if not found.refused:
                     jobs.process_raw_file.defer(athlete_id=athlete.pk, raw_file_id=raw.pk)
                 batches.count_received(row, duplicate=False)

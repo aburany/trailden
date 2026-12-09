@@ -54,6 +54,16 @@ FORMAT_UNKNOWN = ""
 # (a Strava title, a Garmin summary) may give only some.
 SOURCE_FIELDS: tuple[str, ...] = ("start_time", "sport", "indoor", "summary", "streams")
 
+# Why a record is in its workout: the merge's tier codes (``training.merge``), stored on the link
+# (``ActivitySource.tier`` for a file, ``SourceRecord.tier`` for an entry without a file).
+TIER_ALONE = "alone"  # the workout's only record (or only content)
+TIER_SAME_BYTES = "same_bytes"  # the same sha256 in two exports: one stored file (never stored on a link)
+TIER_SAME_FILE_ID = "same_file_id"  # the same FIT file_id (serial number and time created), other bytes
+TIER_ENTERED_PAIR = "entered_pair"  # two entries without a file, of two sources, that match
+TIERS: tuple[str, ...] = (TIER_ALONE, TIER_SAME_BYTES, TIER_SAME_FILE_ID, TIER_ENTERED_PAIR)
+FILE_TIERS: tuple[str, ...] = (TIER_ALONE, TIER_SAME_FILE_ID)
+RECORD_TIERS: tuple[str, ...] = (TIER_ALONE, TIER_ENTERED_PAIR)
+
 # The report of an import batch: counts under these keys, and the error codes of its failed files.
 REPORT_COUNTS: tuple[str, ...] = ("received", "new", "duplicate", "processed", "failed", "waiting")
 

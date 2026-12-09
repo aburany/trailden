@@ -16,11 +16,11 @@ Three things are decided here once, so no page decides them again (design review
   (the override, else the file's family).
 - **Which day and which local time**: only ``days.py`` says (``local_start_of``; its date is the day).
 - **Which name**: Ákos' own (``ActivityEdit.name``) when he gave one, else the source's
-  (``SourceRecord.name``, a Strava title): of the source records that name one of the workout's files (or,
-  for a workout without a file, the record that made it), the one with the smallest source id that has a name
-  (Strava ids are whole numbers, compared as numbers: the first upload of a recording that was uploaded
-  twice), **Strava's records first** (Ákos: the name comes from Strava when a workout is in both; a file
-  both exports hold has a Strava and a Garmin record, importer part 3; the merge, part 4, decides the rest).
+  (``SourceRecord.name``, a Strava title): of the source records that name **any** of the workout's files
+  (its primary or another: the merge, part 4a, gives a workout the files of both sources) or, for a workout
+  without a file, the records of the entries that share it, the one with the smallest source id that has a
+  name (Strava ids are whole numbers, compared as numbers: the first upload of a recording that was uploaded
+  twice), **Strava's records first** (Ákos: the name comes from Strava when a workout is in both).
   Fixed, whatever the order of a CSV or of the imports.
 - **Which numbers** (Ákos, 7 Dec): **the cleaned ones everywhere**: the best-efforts row's distance, moving
   time and climbing, the numbers the totals add up, and the average speed worked out from those two. A
@@ -60,7 +60,7 @@ from django.db.models import (
 from django.db.models.functions import Length
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, recompute
+from trailden_web.training import days, processing, recompute
 from trailden_web.training.codes import ConnectionKind, RawFileStatus
 from trailden_web.training.models import (
     Activity,
@@ -309,10 +309,8 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
         # and no numbers until they are worked out again (step 7b; a list shows the rows' sport until then).
         workout = replace(workout, sport=own, distance_m=None, moving_s=None, climb_m=None,
                           avg_speed_mps=None, load_points=None, pending=True)
-    rating = None
-    if not activity.has_file:
-        rating = (SourceRecord.objects.of(athlete_id).filter(activity=activity)
-                  .values_list("perceived_exertion", flat=True).first())
+    # A simple workout two sources' entries share shows one rating: the one its load counts (Strava's).
+    rating = None if activity.has_file else processing.entered_rating(activity)
     recorded = AsRecorded(
         elapsed_s=activity.elapsed_s, timer_s=activity.timer_s, distance_m=activity.distance_m,
         distance_source=activity.distance_source, ascent_m=activity.ascent_m, descent_m=activity.descent_m,

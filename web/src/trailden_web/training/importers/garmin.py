@@ -45,6 +45,13 @@ counted and not imported. An entry with no file at all comes in as a simple work
 numbers (training load, calories, heart rate) are not kept: the summary numbers are the engine's; the list's
 are only used for the dry run's cross-checks and, for a workout without samples, as its numbers.
 
+**The merge** (part 4a, ``training.merge``): as Strava's importer, this one notes that Garmin's export holds
+each content (``FileOrigin``; also for a file that links to no entry and so has no ``SourceRecord``), settles
+the files stored already once its records are written, and joins an entry without a file to the simple
+workout Strava's row made of the same session, with **Garmin's list values shown** in either order
+(``merge_entered.keep_entered``). ``merge_members``: the export's records as the rule's facts, without the
+database.
+
 Only counts and fixed words leave this module: no name, date, id, type word, file name, path or value, in
 the report, an error or a log line.
 """
@@ -73,7 +80,7 @@ from trailden_engine.readers.fit import SessionFacts, decode_fit, fit_file_type,
 from trailden_engine.readers.fit_peek import PEEK_BYTES, FileIdPeek, peek_file_id, type_label_of
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, entered, locks, store
+from trailden_web.training import batches, locks, merge, merge_entered, merge_store, store
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.importers import garmin_list, garmin_types, strava, strava_csv
@@ -1132,10 +1139,12 @@ def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
     records = {sha: source_id for sha, source_id in linked.items() if source_id not in held_entered}
     simple = [s for s in simple if analysis.entry_of(s.entry).activity_id not in held_file]
     stored = _stored_hashes(athlete.pk, (content.facts.sha256 for content, _ in stored_contents))
+    already = sorted(stored.values())
     counts = Counter({"files_new": 0, "files_refused_kept": 0, "files_stored_already": 0, "records_new": 0,
                       "records_updated": 0, "records_unchanged": 0,
                       "files_held_by_a_simple_workout": len(candidates) - len(stored_contents),
-                      "simple_new": 0, "simple_renamed": 0, "simple_unchanged": 0,
+                      "files_stored_already_new_to_this_source": 0,
+                      "simple_new": 0, "simple_joined": 0, "simple_renamed": 0, "simple_unchanged": 0,
                       "simple_held_by_a_file": sum(1 for s in analysis.simple if s.workout is not None)
                       - len(simple),
                       "no_samples_files_not_stored": sum(1 for c in analysis.contents
@@ -1159,6 +1168,12 @@ def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
     names = {content.facts.sha256: checked_source_name(analysis.entry_of(index).name).stored
              for content, index in stored_contents if index is not None}
     _keep_records(athlete, records, stored, names, counts)
+    # The merge: Garmin's export holds these stored files too (also one without an entry, which has no
+    # record). Asked again once the records are written.
+    settled = merge_store.add_origins(athlete, ConnectionKind.GARMIN_EXPORT, already)
+    for raw_file_id in settled:
+        merge_store.settle(athlete.pk, raw_file_id)
+    counts["files_stored_already_new_to_this_source"] = len(settled)
     _keep_simple(athlete, analysis, simple, counts)
     LOGGER.info("garmin import: %s new files, %s records new, %s updated, %s simple workouts new",
                 counts["files_new"], counts["records_new"], counts["records_updated"], counts["simple_new"])
@@ -1207,7 +1222,9 @@ def _keep_records(athlete: Athlete, records: dict[str, str], stored: dict[str, i
 def _keep_simple(athlete: Athlete, analysis: Analysis, simple: list[SimpleFacts],
                  counts: Counter[str]) -> None:
     """The simple workouts (``training.entered``), in one transaction under the athlete's lock: a new id makes
-    its workout; a known one is left as it is, but for the source's name. A second import writes nothing."""
+    its workout, or joins the simple workout Strava's row made of the same session, which then shows Garmin's
+    list values (``merge_entered.keep_entered``: the rule is asked over all the new entries at once); a known
+    one is left as it is, but for the source's name. A second import writes nothing."""
     if not simple:
         return
     with transaction.atomic():
@@ -1219,6 +1236,7 @@ def _keep_simple(athlete: Athlete, analysis: Analysis, simple: list[SimpleFacts]
             current.update((record.source_id, record) for record in SourceRecord.objects.of(athlete)
                            .filter(connection=connection, source_id__in=chunk).select_for_update())
         now = timezone.now()
+        new: list[merge_entered.EnteredItem] = []
         for facts, source_id in sorted(zip(simple, ids, strict=True), key=lambda item: item[1]):
             entry = analysis.entry_of(facts.entry)
             name = checked_source_name(entry.name).stored
@@ -1226,8 +1244,7 @@ def _keep_simple(athlete: Athlete, analysis: Analysis, simple: list[SimpleFacts]
                 continue  # pragma: no cover - only such entries are given
             record = current.get(source_id)
             if record is None or (record.raw_file_id is None and record.activity_id is None):
-                entered.create(connection, source_id, name, facts.workout, record=record)
-                counts["simple_new"] += 1
+                new.append(merge_entered.EnteredItem(source_id, name, facts.workout, record))
             elif record.raw_file_id is not None:
                 counts["simple_held_by_a_file"] += 1  # stored meanwhile (``_held`` read before the lock)
             elif record.name != name:
@@ -1237,3 +1254,35 @@ def _keep_simple(athlete: Athlete, analysis: Analysis, simple: list[SimpleFacts]
                 counts["simple_renamed"] += 1
             else:
                 counts["simple_unchanged"] += 1
+        if new:
+            made = merge_entered.keep_entered(connection, new)
+            counts["simple_new"] += made["new"]
+            counts["simple_joined"] += made["joined"]
+            for key in ("unpaired", merge.NEEDS_MERGE):
+                if made[key]:
+                    counts[f"simple_{key}"] += made[key]
+
+
+# ------------------------------------------------------------------ the merge's facts (no database)
+
+
+def merge_members(analysis: Analysis) -> list[merge.Member]:
+    """The export's records as the merge's rule sees them (``merge.decide``), from the folder alone: each
+    activity content the real import stores (``ref``: its sha256, as ``store_file`` has it), and each entry
+    that comes in as a simple workout (``ref``: ``garmin_export:<entry number>``). For the combined dry run of
+    both archives (the second brief of part 4a)."""
+    source = ConnectionKind.GARMIN_EXPORT.value
+    found: list[merge.Member] = []
+    for content, _index in _stored_contents(analysis):
+        facts = content.facts
+        span, fit_id = facts.span, facts.fit_id
+        found.append(merge.Member(
+            ref=facts.sha256, source=source, fmt=merge.FORMAT_FIT, sha256=facts.sha256,
+            fit_serial=fit_id[0] if fit_id else None, fit_created=fit_id[1] if fit_id else None,
+            start=span.start if span else None, elapsed_s=span.elapsed_s if span else None,
+            family=span.family if span else None, distance_m=span.distance_m if span else None,
+            read=facts.read == "ok"))
+    for simple in analysis.simple:
+        if simple.workout is not None:
+            found.append(merge_entered.entered_member(f"{source}:{simple.entry}", source, simple.workout))
+    return found

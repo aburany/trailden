@@ -9,7 +9,12 @@ it has no map, no charts and no records (no best efforts, curves or route).
 - **Identity**: one workout per entry of the source's list, keyed by the source's id through ``SourceRecord``
   (unique per connection and id). A second import of the same list finds the entry and adds nothing. It never
   joins a workout from a file: an entry has a file or a workout without one, never both (the database says
-  so), and the merge of the same workout from two sources is part 3.
+  so).
+- **The same simple workout in two lists** (importer part 4a, the merge's ``entered_pair``:
+  ``training.merge``): the two entries share one workout. Its values are those of the better-ranked source's
+  entry (Garmin's list), in either order of the imports (``show``: the same row is rewritten when Garmin's
+  comes second); its name and its rating are Strava's (the readers' rule). Each entry keeps what its own list
+  said (``SourceRecord.entered``), so the rule can be asked again and part 4b can undo.
 - **What it takes from the row**: its type (the family, and the source's word for it as the list's sport),
   its start (UTC), its elapsed and moving time, its distance and its climbing, each as it reads cleanly (a
   value that doesn't is left empty, never guessed: the importer counts it), and the rating. Its name is the
@@ -30,14 +35,15 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from django.utils import timezone
 
 from trailden_engine.load.codes import FAMILIES
 from trailden_engine.version import ENGINE_VERSION
-from trailden_web.training import processing
+from trailden_web.training import fitness, processing
+from trailden_web.training.codes import TIER_ALONE
 from trailden_web.training.models import Activity, SourceConnection, SourceRecord
 
 # The distance a workout without a file stores when its list gives one ("none" without): the list's.
@@ -93,27 +99,96 @@ def activity_values(workout: EnteredWorkout) -> dict[str, Any]:
     }
 
 
+def to_stored(workout: EnteredWorkout) -> dict[str, Any]:
+    """What an entry keeps of its own list's values (``SourceRecord.entered``): everything but the rating,
+    which has its own column."""
+    return {"start": workout.start.astimezone(UTC).isoformat(), "family": workout.family,
+            "sport": workout.sport, "indoor": workout.indoor, "elapsed_s": workout.elapsed_s,
+            "moving_s": workout.moving_s, "distance_m": workout.distance_m, "climb_m": workout.climb_m}
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def from_stored(stored: object, rating: float | None) -> EnteredWorkout | None:
+    """The workout an entry's stored values say (``to_stored``'s shape). None: nothing stored, or not that
+    shape (never raised: a value from the database is never put into an error)."""
+    if not isinstance(stored, dict):
+        return None
+    start, family, sport = stored.get("start"), stored.get("family"), stored.get("sport")
+    if not isinstance(start, str) or not isinstance(family, str):
+        return None
+    try:
+        return EnteredWorkout(
+            start=datetime.fromisoformat(start), family=family,
+            sport=sport if isinstance(sport, str) else None,
+            indoor=stored.get("indoor") is True, elapsed_s=_number(stored.get("elapsed_s")),
+            moving_s=_number(stored.get("moving_s")), distance_m=_number(stored.get("distance_m")),
+            climb_m=_number(stored.get("climb_m")), rating=rating)
+    except ValueError:
+        return None
+
+
+def _keep(connection: SourceConnection, source_id: str, name: str, workout: EnteredWorkout,
+          activity: Activity, tier: str, record: SourceRecord | None, now: datetime) -> SourceRecord:
+    """The connection's entry with this id, pointing at ``activity``: made, or (``record``: one with neither
+    a file nor a workout, its workout was deleted) given it."""
+    if record is None:
+        return SourceRecord.objects.create(
+            athlete_id=connection.athlete_id, connection=connection, source_id=source_id, activity=activity,
+            name=name, perceived_exertion=workout.rating, entered=to_stored(workout), tier=tier,
+            created_at=now, updated_at=now)
+    if record.raw_file_id is not None or record.activity_id is not None or record.source_id != source_id:
+        raise ValueError("an entry with neither a file nor a workout, of this id")
+    record.activity = activity
+    record.name = name
+    record.perceived_exertion = workout.rating
+    record.entered = to_stored(workout)
+    record.tier = tier
+    record.updated_at = now
+    record.save(update_fields=["activity", "name", "perceived_exertion", "entered", "tier", "updated_at"])
+    return record
+
+
 def create(connection: SourceConnection, source_id: str, name: str, workout: EnteredWorkout, *,
            record: SourceRecord | None = None) -> Activity:
     """Store one workout without a file: its ``Activity``, its source's entry (with the source's name and
-    rating) and its rows (``processing.derive_entered``: the stage-A row and the load; the fitness rows are
-    marked from its day). ``record``: the connection's entry with this id when there is one with neither a
-    file nor a workout (its workout was deleted): it is given the new one. The caller holds the athlete's
-    lock, in a transaction, and has checked that the connection has no other entry with this id."""
+    rating, and what its list said) and its rows (``processing.derive_entered``: the stage-A row and the
+    load; the fitness rows are marked from its day). ``record``: the connection's entry with this id when
+    there is one with neither a file nor a workout (its workout was deleted): it is given the new one. The
+    caller holds the athlete's lock, in a transaction, and has checked that the connection has no other entry
+    with this id."""
     now = timezone.now()
     activity = Activity.objects.create(athlete_id=connection.athlete_id, created_at=now, updated_at=now,
                                        **activity_values(workout))
-    if record is None:
-        SourceRecord.objects.create(athlete_id=connection.athlete_id, connection=connection,
-                                    source_id=source_id, activity=activity, name=name,
-                                    perceived_exertion=workout.rating, created_at=now, updated_at=now)
-    else:
-        if record.raw_file_id is not None or record.activity_id is not None or record.source_id != source_id:
-            raise ValueError("an entry with neither a file nor a workout, of this id")
-        record.activity = activity
-        record.name = name
-        record.perceived_exertion = workout.rating
-        record.updated_at = now
-        record.save(update_fields=["activity", "name", "perceived_exertion", "updated_at"])
+    _keep(connection, source_id, name, workout, activity, TIER_ALONE, record, now)
     processing.derive_entered(activity, None)
     return activity
+
+
+def join(connection: SourceConnection, source_id: str, name: str, workout: EnteredWorkout,
+         activity: Activity, tier: str, *, record: SourceRecord | None = None) -> SourceRecord:
+    """Give an entry without a file the workout another source's entry made (the merge's ``entered_pair``):
+    the entry is kept with its own name, rating and list values, pointing at ``activity``. Nothing of the
+    workout is changed here (``show`` does that). The caller holds the athlete's lock, in a transaction."""
+    return _keep(connection, source_id, name, workout, activity, tier, record, timezone.now())
+
+
+def show(activity: Activity, workout: EnteredWorkout | None = None) -> None:
+    """Work a simple workout's rows out again after its entries changed (one joined or left: the rating may
+    be another's now), and, with ``workout``, **rewrite the same row** with that entry's values first (the
+    better-ranked source's came second). His edit stays as it is and counts (``processing.edit_of``). When
+    the start moved, the old day's fitness rows are marked too. The caller holds the athlete's lock, in a
+    transaction."""
+    if activity.has_file:
+        raise ValueError("a workout without a file")
+    if workout is not None:
+        before = (activity.start_time, activity.utc_offset_min)
+        for name, value in activity_values(workout).items():
+            setattr(activity, name, value)
+        activity.updated_at = timezone.now()
+        activity.save()
+        if before != (activity.start_time, activity.utc_offset_min):
+            fitness.mark_workouts(activity.athlete_id, [before])
+    processing.derive_entered(activity, processing.edit_of(activity))

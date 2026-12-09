@@ -420,8 +420,10 @@ def chart(athlete: Athlete | int, activity_id: int, *, max_points: int = DEFAULT
         raise ValueError("a window is whole seconds from 0")
     if last_s is not None and last_s <= first_s:
         raise WindowRefused(LAST_S)  # it holds no second
-    source = (ActivitySource.objects.of(athlete_id).filter(activity_id=activity_id)
-              .select_related("activity", "activity__edit", "raw_file").order_by("id").first())
+    # The workout's primary file: the one its streams came from (the merge, part 4a: a workout can have the
+    # same recording from two sources).
+    source = (ActivitySource.objects.of(athlete_id).filter(activity_id=activity_id, primary=True)
+              .select_related("activity", "activity__edit", "raw_file").first())
     if source is None:
         # A workout without a file has no streams: no chart, and that is no problem (never an error). No such
         # workout: None.

@@ -15,11 +15,13 @@ import logging
 
 from procrastinate.contrib.django import app
 
-from trailden_web.training import fitness, processing, recompute, records
+from trailden_web.training import fitness, merge_store, processing, recompute, records
 
 LOGGER = logging.getLogger("trailden_web.training")
 
 PROCESS_TASK = "trailden.process_raw_file"
+REREAD_TASK = merge_store.REREAD_TASK
+SETTLE_TASK = merge_store.SETTLE_TASK
 RECOMPUTE_LOAD_TASK = "trailden.recompute_load"
 RECOMPUTE_TASK = "trailden.recompute"
 RECOMPUTE_FITNESS_TASK = fitness.RECOMPUTE_FITNESS_TASK
@@ -42,6 +44,33 @@ def process_raw_file(athlete_id: int, raw_file_id: int) -> None:
             processing.record_internal_failure(athlete_id, raw_file_id, INTERNAL)
         except Exception as again:  # noqa: BLE001 (the database itself may be the problem)
             LOGGER.error("process_raw_file could not record the failure: %s", type(again).__name__)
+        raise JobFailed(INTERNAL) from None
+
+
+@app.task(name=REREAD_TASK)
+def reread_raw_file(athlete_id: int, raw_file_id: int) -> None:
+    """The merge's rule (importer part 4a) says this file is to be read again: it left a workout it was
+    joined to and makes its own, or it is its workout's primary now and the workout is written from it
+    (``merge_store``). Nothing to do when neither holds any more (a later job did the work, or the change
+    that asked for it was rolled back)."""
+    try:
+        if merge_store.wants_reading(athlete_id, raw_file_id):
+            processing.process_raw_file(athlete_id, raw_file_id, force=True)
+    except processing.ProcessingRefused as refused:
+        LOGGER.info("reread of raw file %s refused: %s", raw_file_id, refused.code)  # nothing was changed
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("reread_raw_file failed: %s", type(exc).__name__)
+        raise JobFailed(INTERNAL) from None
+
+
+@app.task(name=SETTLE_TASK)
+def settle_raw_file(athlete_id: int, raw_file_id: int) -> None:
+    """A stored file got one more source (a duplicate from another kind of import): the merge's rule is asked
+    again for its group (``merge_store.settle``; no file is read here)."""
+    try:
+        merge_store.settle(athlete_id, raw_file_id)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("settle_raw_file failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None
 
 

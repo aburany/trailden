@@ -1,0 +1,972 @@
+"""The merge's rule and what it does to the stored rows (importer part 4a): ``training.merge`` (pure),
+``merge_store`` and ``merge_entered``, the join in ``processing``, the simple pair in the importers.
+
+Made-up data only: files built with ``trailden_engine.testing.synth``. The tests on the made-up exports are in
+``test_training_merge_exports.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from itertools import permutations
+from typing import Any
+
+import pytest
+from django.core.management import call_command
+from django.db import IntegrityError, connection, transaction
+from django.test.utils import CaptureQueriesContext
+from procrastinate.contrib.django import app
+from training_helpers import ORIGIN, T0, queued, ride, run_jobs, scratch
+
+from trailden_engine.errors import EngineError, ErrorCode, Stage
+from trailden_engine.pipeline import read_activity
+from trailden_engine.testing.archives import no_samples_fit
+from trailden_engine.testing.synth import Leg, Scenario
+from trailden_web.core.models import Athlete
+from trailden_web.training import (
+    activities_read,
+    batches,
+    display_read,
+    entered,
+    files,
+    fitness,
+    locks,
+    merge,
+    merge_entered,
+    merge_store,
+    processing,
+    recompute,
+    store,
+)
+from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.days import day_of, home_zone_of
+from trailden_web.training.entered import EnteredWorkout
+from trailden_web.training.management.commands import sweep_files
+from trailden_web.training.merge import Member
+from trailden_web.training.models import (
+    Activity,
+    ActivityEdit,
+    ActivityLoad,
+    ActivitySource,
+    BestEffort,
+    FileOrigin,
+    FitnessRecomputeMark,
+    MetricSnapshot,
+    RawFile,
+    SourceConnection,
+    SourceRecord,
+)
+
+STRAVA = ConnectionKind.STRAVA_ARCHIVE
+GARMIN = ConnectionKind.GARMIN_EXPORT
+UPLOAD = ConnectionKind.FILE_UPLOAD
+SERIAL = 3_400_000_077
+CLEAN = {merge.NEEDS_MERGE: 0, "stored_together_against_the_rule": 0, "primary_not_the_rules": 0,
+         "workouts_with_files_and_no_primary": 0}
+
+
+# ------------------------------------------------------------------ the rule (no database)
+
+
+def file(ref: str, source: ConnectionKind, sha: str, *, serial: int | None = SERIAL,
+         created: float | None = 1000.0, start: float | None = 1000.0, fmt: str = "fit", read: bool = True,
+         elapsed: float = 3600.0, family: str = "run", distance: float | None = 10_000.0) -> Member:
+    return Member(ref=ref, source=source.value, fmt=fmt, sha256=sha, fit_serial=serial, fit_created=created,
+                  start=start, elapsed_s=elapsed, family=family, distance_m=distance, read=read)
+
+
+def entry(ref: str, source: ConnectionKind, start: float, *, elapsed: float = 1800.0, family: str = "swim",
+          distance: float | None = 1500.0) -> Member:
+    return Member(ref=ref, source=source.value, entered=True, start=start, elapsed_s=elapsed, family=family,
+                  distance_m=distance)
+
+
+def shape(decision: merge.Decision) -> list[tuple[tuple[str, ...], str, str]]:
+    """Each workout: its refs, its primary's ref and its tier."""
+    return sorted((tuple(sorted(group.refs)), group.primary.ref, group.tier) for group in decision.groups)
+
+
+def codes(decision: merge.Decision) -> Counter[str]:
+    return Counter(item.code for item in decision.counted)
+
+
+def test_the_same_bytes_in_two_exports_are_one_workout_and_garmins_is_the_primary() -> None:
+    decision = merge.decide([file("1", STRAVA, "aa"), file("1", GARMIN, "aa")])
+    assert shape(decision) == [(("1",), "1", merge.TIER_SAME_BYTES)]
+    group = decision.groups[0]
+    assert (group.primary.source, group.link_tier, group.sources) == (
+        GARMIN.value, merge.TIER_ALONE, frozenset({STRAVA.value, GARMIN.value}))
+    assert decision.counted == ()
+
+
+def test_the_same_file_id_joins_one_content_per_source_whose_starts_agree() -> None:
+    strava, garmin = file("s", STRAVA, "aa", start=1060.0), file("g", GARMIN, "bb")
+    decision = merge.decide([strava, garmin])
+    assert shape(decision) == [(("g", "s"), "g", merge.TIER_SAME_FILE_ID)]
+    assert decision.groups[0].link_tier == merge.TIER_SAME_FILE_ID
+    # At the tolerance: joined. A second past it: counted, not joined.
+    edge = merge.decide([replace(strava, start=1000.0 + merge.START_TOLERANCE_S), garmin])
+    assert len(edge.groups) == 1
+    apart = merge.decide([replace(strava, start=1001.0 + merge.START_TOLERANCE_S), garmin])
+    assert shape(apart) == [(("g",), "g", merge.TIER_ALONE), (("s",), "s", merge.TIER_ALONE)]
+    assert codes(apart)[merge.FILE_ID_STARTS_DIFFER] == 1
+    # A start that is not known agrees with nothing.
+    assert codes(merge.decide([replace(strava, start=None), garmin]))[merge.FILE_ID_STARTS_DIFFER] == 1
+
+
+@pytest.mark.parametrize("change", [{"serial": None}, {"serial": 0}, {"created": None}])
+def test_the_strong_key_needs_both_parts(change: dict[str, Any]) -> None:
+    decision = merge.decide([file("s", STRAVA, "aa", **change), file("g", GARMIN, "bb", **change)])
+    assert [group.tier for group in decision.groups] == [merge.TIER_ALONE, merge.TIER_ALONE]
+    assert merge.FILE_ID_SAME_SOURCE not in codes(decision)
+    assert merge.FILE_ID_STARTS_DIFFER not in codes(decision)
+
+
+def test_two_strava_files_and_one_garmin_file_on_one_key_stay_three_workouts() -> None:
+    members = [file("s1", STRAVA, "aa"), file("s2", STRAVA, "bb"), file("g", GARMIN, "cc")]
+    for order in permutations(members):
+        decision = merge.decide(order)
+        assert shape(decision) == [((ref,), ref, merge.TIER_ALONE) for ref in ("g", "s1", "s2")]
+        assert codes(decision)[merge.FILE_ID_SAME_SOURCE] == 1
+        assert decision.counted[0].refs == ("g", "s1", "s2")
+    # The same when one of Strava's two is the bytes Garmin holds: Strava still has two of that key.
+    shared = merge.decide([file("x", STRAVA, "aa"), file("x", GARMIN, "aa"), file("s2", STRAVA, "bb")])
+    assert shape(shared) == [(("s2",), "s2", merge.TIER_ALONE), (("x",), "x", merge.TIER_SAME_BYTES)]
+    assert codes(shared)[merge.FILE_ID_SAME_SOURCE] == 1
+
+
+def test_a_placeholder_serial_and_time_fold_nothing() -> None:
+    # An app that writes one serial and one time created into every file: five unrelated workouts of two
+    # sources on one key.
+    members = [file(f"s{n}", STRAVA, f"a{n}", start=1000.0 + n * 86_400) for n in range(3)]
+    members += [file(f"g{n}", GARMIN, f"b{n}", start=1000.0 + n * 86_400 + 7200) for n in range(2)]
+    decision = merge.decide(members)
+    assert len(decision.groups) == 5
+    assert {group.tier for group in decision.groups} == {merge.TIER_ALONE}
+    assert codes(decision)[merge.FILE_ID_SAME_SOURCE] == 1
+    # One file per source on the placeholder key, a day apart: not joined either.
+    two = merge.decide([file("s", STRAVA, "aa"), file("g", GARMIN, "bb", start=1000.0 + 86_400)])
+    assert len(two.groups) == 2
+    assert codes(two)[merge.FILE_ID_STARTS_DIFFER] == 1
+
+
+def test_the_primary_is_the_best_ranked_copy_the_engine_read() -> None:
+    kinds = (GARMIN, ConnectionKind.GARMIN_API, STRAVA, UPLOAD)
+    assert [merge.rank(kind.value) for kind in kinds] == [0, 1, 2, 3]
+    assert merge.rank(GARMIN.value, "gpx") == merge.rank(STRAVA.value, "tcx") == 4  # after every FIT
+    assert merge.rank(GARMIN.value, entered=True) < merge.rank(STRAVA.value, entered=True)
+    members = [file(str(n), kind, f"a{n}") for n, kind in enumerate(kinds)]
+    for count in range(len(members), 1, -1):
+        assert merge.decide(members[-count:]).groups[0].primary.source == kinds[-count].value
+    # A refused Garmin copy never beats a readable Strava one: it is in no workout.
+    refused = merge.decide([file("s", STRAVA, "aa"), file("g", GARMIN, "bb", read=False)])
+    assert shape(refused) == [(("s",), "s", merge.TIER_ALONE)]
+    assert refused.not_read == ("g",)
+    assert merge.best([file("s", STRAVA, "aa"), file("g", GARMIN, "bb", read=False)]) is not None
+    assert merge.best([file("g", GARMIN, "bb", read=False)]) is None
+
+
+def test_two_entries_without_a_file_pair_when_each_is_the_others_only_candidate() -> None:
+    garmin, strava = entry("g", GARMIN, 5000.0), entry("s", STRAVA, 5060.0)
+    for order in ([garmin, strava], [strava, garmin]):
+        decision = merge.decide(order)
+        assert shape(decision) == [(("g", "s"), "g", merge.TIER_ENTERED_PAIR)]  # Garmin's values
+    # A second Strava candidate: nothing is joined, and it is counted (once per pair).
+    several = merge.decide([garmin, strava, entry("s2", STRAVA, 5030.0)])
+    assert len(several.groups) == 3
+    assert codes(several)[merge.ENTERED_SEVERAL] == 2
+    # Never two entries of one source; nor two that the fuzzy rule doesn't hold for.
+    assert len(merge.decide([entry("a", STRAVA, 5000.0), entry("b", STRAVA, 5060.0)]).groups) == 2
+    assert len(merge.decide([garmin, entry("s", STRAVA, 5000.0 + 121)]).groups) == 2
+    assert len(merge.decide([garmin, entry("s", STRAVA, 5060.0, family="run")]).groups) == 2
+    assert len(merge.decide([garmin, entry("s", STRAVA, 5060.0, distance=3000.0)]).groups) == 2
+
+
+def test_what_is_counted_and_never_joined() -> None:
+    day = 86_400.0
+    members = [
+        # A fuzzy match between files of two sources (a GPX of the same run, 40 s later).
+        file("g1", GARMIN, "a1", start=day), file("s1", STRAVA, "a2", start=day + 40, serial=None, fmt="gpx"),
+        # A file and an entry without a file of the other source.
+        file("g2", GARMIN, "a3", start=2 * day, created=2 * day),
+        entry("s2", STRAVA, 2 * day + 60, elapsed=3600.0, family="run", distance=10_000.0),
+        # Two files of one source that overlap (a phone and a watch both uploaded).
+        file("s3", STRAVA, "a4", start=3 * day, created=3 * day),
+        file("s4", STRAVA, "a5", start=3 * day + 600, serial=None, fmt="gpx"),
+        # A file and an entry of one source that overlap; two entries of one source that overlap.
+        file("s5", STRAVA, "a6", start=4 * day, created=4 * day), entry("s6", STRAVA, 4 * day + 900),
+        entry("s7", STRAVA, 5 * day), entry("s8", STRAVA, 5 * day + 900),
+        # Two files of two sources that overlap without matching (another sport).
+        file("g9", GARMIN, "a7", start=6 * day, created=6 * day),
+        file("s9", STRAVA, "a8", start=6 * day + 900, serial=None, fmt="gpx", family="ride"),
+    ]
+    rng = random.Random(4)  # noqa: S311 (a made-up order, not a secret)
+    for _ in range(5):
+        rng.shuffle(members)
+        decision = merge.decide(members)
+        assert len(decision.groups) == len(members)  # nothing joined
+        assert codes(decision) == Counter({
+            merge.FUZZY_FILES: 1, merge.FUZZY_FILE_AND_ENTERED: 1, merge.OVERLAP_SAME_SOURCE_FILES: 1,
+            merge.OVERLAP_SAME_SOURCE_FILE_AND_ENTERED: 1, merge.OVERLAP_SAME_SOURCE_ENTERED: 1,
+            merge.OVERLAP_OTHER_SOURCE: 1})
+        by_code = {item.code: item.refs for item in decision.counted}
+        assert by_code[merge.FUZZY_FILES] == ("g1", "s1")
+        assert by_code[merge.OVERLAP_SAME_SOURCE_FILES] == ("s3", "s4")
+
+
+def test_the_answer_does_not_depend_on_the_order_and_its_summary_is_counts_under_fixed_words() -> None:
+    members = [file("x", STRAVA, "aa"), file("x", GARMIN, "aa"),
+               file("s", STRAVA, "bb", created=2000.0, start=2000.0),
+               file("g", GARMIN, "cc", created=2000.0, start=2010.0),
+               file("f", STRAVA, "dd", created=3000.0, start=3000.0, read=False),
+               entry("eg", GARMIN, 9000.0), entry("es", STRAVA, 9100.0), entry("alone", STRAVA, 50_000.0)]
+    first = merge.decide(members)
+    rng = random.Random(9)  # noqa: S311 (a made-up order, not a secret)
+    for _ in range(20):
+        rng.shuffle(members)
+        assert merge.decide(members) == first
+    summary = dict(first.summary())
+    assert summary["workouts"] == 4
+    assert (summary["workouts, same_bytes"], summary["workouts, same_file_id"],
+            summary["workouts, entered_pair"], summary["workouts, alone"]) == (1, 1, 1, 1)
+    assert summary["primary, garmin_export: fit"] == 2
+    assert summary["primary, garmin_export: no file"] == 1
+    assert summary["files not read by the engine (in no workout)"] == 1
+    assert all(f"counted, not joined: {code}" in summary for code in merge.COUNTED)
+    assert first.group_of("s") is first.group_of("g")
+    assert first.group_of("f") is None
+
+
+def test_a_member_is_a_file_or_an_entry() -> None:
+    with pytest.raises(ValueError, match="a member is a file"):
+        Member(ref="1", source=STRAVA.value)
+    with pytest.raises(ValueError, match="a member is a file"):
+        Member(ref="1", source=STRAVA.value, entered=True, sha256="aa")
+
+
+# ------------------------------------------------------------------ files in the database
+
+
+def twin(start: datetime = T0, *, watts: int = 200, serial: int = SERIAL, **extra: Any) -> bytes:
+    """A ride of the watch ``serial`` started at ``start``; other ``watts``: other bytes of the same recording
+    (the same file_id: the made-up FIT's time created is its start)."""
+    return ride(start, watts=watts, serial=serial, **extra)
+
+
+def keep(athlete: Athlete, kind: ConnectionKind, *data: bytes) -> list[int]:
+    """Store files as an import of ``kind`` would (their jobs are saved, not run)."""
+    batch = batches.open_batch(athlete, kind)
+    found = [store.store_file(athlete, one, batch).raw_file_id for one in data]
+    batches.close_batch(athlete, batch)
+    return found
+
+
+def sha_of(data: bytes) -> str:
+    return store.identify(data).sha256
+
+
+def workouts(athlete: Athlete) -> list[tuple[str, tuple[tuple[str, bool, str], ...]]]:
+    """Each workout: its primary's sha256, and its files (sha256, primary, tier)."""
+    out = []
+    for activity in Activity.objects.of(athlete):
+        links = sorted((link.raw_file.sha256, link.primary, link.tier)
+                       for link in ActivitySource.objects.of(athlete).filter(activity=activity)
+                       .select_related("raw_file"))
+        primary = [sha for sha, is_primary, _ in links if is_primary]
+        assert len(primary) == 1
+        assert activity.streams_path == files.streams_path(athlete.pk, primary[0])
+        out.append((primary[0], tuple(links)))
+    return sorted(out)
+
+
+def run_jobs_shuffled(seed: int) -> None:
+    """Run the queued jobs in a made-up order, until none is left."""
+    app.perform_import_paths()
+    rng = random.Random(seed)  # noqa: S311 (a made-up order, not a secret)
+    while True:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT id, task_name, args FROM procrastinate_jobs WHERE status = 'todo'")
+            rows = cursor.fetchall()
+            if not rows:
+                return
+            job_id, name, args = rng.choice(sorted(rows))
+            cursor.execute("DELETE FROM procrastinate_jobs WHERE id = %s", [job_id])
+        app.tasks[name](**(json.loads(args) if isinstance(args, str) else args))
+
+
+def athletes(count: int) -> list[Athlete]:
+    return [Athlete.objects.create(email=f"merge{n}@example.invalid") for n in range(count)]
+
+
+@pytest.mark.django_db
+def test_the_same_recording_from_two_sources_is_one_workout_whatever_the_order() -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    orders = [((STRAVA, from_strava), (GARMIN, from_garmin)), ((GARMIN, from_garmin), (STRAVA, from_strava))]
+    seen = []
+    for number, athlete in enumerate(athletes(6)):
+        order = orders[number % 2]
+        for kind, data in order:
+            keep(athlete, kind, data)
+            if number < 2:
+                run_jobs()  # each file processed before the next comes
+        if number in (2, 3):
+            run_jobs()
+        else:
+            run_jobs_shuffled(number)
+        activity = Activity.objects.of(athlete).get()
+        both = (merge.TIER_SAME_FILE_ID,) * 2
+        assert workouts(athlete) == [(sha_of(from_garmin), (
+            *sorted([(sha_of(from_strava), False, both[0]), (sha_of(from_garmin), True, both[1])]),))]
+        fields = dict(ActivitySource.objects.of(athlete).values_list("raw_file__sha256", "fields"))
+        assert fields[sha_of(from_strava)] == []
+        assert len(fields[sha_of(from_garmin)]) == 5
+        assert activity.avg_power == pytest.approx(210.0, abs=1.0)  # Garmin's copy
+        assert processing.source_raw_file(activity).sha256 == sha_of(from_garmin)
+        assert merge_entered.audit(athlete.pk) == CLEAN
+        load = ActivityLoad.objects.of(athlete).get()
+        seen.append((activity.avg_power, activity.distance_m, load.picked_points,
+                     BestEffort.objects.of(athlete).get().data))
+        assert MetricSnapshot.objects.of(athlete).count() == len(scratch(athlete)) > 0
+        # The secondary wrote no streams of its own unless it was the primary first (then the sweep's).
+        if number in (1, 3):  # Garmin's copy was stored and processed first
+            assert not files.absolute(files.streams_path(athlete.pk, sha_of(from_strava))).exists()
+    assert all(one == seen[0] for one in seen)
+
+
+@pytest.mark.django_db
+def test_an_edit_on_a_strava_first_workout_survives_garmins_copy_becoming_primary(athlete: Athlete) -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    keep(athlete, STRAVA, from_strava)
+    run_jobs()
+    activity = Activity.objects.of(athlete).get()
+    assert processing.save_edit(activity, name="My own name", sport_override="run", rpe=7.0) == "worked_out"
+    run_jobs()
+    keep(athlete, GARMIN, from_garmin)
+    run_jobs()
+    after = Activity.objects.of(athlete).get()
+    assert after.pk == activity.pk  # the same row, rewritten
+    assert after.created_at == activity.created_at
+    assert after.avg_power == pytest.approx(210.0, abs=1.0)
+    assert after.streams_path == files.streams_path(athlete.pk, sha_of(from_garmin))
+    edit = ActivityEdit.objects.of(athlete).get()
+    assert (edit.activity_id, edit.name, edit.sport_override, edit.rpe) == (activity.pk, "My own name", "run",
+                                                                           7.0)
+    # The rows of the new primary are worked out with his edit: his sport counts.
+    assert BestEffort.objects.of(athlete).get().family == "run"
+    assert ActivityLoad.objects.of(athlete).get().family == "run"
+    detail = activities_read.detail(athlete, activity.pk)
+    assert detail is not None
+    assert (detail.workout.name, detail.workout.sport, detail.outdated) == ("My own name", "run", False)
+    chart = display_read.chart(athlete, activity.pk)
+    assert chart is not None
+    assert (chart.problem, chart.chart is not None) == ("", True)
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_stravas_name_shows_on_a_workout_garmin_is_the_primary_of(athlete: Athlete) -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    (strava_file,), (garmin_file,) = keep(athlete, STRAVA, from_strava), keep(athlete, GARMIN, from_garmin)
+    named = ((STRAVA, strava_file, "Strava's title"), (GARMIN, garmin_file, "Garmin's"))
+    for kind, raw_file_id, name in named:
+        SourceRecord.objects.create(athlete=athlete, connection=SourceConnection.objects.of(athlete).get(
+            kind=kind.value), source_id="77", raw_file_id=raw_file_id, name=name)
+    run_jobs()
+    assert [w.name for w in activities_read.page(athlete).items] == ["Strava's title"]
+
+
+@pytest.mark.django_db
+def test_three_files_on_one_key_are_three_workouts_whatever_the_order() -> None:
+    contents = {"s1": (STRAVA, twin(watts=200)), "s2": (STRAVA, twin(watts=205)),
+                "g": (GARMIN, twin(watts=210))}
+    expected = sorted((sha_of(data), ((sha_of(data), True, merge.TIER_ALONE),))
+                      for _, data in contents.values())
+    for number, (athlete, order) in enumerate(zip(athletes(12), [*permutations(contents)] * 2,
+                                                  strict=True)):
+        for key in order:
+            keep(athlete, *contents[key])
+            if number < 6:
+                run_jobs()  # one after the other: a pair is joined, then split when the third comes
+        run_jobs_shuffled(number)
+        assert workouts(athlete) == expected, order
+        assert merge_entered.audit(athlete.pk) == CLEAN
+        decision = merge_entered.stored_decision(athlete.pk)
+        assert Counter(item.code for item in decision.counted)[merge.FILE_ID_SAME_SOURCE] == 1
+        assert Activity.objects.of(athlete).count() == ActivityLoad.objects.of(athlete).count() == 3
+        assert queued() == []
+
+
+@pytest.mark.django_db
+def test_a_placeholder_serial_shared_by_unrelated_workouts_joins_nothing(
+        athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Unrelated workouts of one watch: the same serial, another time created each. Nothing shares a key.
+    keep(athlete, STRAVA, twin(T0), twin(T0 + timedelta(days=1)))
+    keep(athlete, GARMIN, twin(T0 + timedelta(days=2), watts=210))
+    run_jobs()
+    assert Activity.objects.of(athlete).count() == 3
+
+    # An app that writes one serial AND one time created into every file: one key, starts days apart.
+    placeholder = datetime(2020, 1, 1, tzinfo=UTC)
+
+    def with_placeholder(data: bytes) -> Any:
+        engine = read_activity(data)
+        return replace(engine, identity=replace(engine.identity, serial_number=1, time_created=placeholder))
+
+    monkeypatch.setattr(processing, "read_activity", with_placeholder)
+    keep(athlete, STRAVA, twin(T0 + timedelta(days=10), watts=220))
+    keep(athlete, GARMIN, twin(T0 + timedelta(days=11), watts=230))
+    run_jobs()
+    assert Activity.objects.of(athlete).count() == 5
+    assert set(ActivitySource.objects.of(athlete).values_list("primary", "tier")) == {(True, "alone")}
+    assert RawFile.objects.of(athlete).filter(fit_serial_number=1, fit_time_created=placeholder).count() == 2
+    decision = merge_entered.stored_decision(athlete.pk)
+    assert Counter(item.code for item in decision.counted)[merge.FILE_ID_STARTS_DIFFER] == 1
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_a_refused_garmin_copy_never_beats_a_readable_strava_one(athlete: Athlete,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    refused = {sha_of(from_garmin)}
+
+    def refusing(data: bytes) -> Any:
+        if sha_of(data) in refused:
+            raise EngineError(ErrorCode.NO_SAMPLES, Stage.FIT)
+        return read_activity(data)
+
+    monkeypatch.setattr(processing, "read_activity", refusing)
+    pair = ((GARMIN, from_garmin), (STRAVA, from_strava))
+    for order in (pair, pair[::-1]):
+        for kind, data in order:
+            keep(athlete, kind, data)
+        run_jobs()
+    assert workouts(athlete) == [(sha_of(from_strava), ((sha_of(from_strava), True, "alone"),))]
+    failed = RawFile.objects.of(athlete).get(sha256=sha_of(from_garmin))
+    assert (failed.status, failed.error_code) == ("failed", "no_samples")
+    assert not ActivitySource.objects.of(athlete).filter(raw_file=failed).exists()
+    before = Activity.objects.of(athlete).get()
+    # A real no_samples file of the same watch and start is refused the same way.
+    scenario = Scenario((Leg(1200, 8.0, 135),), "cycling", "road", start=T0, origin=ORIGIN,
+                        serial_number=SERIAL)
+    keep(athlete, GARMIN, no_samples_fit(scenario))
+    run_jobs()
+    assert Activity.objects.of(athlete).count() == 1
+
+    # A later engine reads Garmin's copy (the recompute retries a failed file): it joins and is the primary.
+    refused.clear()
+    counts = recompute.recompute_stale(athlete.pk, everything=True)
+    run_jobs()
+    assert counts.retried == 1
+    after = Activity.objects.of(athlete).get()
+    assert after.pk == before.pk
+    assert workouts(athlete)[0][0] == sha_of(from_garmin)
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_a_recompute_of_a_secondary_leaves_the_workout_alone(athlete: Athlete) -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    keep(athlete, GARMIN, from_garmin)
+    (secondary,) = keep(athlete, STRAVA, from_strava)
+    run_jobs()
+
+    def snapshot() -> tuple[Any, ...]:
+        activity = Activity.objects.of(athlete).get()
+        load = ActivityLoad.objects.of(athlete).get()
+        efforts = BestEffort.objects.of(athlete).get()
+        return (activity.updated_at, activity.avg_power, activity.streams_path, load.computed_at,
+                load.picked_points, efforts.computed_at, workouts(athlete))
+
+    before = snapshot()
+    raw_before = RawFile.objects.of(athlete).get(pk=secondary)
+    assert (raw_before.read_start, raw_before.read_family) == (T0, "ride")
+    FitnessRecomputeMark.objects.of(athlete).delete()
+    outcome = processing.process_raw_file(athlete.pk, secondary, force=True)
+    assert outcome.result == "processed"
+    assert snapshot() == before
+    raw_after = RawFile.objects.of(athlete).get(pk=secondary)
+    assert raw_after.processed_at is not None
+    assert raw_before.processed_at is not None
+    assert raw_after.processed_at > raw_before.processed_at  # its own facts were written again
+    assert not FitnessRecomputeMark.objects.of(athlete).exists()
+    assert queued() == []
+    assert not files.absolute(files.streams_path(athlete.pk, raw_after.sha256)).exists()
+    # The version recompute reads both files of the workout again and ends where it started.
+    counts = recompute.recompute_stale(athlete.pk, everything=True)
+    assert (counts.activities, counts.failed) == (1, 0)  # one workout: its other file is not counted
+    assert (snapshot()[1:3], snapshot()[-1]) == (before[1:3], before[-1])
+    assert not files.absolute(files.streams_path(athlete.pk, raw_after.sha256)).exists()
+
+
+@pytest.mark.django_db
+def test_a_primary_change_marks_the_old_day_and_the_new(athlete: Athlete) -> None:
+    # 22:30 UTC: the 2nd by Budapest's clock (no offset recorded: the home zone decides); the 3rd by the
+    # offset Garmin's copy recorded (UTC+2).
+    late = T0.replace(hour=22, minute=30)
+    from_strava = twin(late, watts=200)
+    from_garmin = twin(late, watts=210, utc_offset_s=7200)
+    keep(athlete, STRAVA, from_strava)
+    run_jobs()
+    activity = Activity.objects.of(athlete).get()
+    old_day = day_of(activity, home_zone_of(athlete))
+    assert not FitnessRecomputeMark.objects.of(athlete).exists()  # the fitness job ran
+    (garmin_file,) = keep(athlete, GARMIN, from_garmin)
+    assert processing.process_raw_file(athlete.pk, garmin_file).result == "processed"
+    activity.refresh_from_db()
+    new_day = day_of(activity, home_zone_of(athlete))
+    assert new_day == old_day + timedelta(days=1)
+    assert activity.utc_offset_min == 120
+    assert FitnessRecomputeMark.objects.of(athlete).get().since == old_day  # the earlier of the two
+    run_jobs()
+    rows = scratch(athlete)
+    stored = list(MetricSnapshot.objects.of(athlete).order_by("date", "scope", "key"))
+    assert {row.date for row in stored} == {new_day}  # nothing is left on the old day
+    assert [(r.date, r.scope, r.key, r.value) for r in stored] == [(r.date, r.scope, r.key, r.value)
+                                                                  for r in rows]
+
+
+@pytest.mark.django_db
+def test_a_recompute_that_refuses_the_primary_hands_the_workout_to_the_next_best(athlete: Athlete) -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    keep(athlete, STRAVA, from_strava)
+    (garmin_file,) = keep(athlete, GARMIN, from_garmin)
+    run_jobs()
+    activity = Activity.objects.of(athlete).get()
+    garmin_raw = RawFile.objects.of(athlete).get(pk=garmin_file)
+    assert garmin_raw.stored_path is not None
+    path = files.absolute(garmin_raw.stored_path)
+    kept = path.read_bytes()
+    path.unlink()  # the primary's file is gone from the disk
+
+    counts = recompute.recompute_stale(athlete.pk, everything=True)
+    assert counts.errors == {"raw_file_missing": 1}
+    garmin_raw.refresh_from_db()
+    assert (garmin_raw.status, garmin_raw.error_code) == ("failed", "raw_file_missing")
+    run_jobs()  # the reread of Strava's copy, when the recompute did not get to it first
+    after = Activity.objects.of(athlete).get()
+    assert after.pk == activity.pk
+    assert workouts(athlete) == [(sha_of(from_strava), ((sha_of(from_strava), True, "alone"),))]
+    assert after.avg_power == pytest.approx(200.0, abs=1.0)
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+    # The file is back: the next full recompute reads it, and it is the primary again.
+    path.write_bytes(kept)
+    recompute.recompute_stale(athlete.pk, everything=True)
+    run_jobs()
+    assert Activity.objects.of(athlete).get().pk == activity.pk
+    assert workouts(athlete)[0][0] == sha_of(from_garmin)
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_a_refused_secondary_leaves_and_a_refused_only_file_changes_nothing(athlete: Athlete) -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    (strava_file,) = keep(athlete, STRAVA, from_strava)
+    (garmin_file,) = keep(athlete, GARMIN, from_garmin)
+    run_jobs()
+    activity = Activity.objects.of(athlete).get()
+    strava_raw = RawFile.objects.of(athlete).get(pk=strava_file)
+    assert strava_raw.stored_path is not None
+    files.absolute(strava_raw.stored_path).unlink()
+    outcome = processing.process_raw_file(athlete.pk, strava_file, force=True)
+    assert (outcome.result, outcome.code) == ("failed", "raw_file_missing")
+    assert workouts(athlete) == [(sha_of(from_garmin), ((sha_of(from_garmin), True, "alone"),))]
+    assert Activity.objects.of(athlete).get().updated_at == activity.updated_at
+    assert queued() == []
+    # The workout's only file refused: nothing changes, as before the merge.
+    garmin_raw = RawFile.objects.of(athlete).get(pk=garmin_file)
+    assert garmin_raw.stored_path is not None
+    files.absolute(garmin_raw.stored_path).unlink()
+    with pytest.raises(processing.ProcessingRefused):
+        processing.process_raw_file(athlete.pk, garmin_file, force=True)
+    garmin_raw.refresh_from_db()
+    assert garmin_raw.status == "processed"
+    assert workouts(athlete) == [(sha_of(from_garmin), ((sha_of(from_garmin), True, "alone"),))]
+
+
+@pytest.mark.django_db
+def test_the_sweep_deletes_the_old_primarys_streams(athlete: Athlete) -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    keep(athlete, STRAVA, from_strava)
+    run_jobs()
+    old = files.streams_path(athlete.pk, sha_of(from_strava))
+    new = files.streams_path(athlete.pk, sha_of(from_garmin))
+    assert files.absolute(old).exists()
+    keep(athlete, GARMIN, from_garmin)
+    run_jobs()
+    assert files.absolute(old).exists()  # no row names it now; nothing reads it
+    assert old not in sweep_files.referenced(athlete.pk)
+    assert new in sweep_files.referenced(athlete.pk)
+    assert files.sweep(sweep_files.referenced, timedelta(0)) == 1
+    assert not files.absolute(old).exists()
+    assert files.absolute(new).exists()
+    raws = RawFile.objects.of(athlete)
+    assert all(raw.stored_path is not None and files.absolute(raw.stored_path).exists() for raw in raws)
+
+
+@pytest.mark.django_db
+def test_a_duplicate_from_another_source_notes_the_source_and_asks_the_rule_again(athlete: Athlete) -> None:
+    shared, other = twin(watts=200), twin(watts=205)
+    # Garmin's export holds ``shared``; Strava's holds ``other``: one workout.
+    keep(athlete, GARMIN, shared)
+    keep(athlete, STRAVA, other)
+    run_jobs()
+    assert len(workouts(athlete)) == 1
+    # Strava's export holds ``shared`` too (the same bytes: a duplicate): Strava now has two files of the key.
+    (raw_file_id,) = keep(athlete, STRAVA, shared)
+    assert RawFile.objects.of(athlete).count() == 2
+    kinds = sorted(FileOrigin.objects.of(athlete).filter(raw_file_id=raw_file_id)
+                   .values_list("connection__kind", flat=True))
+    assert kinds == [GARMIN.value, STRAVA.value]
+    assert queued() == [(merge_store.SETTLE_TASK, {"athlete_id": athlete.pk, "raw_file_id": raw_file_id})]
+    run_jobs()
+    assert workouts(athlete) == sorted((sha_of(data), ((sha_of(data), True, "alone"),))
+                                       for data in (shared, other))
+    assert merge_entered.audit(athlete.pk) == CLEAN
+    # The same duplicate again: nothing new, no job.
+    keep(athlete, STRAVA, shared)
+    assert queued() == []
+    assert merge_store.sources_of(athlete.pk, [raw_file_id]) == {raw_file_id: [GARMIN.value, STRAVA.value]}
+
+
+@pytest.mark.django_db
+def test_two_workouts_that_exist_and_should_be_one_are_left_and_counted(athlete: Athlete) -> None:
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    keep(athlete, STRAVA, from_strava)
+    (garmin_file,) = keep(athlete, GARMIN, from_garmin)
+    run_jobs()
+    # As data stored before the merge: each file with a workout of its own.
+    link = ActivitySource.objects.of(athlete).get(raw_file_id=garmin_file)
+    first = link.activity
+    link.activity = Activity.objects.create(
+        athlete=athlete, **{f.name: getattr(first, f.name) for f in Activity._meta.fields
+                            if f.name not in ("id", "athlete", "created_at", "updated_at")})
+    link.tier = "alone"
+    link.save()
+    ActivitySource.objects.of(athlete).filter(activity=first).update(primary=True, tier="alone")
+    assert merge_entered.audit(athlete.pk) == {**CLEAN, merge.NEEDS_MERGE: 1}
+    recompute.recompute_stale(athlete.pk, everything=True)
+    run_jobs()
+    assert Activity.objects.of(athlete).count() == 2  # never deleted, never merged here (part 4b)
+    assert merge_entered.audit(athlete.pk) == {**CLEAN, merge.NEEDS_MERGE: 1}
+
+
+@pytest.mark.django_db
+def test_the_database_keeps_one_primary_per_workout_and_one_entry_per_source(athlete: Athlete) -> None:
+    keep(athlete, STRAVA, twin(watts=200))
+    keep(athlete, GARMIN, twin(watts=210))
+    run_jobs()
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ActivitySource.objects.of(athlete).update(primary=True)
+    # Exactly one: a workout with files and no primary is refused when the transaction ends (here: when its
+    # checks are asked for at once).
+    def checked_now(change: Callable[[], Any]) -> None:
+        with transaction.atomic():
+            change()
+            with connection.cursor() as cursor:
+                cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+
+    rows = ActivitySource.objects.of(athlete)
+    for change in (lambda: rows.update(primary=False),  # no primary at all
+                   lambda: rows.filter(primary=True).delete()):  # the primary's row gone, another's left
+        with pytest.raises(IntegrityError, match="exactly one primary"):
+            checked_now(change)
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL DEFERRED")
+        assert rows.filter(primary=True).count() == 1
+    with transaction.atomic():  # handing the primary over inside one transaction is fine
+        ActivitySource.objects.of(athlete).filter(primary=True).update(primary=False)
+        ActivitySource.objects.of(athlete).filter(raw_file__origins__connection__kind=STRAVA.value).update(
+            primary=True)
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            cursor.execute("SET CONSTRAINTS ALL DEFERRED")
+    Activity.objects.of(athlete).filter(sources__isnull=False).distinct().get()  # still one workout
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ActivitySource.objects.of(athlete).update(tier="guess")
+    simple = Activity.objects.create(
+        athlete=athlete, start_time=T0, family="swim", indoor=False, has_file=False, elapsed_s=600.0,
+        timer_s=None, distance_source="none", has_gps=False, sample_count=0, streams_path="",
+        engine_version="x")
+    strava, garmin = (SourceConnection.objects.of(athlete).get(kind=kind.value) for kind in (STRAVA, GARMIN))
+    SourceRecord.objects.create(athlete=athlete, connection=strava, source_id="1", activity=simple)
+    SourceRecord.objects.create(athlete=athlete, connection=garmin, source_id="1", activity=simple)
+    with pytest.raises(IntegrityError), transaction.atomic():  # never two records of one source
+        SourceRecord.objects.create(athlete=athlete, connection=strava, source_id="2", activity=simple)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        SourceRecord.objects.of(athlete).update(tier="same_file_id")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_twins_processed_at_once_are_one_workout(athlete: Athlete) -> None:
+    """Two workers' threads read the two copies at the same time: the file lock is per sha256, so only the
+    athlete's lock, taken before the twin is looked up, keeps them from making two workouts."""
+    app.perform_import_paths()
+    try:
+        for round_ in range(3):
+            start = T0 + timedelta(days=round_)
+            keep(athlete, STRAVA, twin(start, watts=200))
+            keep(athlete, GARMIN, twin(start, watts=210))
+            call_command("procrastinate", "worker", "--one-shot", "--concurrency", "2")
+            assert Activity.objects.of(athlete).count() == round_ + 1
+        assert ActivitySource.objects.of(athlete).count() == 6
+        assert set(ActivitySource.objects.of(athlete).values_list("tier", flat=True)) == {"same_file_id"}
+        assert merge_entered.audit(athlete.pk) == CLEAN
+        # A second Strava file of the first key: the pair is split. The job that reads the file that left is
+        # saved inside a worker's job (at once, on Procrastinate's own connection) and run by the same worker.
+        keep(athlete, STRAVA, twin(T0, watts=205))
+        for _ in range(4):  # a one-shot worker stops when it finds no job, also while one still runs
+            call_command("procrastinate", "worker", "--one-shot", "--concurrency", "2")
+        assert Activity.objects.of(athlete).count() == 5
+        assert ActivitySource.objects.of(athlete).filter(tier="alone", primary=True).count() == 3
+        assert merge_entered.audit(athlete.pk) == CLEAN
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM procrastinate_jobs WHERE status IN ('todo', 'failed')")
+            assert cursor.fetchone() == (0,)
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM procrastinate_periodic_defers")
+            cursor.execute("DELETE FROM procrastinate_jobs")
+
+
+# ------------------------------------------------------------------ the simple pair
+
+
+SWIM_START = T0 + timedelta(hours=10)
+
+
+def swim(start: datetime = SWIM_START, *, seconds: float = 1800.0, distance: float | None = 1500.0,
+         rating: float | None = None) -> EnteredWorkout:
+    return EnteredWorkout(start=start, family="swim", sport="swim", indoor=True, elapsed_s=seconds,
+                          moving_s=None, distance_m=distance, climb_m=None, rating=rating)
+
+
+def enter(athlete: Athlete, kind: ConnectionKind, *items: tuple[str, str, EnteredWorkout]) -> Counter[str]:
+    """What an importer does with its new entries without a file."""
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        found, _ = SourceConnection.objects.of(athlete).get_or_create(athlete=athlete, kind=kind.value)
+        return merge_entered.keep_entered(found, [merge_entered.EnteredItem(*item) for item in items])
+
+
+STRAVA_SWIM = ("501", "Strava's swim", swim(SWIM_START + timedelta(seconds=90), seconds=1790.0,
+                                            distance=1480.0, rating=6.0))
+GARMIN_SWIM = ("9001", "Garmin's swim", swim())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("garmin_first", [True, False])
+def test_the_simple_pair_is_one_workout_with_garmins_values_and_stravas_name_and_rating(
+        athlete: Athlete, garmin_first: bool) -> None:
+    order = [(GARMIN, GARMIN_SWIM), (STRAVA, STRAVA_SWIM)]
+    first, second = order if garmin_first else order[::-1]
+    assert enter(athlete, first[0], first[1])["new"] == 1
+    workout = Activity.objects.of(athlete).get()
+    processing.save_edit(workout, name="", sport_override="", rpe=None)
+    edit_made = processing.save_edit(workout, name="Mine", sport_override="", rpe=None)
+    assert edit_made == "name"
+    run_jobs()
+    made = enter(athlete, second[0], second[1])
+    assert (made["new"], made["joined"]) == (0, 1)
+    after = Activity.objects.of(athlete).get()
+    assert after.pk == workout.pk  # the same row: rewritten when Garmin's entry came second
+    assert (after.start_time, after.elapsed_s, after.distance_m) == (SWIM_START, 1800.0, 1500.0)
+    records = {r.connection.kind: r for r in SourceRecord.objects.of(athlete).select_related("connection")}
+    assert {r.activity_id for r in records.values()} == {workout.pk}
+    assert {r.tier for r in records.values()} == {merge.TIER_ENTERED_PAIR}
+    assert records[STRAVA.value].entered["distance_m"] == 1480.0  # each entry keeps what its list said
+    assert records[GARMIN.value].entered["distance_m"] == 1500.0
+    assert processing.entered_rating(after) == 6.0
+    load = ActivityLoad.objects.of(athlete).get()
+    assert load.picked_points == pytest.approx(30 * 6 * 100 / (60 * 7), rel=0.01)  # 30 min at Strava's 6
+    assert ActivityEdit.objects.of(athlete).get().name == "Mine"
+    detail = activities_read.detail(athlete, workout.pk)
+    assert detail is not None
+    assert (detail.workout.name, detail.own_name, detail.as_recorded.perceived_exertion) == ("Mine", "Mine",
+                                                                                             6.0)
+    ActivityEdit.objects.of(athlete).delete()
+    assert [w.name for w in activities_read.page(athlete).items] == ["Strava's swim"]
+    assert merge_entered.audit(athlete.pk) == CLEAN
+    run_jobs()
+    stored = MetricSnapshot.objects.of(athlete).order_by("date", "scope", "key")
+    assert [(r.date, r.value) for r in stored] == [(r.date, r.value) for r in scratch(athlete)]
+
+
+@pytest.mark.django_db
+def test_garmins_start_moving_the_day_marks_both_days(athlete: Athlete) -> None:
+    late = T0.replace(hour=22, minute=59)  # 23:59 in Budapest; Garmin's list says a minute and a half later
+    strava = ("501", "Late swim", swim(late, rating=5.0))
+    garmin = ("9001", "", swim(late + timedelta(seconds=90)))
+    enter(athlete, STRAVA, strava)
+    run_jobs()
+    workout = Activity.objects.of(athlete).get()
+    old_day = day_of(workout, home_zone_of(athlete))
+    assert enter(athlete, GARMIN, garmin)["joined"] == 1
+    workout.refresh_from_db()
+    assert day_of(workout, home_zone_of(athlete)) == old_day + timedelta(days=1)
+    assert FitnessRecomputeMark.objects.of(athlete).get().since == old_day
+    run_jobs()
+    new_day = day_of(workout, home_zone_of(athlete))
+    assert {row.date for row in MetricSnapshot.objects.of(athlete)} == {new_day}
+
+
+@pytest.mark.django_db
+def test_two_candidates_join_nothing_in_either_order_and_a_later_one_takes_a_pair_apart() -> None:
+    second = ("502", "Another swim", swim(SWIM_START + timedelta(seconds=30), rating=4.0))
+    one, two, three = athletes(3)
+    enter(one, GARMIN, GARMIN_SWIM)
+    assert enter(one, STRAVA, STRAVA_SWIM, second) == Counter({"new": 2, "joined": 0, "unpaired": 0,
+                                                              merge.NEEDS_MERGE: 0})
+    enter(two, STRAVA, STRAVA_SWIM, second)
+    assert enter(two, GARMIN, GARMIN_SWIM)["new"] == 1
+    # A pair first; then a later Strava export brings the second candidate.
+    enter(three, GARMIN, GARMIN_SWIM)
+    assert enter(three, STRAVA, STRAVA_SWIM)["joined"] == 1
+    paired = Activity.objects.of(three).get()
+    made = enter(three, STRAVA, second)
+    assert (made["new"], made["unpaired"]) == (1, 1)
+
+    def shape_of(athlete: Athlete) -> list[tuple[Any, ...]]:
+        return sorted((a.start_time, a.elapsed_s, a.distance_m, processing.entered_rating(a),
+                       tuple(sorted(SourceRecord.objects.of(athlete).filter(activity=a)
+                                    .values_list("connection__kind", "source_id", "tier"))),
+                       ActivityLoad.objects.of(athlete).get(activity=a).picked_points)
+                      for a in Activity.objects.of(athlete))
+
+    assert shape_of(one) == shape_of(two) == shape_of(three)
+    assert len(shape_of(one)) == 3
+    assert {row[4][0][2] for row in shape_of(one)} == {merge.TIER_ALONE}
+    garmin_record = SourceRecord.objects.of(three).get(connection__kind=GARMIN.value)
+    assert garmin_record.activity_id == paired.pk  # the better-ranked entry kept the workout
+    for athlete in (one, two, three):
+        assert merge_entered.audit(athlete.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_two_simple_workouts_that_exist_and_are_a_pair_are_left_and_counted(athlete: Athlete) -> None:
+    enter(athlete, GARMIN, GARMIN_SWIM)
+    with transaction.atomic():  # as stored before the merge: Strava's row made its own
+        locks.lock_athlete(athlete.pk)
+        strava, _ = SourceConnection.objects.of(athlete).get_or_create(athlete=athlete, kind=STRAVA.value)
+        entered.create(strava, STRAVA_SWIM[0], STRAVA_SWIM[1], STRAVA_SWIM[2])
+    assert merge_entered.audit(athlete.pk) == {**CLEAN, merge.NEEDS_MERGE: 1}
+    assert enter(athlete, STRAVA, ("777", "Far away", swim(SWIM_START + timedelta(days=3))))[
+        merge.NEEDS_MERGE] == 1
+    assert Activity.objects.of(athlete).count() == 3
+
+
+@pytest.mark.django_db
+def test_marks_come_from_the_merge_only_when_something_changed(athlete: Athlete) -> None:
+    """Storing the same thing again asks nothing of the fitness model."""
+    keep(athlete, STRAVA, twin(watts=200))
+    keep(athlete, GARMIN, twin(watts=210))
+    run_jobs()
+    strava_file = RawFile.objects.of(athlete).order_by("id").values_list("id", flat=True)[0]
+    merge_store.settle(athlete.pk, strava_file)
+    assert merge_store.wants_reading(athlete.pk, strava_file) is False
+    assert queued() == []
+    assert not FitnessRecomputeMark.objects.of(athlete).exists()
+    assert fitness.queue_job(athlete.pk) is True
+
+
+@pytest.mark.django_db
+def test_an_import_that_finds_a_content_stored_already_notes_it_and_settles_its_group(
+        athlete: Athlete) -> None:
+    """What an importer does for a file another import stored first (``add_origins``, then ``settle``)."""
+    shared, other = twin(watts=200), twin(watts=205)
+    (shared_file,) = keep(athlete, UPLOAD, shared)
+    (other_file,) = keep(athlete, STRAVA, other)
+    run_jobs()
+    assert workouts(athlete)[0][0] == sha_of(other)  # Strava's FIT before an upload's
+    # Garmin's export holds the uploaded bytes: that file is Garmin's now, and the primary by the rule.
+    assert merge_store.add_origins(athlete, GARMIN, [shared_file]) == [shared_file]
+    merge_store.settle(athlete.pk, shared_file)
+    assert queued() == [(merge_store.REREAD_TASK, {"athlete_id": athlete.pk, "raw_file_id": shared_file})]
+    activity = Activity.objects.of(athlete).get()
+    run_jobs()
+    assert Activity.objects.of(athlete).get().pk == activity.pk
+    assert workouts(athlete)[0][0] == sha_of(shared)
+    assert merge_entered.audit(athlete.pk) == CLEAN
+    # Strava's export holds them too: Strava has two files of the key, so they are two workouts.
+    assert merge_store.add_origins(athlete, STRAVA, [shared_file, other_file]) == [shared_file]
+    merge_store.settle(athlete.pk, shared_file)
+    assert queued() == [(merge_store.REREAD_TASK, {"athlete_id": athlete.pk, "raw_file_id": other_file})]
+    run_jobs()
+    assert workouts(athlete) == sorted((sha_of(data), ((sha_of(data), True, "alone"),))
+                                       for data in (shared, other))
+    assert Activity.objects.of(athlete).filter(pk=activity.pk).exists()  # the primary kept the row
+    assert merge_entered.audit(athlete.pk) == CLEAN
+    # Asked again: nothing new, nothing written, no job.
+    with CaptureQueriesContext(connection) as queries:
+        assert merge_store.add_origins(athlete, STRAVA, [shared_file, other_file]) == []
+    assert not [q for q in queries.captured_queries if not q["sql"].lstrip().upper().startswith("SELECT")]
+    merge_store.settle(athlete.pk, shared_file)
+    assert queued() == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_migration_fills_in_what_was_stored_before_the_merge() -> None:
+    """Rows as migration 0008 left them (a file workout, a file two sources name, a simple workout), then
+    0009 and 0010: origins, each file's own reading, primaries, and what each entry's list said."""
+    from django.db.migrations.executor import MigrationExecutor
+
+    before, after = ("training", "0008_entered_workouts"), ("training", "0010_merge_fill")
+    executor = MigrationExecutor(connection)
+    executor.migrate([before])
+    try:
+        old = executor.loader.project_state([before]).apps
+        models = {name: old.get_model("training", name) for name in (
+            "SourceConnection", "ImportBatch", "RawFile", "Activity", "ActivitySource", "SourceRecord")}
+        athlete = old.get_model("core", "Athlete").objects.create(email="before@example.invalid")
+        upload, strava_kind = (models["SourceConnection"].objects.create(athlete=athlete, kind=kind)
+                               for kind in ("made_up", "strava_archive"))
+        batch = models["ImportBatch"].objects.create(athlete=athlete, connection=upload, report={})
+        raw = models["RawFile"].objects.create(
+            athlete=athlete, batch=batch, sha256="ab" * 32, size_bytes=10, format="fit", gzipped=False,
+            stored_path="workouts/1/ab/x.fit", status="processed", engine_version="0.1.1")
+        waiting = models["RawFile"].objects.create(
+            athlete=athlete, batch=batch, sha256="cd" * 32, size_bytes=10, format="gpx", gzipped=False,
+            stored_path="workouts/1/cd/x.gpx", status="waiting")
+        values = {"athlete": athlete, "start_time": T0, "family": "run", "indoor": False,
+                  "distance_source": "gps", "has_gps": True, "engine_version": "0.1.1"}
+        filed = models["Activity"].objects.create(
+            **values, elapsed_s=1200.0, timer_s=1100.0, distance_m=4000.0, sample_count=1200,
+            streams_path="workouts/1/ab/x.streams.npz")
+        models["ActivitySource"].objects.create(athlete=athlete, activity=filed, raw_file=raw, fields=[])
+        simple = models["Activity"].objects.create(
+            **{**values, "family": "swim", "distance_source": "entered", "has_gps": False},
+            has_file=False, sport="Swim", elapsed_s=1800.0, timer_s=None, distance_m=1500.0, ascent_m=None,
+            sample_count=0, streams_path="")
+        models["SourceRecord"].objects.create(athlete=athlete, connection=strava_kind, source_id="1",
+                                              raw_file=raw, name="A")
+        models["SourceRecord"].objects.create(athlete=athlete, connection=strava_kind, source_id="2",
+                                              raw_file=raw, name="B")
+        entry_made = models["SourceRecord"].objects.create(
+            athlete=athlete, connection=strava_kind, source_id="3", activity=simple, perceived_exertion=4.0)
+        executor = MigrationExecutor(connection)
+        executor.migrate([after])
+        who = Athlete.objects.get(pk=athlete.pk)
+        assert merge_store.sources_of(who.pk, [raw.pk, waiting.pk]) == {
+            raw.pk: ["made_up", "strava_archive"], waiting.pk: ["made_up"]}
+        read = RawFile.objects.of(who).get(pk=raw.pk)
+        assert (read.read_start, read.read_elapsed_s, read.read_family, read.read_distance_m) == (
+            T0, 1200.0, "run", 4000.0)
+        assert RawFile.objects.of(who).get(pk=waiting.pk).read_start is None
+        link = ActivitySource.objects.of(who).get()
+        assert (link.primary, link.tier) == (True, "alone")
+        record = SourceRecord.objects.of(who).get(pk=entry_made.pk)
+        assert record.tier == "alone"
+        workout = merge_entered.workout_of(record)
+        assert workout is not None
+        assert (workout.start, workout.family, workout.sport, workout.elapsed_s, workout.moving_s,
+                workout.distance_m, workout.rating) == (T0, "swim", "Swim", 1800.0, None, 1500.0, 4.0)
+        assert SourceRecord.objects.of(who).filter(raw_file__isnull=False, entered__isnull=True).count() == 2
+        assert merge_entered.audit(who.pk) == CLEAN
+    finally:
+        MigrationExecutor(connection).migrate([after])

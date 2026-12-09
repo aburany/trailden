@@ -825,11 +825,12 @@ code to check) (named in the plan).
 |---|---|
 | `SourceConnection` | where files come from: `made_up`, `file_upload`, `strava_archive`, `garmin_export`, `garmin_api` (named in the plan). One per kind per athlete (our choice) |
 | `ImportBatch` | one import: its connection, status (`storing`, `processing`, `done`), start and finish time, and a report (named in the plan). The report holds counts and fixed codes only: `received`, `new`, `duplicate`, `processed`, `failed`, `waiting`, and `errors` (code -> count) (our choice of keys) |
-| `RawFile` | one file as it came: sha256 (one per athlete), size, format, gzipped, the stored path (relative to `TRAILDEN_DATA_DIR`), the source's own id, the FIT file_id (type, maker, product, serial number, time created), status (`waiting`, `processed`, `failed`) and error code, and the engine version that gave the outcome (named in the plan, apart from the version: our choice) |
+| `RawFile` | one file as it came: sha256 (one per athlete), size, format, gzipped, the stored path (relative to `TRAILDEN_DATA_DIR`), the source's own id, the FIT file_id (type, maker, product, serial number, time created), status (`waiting`, `processed`, `failed`) and error code, and the engine version that gave the outcome (named in the plan, apart from the version: our choice). **`read_start`, `read_elapsed_s`, `read_family`, `read_distance_m`** (importer part 4a): what the engine read of this file itself, kept because a file that is not its workout's primary has its own reading nowhere else (see "The merge") |
+| `FileOrigin` | which sources hold a stored file's content: one row per file and connection (importer part 4a, our choice of table). A file is stored once, by whichever import brought it first, so its batch and source id are that import's; this says which exports hold it, whatever the order. **The source of a file, for the merge, is read here** (see "The merge") |
 | `Activity` | the canonical record (named in the plan): start (UTC), the offset from UTC the watch recorded (`utc_offset_min`, often none: see "Which day a workout belongs to"), sport, sub sport, family, indoor, the engine's summary, the path of its streams, `engine_version`. **`has_file`** (importer part 2): false for a workout without a file, entered by hand: no streams (`streams_path` empty), no samples, no positions, its times as its list gave them (either may be missing, never both). See "Workouts without a file" |
-| `ActivitySource` | which raw file gave the activity, and which parts of it (`start_time`, `sport`, `indoor`, `summary`, `streams`) (named in the plan; the part names are our choice). A raw file gives at most one activity |
+| `ActivitySource` | a raw file of the activity (named in the plan), one row per file: the same recording from two sources is one workout with two files (importer part 4a). **`primary`**: the one file the workout's values and streams come from, exactly one per workout that has files (the database says so: a partial unique index for "at most one", a constraint trigger checked at the commit for "at least one"); `fields`: the parts it gave (`start_time`, `sport`, `indoor`, `summary`, `streams` for the primary, none for another file; the part names are our choice); **`tier`**: why the file is in this workout (`alone`, `same_file_id`). A raw file gives at most one activity |
 | `ActivityEdit` | Ákos' own values, kept apart so a recompute never overwrites them (named in the plan): a name, a sport override, the RPE of a strength session. The sport override names an engine family (`run`, `ride`, `strength` ...), because the load is worked out per family (our choice) |
-| `SourceRecord` | a source's own entry for a workout (our choice of table: Ákos' decision of 8 Dec keeps a source's name apart from his own): for now a row of Strava's `activities.csv`. The connection, the source's id (the Strava activity id), the stored file with that entry's content, or **the workout it made when it has no file** (`activity`, part 2; never both), **the source's name**, after the edit form's name rule, and the source's rating of the session (`perceived_exertion`, kept for a workout without a file only). One per source id per connection; one per workout without a file. See "The Strava importer" and "Workouts without a file" |
+| `SourceRecord` | a source's own entry for a workout (our choice of table: Ákos' decision of 8 Dec keeps a source's name apart from his own): for now a row of Strava's `activities.csv`. The connection, the source's id (the Strava activity id), the stored file with that entry's content, or **the workout it made when it has no file** (`activity`, part 2; never both), **the source's name**, after the edit form's name rule, and the source's rating of the session (`perceived_exertion`, kept for a workout without a file only). One per source id per connection; one per workout without a file. See "The Strava importer" and "Workouts without a file" **One entry per workout and connection** (importer part 4a; it was one per workout): two sources' entries may share a simple workout, never two of one source. `tier` (`alone`, `entered_pair`) and `entered`: what this entry's own list said (kept also when the workout shows the other source's values) |
 | `ActivityCurves` | the activity's mean-maximal curves, `curves_of(...).to_dict()` as jsonb, with `engine_version` |
 | `ActivityLoad` | the engine's load result, `to_dict()` as jsonb, plus as columns: picked method, points, confidence, family, the `valid_from` of the threshold set used, `engine_version`. One per activity |
 | `ThresholdEntry` | the engine's `ThresholdEntry`, field for field: key, value, valid_from, basis (`manual` or `accepted_suggestion`), confidence, the Monday the suggestion was made, back-dated. A round trip gives back equal engine objects |
@@ -948,6 +949,10 @@ more files come):
    `failed` with the engine's code and no job. They are kept, so a later engine can try them, except an empty
    file and one over the size limit (our choice).
 
+**Which source holds the file** (importer part 4a): the same transaction writes a `FileOrigin` row for the
+batch's connection, for a new file and for a duplicate, so the processing job never runs before its file's
+source is known. A duplicate whose source is new saves a `trailden.settle_raw_file` job (see "The merge").
+
 **A rollback leaves no file:** when the transaction rolls back, the function deletes the file it wrote
 before letting go of the file's lock (a PostgreSQL advisory lock per file), so nobody else can have written the
 same name in between. A process killed between the write and the commit can still leave one: `trailden-web
@@ -961,7 +966,9 @@ so. A job's arguments are integer ids only: Procrastinate logs them.
 
 | Task | Does |
 |---|---|
-| `trailden.process_raw_file(athlete_id, raw_file_id)` | reads the kept file with the engine, then in one transaction: the activity and its source, its curves, best efforts, route line and load, and last the streams file. A file the engine refuses: `RawFile` `failed` with the `EngineError` code, no activity. Idempotent: a file processed by this engine version is left alone |
+| `trailden.process_raw_file(athlete_id, raw_file_id)` | reads the kept file with the engine, then in one transaction: the file's own facts, its place (its twin's workout or one of its own: "The merge"), and, when it is the workout's primary, the activity and its source, its curves, best efforts, route line and load, and last the streams file. A file the engine refuses: `RawFile` `failed` with the `EngineError` code, no activity. Idempotent: a file processed by this engine version is left alone |
+| `trailden.reread_raw_file(athlete_id, raw_file_id)` | the merge's rule says this file is to be read again: it left a workout it was joined to and makes its own, or it is its workout's primary now. Nothing to do when neither holds any more. At most one waits per file |
+| `trailden.settle_raw_file(athlete_id, raw_file_id)` | a stored file got one more source: the merge's rule is asked again for its group. No file is read. At most one waits per file |
 | `trailden.recompute_load(athlete_id)` | after a threshold change: the load from the athlete's mark on |
 | `trailden.recompute_fitness(athlete_id)` | after a load or a workout's day changed: the fitness rows from the athlete's mark on. At most one waits per athlete, and it runs after the other jobs (see "Fitness, fatigue and form") |
 | `trailden.recompute_records(athlete_id)` | after a best-efforts row was written or removed, a day moved, or a setting or the engine version changed: the athlete's records, from every stored best-efforts row. At most one waits per athlete, and it runs after the other jobs (see "Best efforts, records, streaks and totals") |
@@ -1003,7 +1010,10 @@ failed under another version, or with `internal_error`, is tried again; one stil
 `--all` does every activity, `--athlete-id` one athlete, `--defer` saves a job per athlete instead. It prints
 counts only. Idempotent: run twice, the second run finds nothing to do. When the engine can't read again the
 file of an activity that exists (it changed on disk, or a new engine refuses it), the activity stays as it
-was and the run counts it as failed (our choice). One file's failure stops no other (counted as
+was and the run counts it as failed (our choice). **When the workout has another file that reads** (the same
+recording from two sources, importer part 4a), the refused file is marked `failed` and is no longer the
+workout's: the best-ranked file that reads becomes the primary and the workout is written from it (see "The
+merge"). One file's failure stops no other (counted as
 `internal_error`, logged by its class name). Every setup and update saves one such job per athlete
 (`ops/manage.sh recompute --defer`, the optional step `recompute`): a release with a new engine version gets
 its numbers worked out again, any other release finds nothing to do. It also looks at the fitness rows: rows
@@ -1613,6 +1623,110 @@ the real mode is built and tested behind Strava's switch.
   leak test plants markers in file and folder names, names, ids, type words, times and files, and reads the output
   of both modes (with the compare) and the log at DEBUG.
 
+### The merge: one workout from two sources (importer part 4a)
+
+The same workout is in Strava's export and in Garmin's. The merge makes it **one workout**. Code:
+`training/merge.py` (the rule: pure, no database), `merge_store.py` (files) and `merge_entered.py` (entries
+without a file), `processing.py` (where a file is joined). The rule is Ákos'; the details marked "our choice"
+are ours.
+
+**One rule, asked everywhere.** `merge.decide(members)` takes small facts per record (which source, the
+format, the sha256, the FIT serial number and time created, the start, the elapsed time, the family, the
+distance, a file or an entry without one, read by the engine or not) and says which records are one workout,
+which one is its **primary**, and why (a tier code). The processing job and the importers ask it over the
+stored rows; the combined dry run of both archives asks the same function over the two folders
+(`strava.merge_members`, `garmin.merge_members`), so its numbers are what the import does (a test compares
+them). It is always asked over the **whole group as stored now**, never from what arrived first.
+
+**The tiers:**
+
+1. **The same bytes** (`same_bytes`): the same sha256 after gunzip. One stored file, one workout. Both exports
+   are noted as holding it (`FileOrigin`).
+2. **The same recording in other bytes** (`same_file_id`): the same FIT file_id, that is the watch's serial
+   number **and** the time the file was created, both there (a serial of 0 counts as none). Joined only when
+   the files come from **different sources, one per source**, and their starts are at most **2 minutes** apart
+   (our choice: the fuzzy rule's window). Otherwise nothing with that key is joined, and it is counted: one
+   source holding two of them (`file_id_same_source`: a recording uploaded to Strava twice in other bytes), or
+   starts that differ (`file_id_starts_differ`: an app that writes one placeholder serial and time into every
+   file must not fold many workouts into one). **Two Strava files and one Garmin file on one key stay three
+   workouts**, in whatever order they come.
+3. **The simple pair** (`entered_pair`): an entry without a file in Garmin's list and one in Strava's that the
+   fuzzy rule holds for (`compare.fuzzy_match`: starts within 2 min, 80 % of the longer one's time covered by
+   both, the same family, distances within 5 %), each the other's **only** candidate. One workout: **Garmin's
+   list values** (start, times, distance), **Strava's name and rating**, in either order of the imports (the
+   same row is rewritten when Garmin's entry comes second). A second candidate: nothing is joined, and it is
+   counted (`entered_several_candidates`).
+
+**Never two records of one source in a workout** (also in the database: one entry per workout and connection).
+Two Strava recordings of one workout stay two workouts here.
+
+**Which copy wins** (the primary): his edits, then Garmin's export FIT, Garmin's API FIT, Strava's FIT, then
+GPX and TCX (a FIT of another source, an upload, comes after Strava's: our choice). **Exactly one primary per
+workout**, enforced in the database (a partial unique index and a constraint trigger checked at the commit, so
+one transaction may hand the primary from one file to another): the best-ranked source **the engine read**. A refused Garmin copy never beats a readable Strava
+one: a file the engine refuses is in no workout. The workout's values and streams are the primary's; its
+**name** is Strava's when Strava has the workout (`activities_read`); his own edit (`ActivityEdit`) is never
+touched and counts for the rows worked out from the new primary.
+
+**Counted, never joined here** (the rule names them; the combined dry run prints them): a fuzzy match between
+files of two sources, a fuzzy match between a file and an entry without a file of the other source, any other
+overlap in time between workouts of two sources, and **every overlap in time inside one source**.
+
+**Which source a file is** (our choice): `FileOrigin`, one row per file and connection, never
+`RawFile.batch` or `source_id` (for bytes both exports hold, those are whichever import ran first), and not
+the `SourceRecord`s alone (a Garmin file that links to no entry of Garmin's list has none). `store_file`
+writes the origin in the transaction that stores the file and saves its job, so a job never runs before its
+file's source is known. For a content it finds stored already, an importer adds its origin **after its
+records are written** and then **settles** that file (`merge_store.settle`): the rule is asked again for the
+file's group, which now has one more source.
+
+**Where the join is made**: in `processing`, where the file's identity is known. The file is read, its own
+facts are stored on its `RawFile`, then **the athlete's lock is taken before its twins are looked up** (the
+file lock is per sha256, so two twins processed at once would each find no twin; the lock order stays file
+lock, athlete lock, batch row; a test runs two workers' threads on twins). Then:
+
+- a file in no workout joins its twin's workout (the same `Activity` row), or starts one;
+- **the primary's own processing writes the workout.** When the file in hand is the primary by the rule, the
+  same row is rewritten from it: its values, its `streams_path`, its curves, best efforts, route and load,
+  and the old and the new day are both marked for the fitness rows. A file that is **not** the primary, read
+  the first time or by a recompute, writes only its own `RawFile` facts: never the workout, no streams file;
+- when the rule's primary is **another** file than the one in hand (a source was added, the primary was
+  refused), that file is read again by a job (`trailden.reread_raw_file`), so every write of a workout happens
+  under the lock of the file it is written from;
+- what is stored as one workout and is not one by the rule any more (a third file made the key ambiguous, a
+  source turned out to hold two of them) is **split**: the file leaves, and a job reads it again into a
+  workout of its own (a new row). The workout keeps its row, its primary and his edit: an edit made while
+  the two were one workout stays with the primary's row;
+- **no workout is ever deleted, and two workouts that exist are never merged** (part 4b): they are counted
+  (`two_existing_workouts`, `merge_entered.audit`).
+
+**A recompute** reads every file of a workout again; its count `activities=` counts a workout once (the
+primary's reading; another file's reading writes only that file's facts and is not counted). **When it
+refuses a file** (the file is gone from the disk, or a new engine refuses it): the
+workout's only file: nothing changes, as before. A file that is not the primary: marked `failed`, it leaves
+the workout. The primary, when another file of the workout reads: marked `failed`; the best-ranked file that
+reads is read again and becomes the primary, and the refused one leaves. When a later engine reads the file
+again, it joins again by the rule.
+
+**The old primary's streams file** is named by no row once the workout follows the new primary:
+`sweep_files` deletes it like any file no row refers to. If that file becomes the primary again, its
+processing writes it again.
+
+**Stored why**: `ActivitySource.tier` and `SourceRecord.tier` hold the tier code, and each entry without a
+file keeps what its own list said (`SourceRecord.entered`), also when the workout shows Garmin's values.
+`merge_entered.stored_decision(athlete_id)` is the rule asked over everything stored, and
+`merge_entered.audit(athlete_id)` counts where the stored workouts differ from it.
+
+**The same end state** whatever the order of the two imports, whatever the order of the processing jobs, and
+after importing either export again (a second import writes nothing): tested on the made-up exports, by
+comparing every workout's values, files, primary, tier codes, entries, name, rating and derived rows, the
+fitness rows and the records.
+
+**What part 4b adds**: the review list (everything counted above, with the stored reasons), joining what the
+fuzzy rule finds once Ákos has said yes, merging two workouts that exist (with a rule for two edits), and
+undo. The combined dry run of both archives, `ops/import.sh` and the second Garmin link pass are the second
+half of part 4a.
+
 ### The made-up athlete
 
 `trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
@@ -1667,8 +1781,8 @@ planted markers include an offset and a home zone, and job arguments are checked
 workouts near midnight, abroad, around the start of summer time and after a change of home zone
 (`test_training_days.py`); a zone loads without the system's zone files; a full disk or a missing data
 folder is not a refused file; unreadable streams are read again from the raw file; nothing is written outside
-the data folder (Python audit hooks). Together about 16 s, and the day tests about 5 s more. No test runs two
-workers at once: the locks are proven by design, not by a race test.
+the data folder (Python audit hooks). Together about 16 s, and the day tests about 5 s more. No test of these runs
+two workers at once: their locks are proven by design (the merge's test of twins, below, does run two).
 
 The fitness rows (`test_training_fitness.py`, `test_training_fitness_read.py`, about 12 s): after every kind of
 change (an import, a later, an earlier and a middle workout, a threshold change with a workout on a trip west,
@@ -1745,6 +1859,23 @@ UTC date instead of the local day, no override for the chart or the line, the li
 recompute, a sport change not stale, the old line kept after a refusal, a half-empty box let through, the
 engine's default `repr`, the dataclass's own `==` ...) each fail them, but one: a missing route row is stale
 through the other rules too.
+
+The merge (`test_training_merge.py`, `test_training_merge_exports.py`, about 40 s): the rule alone (each
+tier, the tolerance at its edge, a key without one of its parts, three files on one key in every order, a
+placeholder serial, the ranks, a refused copy, the simple pair and a second candidate, everything that is
+counted, the same answer for any order of the facts). In the database: the same recording from two sources in
+both orders and with shuffled jobs; an edit that survives Garmin's copy becoming the primary; Strava's name on
+a workout Garmin is the primary of; three files on one key in all six orders, twice; a placeholder serial and
+time; a refused Garmin copy, and a later engine that reads it; a recompute of a secondary that writes nothing
+of the workout; a primary change that marks both days; a recompute that refuses the primary, a secondary, and
+a workout's only file; the sweep and the old primary's streams; a duplicate from another source; an importer's
+settle step; two workouts that exist and should be one (left, counted); the database's own rules (exactly
+one primary, also when a transaction ends without one; one entry per source); **two workers' threads on twins** (it fails when the athlete's lock is taken
+after the lookup); the simple pair in both orders with an edit, a start that moves the day, two candidates in
+either order and a later one; the migrations on rows as they were before. On the made-up exports: ten orders
+of the two imports and their jobs (shuffled, imported twice and three times) end in the same state, and a
+further import of both writes nothing; what the merge makes of them (24 workouts of 27 records); the rule over
+the two folders alone against the stored rows.
 
 ## Tests
 

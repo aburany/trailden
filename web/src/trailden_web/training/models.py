@@ -1,10 +1,13 @@
 """The workout tables. Every table has ``athlete``, and every query names one (``Model.objects.of(athlete)``).
 
 The import chain (named in the plan): ``SourceConnection`` -> ``ImportBatch`` (holds the report) ->
-``RawFile`` (sha256, source id, FIT file_id). ``Activity`` is the canonical record; ``ActivitySource`` says
-which raw file gave which of its parts. The athlete's own values (``ActivityEdit``) are kept apart, so a
-recompute never overwrites them. Derived rows (``ActivityCurves``, ``ActivityLoad``, ``BestEffort``,
-``ActivityRoute``) hold the engine's results as jsonb and store the ``engine_version`` that made them.
+``RawFile`` (sha256, source id, FIT file_id), and ``FileOrigin``: which sources hold a file's content.
+``Activity`` is the canonical record; ``ActivitySource`` says which raw files are that workout (the same
+recording from two sources, the merge: ``training.merge``), which one of them is its **primary** (the one its
+values and streams come from), and why they are together. The athlete's own values (``ActivityEdit``) are
+kept apart, so a recompute or a merge never overwrites them. Derived rows (``ActivityCurves``,
+``ActivityLoad``, ``BestEffort``, ``ActivityRoute``) hold the engine's results as jsonb and store the
+``engine_version`` that made them.
 
 A child row's athlete is always its parent's: besides Django's foreign key, the database has a second one on
 (parent id, athlete id) (migration 0002), so a row can never point at another athlete's row.
@@ -25,11 +28,14 @@ from trailden_web.core.models import Athlete
 from trailden_web.training.codes import (
     CONFIDENCES,
     ERROR_CODES,
+    FILE_TIERS,
     FORMAT_UNKNOWN,
     FORMATS,
+    RECORD_TIERS,
     SPORT_FAMILIES,
     THRESHOLD_BASES,
     THRESHOLD_KEYS,
+    TIER_ALONE,
     BatchStatus,
     ConnectionKind,
     RawFileStatus,
@@ -140,6 +146,13 @@ class RawFile(models.Model):
     fit_product = models.TextField(null=True, blank=True)
     fit_serial_number = models.BigIntegerField(null=True, blank=True)
     fit_time_created = models.DateTimeField(null=True, blank=True)
+    # What the engine read of **this** file when it last processed it (None: not read): its start (UTC), its
+    # elapsed time, its sport family and its distance. The merge compares these (``training.merge``): a file
+    # that is not its workout's primary has its own reading nowhere else.
+    read_start = models.DateTimeField(null=True, blank=True)
+    read_elapsed_s = models.FloatField(null=True, blank=True)
+    read_family = models.CharField(max_length=16, blank=True)
+    read_distance_m = models.FloatField(null=True, blank=True)
     status = models.CharField(max_length=16, choices=choices(tuple(s.value for s in RawFileStatus)),
                               default=RawFileStatus.WAITING.value)
     error_code = models.CharField(max_length=40, blank=True, choices=choices(ERROR_CODES))
@@ -170,10 +183,41 @@ class RawFile(models.Model):
             models.CheckConstraint(condition=Q(stored_path__isnull=True) | _relative_path("stored_path"),
                                    name="training_rawfile_path_relative"),
         ]
-        indexes = [models.Index(fields=["athlete", "status"], name="training_rawfile_status")]  # noqa: RUF012
+        indexes = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.Index(fields=["athlete", "status"], name="training_rawfile_status"),
+            # The merge's strong key: the files of one recording (``merge_store``).
+            models.Index(fields=["athlete", "fit_serial_number", "fit_time_created"],
+                         name="training_rawfile_file_id"),
+        ]
 
     def __str__(self) -> str:
         return f"RawFile {self.pk}"  # never the hash, a path or a serial number: it would end up in logs
+
+
+class FileOrigin(models.Model):
+    """A source that holds a stored file's content: one row per file and connection (importer part 4a).
+
+    A file is stored once (by its sha256), by whichever import brought it first; ``RawFile.batch`` and
+    ``RawFile.source_id`` are that first import's. This says which exports hold it, whatever the order:
+    ``store.store_file`` writes the row with the file (and for a duplicate), an importer writes it for a
+    content it found stored already. **The source of a file, for the merge, is read here**, never from the
+    batch: a file both exports hold has two rows, and a Garmin file that linked to no entry of Garmin's list
+    (no ``SourceRecord``) still has Garmin's."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    raw_file = models.ForeignKey(RawFile, on_delete=models.CASCADE, related_name="origins")
+    connection = models.ForeignKey(SourceConnection, on_delete=models.PROTECT, related_name="origins")
+    created_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["raw_file", "connection"], name="training_fileorigin_once"),
+        ]
+
+    def __str__(self) -> str:
+        return f"FileOrigin {self.pk}"
 
 
 def with_file() -> Q:
@@ -259,16 +303,35 @@ class Activity(models.Model):
 
 
 class ActivitySource(models.Model):
-    """Which raw file gave an activity, and which of its parts (codes.SOURCE_FIELDS)."""
+    """A raw file of an activity: one row per file that is this workout (the same recording from two sources
+    is one workout with two files: ``training.merge``).
+
+    ``primary``: the one file the workout's values and streams come from, **exactly one per workout that has
+    files**, and the database says so: at most one by the partial unique index below, at least one by a
+    constraint trigger checked at the commit (migration 0009: a transaction may take the primary from one
+    file and give it to another). Which one: the best-ranked source the engine read (``merge_store``).
+    ``fields``: the parts it gave (``codes.SOURCE_FIELDS``: all of them for the primary, none for another
+    file). ``tier``: why the file is in this workout, the merge's code (``alone``: its only content;
+    ``same_file_id``: joined by the FIT file_id), kept for the review list and the undo (part 4b)."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     activity = models.ForeignKey(Activity, on_delete=models.CASCADE, related_name="sources")
     # A raw file gives at most one activity.
     raw_file = models.OneToOneField(RawFile, on_delete=models.PROTECT, related_name="source")
     fields = models.JSONField(default=list)
+    primary = models.BooleanField(default=True)
+    tier = models.CharField(max_length=16, default=TIER_ALONE, choices=choices(FILE_TIERS))
     created_at = models.DateTimeField(default=timezone.now)
 
     objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["activity"], condition=Q(primary=True),
+                                    name="training_activitysource_one_primary"),
+            models.CheckConstraint(condition=Q(tier__in=list(FILE_TIERS)),
+                                   name="training_activitysource_tier_known"),
+        ]
 
     def __str__(self) -> str:
         return f"ActivitySource {self.pk}"
@@ -314,8 +377,12 @@ class SourceRecord(models.Model):
     the name after the edit form's rule (``names.checked_source_name``): ``""`` when the source gave none or
     the rule refused it.
 
-    ``activity``: the workout this entry made when it has **no file** (entered by hand: importer part 2), one
-    workout per entry. Never both a file and such a workout. ``perceived_exertion``: the source's rating of
+    ``activity``: the workout of this entry when it has **no file** (entered by hand: importer part 2). Never
+    both a file and such a workout. **One entry per workout and connection** (the database says so: never two
+    records of one source in a workout); an entry of another source may share the workout (the same simple
+    workout in both lists: the merge's ``entered_pair``, ``tier`` says so). ``entered``: what **this** entry's
+    list said of the workout (``entered.to_stored``), kept also when the workout shows the other source's
+    values, so the merge can decide again and part 4b can undo. ``perceived_exertion``: the source's rating of
     the session (CR-10), kept for such a workout only (its load counts it unless the athlete gave his own:
     ``ActivityEdit.rpe``); an entry with a file keeps its name only (Ákos, 8 Dec)."""
 
@@ -329,6 +396,8 @@ class SourceRecord(models.Model):
                                  related_name="source_records")
     name = models.TextField(blank=True)
     perceived_exertion = models.FloatField(null=True, blank=True)
+    entered = models.JSONField(null=True, blank=True)  # this entry's own list values (no file); None: none
+    tier = models.CharField(max_length=16, default=TIER_ALONE, choices=choices(RECORD_TIERS))
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(default=timezone.now)
 
@@ -339,8 +408,10 @@ class SourceRecord(models.Model):
             models.UniqueConstraint(fields=["athlete", "connection", "source_id"],
                                     name="training_sourcerecord_one_per_id"),
             models.CheckConstraint(condition=~Q(source_id=""), name="training_sourcerecord_id_given"),
-            models.UniqueConstraint(fields=["activity"], condition=Q(activity__isnull=False),
-                                    name="training_sourcerecord_one_per_workout"),
+            models.UniqueConstraint(fields=["activity", "connection"], condition=Q(activity__isnull=False),
+                                    name="training_sourcerecord_one_per_workout_and_source"),
+            models.CheckConstraint(condition=Q(tier__in=list(RECORD_TIERS)),
+                                   name="training_sourcerecord_tier_known"),
             models.CheckConstraint(condition=Q(raw_file__isnull=True) | Q(activity__isnull=True),
                                    name="training_sourcerecord_file_or_workout"),
             models.CheckConstraint(

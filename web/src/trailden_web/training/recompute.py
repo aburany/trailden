@@ -24,6 +24,12 @@ is read again by this same path: ``stale_raw_files`` takes every failed file of 
 release that ships the tolerant reader sets a new ``ENGINE_VERSION``: the update's ``recompute --defer``),
 and with ``everything`` (``recompute --all``) every failed file whatever its version.
 
+**A workout with several files** (the same recording from two sources: importer part 4a, ``training.merge``):
+every one of its files is read again (``stale_raw_files``). The primary's reading writes the workout; another
+file's writes only its own facts (``processing``). A file that is refused while another file of the workout
+reads is marked failed and leaves the workout, the primary once the best-ranked file that reads has taken its
+place (a ``reread`` job: ``merge_store``); the workout's only file refused changes nothing, as before.
+
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
 
@@ -227,10 +233,10 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
         if outcome.result == RawFileStatus.FAILED.value:
             counts.add_error(outcome.code)
         elif outcome.result == RawFileStatus.PROCESSED.value:
-            if had_activity:
-                counts.activities += 1
-            else:
+            if not had_activity:
                 counts.retried += 1
+            elif outcome.wrote_workout:  # another file of a workout wrote only its own facts: not counted
+                counts.activities += 1
     for activity_id in stale_entered(athlete_id, everything=everything):
         try:
             done = recompute_entered(athlete_id, activity_id)

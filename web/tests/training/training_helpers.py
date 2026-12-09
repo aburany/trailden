@@ -198,7 +198,8 @@ def stored_records(athlete: Athlete) -> list[RecordEntry]:
 def fresh_route(athlete: Athlete, activity_id: int, family: str | None = None) -> EngineRoute:
     """The engine's route of an activity, made here from a fresh read of its raw file (not with
     ``processing``), with ``family`` as an override. It holds positions: name it in no assert."""
-    raw = ActivitySource.objects.of(athlete).select_related("raw_file").get(activity_id=activity_id).raw_file
+    raw = (ActivitySource.objects.of(athlete).select_related("raw_file")
+           .get(activity_id=activity_id, primary=True).raw_file)
     assert raw.stored_path is not None
     read = read_activity(files.absolute(raw.stored_path).read_bytes())
     if family is not None:

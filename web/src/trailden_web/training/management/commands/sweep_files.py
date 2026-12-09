@@ -3,6 +3,10 @@
 A transaction that rolls back deletes the file it wrote at once. A process killed between writing a file and
 committing its row can leave one behind: this finds and deletes those. Files younger than ``--minutes``
 (default 60) are left alone, because their transaction may not have committed yet. Prints a count only.
+
+The streams file of a workout's **former primary** (the merge, importer part 4a: Garmin's copy took over from
+Strava's) is such a file too: the workout's ``streams_path`` is the new primary's, no row names the old one,
+and it is deleted here. Should that file become the primary again, its processing writes its streams again.
 """
 
 from __future__ import annotations

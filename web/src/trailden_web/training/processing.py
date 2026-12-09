@@ -14,6 +14,17 @@ Every load row written here marks the athlete's fitness rows as stale from the w
 marks its old day too. With the curves, the activity's best efforts (stage A of the records, step 5c) are
 written too, and the athlete's records are marked as stale (``records``); and its route line (``routes``).
 
+**The same recording from two sources** (importer part 4a, ``training.merge``, ``merge_store``): a workout
+can have several files (``ActivitySource``), one of them its **primary**. The join is made here, where the
+file's identity is known: once the file is read and its own facts are stored (``RawFile``: the FIT file_id,
+its start, time, family and distance), the athlete's lock is taken, **before** the file's twins are looked up
+(two twins processed at once are then placed one after the other: the file lock is per sha256 and would let
+both find no twin), and ``merge_store.place`` asks the rule over the whole group as stored now. The primary's
+processing writes the workout: the same row, rewritten when the primary changes (so the athlete's edit stays),
+its values and ``streams_path`` the new primary's, the old and the new day marked for the fitness rows. A
+file that is not the primary, read the first time or by a recompute, writes only its own facts, never the
+workout, and no streams file. No workout is ever deleted here.
+
 **A workout without a file** (importer part 2, ``training.entered``) has no streams to read: its rows are its
 stage-A row (its totals only, which the records leave out) and its load, from its duration and a rating
 (``derive_entered``, the engine's ``load_from_duration``). ``rederive``, and so an edit and a threshold
@@ -56,8 +67,18 @@ from trailden_engine.model import (
 )
 from trailden_engine.pipeline import read_activity
 from trailden_engine.version import ENGINE_VERSION
-from trailden_web.training import batches, files, fitness, history, locks, records, routes, streams
-from trailden_web.training.codes import SOURCE_FIELDS, RawFileStatus, StoreError
+from trailden_web.training import (
+    batches,
+    files,
+    fitness,
+    history,
+    locks,
+    merge_store,
+    records,
+    routes,
+    streams,
+)
+from trailden_web.training.codes import SOURCE_FIELDS, TIER_ALONE, ConnectionKind, RawFileStatus, StoreError
 from trailden_web.training.models import (
     Activity,
     ActivityCurves,
@@ -92,10 +113,13 @@ class ProcessingRefused(Exception):
 @dataclass(frozen=True)
 class Outcome:
     """What processing one raw file did: ``processed``, ``failed`` (``code`` says why), ``unchanged`` (it
-    was processed by this engine version already), or ``not_found`` (no such file for this athlete)."""
+    was processed by this engine version already), or ``not_found`` (no such file for this athlete).
+    ``wrote_workout``: a processed file that is its workout's primary wrote the workout; False for one that
+    is another file of a workout (the merge: it wrote only its own facts)."""
 
     result: str
     code: str = ""
+    wrote_workout: bool = False
 
 
 def _finite(value: float | None) -> float | None:
@@ -199,10 +223,16 @@ def counted_seconds(activity: Activity) -> int:
 
 
 def entered_rating(activity: Activity) -> float | None:
-    """The source's rating of a workout without a file (``SourceRecord.perceived_exertion``), None: none."""
-    found = (SourceRecord.objects.of(activity.athlete_id).filter(activity=activity)
-             .values_list("perceived_exertion", flat=True).first())
-    return float(found) if found is not None else None
+    """The source's rating of a workout without a file (``SourceRecord.perceived_exertion``), None: none.
+    When two sources' entries share the workout (the merge's ``entered_pair``): of the entries that have a
+    rating, Strava's first (Ákos: the rating comes from Strava), then the smallest source id (as the name:
+    ``activities_read``)."""
+    strava = ConnectionKind.STRAVA_ARCHIVE.value
+    found = sorted((kind != strava, len(source_id), source_id, float(rating))
+                   for kind, source_id, rating in SourceRecord.objects.of(activity.athlete_id)
+                   .filter(activity=activity, perceived_exertion__isnull=False)
+                   .values_list("connection__kind", "source_id", "perceived_exertion") if rating is not None)
+    return found[0][3] if found else None
 
 
 def derive_entered(activity: Activity, edit: ActivityEdit | None) -> None:
@@ -230,9 +260,9 @@ def derive_entered(activity: Activity, edit: ActivityEdit | None) -> None:
 
 
 def source_raw_file(activity: Activity) -> RawFile:
-    """The raw file an activity's streams came from."""
-    source = (ActivitySource.objects.of(activity.athlete_id).filter(activity=activity)
-              .select_related("raw_file").order_by("id").first())
+    """The raw file an activity's values and streams came from: its primary source."""
+    source = (ActivitySource.objects.of(activity.athlete_id).filter(activity=activity, primary=True)
+              .select_related("raw_file").first())
     if source is None:
         raise ProcessingRefused("no_source")
     return source.raw_file
@@ -254,14 +284,21 @@ def process_raw_file(athlete_id: int, raw_file_id: int, *, force: bool = False) 
     """Read one stored file with the engine and make (or update) its activity and derived rows.
 
     Idempotent: a file processed by this engine version already is left alone, unless ``force``. A file the
-    engine refuses is marked failed with the engine's code, and no activity is made. When the file of an
-    activity that exists is refused (a recompute), nothing is changed and ``ProcessingRefused`` says why."""
+    engine refuses is marked failed with the engine's code, and no activity is made.
+
+    **When the file of an activity that exists is refused** (a recompute): if no other file of that workout
+    reads, nothing is changed and ``ProcessingRefused`` says why (the workout keeps what it has). If another
+    one does (the same recording from two sources), the refused file is marked failed and is no longer the
+    workout's: a file that was not the primary leaves it at once; the primary stays until the best-ranked
+    file that reads has been read again in its place (a job, ``merge_store``: "the best-ranked source the
+    engine read"), which then rewrites the workout. The outcome is ``failed``."""
     first = RawFile.objects.of(athlete_id).filter(pk=raw_file_id).only("sha256").first()
     if first is None:
         return Outcome("not_found")
     with locks.file_lock(athlete_id, first.sha256):
         streams_rel: str | None = None
         created = False
+        wrote = False
         try:
             with transaction.atomic(durable=True):
                 raw = RawFile.objects.of(athlete_id).select_for_update().get(pk=raw_file_id)
@@ -269,11 +306,10 @@ def process_raw_file(athlete_id: int, raw_file_id: int, *, force: bool = False) 
                 stored_path = raw.stored_path
                 if stored_path is None or (done and not force):
                     return Outcome("unchanged")
-                existing = ActivitySource.objects.of(athlete_id).filter(raw_file=raw).first()
                 try:
                     with transaction.atomic():
                         streams_rel = files.streams_path(athlete_id, raw.sha256)
-                        created = _process(raw, stored_path, streams_rel)
+                        wrote, created = _process(raw, stored_path, streams_rel)
                 except (EngineError, files.StorageError) as exc:
                     # Only the file itself can be refused: the engine's verdict, or our file gone or changed.
                     # Anything else (no space, no permission, no data folder) is not the file's fault: it
@@ -284,32 +320,63 @@ def process_raw_file(athlete_id: int, raw_file_id: int, *, force: bool = False) 
                         files.remove(streams_rel)
                         created = False
                     code = exc.code.value if isinstance(exc, EngineError) else exc.code
-                    if existing is not None:
-                        raise ProcessingRefused(code) from None
+                    # The savepoint's locks went with it: the athlete's lock again, before the file's workout
+                    # is looked at.
+                    locks.lock_athlete(athlete_id)
+                    if ActivitySource.objects.of(athlete_id).filter(raw_file=raw).exists():
+                        if merge_store.sole_reader(raw):
+                            raise ProcessingRefused(code) from None
+                        _mark_failed(raw, code)
+                        merge_store.settle_locked(raw)
+                        LOGGER.info("raw file %s refused: %s (its workout has another file)", raw.pk, code)
+                        return Outcome(RawFileStatus.FAILED.value, code)
                     _mark_failed(raw, code)
                     LOGGER.info("raw file %s refused: %s", raw.pk, code)
                     return Outcome(RawFileStatus.FAILED.value, code)
                 LOGGER.info("raw file %s processed", raw.pk)
-                return Outcome(RawFileStatus.PROCESSED.value)
+                return Outcome(RawFileStatus.PROCESSED.value, wrote_workout=wrote)
         except BaseException:
             if created and streams_rel is not None:
                 files.remove(streams_rel)
             raise
 
 
-def _process(raw: RawFile, stored_path: str, streams_rel: str) -> bool:
-    """Read the file; write the activity, its source and the derived rows; then the streams file, last, so a
-    file that is refused halfway never changes the streams of an activity that exists. Returns whether the
-    streams file is new. Raises EngineError, or StorageError (``REFUSALS``) for a refused file."""
+def _process(raw: RawFile, stored_path: str, streams_rel: str) -> tuple[bool, bool]:
+    """Read the file and store its own facts; place it (``merge_store.place``: its twin's workout, or one of
+    its own); when it is the workout's primary, write the activity, its source and the derived rows, then the
+    streams file, last, so a file that is refused halfway never changes the streams of an activity that
+    exists. A file that is not the primary leaves the workout alone. Returns whether it wrote the workout, and
+    whether the streams file is new. Raises EngineError, or StorageError (``REFUSALS``) for a refused file."""
     data = files.read_bytes(stored_path, MAX_INPUT_BYTES)
     engine = read_activity(data)
     if engine.identity.sha256 != raw.sha256:
         raise files.StorageError(StoreError.RAW_FILE_CHANGED.value)
+    identity = engine.identity
+    raw.fit_type = identity.fit_type
+    raw.fit_manufacturer = identity.manufacturer
+    raw.fit_product = identity.product
+    raw.fit_serial_number = identity.serial_number
+    raw.fit_time_created = identity.time_created
+    raw.read_start = engine.summary.start_time
+    raw.read_elapsed_s = float(engine.summary.elapsed_s)
+    raw.read_family = engine.sport_family
+    raw.read_distance_m = _finite(engine.summary.distance_m)
+    raw.status = RawFileStatus.PROCESSED.value
+    raw.error_code = ""
+    raw.engine_version = ENGINE_VERSION
+    raw.processed_at = timezone.now()
+    raw.save()
+    # From here on the file's twins are looked up and the thresholds are read: take the athlete's lock first
+    # (see locks.py). Twins processed at once are placed one after the other.
+    locks.lock_athlete(raw.athlete_id)
+    placed = merge_store.place(raw)
+    if not placed.write:
+        batches.refresh_report(raw.athlete_id, raw.batch_id)
+        return False, False
     values = activity_values(engine, streams_rel)
-    source = ActivitySource.objects.of(raw.athlete_id).filter(raw_file=raw).select_related("activity").first()
     moved_from: tuple[datetime, int | None] | None = None
-    if source is not None:
-        activity = source.activity
+    if placed.activity_id is not None:
+        activity = Activity.objects.of(raw.athlete_id).get(pk=placed.activity_id)
         before = (activity.start_time, activity.utc_offset_min)
         if before != (values["start_time"], values["utc_offset_min"]):
             moved_from = before  # its day may move: the fitness rows of the old day are stale too
@@ -320,26 +387,13 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> bool:
     else:
         activity = Activity.objects.create(athlete_id=raw.athlete_id, **values)
         ActivitySource.objects.create(athlete_id=raw.athlete_id, activity=activity, raw_file=raw,
-                                      fields=list(SOURCE_FIELDS))
-    identity = engine.identity
-    raw.fit_type = identity.fit_type
-    raw.fit_manufacturer = identity.manufacturer
-    raw.fit_product = identity.product
-    raw.fit_serial_number = identity.serial_number
-    raw.fit_time_created = identity.time_created
-    raw.status = RawFileStatus.PROCESSED.value
-    raw.error_code = ""
-    raw.engine_version = ENGINE_VERSION
-    raw.processed_at = timezone.now()
-    raw.save()
-    # From here on the thresholds are read: take the athlete's lock first (see locks.py).
-    locks.lock_athlete(raw.athlete_id)
+                                      fields=list(SOURCE_FIELDS), primary=True, tier=TIER_ALONE)
     derive(activity, rebuilt(activity, raw, engine.streams), history.history_for(raw.athlete_id),
            edit_of(activity))
     if moved_from is not None:
         fitness.mark_workouts(raw.athlete_id, [moved_from])
     batches.refresh_report(raw.athlete_id, raw.batch_id)
-    return streams.write(streams_rel, engine.streams)
+    return True, streams.write(streams_rel, engine.streams)
 
 
 def _mark_failed(raw: RawFile, code: str) -> None:
