@@ -29,6 +29,7 @@ from trailden_engine.testing.archives import (
     GARMIN_FITNESS,
     PERSONA,
     GarminExport,
+    GarminWorkout,
     StravaSharing,
     build_garmin_export,
     build_strava_export,
@@ -36,7 +37,7 @@ from trailden_engine.testing.archives import (
     garmin_workout_fit,
 )
 from trailden_web.core.models import Athlete
-from trailden_web.training import activities_read
+from trailden_web.training import activities_read, merge_entered
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.importers import garmin, garmin_list, garmin_types, layout, strava
 from trailden_web.training.importers.layout import ExportKind
@@ -281,6 +282,14 @@ def test_the_real_mode_stores_each_content_once_with_its_id_and_name(unpacked: U
     output = real_run(unpacked.folder)
     for line in ("files_new: 14", "records_new: 12", "simple_new: 3", "no_samples_files_not_stored: 2"):
         assert line in output
+    # At its end, the merge against the stored workouts, and what still waits for the worker (part 4a).
+    assert output.endswith(merge_entered.audit_text(athlete.pk) + "\n")
+    for line in ("primary_not_the_rules: 0", "read_files_in_no_workout: 0", "files waiting to be read: 14"):
+        assert f"\n  {line}\n" in output, line
+    run_jobs()
+    assert dict(merge_entered.audit_lines(athlete.pk)) == {
+        **dict.fromkeys(merge_entered.AUDIT_CODES, 0), "files waiting to be read": 0,
+        "jobs of this athlete waiting for the worker": 0}
     batch = ImportBatch.objects.of(athlete).get()
     assert batch.connection.kind == ConnectionKind.GARMIN_EXPORT.value
     assert batch.report["received"] == 14
@@ -471,7 +480,10 @@ def test_a_file_30_s_off_its_entry_is_linked_by_the_second_pass(unpacked: Unpack
     assert links["contents with no entry at their time"] == 3  # the first pass's
     assert (links["entries: linked"], links["entries: near_an_unlinked_file"]) == (13, 0)
     units = report["per linked pair: the list against the file, by unit"]
-    assert units["startTimeGmt: disagree"] == 1  # 30 s off: more than the 5 s of the unit check
+    # 30 s off, as linked: left out of the unit check of the starts (review of part 4a, C4).
+    assert units["startTimeGmt: disagree"] == 0
+    assert units[f"startTimeGmt: {garmin.START_LINKED_NEAR}"] == 1
+    assert units[f"beginTimestamp: {garmin.START_LINKED_NEAR}"] == 1
     would = report["what the real import would do"]
     assert would["of them linked to an entry (stored with its activity id, and its name kept)"] == 12
     assert would["simple workouts from the list"] == 3
@@ -484,6 +496,31 @@ def test_a_file_30_s_off_its_entry_is_linked_by_the_second_pass(unpacked: Unpack
     assert RawFile.objects.of(athlete).get(pk=record.raw_file_id).source_id == str(late)
     run_jobs()
     assert Activity.objects.of(athlete).filter(has_file=True).count() == 14
+
+
+@pytest.mark.django_db
+def test_second_pass_links_never_hold_the_units_back(tmp_path: Path, athlete: Athlete) -> None:
+    """Review of part 4a, C4: a pair the second pass linked is more than 5 s apart by how it was linked, so
+    its start can't back a unit. Counted as ``disagree`` it would hold the verdict back: here 2 such pairs
+    against 6 that agree (75 %, under the 90 % the verdict needs) would leave the list's start unconfirmed,
+    and the real import refused (``units_not_confirmed``) for the simple workout that needs it."""
+    workouts = (
+        GarminWorkout("run_same_bytes", "running", hour=0),  # the export's personal record names it
+        *(GarminWorkout(f"plain_{n}", "running", hour=3 * n) for n in range(1, 6)),
+        GarminWorkout("late", "running", hour=18, name_number="other", list_shift_s=30),
+        GarminWorkout("early", "running", hour=21, name_number="other", list_shift_s=-35),
+        GarminWorkout("by_hand", "running", hour=24, file=""),
+    )
+    export = build_garmin_export(tmp_path / "garmin.zip", workouts=workouts)
+    unpack(export.path, tmp_path / "unpacked")
+    analysis = garmin.analyse(tmp_path / "unpacked")
+    assert [how for _, how in analysis.links].count(garmin.LINK_NEAR) == 2
+    units = analysis.units["startTimeGmt"]
+    assert (units["agree_ms"], units["disagree"], units[garmin.START_LINKED_NEAR]) == (6, 0, 2)
+    assert analysis.verdicts["startTimeGmt"] == "ms"
+    assert garmin.refusal(analysis) is None
+    counts = garmin.import_for_real(athlete, analysis)
+    assert counts["simple_new"] == 1
 
 
 @pytest.mark.django_db

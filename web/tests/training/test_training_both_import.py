@@ -22,6 +22,8 @@ import pytest
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from test_training_garmin_import import _rewrite_list
+from test_training_strava_import import rewrite_csv
 
 from trailden_engine.archive import unpack
 from trailden_engine.testing.archives import (
@@ -80,6 +82,7 @@ def full_dry_run(unpacked: Unpacked) -> str:
 MERGE = [
     "TRAILDEN BOTH IMPORTS, THE MERGE: Strava's archive #2 and Garmin's archive #1 as one. Nothing was "
     "written.",
+    "the real import: would not be refused",  # each export's own check (review of part 4a, C5)
     "",
     "the merge: the rule over both exports, as if both went into an empty database",
     "  workouts: 48",
@@ -199,6 +202,37 @@ def test_the_dry_run_of_both_exports_line_by_line(unpacked: Unpacked, athlete: A
                  "  of them linked to an entry (stored with its activity id, and its name kept): 26",
                  "  simple workouts from the list: 6"):
         assert line in garmin_lines, line
+
+
+@pytest.mark.django_db
+def test_the_merge_says_whether_the_real_import_would_be_refused_and_by_which_export(
+        unpacked: Unpacked, athlete: Athlete) -> None:
+    """Review of part 4a, C5: one line under the merge's title, the fixed code of each export that would be
+    refused (the real imports ask the same ``refusal``), no value."""
+    def refusal_line() -> str:
+        found = [line for line in full_dry_run(unpacked).split("\n") if line.startswith("the real import")]
+        assert len(found) == 1
+        return found[0]
+
+    assert refusal_line() == "the real import: would not be refused"
+    # Strava's Filename column moved to the end of the row: the layout the import was built for is gone.
+    rewrite_csv(unpacked.strava, lambda rows: [[*row[:12], *row[13:], row[12]] for row in rows])
+    assert refusal_line() == "the real import: would be refused: Strava's layout_changed"
+    with pytest.raises(strava.ImportRefused, match=r"^layout_changed$"):
+        strava.import_for_real(athlete, strava.analyse(unpacked.strava))
+    # Half of Garmin's list distances in metres: the unit is not backed, and simple workouts need it.
+    flip = iter(range(1000))
+
+    def half_in_metres(entry: dict[str, object]) -> None:
+        if next(flip) % 2 and isinstance(entry.get("distance"), float):
+            entry["distance"] = entry["distance"] / 100  # type: ignore[operator]
+
+    _rewrite_list(unpacked.garmin, half_in_metres)
+    assert refusal_line() == ("the real import: would be refused: Strava's layout_changed, Garmin's "
+                              "units_not_confirmed")
+    with pytest.raises(strava.ImportRefused, match=r"^units_not_confirmed$"):
+        garmin.import_for_real(athlete, garmin.analyse(unpacked.garmin))
+    assert not RawFile.objects.exists()
 
 
 @pytest.mark.django_db

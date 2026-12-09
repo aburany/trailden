@@ -26,12 +26,13 @@ CSV doesn't change either; the order of imports doesn't change the name a page s
 stored first keeps that import's source id).
 
 **The merge** (part 4a, ``training.merge``): the import notes that Strava's export holds each file's content
-(``FileOrigin``: ``store.store_file`` for a new file, ``merge_store.add_origins`` for one stored already), and
-once the records are written it **settles** the files whose origin is new (``merge_store.settle``: the rule
-is asked again for their group, now that they have one more source). A row without a file whose workout
-Garmin's list holds too (``merge.TIER_ENTERED_PAIR``) joins that simple workout instead of making a second
-one (``merge_entered.keep_entered``). ``merge_members`` gives the export's records as the rule's facts,
-without the database, for the combined dry run.
+(``FileOrigin``: ``store.store_file`` for a new file, ``merge_store.add_origins`` for one stored already, once
+the records are written); with each new origin the same transaction saves the job that **settles** that file
+(``merge_store.settle``: the rule is asked again for its group, now that it has one more source), so an
+import killed after its origins still has its settle step, and importing again needs none. A row without a
+file whose workout Garmin's list holds too (``merge.TIER_ENTERED_PAIR``) joins that simple workout instead of
+making a second one (``merge_entered.keep_entered``). ``merge_members`` gives the export's records as the
+rule's facts, without the database, for the combined dry run.
 
 **Idempotent:** a second import of the same archive finds every file stored (by sha256) and every record as it
 is: it opens no batch and writes nothing. A later export with a renamed workout updates the source's name. A
@@ -619,12 +620,20 @@ def _held(athlete_id: int, ids: Iterable[str]) -> tuple[set[str], set[str]]:
     return with_file, without
 
 
+def refusal(analysis: Analysis) -> str | None:
+    """Why the real import would be refused before it writes anything (``ImportRefused``'s fixed code:
+    ``layout_changed``, the export's layout is not the one the import was built for), or None. Asked by the
+    real import and by the combined dry run (``both``), so the two can't say different things."""
+    return None if analysis.header.usable_for_real else "layout_changed"
+
+
 def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
     """Store the files the rows name and keep each row's id and name (``SourceRecord``), and make the
     workouts of the rows without a file (part 2, ``training.entered``). Runs only on the layout it was built
     for. Returns counts."""
-    if not analysis.header.usable_for_real:
-        raise ImportRefused("layout_changed")
+    refused = refusal(analysis)
+    if refused is not None:
+        raise ImportRefused(refused)
     candidates = _items(analysis)
     entered_rows = [row for row in analysis.rows if row.importable_entered and row.source_id is not None]
     held_file, held_entered = _held(athlete.pk, [*(item.source_id for item in candidates),
@@ -662,11 +671,10 @@ def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
         finally:
             batches.close_batch(athlete, batch)
     _keep_records(athlete, items, stored, counts)
-    # The merge: Strava's export holds these stored files too. Asked again once the records are written.
-    settled = merge_store.add_origins(athlete, ConnectionKind.STRAVA_ARCHIVE, already)
-    for raw_file_id in settled:
-        merge_store.settle(athlete.pk, raw_file_id)
-    counts["files_stored_already_new_to_this_source"] = len(settled)
+    # The merge: Strava's export holds these stored files too, once the records are written. The settle job of
+    # each is saved with its origin (``add_origins``): the worker asks the rule again for its group.
+    noted = merge_store.add_origins(athlete, ConnectionKind.STRAVA_ARCHIVE, already)
+    counts["files_stored_already_new_to_this_source"] = len(noted)
     _keep_entered(athlete, entered_rows, counts)
     LOGGER.info("strava import: %s new files, %s records new, %s updated, %s workouts without a file new",
                 counts["files_new"], counts["records_new"], counts["records_updated"], counts["entered_new"])

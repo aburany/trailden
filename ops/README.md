@@ -846,6 +846,13 @@ type word):
 with the deliberate switch `--real-import-before-the-merge`, which the web command (`trailden-web import_strava`) needs
 too: a long name nobody types by accident. It is built and tested on made-up data, but **don't use it before the
 Garmin importer and the merge are there**: a workout imported now would not be merged with Garmin's copy of it later.
+At its end it prints, after its counts, **the merge against the stored workouts** (importer part 4a): the merge's
+own audit under fixed words (`two_existing_workouts`, `stored_together_against_the_rule`, `primary_not_the_rules`,
+`workouts_with_files_and_no_primary`, `read_files_in_no_workout`), then the files still waiting to be read and the
+jobs waiting for the worker. All 0 once nothing waits (`two_existing_workouts` aside: part 4b's); while files or
+jobs wait, the counts can still change. A `stored_together_against_the_rule`, `primary_not_the_rules` or
+`read_files_in_no_workout` that stays above 0 once nothing waits (a job of the merge that never ran) is put right
+by the update's recompute (`ops/manage.sh recompute`, plain: no `--all` needed).
 
 What the script does: the inbox list and the number as `inventory.sh` (the same code, the same refusals); it takes the
 **inventory's lock** and refuses while an inventory or an import unit still runs (both unpack into the same folder and
@@ -868,10 +875,13 @@ the other, each into a folder of its own):
    database. Its command line holds only the folders' time stamps. It reads the unpacked files and the database and
    writes nothing.
 
-Then it removes the unpacked folders as the app user (or says where they are). A Ctrl-C during step 1 stops the unit
-(a half-made folder is removed, and with `--compare` a first folder already unpacked too); during step 2 the command
-goes on to its end (as every `manage.sh` command, which is harmless for a dry run), so the script leaves the folders
-and says where they are. `--athlete-id N` is passed on to
+Then it removes the unpacked folders as the app user (or says where they are), and says once that they were removed.
+Its line for step 2 names every archive the step read: `import, step 2 (#1): ok`, with `--compare` `(#1 and #2)`,
+and for `both` Strava's first, `(#2 and #1)`. A Ctrl-C during step 1 stops the unit (a half-made folder is removed,
+and with `--compare` a first folder already unpacked too); between the two unpackings (the first one's kind checked,
+the second folder's name picked) it removes the folder already unpacked too, or says where it is with `--keep`
+(`import: stopped.`, exit 130); during step 2 the command goes on to its end (as every `manage.sh` command, which is
+harmless for a dry run), so the script leaves the folders and says where they are. `--athlete-id N` is passed on to
 the command, for an app with more than one athlete (it refuses to guess); there is one, you.
 
 What only the NAS can show: the dry run's numbers on your archive (since part 2: whether Elevation Gain is at its
@@ -940,7 +950,8 @@ never a name, date, id, place, e-mail, file name, type word or value.
 is the same `--real-import-before-the-merge` (with `--compare` it is refused). When it runs, it stores each activity
 file once (with its Garmin activity id when it is linked, with none when it is not), keeps Garmin's name for a linked
 entry, does **not** store the `no_samples` files, and makes a simple workout of each entry with no file or with a
-`no_samples` file; it refuses while a unit it would read is not backed by the counts (`units_not_confirmed`).
+`no_samples` file; it refuses while a unit it would read is not backed by the counts (`units_not_confirmed`). At its
+end it prints the merge's audit, as Strava's (above).
 
 What only the NAS can show: the real numbers (how many link and how; Garmin's units; whether the quick look agrees with
 the full decoder on all 528; the family and offset counts; the 4 `no_samples` files and whether Strava has them; the
@@ -953,8 +964,9 @@ starts are at most 60 s apart and each is the other's only candidate within the 
 ambiguous or a conflict, never an entry the first pass found `unclear`). Such a link is a link like any other: the
 entry's id and name go with the file in the real import, and the entry is no longer `near_an_unlinked_file`. The
 dry run counts it apart: `linked by: time_within_1_min`, and three `second pass:` lines (linked within 1 min, two
-candidates within 1 min, still unlinked). Its start counts as `disagree` in the unit checks (it is more than 5 s
-off); with 3 of 528, the verdict stays.
+candidates within 1 min, still unlinked). Its start is left out of the unit checks of the starts (it is more than 5 s
+off by how it was linked, so it can't back a unit): the lines `startTimeGmt:` and `beginTimestamp:
+not_checked_linked_by_the_second_pass` count them, and the verdict never depends on them.
 
 ### Both exports together: the merge's dry run (importer part 4a)
 
@@ -970,7 +982,8 @@ importer part 4b. The same options as the others (`--keep`, `--athlete-id`, the 
 Garmin's and checks it looks like Garmin's (a wrong one: exit 4, the same three sentences, and nothing more is
 unpacked or read). Step 2 is `trailden-web import_both --strava <folder> --garmin <folder> --dry-run
 --strava-number N --garmin-number M`: it reads each export once, as the other two do, and **writes nothing**. Then
-the folders are removed. **Paste the report** (everything from `TRAILDEN BOTH IMPORTS` on): counts and fixed words
+the folders are removed (`The unpacked files were removed.`, once; step 2's line names both archives, Strava's
+first: `import, step 2 (#2 and #1): ok`). **Paste the report** (everything from `TRAILDEN BOTH IMPORTS` on): counts and fixed words
 only.
 
 **What it prints**: first each export's own dry run, as `ops/import.sh strava` and `ops/import.sh garmin --compare`
@@ -979,6 +992,10 @@ merge goes by); then **the merge section**: what the real import of both would m
 went into an empty database. Its numbers come from the merge's own rule, the one the import uses, over the facts the
 import would store (a test checks them against a real import of made-up exports, in either order). How to read it:
 
+- **the line under its title**: whether the real import would be refused, and by which export's fixed code:
+  `the real import: would not be refused`, or for example `the real import: would be refused: Strava's
+  layout_changed, Garmin's units_not_confirmed` (the codes the real imports refuse with: `layout_changed` for
+  Strava's, `list_file_refused`, `units_not_confirmed` for Garmin's; no value).
 - **the rule over both exports**: workouts in all; by why their records are together (`alone`, `same_bytes`: the
   same file in both exports, `same_file_id`: the same recording in other bytes, `entered_pair`: a hand-entered row
   and a Garmin list entry of one session); which copy shows (the primary) by export and format; the files the engine

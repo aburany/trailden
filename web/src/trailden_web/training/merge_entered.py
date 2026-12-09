@@ -25,13 +25,18 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from procrastinate.contrib.django.models import ProcrastinateJob
+
 from trailden_web.training import entered, merge
-from trailden_web.training.codes import TIER_ALONE, TIER_ENTERED_PAIR
+from trailden_web.training.codes import TIER_ALONE, TIER_ENTERED_PAIR, RawFileStatus
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.importers.compare import WorkoutSpan
 from trailden_web.training.merge import Member
-from trailden_web.training.merge_store import best_file, members_of
+from trailden_web.training.merge_store import members_of, wanted_in
 from trailden_web.training.models import Activity, ActivitySource, RawFile, SourceConnection, SourceRecord
+
+PROCESSED = RawFileStatus.PROCESSED.value
+WAITING = RawFileStatus.WAITING.value
 
 
 @dataclass(frozen=True)
@@ -178,11 +183,19 @@ def stored_decision(athlete_id: int) -> merge.Decision:
     return merge.decide([*members, *stored_entered(athlete_id)[0]])
 
 
+AUDIT_CODES = (merge.NEEDS_MERGE, "stored_together_against_the_rule", "primary_not_the_rules",
+               "workouts_with_files_and_no_primary", "read_files_in_no_workout")
+
+
 def audit(athlete_id: int) -> dict[str, int]:
-    """How the stored workouts differ from what the rule says of the stored records, in counts: all 0 once
-    every job has run, but ``merge.NEEDS_MERGE`` (two workouts that exist and are one by the rule: part
-    4b's)."""
+    """How the stored workouts differ from what the rule says of the stored records, in counts
+    (``AUDIT_CODES``): all 0 once every job has run, but ``merge.NEEDS_MERGE`` (two workouts that exist and
+    are one by the rule: part 4b's). ``primary_not_the_rules``: a workout whose file ``merge_store.wanted_in``
+    names (its primary by the rule is not stored as such, or none of its files reads and its stored primary
+    is a refused one); ``read_files_in_no_workout``: files the engine read that are in no workout (a reread
+    that never ran: ``recompute`` reads them again)."""
     files = list(RawFile.objects.of(athlete_id).order_by("id"))
+    by_pk = {file.pk: file for file in files}
     members = members_of(athlete_id, files)
     entries, by_ref = stored_entered(athlete_id)
     decision = merge.decide([*(member for found in members.values() for member in found), *entries])
@@ -203,13 +216,34 @@ def audit(athlete_id: int) -> dict[str, int]:
         if ref in group_of:
             groups_of_workout[workout].add(group_of[ref])
             workouts_of_group[group_of[ref]].add(workout)
-    wrong_primary = 0
-    for workout, attached in files_of.items():
-        best = best_file(members, attached)
-        wrong_primary += best is not None and stored_primary.get(workout) != best
+    wrong_primary = sum(1 for workout, attached in files_of.items()
+                        if wanted_in(members, [by_pk[pk] for pk in attached], stored_primary.get(workout))
+                        is not None)
+    linked = {pk for attached in files_of.values() for pk in attached}
+    in_none = sum(1 for file in files if file.status == PROCESSED and file.pk not in linked)
     return {
         merge.NEEDS_MERGE: sum(1 for workouts in workouts_of_group.values() if len(workouts) > 1),
         "stored_together_against_the_rule": sum(1 for found in groups_of_workout.values() if len(found) > 1),
         "primary_not_the_rules": wrong_primary,
         "workouts_with_files_and_no_primary": len(set(files_of) - set(stored_primary)),
+        "read_files_in_no_workout": in_none,
     }
+
+
+AUDIT_TITLE = "the merge against the stored workouts (all 0 once no job waits, but two_existing_workouts)"
+
+
+def audit_lines(athlete_id: int) -> tuple[tuple[str, int], ...]:
+    """What the real imports print at their end (importer part 4a; part 4b's real import of both reuses it):
+    ``audit`` under its fixed codes, then what still waits for the worker (until nothing does, a file not read
+    yet is in no group, and a settle or reread job may still change the counts). Counts only."""
+    found = audit(athlete_id)
+    waiting = ProcrastinateJob.objects.filter(status__in=["todo", "doing"], args__athlete_id=athlete_id)
+    return (*((code, found[code]) for code in AUDIT_CODES),
+            ("files waiting to be read", RawFile.objects.of(athlete_id).filter(status=WAITING).count()),
+            ("jobs of this athlete waiting for the worker", waiting.count()))
+
+
+def audit_text(athlete_id: int) -> str:
+    """``audit_lines`` as the real imports print them: a blank line, the title, then ``  label: count``."""
+    return "\n".join(["", AUDIT_TITLE, *(f"  {label}: {value}" for label, value in audit_lines(athlete_id))])

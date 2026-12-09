@@ -291,7 +291,10 @@ def process_raw_file(athlete_id: int, raw_file_id: int, *, force: bool = False) 
     one does (the same recording from two sources), the refused file is marked failed and is no longer the
     workout's: a file that was not the primary leaves it at once; the primary stays until the best-ranked
     file that reads has been read again in its place (a job, ``merge_store``: "the best-ranked source the
-    engine read"), which then rewrites the workout. The outcome is ``failed``."""
+    engine read"), which then rewrites the workout. The outcome is ``failed``. **When every file of the
+    workout is refused**, the end is the same whichever is read first: the workout keeps its values and its
+    primary (``processed``, as for a workout's only file), and the others are marked failed and leave
+    (``_refused_where_none_reads``)."""
     first = RawFile.objects.of(athlete_id).filter(pk=raw_file_id).only("sha256").first()
     if first is None:
         return Outcome("not_found")
@@ -301,7 +304,11 @@ def process_raw_file(athlete_id: int, raw_file_id: int, *, force: bool = False) 
         wrote = False
         try:
             with transaction.atomic(durable=True):
-                raw = RawFile.objects.of(athlete_id).select_for_update().get(pk=raw_file_id)
+                # FOR NO KEY UPDATE: this row is held while the athlete's lock is waited for (``_process``);
+                # a holder of that lock adding a row that points at this file (an origin, a record, a link:
+                # its foreign key takes a KEY SHARE lock at the commit) must not wait for it, or the two wait
+                # for each other (review of part 4a, S3).
+                raw = RawFile.objects.of(athlete_id).select_for_update(no_key=True).get(pk=raw_file_id)
                 done = raw.status == RawFileStatus.PROCESSED.value and raw.engine_version == ENGINE_VERSION
                 stored_path = raw.stored_path
                 if stored_path is None or (done and not force):
@@ -323,9 +330,10 @@ def process_raw_file(athlete_id: int, raw_file_id: int, *, force: bool = False) 
                     # The savepoint's locks went with it: the athlete's lock again, before the file's workout
                     # is looked at.
                     locks.lock_athlete(athlete_id)
-                    if ActivitySource.objects.of(athlete_id).filter(raw_file=raw).exists():
+                    link = ActivitySource.objects.of(athlete_id).filter(raw_file=raw).first()
+                    if link is not None:
                         if merge_store.sole_reader(raw):
-                            raise ProcessingRefused(code) from None
+                            return _refused_where_none_reads(raw, link, code)
                         _mark_failed(raw, code)
                         merge_store.settle_locked(raw)
                         LOGGER.info("raw file %s refused: %s (its workout has another file)", raw.pk, code)
@@ -396,6 +404,41 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> tuple[bool, bo
     return True, streams.write(streams_rel, engine.streams)
 
 
+def _refused_where_none_reads(raw: RawFile, link: ActivitySource, code: str) -> Outcome:
+    """``raw`` was refused, and no other file of its workout reads: **the workout keeps what it has, with one
+    primary**, whichever of its files is refused first (review of part 4a, C1). The caller holds the athlete's
+    lock and ``raw``'s row, in a transaction.
+
+    - ``raw`` is the primary: nothing changes (``ProcessingRefused``), as for a workout's only file; but a
+      primary marked failed earlier (refused while another file of the workout still read, which has been
+      refused since) is put back as its workout was read from it (``processed``, the workout's engine
+      version), and the outcome is ``failed``.
+    - ``raw`` is another file (the primary was refused before it, while it still read): it is marked failed
+      and leaves the workout, as it would have had it been refused first, and a job reads the primary again,
+      whose own processing puts it back (its row is written under its own lock only)."""
+    raw.refresh_from_db()
+    if link.primary:
+        if raw.status != RawFileStatus.FAILED.value:
+            raise ProcessingRefused(code) from None
+        activity = Activity.objects.of(raw.athlete_id).get(pk=link.activity_id)
+        raw.status = RawFileStatus.PROCESSED.value
+        raw.error_code = ""
+        raw.engine_version = activity.engine_version
+        raw.save(update_fields=["status", "error_code", "engine_version"])
+        batches.refresh_report(raw.athlete_id, raw.batch_id)
+        LOGGER.info("raw file %s refused: %s (no file of its workout reads: it stays the primary)", raw.pk,
+                    code)
+        return Outcome(RawFileStatus.FAILED.value, code)
+    _mark_failed(raw, code)
+    primary = (ActivitySource.objects.of(raw.athlete_id).filter(activity_id=link.activity_id, primary=True)
+               .values_list("raw_file_id", flat=True).first())
+    link.delete()
+    if primary is not None:
+        merge_store.defer_reread(raw.athlete_id, primary)
+    LOGGER.info("raw file %s refused: %s (no file of its workout reads: it leaves)", raw.pk, code)
+    return Outcome(RawFileStatus.FAILED.value, code)
+
+
 def _mark_failed(raw: RawFile, code: str) -> None:
     raw.status = RawFileStatus.FAILED.value
     raw.error_code = code
@@ -409,7 +452,7 @@ def record_internal_failure(athlete_id: int, raw_file_id: int, code: str) -> Non
     """After an unexpected failure: a file still waiting is marked failed with ``code``, so it shows in its
     batch's report and a recompute retries it. A file that has an outcome already keeps it."""
     with transaction.atomic():
-        raw = RawFile.objects.of(athlete_id).select_for_update().filter(pk=raw_file_id).first()
+        raw = RawFile.objects.of(athlete_id).select_for_update(no_key=True).filter(pk=raw_file_id).first()
         if raw is not None and raw.status == RawFileStatus.WAITING.value:
             _mark_failed(raw, code)
 

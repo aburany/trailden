@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import random
+import threading
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -16,12 +18,13 @@ from datetime import UTC, datetime, timedelta
 from itertools import permutations
 from typing import Any
 
+import psycopg
 import pytest
 from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from procrastinate.contrib.django import app
-from training_helpers import ORIGIN, T0, queued, ride, run_jobs, scratch
+from training_helpers import ORIGIN, T0, queued, ride, run_jobs, run_jobs_with_rereads_lost, scratch
 
 from trailden_engine.errors import EngineError, ErrorCode, Stage
 from trailden_engine.pipeline import read_activity
@@ -67,7 +70,7 @@ GARMIN = ConnectionKind.GARMIN_EXPORT
 UPLOAD = ConnectionKind.FILE_UPLOAD
 SERIAL = 3_400_000_077
 CLEAN = {merge.NEEDS_MERGE: 0, "stored_together_against_the_rule": 0, "primary_not_the_rules": 0,
-         "workouts_with_files_and_no_primary": 0}
+         "workouts_with_files_and_no_primary": 0, "read_files_in_no_workout": 0}
 
 
 # ------------------------------------------------------------------ the rule (no database)
@@ -735,6 +738,201 @@ def test_twins_processed_at_once_are_one_workout(athlete: Athlete) -> None:
             cursor.execute("DELETE FROM procrastinate_jobs")
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("everything", [False, True])
+def test_a_file_a_failed_reread_left_in_no_workout_is_counted_and_put_right_by_a_recompute(
+        athlete: Athlete, monkeypatch: pytest.MonkeyPatch, everything: bool) -> None:
+    """Review of part 4a, M1: a split's reread job fails (Procrastinate tries a job once): the file that left
+    its workout is read and in no workout. The audit counts it, and a recompute, plain or ``--all``, reads it
+    again into a workout of its own: three workouts, as the rule says."""
+    keep(athlete, GARMIN, twin(watts=200))
+    keep(athlete, STRAVA, twin(watts=205))
+    run_jobs()
+    assert len(workouts(athlete)) == 1
+    keep(athlete, STRAVA, twin(watts=210))  # a second Strava file of the key: three workouts by the rule
+    assert run_jobs_with_rereads_lost(monkeypatch) == 1
+    assert len(workouts(athlete)) == 2
+    assert merge_entered.audit(athlete.pk) == {**CLEAN, "read_files_in_no_workout": 1}
+    left = merge_store.files_wanting_reading(athlete.pk)
+    assert len(left) == 1
+    assert recompute.stale_raw_files(athlete.pk, everything=False) == left  # nothing else is stale
+    counts = recompute.recompute_stale(athlete.pk, everything=everything)
+    assert counts.retried == 1
+    assert counts.failed == 0
+    run_jobs()
+    assert workouts(athlete) == sorted((sha_of(twin(watts=w)), ((sha_of(twin(watts=w)), True, "alone"),))
+                                       for w in (200, 205, 210))
+    assert merge_entered.audit(athlete.pk) == CLEAN
+    assert merge_store.files_wanting_reading(athlete.pk) == []
+
+
+@pytest.mark.django_db
+def test_a_new_primary_whose_reread_is_lost_is_put_right_by_a_plain_recompute(
+        athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of part 4a, S2: Garmin's export turns out to hold an uploaded file, which makes it the primary
+    by the rule; the job that reads it as such fails. A plain ``recompute`` (the update's) puts it right, not
+    only ``recompute --all``."""
+    shared, other = twin(watts=200), twin(watts=205)
+    (shared_file,) = keep(athlete, UPLOAD, shared)
+    keep(athlete, STRAVA, other)
+    run_jobs()
+    activity = Activity.objects.of(athlete).get()
+    assert merge_store.add_origins(athlete, GARMIN, [shared_file]) == [shared_file]
+    assert run_jobs_with_rereads_lost(monkeypatch) == 1  # the settle job ran; the reread it saved failed
+    assert workouts(athlete)[0][0] == sha_of(other)
+    assert merge_entered.audit(athlete.pk) == {**CLEAN, "primary_not_the_rules": 1}
+    assert merge_store.files_wanting_reading(athlete.pk) == [shared_file]
+    assert merge_store.wants_reading(athlete.pk, shared_file) is True
+    counts = recompute.recompute_stale(athlete.pk)
+    assert (counts.activities, counts.retried, counts.failed) == (1, 0, 0)
+    run_jobs()
+    assert workouts(athlete)[0][0] == sha_of(shared)
+    assert Activity.objects.of(athlete).get().pk == activity.pk
+    assert merge_entered.audit(athlete.pk) == CLEAN
+    assert merge_store.files_wanting_reading(athlete.pk) == []
+
+
+@pytest.mark.django_db
+def test_when_every_file_of_a_workout_is_refused_the_end_does_not_depend_on_which_is_read_first() -> None:
+    """Review of part 4a, C1: both copies of a workout refused by a recompute (here: both files gone from the
+    disk). Whichever the recompute reads first (it reads by row id: the file stored first), the workout keeps
+    what it has, with one primary: Garmin's copy, ``processed`` as for a workout's only file; Strava's is
+    marked failed and leaves. Run again, nothing changes."""
+    from_strava, from_garmin = twin(watts=200), twin(watts=210)
+    ends = []
+    for garmin_first, athlete in zip((True, False), athletes(2), strict=True):
+        order = [(GARMIN, from_garmin), (STRAVA, from_strava)]
+        for kind, data in order if garmin_first else order[::-1]:
+            keep(athlete, kind, data)
+        run_jobs()
+        activity = Activity.objects.of(athlete).get()
+        for raw in RawFile.objects.of(athlete):
+            assert raw.stored_path is not None
+            files.absolute(raw.stored_path).unlink()
+        counts = recompute.recompute_stale(athlete.pk, everything=True)
+        assert counts.errors == {"raw_file_missing": 2}, garmin_first
+        run_jobs()
+        assert workouts(athlete) == [(sha_of(from_garmin), ((sha_of(from_garmin), True, "alone"),))]
+        statuses = sorted(RawFile.objects.of(athlete).values_list("sha256", "status", "error_code"))
+        assert statuses == sorted([(sha_of(from_garmin), "processed", ""),
+                                   (sha_of(from_strava), "failed", "raw_file_missing")])
+        assert Activity.objects.of(athlete).get().updated_at == activity.updated_at  # never written
+        assert merge_entered.audit(athlete.pk) == CLEAN
+        assert merge_store.files_wanting_reading(athlete.pk) == []
+        assert queued() == []
+        again = recompute.recompute_stale(athlete.pk, everything=True)  # the same again: nothing changes
+        assert again.errors == {"raw_file_missing": 2}
+        run_jobs()
+        assert sorted(RawFile.objects.of(athlete).values_list("sha256", "status", "error_code")) == statuses
+        ends.append((workouts(athlete), statuses, merge_entered.audit(athlete.pk)))
+    assert ends[0] == ends[1]
+
+
+def _holding_the_athletes_lock(athlete: Athlete) -> psycopg.Connection[Any]:
+    """A second connection that holds the athlete's lock until it ends its transaction (a recompute, an
+    importer's step). Only in a test whose transactions commit."""
+    assert 0 < athlete.pk < 2**31  # the lock's second key is the id itself
+    database = connection.settings_dict
+    holder = psycopg.connect(dbname=database["NAME"], host=database["HOST"], user=database["USER"])
+    holder.execute("SELECT set_config('lock_timeout', '10s', false)")  # never a test that hangs
+    holder.execute("SELECT pg_advisory_xact_lock(%s::integer, %s::integer)", [locks.ATHLETE_LOCK, athlete.pk])
+    return holder
+
+
+def _someone_waits_for_the_athletes_lock(holder: psycopg.Connection[Any], seconds: float = 5.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        row = holder.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                             "AND classid = %s::oid", [locks.ATHLETE_LOCK]).fetchone()
+        if row is not None and row[0] > 0:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _in_a_thread(job: Callable[[], Any]) -> tuple[threading.Thread, dict[str, Any]]:
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["result"] = job()
+        except Exception as exc:  # noqa: BLE001 (the test reads the class name)
+            outcome["error"] = type(exc).__name__
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, outcome
+
+
+def _forget_the_committed_jobs() -> None:
+    # Procrastinate's tables are not Django's to flush after a test whose transactions commit.
+    with connection.cursor() as cursor:
+        cursor.execute("DELETE FROM procrastinate_periodic_defers")
+        cursor.execute("DELETE FROM procrastinate_jobs")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_holder_of_the_athletes_lock_adds_a_row_pointing_at_a_file_a_worker_holds(athlete: Athlete) -> None:
+    """Review of part 4a, S3: the processing of a file holds its row while it waits for the athlete's lock. A
+    transaction that holds that lock and adds a row pointing at the file (an origin here) takes a KEY SHARE
+    lock on it for the foreign key at its commit: with the file's row held ``FOR UPDATE`` the two would wait
+    for each other ("deadlock detected"); ``FOR NO KEY UPDATE`` lets the commit through."""
+    try:
+        (raw_file_id,) = keep(athlete, STRAVA, twin(watts=200))
+        other = SourceConnection.objects.of(athlete).create(athlete=athlete, kind=GARMIN.value)
+        holder = _holding_the_athletes_lock(athlete)
+        try:
+            thread, outcome = _in_a_thread(
+                lambda: processing.process_raw_file(athlete.pk, raw_file_id).result)
+            assert _someone_waits_for_the_athletes_lock(holder)  # the worker: the file read, its row held
+            holder.execute("INSERT INTO training_fileorigin (athlete_id, raw_file_id, connection_id, "
+                           "created_at) VALUES (%s, %s, %s, now())", [athlete.pk, raw_file_id, other.pk])
+            holder.commit()  # the foreign key is checked here
+        finally:
+            holder.close()
+        thread.join(30)
+        assert outcome == {"result": "processed"}
+        both = {raw_file_id: [GARMIN.value, STRAVA.value]}
+        assert merge_store.sources_of(athlete.pk, [raw_file_id]) == both
+    finally:
+        _forget_the_committed_jobs()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_refused_file_takes_the_athletes_lock_again_before_it_looks_at_its_workout(
+        athlete: Athlete) -> None:
+    """Review of part 4a, S4: when the engine refuses a file, the savepoint's rollback lets go of every lock
+    taken inside it; the refusal branch takes the athlete's lock again before it looks at the file's workout
+    and changes it. While another transaction holds that lock, the refused file waits."""
+    try:
+        from_strava, from_garmin = twin(watts=200), twin(watts=210)
+        (strava_file,) = keep(athlete, STRAVA, from_strava)
+        keep(athlete, GARMIN, from_garmin)
+        run_jobs()
+        strava_raw = RawFile.objects.of(athlete).get(pk=strava_file)
+        assert strava_raw.stored_path is not None
+        files.absolute(strava_raw.stored_path).unlink()  # Strava's copy, not the primary, is refused
+        holder = _holding_the_athletes_lock(athlete)
+        try:
+            thread, outcome = _in_a_thread(
+                lambda: processing.process_raw_file(athlete.pk, strava_file, force=True).result)
+            assert _someone_waits_for_the_athletes_lock(holder)
+            linked = holder.execute("SELECT count(*) FROM training_activitysource WHERE raw_file_id = %s",
+                                    [strava_file]).fetchone()
+            assert linked == (1,)
+            assert thread.is_alive()
+            holder.rollback()  # the other transaction ends: its lock is free
+        finally:
+            holder.close()
+        thread.join(30)
+        assert outcome == {"result": "failed"}
+        assert workouts(athlete) == [(sha_of(from_garmin), ((sha_of(from_garmin), True, "alone"),))]
+    finally:
+        _forget_the_committed_jobs()
+
+
 # ------------------------------------------------------------------ the simple pair
 
 
@@ -878,16 +1076,20 @@ def test_marks_come_from_the_merge_only_when_something_changed(athlete: Athlete)
 @pytest.mark.django_db
 def test_an_import_that_finds_a_content_stored_already_notes_it_and_settles_its_group(
         athlete: Athlete) -> None:
-    """What an importer does for a file another import stored first (``add_origins``, then ``settle``)."""
+    """What an importer does for a file another import stored first: ``add_origins``, which saves the job that
+    settles the file (``settle``) in the transaction that writes its origin (review of part 4a, M2)."""
     shared, other = twin(watts=200), twin(watts=205)
     (shared_file,) = keep(athlete, UPLOAD, shared)
     (other_file,) = keep(athlete, STRAVA, other)
     run_jobs()
     assert workouts(athlete)[0][0] == sha_of(other)  # Strava's FIT before an upload's
+    settling = (merge_store.SETTLE_TASK, {"athlete_id": athlete.pk, "raw_file_id": shared_file})
     # Garmin's export holds the uploaded bytes: that file is Garmin's now, and the primary by the rule.
     assert merge_store.add_origins(athlete, GARMIN, [shared_file]) == [shared_file]
-    merge_store.settle(athlete.pk, shared_file)
-    assert queued() == [(merge_store.REREAD_TASK, {"athlete_id": athlete.pk, "raw_file_id": shared_file})]
+    assert queued() == [settling]  # with the origin, in its transaction
+    merge_store.settle(athlete.pk, shared_file)  # what the job does
+    assert queued() == [settling,
+                        (merge_store.REREAD_TASK, {"athlete_id": athlete.pk, "raw_file_id": shared_file})]
     activity = Activity.objects.of(athlete).get()
     run_jobs()
     assert Activity.objects.of(athlete).get().pk == activity.pk
@@ -895,8 +1097,10 @@ def test_an_import_that_finds_a_content_stored_already_notes_it_and_settles_its_
     assert merge_entered.audit(athlete.pk) == CLEAN
     # Strava's export holds them too: Strava has two files of the key, so they are two workouts.
     assert merge_store.add_origins(athlete, STRAVA, [shared_file, other_file]) == [shared_file]
+    assert queued() == [settling]
     merge_store.settle(athlete.pk, shared_file)
-    assert queued() == [(merge_store.REREAD_TASK, {"athlete_id": athlete.pk, "raw_file_id": other_file})]
+    assert queued() == [settling,
+                        (merge_store.REREAD_TASK, {"athlete_id": athlete.pk, "raw_file_id": other_file})]
     run_jobs()
     assert workouts(athlete) == sorted((sha_of(data), ((sha_of(data), True, "alone"),))
                                        for data in (shared, other))

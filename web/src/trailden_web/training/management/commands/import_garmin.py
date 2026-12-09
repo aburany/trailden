@@ -11,6 +11,8 @@ unpacked the same way (``ops/import.sh`` does both steps on the NAS). One of two
   ``ImportBatch`` of kind ``garmin_export``). Ákos' decision: nothing is imported for real until the merge
   exists, and then both archives go in together; so this mode is held back by its own long name (Strava's
   switch), and ``ops/import.sh`` refuses it unless given the same switch. ``--compare`` is the dry run's only.
+  After its counts it prints the merge against the stored workouts (``merge_entered.audit_text``: the
+  audit's counts, and what still waits for the worker).
 
 The kind of each export is checked first, before anything is read: Garmin's folder must look like Garmin's
 export, the compared one like Strava's, else a fixed refusal ("this looks like a Strava export", "... a
@@ -33,6 +35,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from trailden_web.core.models import Athlete
+from trailden_web.training import merge_entered
 from trailden_web.training.importers import garmin, layout, strava
 from trailden_web.training.importers.layout import ExportKind
 from trailden_web.training.management.commands.import_strava import REAL_SWITCH, _whole_number
@@ -100,6 +103,8 @@ class Command(BaseCommand):
             self.stdout.write(f"TRAILDEN GARMIN IMPORT, REAL: archive #{number}")
             for key, value in counts.items():
                 self.stdout.write(f"  {key}: {value}")
+            # The merge against the stored workouts, with what still waits for the worker (importer part 4a).
+            self.stdout.write(merge_entered.audit_text(athlete.pk))
             return
         compared = None
         if compare_folder is not None:

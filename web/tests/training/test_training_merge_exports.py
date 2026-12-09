@@ -56,7 +56,7 @@ from trailden_web.training.models import (
 )
 
 CLEAN = {merge.NEEDS_MERGE: 0, "stored_together_against_the_rule": 0, "primary_not_the_rules": 0,
-         "workouts_with_files_and_no_primary": 0}
+         "workouts_with_files_and_no_primary": 0, "read_files_in_no_workout": 0}
 # The made-up exports together: Garmin's 14 files and 3 simple workouts, Strava's 7 files and 3 rows without a
 # file; one file is the same bytes, one the same file_id, one simple workout is in both lists.
 WORKOUTS = 17 + 10 - 3

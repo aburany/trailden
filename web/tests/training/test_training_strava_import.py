@@ -33,7 +33,7 @@ from trailden_engine.testing.archives import (
 from trailden_engine.testing.synth import Leg, Scenario, to_fit
 from trailden_web.api import schemas
 from trailden_web.core.models import Athlete
-from trailden_web.training import activities_read, names, processing
+from trailden_web.training import activities_read, merge_entered, names, processing
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.importers import strava, strava_csv, strava_types
 from trailden_web.training.models import Activity, ImportBatch, RawFile, SourceConnection, SourceRecord
@@ -238,6 +238,10 @@ def test_the_real_mode_stores_each_file_once_and_keeps_every_name(unpacked: Unpa
     assert "files_new: 15" in output
     assert "records_new: 16" in output
     assert "entered_new: 13" in output  # the rows without a file (part 2: test_training_entered.py)
+    # At its end, the merge against the stored workouts, and what still waits for the worker (part 4a).
+    assert output.endswith(merge_entered.audit_text(athlete.pk) + "\n")
+    for line in ("two_existing_workouts: 0", "read_files_in_no_workout: 0", "files waiting to be read: 15"):
+        assert f"\n  {line}\n" in output, line
     batch = ImportBatch.objects.of(athlete).get()
     assert batch.connection.kind == ConnectionKind.STRAVA_ARCHIVE.value
     assert batch.report["received"] == 15

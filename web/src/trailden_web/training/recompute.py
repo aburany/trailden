@@ -28,7 +28,14 @@ and with ``everything`` (``recompute --all``) every failed file whatever its ver
 every one of its files is read again (``stale_raw_files``). The primary's reading writes the workout; another
 file's writes only its own facts (``processing``). A file that is refused while another file of the workout
 reads is marked failed and leaves the workout, the primary once the best-ranked file that reads has taken its
-place (a ``reread`` job: ``merge_store``); the workout's only file refused changes nothing, as before.
+place (a ``reread`` job: ``merge_store``); the workout's only file refused changes nothing, as before, and
+neither does a workout none of whose files reads, whichever is refused first (it keeps its primary).
+
+**The merge's rereads and settles that never ran** (a job whose worker was killed, or that failed once:
+Procrastinate retries nothing) are taken in both modes, so a plain recompute puts them right: a file the
+engine read that is in no workout (it left a workout and its own was never made), a workout's primary by the
+rule that is not stored as such, and files stored in one workout that the rule puts apart
+(``merge_store.files_wanting_reading``; review of part 4a, M1 and S2).
 
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
@@ -46,7 +53,7 @@ from django.utils import timezone
 from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import files, fitness, history, locks, processing, records, routes
+from trailden_web.training import files, fitness, history, locks, merge_store, processing, records, routes
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.models import (
     Activity,
@@ -183,6 +190,10 @@ def stale_raw_files(athlete_id: int, *, everything: bool) -> list[int]:
     waiting = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.WAITING.value)
     ids = from_activities | set(failed.values_list("id", flat=True))
     ids |= set(waiting.values_list("id", flat=True))
+    # The merge's rereads and settles that never ran (``merge_store.files_wanting_reading``), in both modes:
+    # a file the engine read that is in no workout (it left one), a primary by the rule not stored as such,
+    # files in one workout that the rule puts apart.
+    ids |= set(merge_store.files_wanting_reading(athlete_id))
     return sorted(ids)
 
 

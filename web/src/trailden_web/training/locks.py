@@ -14,9 +14,13 @@ Lock order, everywhere: the file lock, then the athlete lock, then a batch row.
 
 The athlete's lock also puts the merge in order (importer part 4a): the processing of a file takes it
 **before** it looks for the file's twins (the same recording in other bytes has another sha256, so another
-file lock), and the importers' settle step and their entries without a file take it too. A workout is only
-ever written from a file while that file's lock is held: when the merge wants another file to be a workout's
-primary, it saves a job that processes that file (``merge_store``), it never reads it under this one's lock.
+file lock), and the settle job and the importers' entries without a file take it too. A processing job holds
+its file's row while it waits for this lock, ``FOR NO KEY UPDATE``: a holder of this lock that adds a row
+pointing at that file (an origin, a record, a link) takes a KEY SHARE lock on it for the foreign key, which
+does not wait for that, so the two never wait for each other (review of part 4a, S3; with ``FOR UPDATE``
+they would). A workout is only ever written from a file while that file's lock is held: when the merge wants
+another file to be a workout's primary, it saves a job that processes that file (``merge_store``), it never
+reads it under this one's lock.
 """
 
 from __future__ import annotations

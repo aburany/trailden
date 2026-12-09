@@ -5,8 +5,17 @@ database, and what its answer changes there. The rule itself is ``merge.decide``
 never ``RawFile.batch`` or ``RawFile.source_id`` (for bytes both exports hold, those are whichever import
 came first). ``store.store_file`` writes the origin in the transaction that stores the file and saves its
 job, so a job never runs before its file's source is known; an importer adds the origin of a content it
-found stored already (``add_origins``) and then **settles** that file (``settle``): the rule is asked again
-for its group, now that the file has one more source.
+found stored already (``add_origins``), and **the same transaction saves the job that settles that file**
+(``settle``: the rule is asked again for its group, now that the file has one more source). So an import
+killed right after its origins are written still has its settle step: importing again finds every origin
+there and adds none (review of part 4a, M2).
+
+**A reread or a settle that never ran** (the worker killed in its job, the job failed once: Procrastinate
+retries nothing) leaves a file the engine read in no workout, a workout whose primary by the rule is not
+stored as such, or files stored in one workout that the rule now puts apart (importing again adds no origin,
+so no new settle job). ``files_wanting_reading`` finds them all at once (the first two by the same
+per-workout rule as ``wants_reading``); the recompute (``recompute.stale_raw_files``, both modes) reads them
+again, and ``merge_entered.audit`` counts them (review of part 4a, M1 and S2).
 
 **Files** (``place``, called by ``processing`` with the athlete's lock held, so twins are placed one after
 the other): the file's group is every stored file the engine read with the same FIT file_id, and every file
@@ -37,6 +46,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from django.db import transaction
+from django.db.models import Count
 from procrastinate.contrib.django import app
 from procrastinate.exceptions import AlreadyEnqueued
 
@@ -61,6 +71,7 @@ REREAD_TASK = "trailden.reread_raw_file"
 SETTLE_TASK = "trailden.settle_raw_file"
 _CHUNK = 1000
 PROCESSED = RawFileStatus.PROCESSED.value
+FAILED = RawFileStatus.FAILED.value
 
 
 def _epoch(moment: datetime | None) -> float | None:
@@ -138,6 +149,10 @@ def _defer(task: str, athlete_id: int, raw_file_id: int) -> None:
 
 def defer_settle(athlete_id: int, raw_file_id: int) -> None:
     _defer(SETTLE_TASK, athlete_id, raw_file_id)
+
+
+def defer_reread(athlete_id: int, raw_file_id: int) -> None:
+    _defer(REREAD_TASK, athlete_id, raw_file_id)
 
 
 # ------------------------------------------------------------------ files
@@ -285,29 +300,99 @@ def sole_reader(raw: RawFile) -> bool:
                 .exclude(raw_file=raw).filter(raw_file__status=PROCESSED).exists())
 
 
+def wanted_in(members: dict[int, list[Member]], attached: Sequence[RawFile],
+              primary_id: int | None) -> int | None:
+    """Of one workout's files (``attached``; ``primary_id``: its stored primary): the one a reread has
+    something to do for, if any (None: the workout is as the rule says). ``members``: the facts of its files
+    the engine read (``members_of``).
+
+    - The best-ranked file the engine read (``merge.best``), when it is not the stored primary: its own
+      processing makes it the primary and writes the workout from it.
+    - When none of its files reads now and its stored primary is a file the engine refused (it was marked
+      failed while another file of the workout still read, and that one was refused too), that primary: its
+      own processing puts it back (``processing``): **a workout none of whose files reads keeps what it has,
+      with one primary**, whichever of its files was refused first (review of part 4a, C1)."""
+    best = best_file(members, (file.pk for file in attached if file.status == PROCESSED))
+    if best is not None:
+        return None if best == primary_id else best
+    primary = next((file for file in attached if file.pk == primary_id), None)
+    return primary.pk if primary is not None and primary.status == FAILED else None
+
+
+def _workout_files(athlete_id: int, activity_id: int) -> tuple[list[RawFile], int | None]:
+    links = list(ActivitySource.objects.of(athlete_id).filter(activity_id=activity_id)
+                 .select_related("raw_file"))
+    return [link.raw_file for link in links], next((link.raw_file_id for link in links if link.primary), None)
+
+
 def wants_reading(athlete_id: int, raw_file_id: int) -> bool:
     """Whether a reread job has something to do: the file is read and in no workout (it left one: it makes its
-    own), or it is its workout's primary by the rule and not stored as such. Looked at under the athlete's
-    lock, in a transaction of its own."""
+    own), or it is the file of its workout ``wanted_in`` names (the primary by the rule and not stored as
+    such; or a refused primary of a workout none of whose files reads). Looked at under the athlete's lock, in
+    a transaction of its own."""
     with transaction.atomic():
         locks.lock_athlete(athlete_id)
         raw = RawFile.objects.of(athlete_id).filter(pk=raw_file_id).first()
-        if raw is None or raw.status != PROCESSED or raw.stored_path is None:
+        if raw is None or raw.stored_path is None:
             return False
         link = ActivitySource.objects.of(athlete_id).filter(raw_file=raw).first()
         if link is None:
-            return True
-        if link.primary:
-            return False
-        attached = [found.raw_file for found in ActivitySource.objects.of(athlete_id)
-                    .filter(activity_id=link.activity_id, raw_file__status=PROCESSED)
-                    .select_related("raw_file")]
-        return best_file(members_of(athlete_id, attached), (file.pk for file in attached)) == raw.pk
+            return raw.status == PROCESSED
+        attached, primary = _workout_files(athlete_id, link.activity_id)
+        members = members_of(athlete_id, [file for file in attached if file.status == PROCESSED])
+        return wanted_in(members, attached, primary) == raw.pk
+
+
+def files_wanting_reading(athlete_id: int) -> list[int]:
+    """The files whose forced read puts the merge right where a job of it never ran, oldest first. For the
+    recompute's list (``recompute.stale_raw_files``, both modes): read without the athlete's lock, as the rest
+    of that list; each file's processing looks again under the lock. Only files that have their stored file.
+
+    - Every file ``wants_reading`` holds for (a reread that never ran): each file the engine read that is in
+      no workout, and per workout the file ``wanted_in`` names (only workouts with several files, or whose
+      primary the engine refused, can have one).
+    - A settle that never ran (its job lost: the worker killed in it, or it failed once; importing again adds
+      no origin, so no job): a workout whose read files the rule puts in **more than one group**, as stored
+      now (a file got one more source and its group changed). The first of its files outside its primary's
+      group: its processing (``place``) splits the workout as the settle job would have."""
+    files = RawFile.objects.of(athlete_id)
+    wanting = set(files.filter(status=PROCESSED, stored_path__isnull=False, source__isnull=True)
+                  .values_list("id", flat=True))
+    links = ActivitySource.objects.of(athlete_id)
+    workouts = set(links.order_by().values("activity_id").annotate(files=Count("id")).filter(files__gt=1)
+                   .values_list("activity_id", flat=True))
+    workouts |= set(links.filter(primary=True).exclude(raw_file__status=PROCESSED)
+                    .values_list("activity_id", flat=True))
+    ids = sorted(workouts)
+    by_workout: dict[int, list[ActivitySource]] = defaultdict(list)
+    for start in range(0, len(ids), _CHUNK):
+        for link in links.filter(activity_id__in=ids[start:start + _CHUNK]).select_related("raw_file"):
+            by_workout[link.activity_id].append(link)
+    # The rule over every file the engine read: a group can reach files of other workouts (the same key).
+    members = members_of(athlete_id, list(files.filter(status=PROCESSED).order_by("id")))
+    decision = merge.decide(member for found in members.values() for member in found)
+    group_of = {int(ref): index for index, group in enumerate(decision.groups) for ref in group.refs}
+    for found in by_workout.values():
+        primary = next((link.raw_file_id for link in found if link.primary), None)
+        stored = {link.raw_file_id: link.raw_file for link in found}
+        wanted = wanted_in(members, list(stored.values()), primary)
+        read = [pk for pk in sorted(stored) if pk in group_of]
+        if wanted is None and len({group_of[pk] for pk in read}) > 1:
+            keeper = primary if primary in group_of else best_file(members, read)
+            assert keeper is not None
+            wanted = next(pk for pk in read if group_of[pk] != group_of[keeper])
+        if wanted is not None and stored[wanted].stored_path is not None:
+            wanting.add(wanted)
+    return sorted(wanting)
 
 
 def add_origins(athlete: Athlete, kind: ConnectionKind, raw_file_ids: Iterable[int]) -> list[int]:
-    """Note that the export of ``kind`` holds these stored files (``FileOrigin``). Returns the files whose
-    origin is new (the caller settles them); writes nothing when every one is there."""
+    """Note that the export of ``kind`` holds these stored files (``FileOrigin``), and save, **in the same
+    transaction**, a job per file whose origin is new that asks the rule again for its group (``settle``):
+    a process killed right after this commit still has its settle step (review of part 4a, M2). Not under
+    the athlete's lock: it needs none (the job takes it), and a worker holds a file's row while it waits for
+    that lock (``processing``: ``FOR NO KEY UPDATE``, which a row pointing at the file does not wait for;
+    review S3). Returns the files whose origin is new; writes nothing when every one is there."""
     ids = sorted(set(raw_file_ids))
     connection = SourceConnection.objects.of(athlete).filter(kind=kind.value).first()
     have: set[int] = set()
@@ -324,6 +409,8 @@ def add_origins(athlete: Athlete, kind: ConnectionKind, raw_file_ids: Iterable[i
         FileOrigin.objects.of(athlete).bulk_create(
             [FileOrigin(athlete=athlete, raw_file_id=pk, connection=connection) for pk in missing],
             ignore_conflicts=True)
+        for pk in missing:
+            defer_settle(athlete.pk, pk)
     return missing
 
 

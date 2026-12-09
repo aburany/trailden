@@ -30,7 +30,8 @@ valid or repeated), when their starts are at most ``NEAR_LINK_S`` (60 s) apart a
 **only** candidate within 60 s among what is left. It never changes a link of the first pass. Such a link
 (``time_within_1_min``) is a link in everything after it: the entry's id and name go with the file, the
 entry is no longer ``near_an_unlinked_file``, a ``no_samples`` file's entry comes in as its simple workout;
-its start counts ``disagree`` in the unit checks (more than 5 s off), as a name link's may. Another entry
+its start is left out of the unit checks of the starts (``not_checked_linked_by_the_second_pass``: it is more
+than 5 s off by how it was linked, so as ``disagree`` it would hold the verdict back). Another entry
 inside that file's time was ``near_an_unlinked_file`` while the file had no link; once the file is linked it
 is not, so it comes in as a simple workout of its own (the merge counts it as an overlap inside Garmin's
 export, for part 4b's review list).
@@ -58,11 +59,11 @@ numbers (training load, calories, heart rate) are not kept: the summary numbers 
 are only used for the dry run's cross-checks and, for a workout without samples, as its numbers.
 
 **The merge** (part 4a, ``training.merge``): as Strava's importer, this one notes that Garmin's export holds
-each content (``FileOrigin``; also for a file that links to no entry and so has no ``SourceRecord``), settles
-the files stored already once its records are written, and joins an entry without a file to the simple
-workout Strava's row made of the same session, with **Garmin's list values shown** in either order
-(``merge_entered.keep_entered``). ``merge_members``: the export's records as the rule's facts, without the
-database.
+each content (``FileOrigin``; also for a file that links to no entry and so has no ``SourceRecord``), saves
+the settle job of each file stored already with its origin once its records are written (``add_origins``),
+and joins an entry without a file to the simple workout Strava's row made of the same session, with **Garmin's
+list values shown** in either order (``merge_entered.keep_entered``). ``merge_members``: the export's records
+as the rule's facts, without the database.
 
 Only counts and fixed words leave this module: no name, date, id, type word, file name, path or value, in
 the report, an error or a log line.
@@ -154,6 +155,8 @@ SECOND_LINKED = "second pass: linked within 1 min (one to one)"
 SECOND_TWO = "second pass: two candidates within 1 min (no link)"
 SECOND_NONE = "second pass: still unlinked (no candidate within 1 min)"
 SECOND_PASS = (SECOND_LINKED, SECOND_TWO, SECOND_NONE)
+# A start value of a pair the second pass linked: left out of the unit check (it decides nothing).
+START_LINKED_NEAR = "not_checked_linked_by_the_second_pass"
 
 # Why an entry of the list would not come in as a simple workout (as part 2's codes, in this order).
 NOT_IN_UNIT = "unit_not_confirmed"
@@ -653,6 +656,11 @@ def _check_pairs(analysis: Analysis) -> None:
         if how in (LINK_BOTH, LINK_NAME):
             analysis.start_gaps[_start_gap(entry, start)] += 1
         for key, kind in UNIT_RULES:
+            if kind == "start" and how == LINK_NEAR:
+                # The second pass linked the pair by its start, 5 s to 1 min apart: that start can't back a
+                # unit, and as ``disagree`` it would hold the verdict back (review of part 4a, C4).
+                analysis.units[key][START_LINKED_NEAR] += 1
+                continue
             analysis.units[key][_unit_outcome(kind, entry, key, content.facts, start)] += 1
         type_family = garmin_types.family_of(entry.type_key) if entry.type_key is not None else None
         session = content.facts.session
@@ -1171,6 +1179,20 @@ def _held(athlete_id: int, ids: Iterable[str]) -> tuple[set[str], set[str]]:
     return with_file, without
 
 
+def refusal(analysis: Analysis) -> str | None:
+    """Why the real import would be refused before it writes anything (``ImportRefused``'s fixed code), or
+    None: ``wrong_export``, ``list_file_refused`` (a list file that didn't read: names and ids would be
+    missing), ``units_not_confirmed`` (a simple workout would need a value in a unit the counts don't back).
+    Asked by the real import and by the combined dry run (``both``), so the two can't say different things."""
+    if analysis.kind is not ExportKind.GARMIN:
+        return "wrong_export"
+    if analysis.listed.refused or analysis.listed.files == 0:
+        return "list_file_refused"
+    if any(simple.not_in == NOT_IN_UNIT for simple in analysis.simple):
+        return "units_not_confirmed"
+    return None
+
+
 def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
     """Store the activity files (each content once), keep each linked entry's id and name
     (``SourceRecord``), and make the simple workouts of the entries without a file or with a ``no_samples``
@@ -1178,12 +1200,9 @@ def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
     be missing), ``units_not_confirmed`` (a simple workout would need a value in a unit the counts don't
     back).
     Returns counts."""
-    if analysis.kind is not ExportKind.GARMIN:
-        raise ImportRefused("wrong_export")
-    if analysis.listed.refused or analysis.listed.files == 0:
-        raise ImportRefused("list_file_refused")
-    if any(simple.not_in == NOT_IN_UNIT for simple in analysis.simple):
-        raise ImportRefused("units_not_confirmed")
+    refused = refusal(analysis)
+    if refused is not None:
+        raise ImportRefused(refused)
     candidates = _stored_contents(analysis)
     linked = {content.facts.sha256: analysis.entry_of(index).activity_id or ""
               for content, index in candidates if index is not None}
@@ -1227,11 +1246,10 @@ def import_for_real(athlete: Athlete, analysis: Analysis) -> dict[str, int]:
              for content, index in stored_contents if index is not None}
     _keep_records(athlete, records, stored, names, counts)
     # The merge: Garmin's export holds these stored files too (also one without an entry, which has no
-    # record). Asked again once the records are written.
-    settled = merge_store.add_origins(athlete, ConnectionKind.GARMIN_EXPORT, already)
-    for raw_file_id in settled:
-        merge_store.settle(athlete.pk, raw_file_id)
-    counts["files_stored_already_new_to_this_source"] = len(settled)
+    # record), once the records are written. The settle job of each is saved with its origin
+    # (``add_origins``): the worker asks the rule again for its group.
+    noted = merge_store.add_origins(athlete, ConnectionKind.GARMIN_EXPORT, already)
+    counts["files_stored_already_new_to_this_source"] = len(noted)
     _keep_simple(athlete, analysis, simple, counts)
     LOGGER.info("garmin import: %s new files, %s records new, %s updated, %s simple workouts new",
                 counts["files_new"], counts["records_new"], counts["records_updated"], counts["simple_new"])

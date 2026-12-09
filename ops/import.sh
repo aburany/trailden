@@ -153,19 +153,36 @@ both_dry_run_only() {
     echo "part 4b. Run the dry run (it writes nothing): ops/import.sh both --strava $1 --garmin $2 --dry-run"
 }
 
-# remove_unpacked TARGET KEEP: the unpacked folder goes, unless KEEP is 1; either way the script says where it is
-# when it stays. An empty TARGET: nothing to do.
+# remove_unpacked KEEP TARGET...: the unpacked folders go, unless KEEP is 1; either way the script says where one is
+# when it stays, and that they were removed once, however many there were. An empty TARGET: nothing to do.
 remove_unpacked() {
-    local target=$1 keep=$2
-    [[ -n $target ]] || return 0
-    as_app test -d "$target" </dev/null || return 0
-    if ((keep == 1)); then
-        echo "The unpacked files are kept in $target (delete them when you are done: rm -r $target)"
-    elif as_app rm -rf -- "$target" </dev/null; then
+    local keep=$1 target removed=0
+    shift
+    for target in "$@"; do
+        [[ -n $target ]] || continue
+        as_app test -d "$target" </dev/null || continue
+        if ((keep == 1)); then
+            echo "The unpacked files are kept in $target (delete them when you are done: rm -r $target)"
+        elif as_app rm -rf -- "$target" </dev/null; then
+            removed=1
+        else
+            echo "The unpacked files could not be removed: they are in $target (delete them: rm -r $target)"
+        fi
+    done
+    if ((removed == 1)); then
         echo "The unpacked files were removed."
-    else
-        echo "The unpacked files could not be removed: they are in $target (delete them: rm -r $target)"
     fi
+}
+
+# stopped_between_steps: a stop (Ctrl-C) after an unpacking and before step 2 (the kind check, the second unpacking's
+# start): what was unpacked goes (or is named, with --keep), as on every other exit. The trap of these moments;
+# target, compare_target and keep are main's.
+stopped_between_steps() {
+    trap - INT TERM
+    echo
+    echo "import: stopped."
+    remove_unpacked "$keep" "$target" "$compare_target"
+    exit 130
 }
 
 # new_target: a new folder name under the unpacked folder (a UTC time stamp no folder has yet).
@@ -249,7 +266,8 @@ unpack_into() {
         --property=RuntimeMaxSec=14400 \
         "$VENV/bin/trailden-engine" unpack --archive-from-stdin --into "$target" --number "$NUMBER" \
         "${limits[@]}" < <(printf '%s' "$INBOX_DIR/$NAME") || status=$?
-    trap - INT TERM
+    # From here until step 2, a stop removes what was unpacked (the caller's folders: stopped_between_steps).
+    trap stopped_between_steps INT TERM
     echo
     if ((status != 0)); then
         failed "import, step 1 (#$NUMBER)" "exit $status. The lines above say why, in fixed words and numbers; paste them."
@@ -267,14 +285,13 @@ check_kind() {
     [[ $kind == "$3" ]] && return 0
     echo "import: archive #$2: $(looks_like "$kind"). Nothing was read."
     echo "(The inbox numbers are by file name and shift when a ZIP is added: run ops/import.sh to see the list.)"
-    remove_unpacked "$target" "$keep"
-    remove_unpacked "$compare_target" "$keep"
+    remove_unpacked "$keep" "$target" "$compare_target"
     exit 4
 }
 
 main() {
     local source="" selection="" mode="" keep=0 target="" compare_target="" status=0 memory_gb=$DEFAULT_MEMORY_GB
-    local compare_selection="" first_number first_name compare_number="" compare_name="" command again title
+    local compare_selection="" first_number first_name compare_number="" compare_name="" command again title numbers
     local strava_selection="" garmin_selection="" first_kind second_kind=strava
     local -a limits=() athlete=() compare=() web=()
     if (($# == 0)); then
@@ -443,7 +460,7 @@ main() {
     target=$(new_target)
     unpack_into "$target" "$NUMBER" "$NAME" || {
         status=$?
-        remove_unpacked "$target" "$keep"
+        remove_unpacked "$keep" "$target"
         return "$status"
     }
     check_kind "$target" "$NUMBER" "$first_kind"
@@ -451,8 +468,7 @@ main() {
         compare_target=$(new_target)
         unpack_into "$compare_target" "$compare_number" "$compare_name" || {
             status=$?
-            remove_unpacked "$target" "$keep"
-            remove_unpacked "$compare_target" "$keep"
+            remove_unpacked "$keep" "$target" "$compare_target"
             return "$status"
         }
         check_kind "$compare_target" "$compare_number" "$second_kind"
@@ -473,16 +489,17 @@ main() {
     "$here/manage.sh" "$command" "${web[@]}" "${athlete[@]}" </dev/null || status=$?
     trap - INT TERM
     echo
+    # Step 2 reads both archives with --compare and both: it names both (Strava's first for both, as unpacked).
+    numbers="#$NUMBER${compare_number:+ and #$compare_number}"
     if ((status == 0)); then
-        ok "import, step 2 (#$NUMBER)"
+        ok "import, step 2 ($numbers)"
         if [[ $mode == --dry-run ]]; then
             echo "Paste the report above (everything from $title on): it holds counts and codes only."
         fi
     else
-        failed "import, step 2 (#$NUMBER)" "exit $status. The lines above say why, in fixed words; paste them."
+        failed "import, step 2 ($numbers)" "exit $status. The lines above say why, in fixed words; paste them."
     fi
-    remove_unpacked "$target" "$keep"
-    remove_unpacked "$compare_target" "$keep"
+    remove_unpacked "$keep" "$target" "$compare_target"
     return "$status"
 }
 

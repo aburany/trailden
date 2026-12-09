@@ -968,7 +968,7 @@ so. A job's arguments are integer ids only: Procrastinate logs them.
 |---|---|
 | `trailden.process_raw_file(athlete_id, raw_file_id)` | reads the kept file with the engine, then in one transaction: the file's own facts, its place (its twin's workout or one of its own: "The merge"), and, when it is the workout's primary, the activity and its source, its curves, best efforts, route line and load, and last the streams file. A file the engine refuses: `RawFile` `failed` with the `EngineError` code, no activity. Idempotent: a file processed by this engine version is left alone |
 | `trailden.reread_raw_file(athlete_id, raw_file_id)` | the merge's rule says this file is to be read again: it left a workout it was joined to and makes its own, or it is its workout's primary now. Nothing to do when neither holds any more. At most one waits per file |
-| `trailden.settle_raw_file(athlete_id, raw_file_id)` | a stored file got one more source: the merge's rule is asked again for its group. No file is read. At most one waits per file |
+| `trailden.settle_raw_file(athlete_id, raw_file_id)` | a stored file got one more source (a duplicate through `store_file`, or an importer's `add_origins`: saved in the transaction that writes the origin): the merge's rule is asked again for its group. No file is read. At most one waits per file |
 | `trailden.recompute_load(athlete_id)` | after a threshold change: the load from the athlete's mark on |
 | `trailden.recompute_fitness(athlete_id)` | after a load or a workout's day changed: the fitness rows from the athlete's mark on. At most one waits per athlete, and it runs after the other jobs (see "Fitness, fatigue and form") |
 | `trailden.recompute_records(athlete_id)` | after a best-efforts row was written or removed, a day moved, or a setting or the engine version changed: the athlete's records, from every stored best-efforts row. At most one waits per athlete, and it runs after the other jobs (see "Best efforts, records, streaks and totals") |
@@ -1589,9 +1589,10 @@ the real mode is built and tested behind Strava's switch.
   left (one to one both ways). It never changes a link of the first pass, and a file whose name holds an id is
   never in it. Such a link (`time_within_1_min`) is a link in everything after it, in the dry run and the real
   import alike: the entry's id and name are stored with the file, the entry is no longer
-  `near_an_unlinked_file`, a `no_samples` file's entry comes in as its simple workout. Its start counts
-  `disagree` in the unit checks (it is more than 5 s off, as a name link's start may be), which the 90 % of the
-  verdict absorbs. Another entry inside such a file's time is no longer near an unlinked file, so it comes in
+  `near_an_unlinked_file`, a `no_samples` file's entry comes in as its simple workout. Its start is **left out
+  of the unit checks of the starts** (`startTimeGmt`, `beginTimestamp`; counted apart as
+  `not_checked_linked_by_the_second_pass`): it is more than 5 s off by how it was linked, so it can't back a unit,
+  and as `disagree` it would hold the verdict back once such links pass 10 % (review of part 4a, C4). Another entry inside such a file's time is no longer near an unlinked file, so it comes in
   as a simple workout of its own (and the merge counts the overlap). The dry run counts the two passes apart:
   `linked by: time_within_1_min`, and `second pass:` linked within 1 min, two candidates within 1 min (no
   link: the file has two, or its one candidate has two files), still unlinked.
@@ -1691,8 +1692,14 @@ overlap in time between workouts of two sources, and **every overlap in time ins
 the `SourceRecord`s alone (a Garmin file that links to no entry of Garmin's list has none). `store_file`
 writes the origin in the transaction that stores the file and saves its job, so a job never runs before its
 file's source is known. For a content it finds stored already, an importer adds its origin **after its
-records are written** and then **settles** that file (`merge_store.settle`): the rule is asked again for the
-file's group, which now has one more source.
+records are written** (`merge_store.add_origins`), and **the same transaction saves the job that settles that
+file** (`trailden.settle_raw_file`, `merge_store.settle`): the rule is asked again for the file's group, which
+now has one more source. So an import killed right after its origins still has its settle step, and importing
+again (which finds every origin there and adds none) needs none (review of part 4a, M2; the importers' own
+settle loop is gone: the end state never depended on it, and the job does the same). `add_origins` does not take
+the athlete's lock: a worker holds a file's row while it waits for that lock. That row is held `FOR NO KEY
+UPDATE`, so a holder of the athlete's lock may add a row that points at the file (its foreign key takes a KEY
+SHARE lock, which does not wait for it); with `FOR UPDATE` the two would wait for each other (review S3).
 
 **Where the join is made**: in `processing`, where the file's identity is known. The file is read, its own
 facts are stored on its `RawFile`, then **the athlete's lock is taken before its twins are looked up** (the
@@ -1719,8 +1726,21 @@ primary's reading; another file's reading writes only that file's facts and is n
 refuses a file** (the file is gone from the disk, or a new engine refuses it): the
 workout's only file: nothing changes, as before. A file that is not the primary: marked `failed`, it leaves
 the workout. The primary, when another file of the workout reads: marked `failed`; the best-ranked file that
-reads is read again and becomes the primary, and the refused one leaves. When a later engine reads the file
-again, it joins again by the rule.
+reads is read again and becomes the primary, and the refused one leaves. **When every file of the workout is
+refused**, the end is the same whichever the recompute reads first (review C1): the workout keeps what it has,
+with one primary, its own (`processed`, as a workout's only file; a primary marked failed while another file
+still seemed to read is put back by its own processing, a job), and the others are marked failed and leave.
+When a later engine reads the file again, it joins again by the rule.
+
+**A reread or a settle that never ran** (the worker killed in its job, the job failed once: Procrastinate tries
+a job once) leaves a file the engine read in no workout (it left a workout, and its own was never made), a
+workout whose primary by the rule is not stored as such, or files stored in one workout that the rule now puts
+apart (a lost settle job: importing again adds no origin, so no new job). `merge_store.files_wanting_reading`
+finds them (the first two by the reread job's own rule, `wants_reading`, per workout `wanted_in`; the third by
+the rule over every file the engine read: the first file outside the primary's group, whose processing splits
+the workout), and the recompute takes them **in both modes**, so the plain `recompute` of every update puts them
+right (review M1, S2). `merge_entered.audit` counts them (`read_files_in_no_workout`, `primary_not_the_rules`,
+`stored_together_against_the_rule`).
 
 **The old primary's streams file** is named by no row once the workout follows the new primary:
 `sweep_files` deletes it like any file no row refers to. If that file becomes the primary again, its
@@ -1729,7 +1749,13 @@ processing writes it again.
 **Stored why**: `ActivitySource.tier` and `SourceRecord.tier` hold the tier code, and each entry without a
 file keeps what its own list said (`SourceRecord.entered`), also when the workout shows Garmin's values.
 `merge_entered.stored_decision(athlete_id)` is the rule asked over everything stored, and
-`merge_entered.audit(athlete_id)` counts where the stored workouts differ from it.
+`merge_entered.audit(athlete_id)` counts where the stored workouts differ from it: `two_existing_workouts`
+(part 4b's), `stored_together_against_the_rule`, `primary_not_the_rules`, `workouts_with_files_and_no_primary`,
+`read_files_in_no_workout`; all 0 once every job has run, but the first. **The real imports print it at their
+end** (`import_strava`, `import_garmin` with the real switch; part 4b's import of both will too:
+`merge_entered.audit_lines`), under fixed words, with the files waiting to be read and the athlete's jobs
+waiting for the worker: until those are 0, a file not read yet is in no group and a settle or reread job may
+still change the counts.
 
 **The same end state** whatever the order of the two imports, whatever the order of the processing jobs, and
 after importing either export again (a second import writes nothing): tested on the made-up exports, by
@@ -1743,6 +1769,9 @@ reads both unpacked exports once each (the kinds checked first, as the single co
 export's own dry run as `import_strava` and `import_garmin --compare` print it, then **the merge section**:
 `merge.decide` over `strava.merge_members` + `garmin.merge_members`, as if both went into an empty database.
 It writes nothing; without `--dry-run` it is refused (`dry_run_only`: the real import of both is part 4b's).
+Under the merge's title, one line says whether the real import would be refused and by which export's fixed code
+(`the real import: would not be refused`, or `... would be refused: Strava's layout_changed, Garmin's
+units_not_confirmed`; `both.refusal_line`, from the importers' own `refusal`, which their real mode raises).
 The merge section (`both.merge_sections`, pure: the decision and two tables by sha256, so the same function
 reads a decision over the stored rows):
 
@@ -1926,8 +1955,11 @@ both orders and with shuffled jobs; an edit that survives Garmin's copy becoming
 a workout Garmin is the primary of; three files on one key in all six orders, twice; a placeholder serial and
 time; a refused Garmin copy, and a later engine that reads it; a recompute of a secondary that writes nothing
 of the workout; a primary change that marks both days; a recompute that refuses the primary, a secondary, and
-a workout's only file; the sweep and the old primary's streams; a duplicate from another source; an importer's
-settle step; two workouts that exist and should be one (left, counted); the database's own rules (exactly
+a workout's only file; every file of a workout refused, in either order (the same end); a reread lost after
+a split, and one of a new primary, put right by a plain recompute (and by `--all`); a holder of the athlete's
+lock adding an origin to a file a worker holds (no deadlock), and a refused file waiting for the athlete's lock
+(two connections each); the sweep and the old primary's streams; a duplicate from another source; an importer's
+settle step (its job saved with the origin); two workouts that exist and should be one (left, counted); the database's own rules (exactly
 one primary, also when a transaction ends without one; one entry per source); **two workers' threads on twins** (it fails when the athlete's lock is taken
 after the lookup); the simple pair in both orders with an edit, a start that moves the day, two candidates in
 either order and a later one; the migrations on rows as they were before. On the made-up exports: ten orders
@@ -1936,6 +1968,17 @@ further import of both writes nothing; what the merge makes of them (24 workouts
 the two folders alone against the stored rows, on the combined dry run's exports (`build_combined_exports`: 48
 workouts), in either order of the two imports, every job run until none is left: the members fact by fact, the
 rule's summary, the whole merge section, the workouts file by file, and Garmin's links (both passes) as stored.
+
+The importers' settle step (`test_training_merge_settle.py`, about 40 s; review of part 4a, S1), on
+`build_settle_exports` (`settle_workouts`: a content of both exports with another file on its key in Strava's
+export, and one with another in Garmin's, next to the plain cases): both plain orders end the same, as the rule
+over the two folders says; with the worker keeping up (every job run as each file is stored, before the
+importer writes its origins: a file joined by the rule as it stood, put apart by the settle step) both orders
+end the same; each import killed at every point between its steps (after its first file, its files, its
+records, its origins, its entries without a file), as the first and as the second, in both orders, then
+imported again: the same end; the rereads lost by the worker, and the settle jobs lost: put right by a plain
+recompute. Removing the settle step, the M1 fault and the M2 fault (the settle loop after the origins, no job
+with them) each turn it red.
 
 The combined dry run (`test_training_both_import.py`, about 20 s, on `build_combined_exports`: the same bytes, the
 same file_id with differences in every bucket, a placeholder serial, three files on one key, the simple pair,

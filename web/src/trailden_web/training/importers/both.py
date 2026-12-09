@@ -7,7 +7,10 @@ import would store them (``strava.merge_members`` + ``garmin.merge_members``), a
 database. The rule is the one processing and the importers decide through, so the numbers are what the
 import does (a test compares them with the stored rows after a real import of both, in either order).
 
-The merge section (``merge_sections``, pure: a ``merge.Decision`` and two tables by sha256):
+Under the merge's title, one line says whether the real import would be refused, and by which export's
+fixed code (``refusal_line``: ``layout_changed``, ``list_file_refused``, ``units_not_confirmed``, ...; the
+real imports ask the same ``refusal``). The merge section (``merge_sections``, pure: a ``merge.Decision`` and
+two tables by sha256):
 
 - the rule's own summary (``Decision.summary``): workouts, their tiers, primaries, files not read, what is
   counted and not joined;
@@ -66,6 +69,7 @@ _EXPORTS = {STRAVA: "Strava's", GARMIN: "Garmin's"}
 BOTH_EXPORTS = "both exports (each workout in both)"
 
 TITLE = "TRAILDEN BOTH IMPORTS"
+REAL_IMPORT = "the real import"
 
 
 # ------------------------------------------------------------------ the merge section (pure)
@@ -224,12 +228,24 @@ def decide(strava_analysis: strava.Analysis, garmin_analysis: garmin.Analysis) -
     return merge.decide([*strava.merge_members(strava_analysis), *garmin.merge_members(garmin_analysis)])
 
 
+def refusal_line(strava_analysis: strava.Analysis, garmin_analysis: garmin.Analysis) -> str:
+    """One line: whether the real import would be refused, and by which export's fixed code
+    (``strava.refusal``, ``garmin.refusal``: what the real imports themselves ask). No value."""
+    found = [f"{name} {code}" for name, code in (("Strava's", strava.refusal(strava_analysis)),
+                                                  ("Garmin's", garmin.refusal(garmin_analysis)))
+             if code is not None]
+    if not found:
+        return f"{REAL_IMPORT}: would not be refused"
+    return f"{REAL_IMPORT}: would be refused: {', '.join(found)}"
+
+
 def merge_report(strava_analysis: strava.Analysis, garmin_analysis: garmin.Analysis, *, strava_number: int,
                  garmin_number: int) -> Report:
     sections = merge_sections(decide(strava_analysis, garmin_analysis), garmin.link_kinds(garmin_analysis),
                               samples_of(strava_analysis, garmin_analysis))
     return Report(f"{TITLE}, THE MERGE: Strava's archive #{strava_number} and Garmin's archive "
-                  f"#{garmin_number} as one. Nothing was written.", sections)
+                  f"#{garmin_number} as one. Nothing was written.\n"
+                  f"{refusal_line(strava_analysis, garmin_analysis)}", sections)
 
 
 def dry_run_text(strava_analysis: strava.Analysis, garmin_analysis: garmin.Analysis, *,

@@ -546,12 +546,15 @@ class GarminWorkout:
     later),
     ``full_recording`` (a FIT with samples and the same file_id: for a ``no_samples`` file), ``entered_copy``
     (a row without a file over the same time), ``same_file_id_twice`` (two copies in other bytes on the one
-    key: three files), or ``""`` (not in Strava's export).
+    key: three files), ``same_bytes_and_copy`` (the same file, gzipped, and a copy in other bytes on its key:
+    Strava's export holds two files of the key, one of them Garmin's too), or ``""`` (not in Strava's
+    export).
 
     For the combined dry run (importer part 4a): ``offset_s`` moves the start by seconds; ``serial`` is
     another watch's (None: the persona's); ``placeholder`` writes an app's placeholder serial and time
     created (``PLACEHOLDER_SERIAL``, ``PLACEHOLDER_CREATED``); ``list_shift_s`` puts the list's start that
-    many seconds off its file's; ``copy`` says how Strava's ``same_file_id`` copy differs (``StravaCopy``)."""
+    many seconds off its file's; ``copy`` says how Strava's ``same_file_id`` copy differs (``StravaCopy``).
+    ``time_created``: the file's time created when it is not its start (another recording's: the same key)."""
 
     key: str
     garmin_type: str
@@ -577,6 +580,7 @@ class GarminWorkout:
     placeholder: bool = False
     list_shift_s: int = 0
     copy: StravaCopy = StravaCopy()
+    time_created: datetime | None = None
 
     @property
     def start(self) -> datetime:
@@ -665,6 +669,35 @@ def combined_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
     )
 
 
+def settle_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
+    """For the merge's settle step (review of importer part 4a, S1): contents **both exports hold** whose key
+    (the FIT file_id) has **another file in one export**, so a file's group changes once its second source
+    is noted (``merge_store.add_origins`` and its settle job), and the plain cases next to them. Small, for
+    the gate that kills an import at every point between its steps and imports again.
+
+    - ``key_twice_on_strava``: in both exports (the same bytes); Strava's also holds a copy in other bytes on
+      its key, 20 s later (``same_bytes_and_copy``): Strava has two files of the key, so the rule joins
+      neither.
+    - ``key_twice_on_garmin`` (in both, the same bytes) and ``key_twice_on_garmin_other`` (only Garmin's,
+      other bytes, the same watch and start: the same key): Garmin has two files of the key.
+    - The plain cases of ``garmin_workouts``: the same bytes, the same file_id in other bytes, a simple
+      workout in both lists, and a recording only Garmin has."""
+    by_key = {workout.key: workout for workout in garmin_workouts(persona)}
+    return (
+        by_key["run_same_bytes"],
+        by_key["ride_same_file_id"],
+        by_key["swim_pool"],
+        by_key["list_only"],
+        GarminWorkout("key_twice_on_strava", "running", hour=120, strava="same_bytes_and_copy",
+                      copy=StravaCopy(delay_s=20), name="Both, and Strava's other copy"),
+        GarminWorkout("key_twice_on_garmin", "running", hour=130, strava="same_bytes",
+                      name="Both, and Garmin's other"),
+        # 20 s later than the other (so no two workouts start at once), with its time created: the same key.
+        GarminWorkout("key_twice_on_garmin_other", "running", hour=130, offset_s=20, speed=3.1,
+                      time_created=_START + timedelta(hours=130), name="Garmin's other"),
+    )
+
+
 def _garmin_id(index: int) -> int:
     return _GARMIN_ID_BASE + index
 
@@ -680,7 +713,8 @@ def _garmin_scenario(workout: GarminWorkout, persona: Persona) -> Scenario:
         origin=(persona.latitude, persona.longitude) if workout.gps else None,
         serial_number=PLACEHOLDER_SERIAL if workout.placeholder else serial,
         product_name=persona.gear[0], title=f"{persona.full_name} {persona.city}",
-        utc_offset_s=workout.file_offset_s, time_created=PLACEHOLDER_CREATED if workout.placeholder else None)
+        utc_offset_s=workout.file_offset_s,
+        time_created=PLACEHOLDER_CREATED if workout.placeholder else workout.time_created)
 
 
 def _strava_copy(workout: GarminWorkout, persona: Persona, copy: StravaCopy) -> bytes:
@@ -923,6 +957,14 @@ def build_strava_export_sharing(path: Path, garmin: GarminExport, persona: Perso
             data = _strava_copy(workout, persona, workout.copy)
             add(replace(base, file="fit", date=_strava_date(copy_start)),
                 (f"activities/7300{number:06d}.fit", data), workout.key)
+        elif workout.strava == "same_bytes_and_copy":
+            data = gzip.compress(garmin_workout_fit(workout, persona), mtime=0)
+            add(replace(base, file="fit.gz"), (f"activities/7300{number:06d}.fit.gz", data), workout.key)
+            number += 1
+            copy_start = workout.start + timedelta(seconds=workout.copy.delay_s)
+            other_bytes = _strava_copy(workout, persona, workout.copy)
+            add(replace(base, file="fit", date=_strava_date(copy_start)),
+                (f"activities/7300{number:06d}.fit", other_bytes), workout.key)
         elif workout.strava == "same_file_id_twice":
             for shorter in (0, 30):
                 copy = replace(workout.copy, trim_s=workout.copy.trim_s + shorter)
@@ -1024,6 +1066,14 @@ def build_combined_exports(garmin_path: Path, strava_path: Path,
     (``combined_workouts``, ``strava_own_extras``)."""
     garmin = build_garmin_export(garmin_path, persona, combined_workouts(persona))
     strava = build_strava_export_sharing(strava_path, garmin, persona, strava_own_extras(persona))
+    return CombinedExports(garmin, strava)
+
+
+def build_settle_exports(garmin_path: Path, strava_path: Path, persona: Persona = PERSONA) -> CombinedExports:
+    """Both made-up exports of the merge's settle cases (``settle_workouts``; Strava's sharing it, with its
+    own ride and row by hand): for the gate of the importers' settle step (importer part 4a, review S1)."""
+    garmin = build_garmin_export(garmin_path, persona, settle_workouts(persona))
+    strava = build_strava_export_sharing(strava_path, garmin, persona)
     return CombinedExports(garmin, strava)
 
 

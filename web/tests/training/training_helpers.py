@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+import pytest
 from django.db import connection
 from procrastinate.contrib.django import app
 
@@ -25,7 +26,7 @@ from trailden_engine.records import ActivityEfforts, HistoryItem, RecordEntry, R
 from trailden_engine.records import records_of as engine_records_of
 from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, files, fitness, routes, store
+from trailden_web.training import batches, files, fitness, jobs, merge_store, processing, routes, store
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.days import home_zone_of
 from trailden_web.training.models import (
@@ -138,6 +139,48 @@ def run_jobs() -> int:
             cursor.execute("DELETE FROM procrastinate_jobs WHERE id = %s", [row[0]])
         app.tasks[row[1]](**_args(row[2]))
         count += 1
+
+
+def run_jobs_with_rereads_lost(monkeypatch: pytest.MonkeyPatch) -> int:
+    """``run_jobs``, but every reread job fails (the worker killed in it, a lost connection: Procrastinate
+    tries a job once, and the app asks for no retry): the merge's reread that never ran (review of part 4a,
+    M1 and S2). Returns how many failed."""
+    real = processing.process_raw_file
+
+    def lost(athlete_id: int, raw_file_id: int, *, force: bool = False) -> processing.Outcome:
+        if force:  # a reread reads with force; the first reading of a new file does not
+            raise OSError("made up: the worker is killed in the reread")
+        return real(athlete_id, raw_file_id, force=force)
+
+    return _run_jobs_with(monkeypatch, processing, "process_raw_file", lost)
+
+
+def run_jobs_with_settles_lost(monkeypatch: pytest.MonkeyPatch) -> int:
+    """``run_jobs``, but every settle job fails: the merge's settle step that never ran. Returns how many
+    failed."""
+    def lost(athlete_id: int, raw_file_id: int) -> None:
+        raise OSError("made up: the worker is killed in the settle")
+
+    return _run_jobs_with(monkeypatch, merge_store, "settle", lost)
+
+
+def _run_jobs_with(monkeypatch: pytest.MonkeyPatch, owner: object, name: str, stand_in: object) -> int:
+    app.perform_import_paths()
+    failed = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, stand_in)
+        while True:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT id, task_name, args FROM procrastinate_jobs WHERE status = 'todo' "
+                               "ORDER BY priority DESC, id LIMIT 1")
+                row = cursor.fetchone()
+                if row is None:
+                    return failed
+                cursor.execute("DELETE FROM procrastinate_jobs WHERE id = %s", [row[0]])
+            try:
+                app.tasks[row[1]](**_args(row[2]))
+            except jobs.JobFailed:
+                failed += 1
 
 
 def store_and_process(athlete: Athlete, *files: bytes) -> tuple[ImportBatch, list[store.StoreOutcome]]:

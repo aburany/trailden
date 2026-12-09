@@ -39,6 +39,7 @@ from trailden_web.training import (
     fitness,
     freshness_read,
     locks,
+    merge_entered,
     processing,
     recompute,
     records,
@@ -86,7 +87,9 @@ def real_run(folder: Path, *args: str) -> dict[str, int]:
     out = io.StringIO()
     call_command("import_strava", str(folder), "--real-import-before-the-merge", *args, stdout=out)
     found = {}
-    for line in out.getvalue().splitlines()[1:]:
+    counts, _, audit = out.getvalue().partition("\n\n")  # the counts, then the merge's audit (part 4a)
+    assert audit.startswith(merge_entered.AUDIT_TITLE)
+    for line in counts.splitlines()[1:]:
         key, _, value = line.strip().partition(": ")
         found[key] = int(value)
     return found

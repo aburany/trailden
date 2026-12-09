@@ -9,7 +9,8 @@ NAS). One of two modes, always named:
 - ``--real-import-before-the-merge``: stores the files and the names (one ``ImportBatch`` of kind
   ``strava_archive``). Ákos' decision (8 Dec): nothing is imported for real until the Garmin importer and
   the merge exist, so this mode is held back by its own long name, and ``ops/import.sh`` refuses it unless
-  given the same switch.
+  given the same switch. After its counts it prints the merge against the stored workouts
+  (``merge_entered.audit_text``: the audit's counts, and what still waits for the worker).
 
 ``--athlete-id`` picks the athlete; without it, the only one (none: the dry run says so, the real mode
 refuses; more than one: both refuse). ``--number`` is the archive's number in the inbox list, for the report.
@@ -27,6 +28,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from trailden_web.core.models import Athlete
+from trailden_web.training import merge_entered
 from trailden_web.training.importers import strava
 
 LOGGER = logging.getLogger("trailden_web.training")
@@ -75,6 +77,8 @@ class Command(BaseCommand):
             self.stdout.write(f"TRAILDEN STRAVA IMPORT, REAL: archive #{options['number']}")
             for key, value in counts.items():
                 self.stdout.write(f"  {key}: {value}")
+            # The merge against the stored workouts, with what still waits for the worker (importer part 4a).
+            self.stdout.write(merge_entered.audit_text(athlete.pk))
             return
         matched = strava.match_stored(athlete.pk, analysis) if athlete is not None else None
         self.stdout.write(strava.dry_run_report(analysis, matched, number=options["number"]).to_text())

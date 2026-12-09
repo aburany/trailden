@@ -244,11 +244,24 @@ def test_the_garmin_dry_run_with_its_compare_unpacks_both_in_the_sandbox(box: Bo
     assert "everything from TRAILDEN GARMIN IMPORT on" in result.stdout
     # Both folders are gone afterwards, and the ZIPs' names were on no command line and in nothing printed.
     assert box.stamps() == []
-    assert result.stdout.count("The unpacked files were removed.") == 2
+    # Step 2 read both archives: its line names both; that they were removed is said once.
+    assert re.search(r"^import, step 2 \(#1 and #2\): +ok$", result.stdout, re.MULTILINE), result.stdout
+    assert result.stdout.count("The unpacked files were removed.") == 1
     for marker in [*MARKERS, "mailzz", f"{box.inbox}/"]:
         assert marker not in first + second + web_call, marker
         assert marker not in result.stdout + result.stderr, marker
     assert (box.sandbox.fake / "stdin").read_bytes() == os.fsencode(garmin) + os.fsencode(strava)
+
+
+def test_a_failed_step_two_of_a_compare_names_both_archives_and_says_removed_once(box: Box) -> None:
+    box.garmin()
+    box.export()
+    (box.sandbox.fake / "web-fails").touch()
+    result = box.run("garmin", "1", "--dry-run", "--compare", "2")
+    assert result.returncode == 1
+    assert re.search(r"^import, step 2 \(#1 and #2\): +FAILED", result.stdout, re.MULTILINE), result.stdout
+    assert result.stdout.count("The unpacked files were removed.") == 1
+    assert box.stamps() == []
 
 
 def test_a_garmin_dry_run_without_a_compare(box: Box) -> None:
@@ -394,6 +407,55 @@ def test_a_stop_during_step_two_of_a_compare_names_both_folders(box: Box) -> Non
     first, second = box.stamps()
     assert f"the unpacked files are in {first} and {second}: delete them when it has ended: " \
            f"rm -r {first} {second}" in out
+
+
+# A clock that always says the same second: the second folder's name is taken, so the script waits in
+# new_target (sleep 1, look again) between the two unpackings, where the test stops it.
+FROZEN_DATE = r"""#!/bin/bash
+if [[ $* == "-u +%Y%m%dT%H%M%SZ" ]]; then
+    echo x >>"$FAKE_STATE/stamps"
+    echo 20990101T000000Z
+    exit 0
+fi
+exec /usr/bin/date "$@"
+"""
+
+
+@pytest.mark.parametrize("keep", [False, True])
+@pytest.mark.parametrize("args", [["both", "--strava", "2", "--garmin", "1", "--dry-run"],
+                                  ["garmin", "1", "--dry-run", "--compare", "2"]])
+def test_a_stop_between_the_two_unpackings_removes_the_first_folder(box: Box, args: list[str],
+                                                                    keep: bool) -> None:
+    """Review of part 4a, C8: a Ctrl-C after the first archive is unpacked and before the second one's
+    unpacking starts (its kind checked, the second folder's name picked) removes the first folder, or says
+    where it is with --keep, as every other exit does."""
+    box.garmin()
+    box.export()
+    write_script(box.sandbox.bin / "date", FROZEN_DATE)
+    process = subprocess.Popen([str(OPS / "import.sh"), *args, *(["--keep"] if keep else [])],  # noqa: S603
+                               env=box.sandbox.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    stamps = box.sandbox.fake / "stamps"
+    try:
+        deadline = time.monotonic() + 60
+        while not (stamps.exists() and len(stamps.read_text().splitlines()) >= 2):
+            assert time.monotonic() < deadline, "the second folder's name was never picked"
+            assert process.poll() is None, process.communicate()
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGINT)  # Ctrl-C: the terminal sends it to the whole group
+        out, _ = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert process.returncode == 130, out
+    assert "import: stopped." in out
+    assert len(box.calls()) == 1  # one unpacking, no second one, no step 2
+    if keep:
+        [stamp] = box.stamps()
+        assert f"The unpacked files are kept in {stamp}" in out
+    else:
+        assert box.stamps() == []
+        assert "The unpacked files were removed." in out
 
 
 def test_keep_keeps_the_unpacked_files_and_says_where(box: Box) -> None:
@@ -554,7 +616,9 @@ def test_both_unpacks_stravas_then_garmins_and_reads_them_together(box: Box) -> 
     assert "Step 2 of 2: reading it as the app user (--dry-run)" in result.stdout
     assert "everything from TRAILDEN BOTH IMPORTS on" in result.stdout
     assert box.stamps() == []
-    assert result.stdout.count("The unpacked files were removed.") == 2
+    # Step 2 read both archives: its line names both (Strava's first, as unpacked); "removed" is said once.
+    assert re.search(r"^import, step 2 \(#2 and #1\): +ok$", result.stdout, re.MULTILINE), result.stdout
+    assert result.stdout.count("The unpacked files were removed.") == 1
     for marker in [*MARKERS, "mailzz", f"{box.inbox}/"]:
         assert marker not in first + second + web_call, marker
         assert marker not in result.stdout + result.stderr, marker
