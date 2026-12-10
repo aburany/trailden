@@ -63,6 +63,9 @@ readonly HEALTH_WAIT=${TRAINING_HEALTH_WAIT:-30}
 # The unit "migrate" runs in (manage.sh starts it with systemd-run, so it is a unit of its own: the time limit of
 # a bootstrap ends the scripts, never this unit). It has a fixed name, so that update.sh can stop it by name.
 readonly MIGRATE_UNIT=trailden-migrate
+# The unit ops/manage.sh gives "import_both" (the dry run of both exports, and their real import): a fixed name, so a
+# second one can't be started while one still runs (a real import whose terminal was closed goes on as this unit).
+readonly IMPORT_BOTH_UNIT=trailden-import-both
 
 # --- the Cloudflare tunnel ------------------------------------------------------------------------------
 readonly TUNNEL_UNIT=trailden-tunnel.service
@@ -685,13 +688,15 @@ tag_is_newer() {
 }
 
 # --- the dump files ---
-# backup.sh writes trailden-<UTC yyyymmddTHHMMSSZ>.dump, or ...-pre-update.dump for the update's safety dump.
+# backup.sh writes trailden-<UTC yyyymmddTHHMMSSZ>.dump, or ...-pre-update.dump for the update's safety dump, or
+# ...-pre-import.dump for the one taken before the real import of both exports (ops/import.sh).
 # Only names of exactly this shape are ever listed, counted, kept or deleted: nothing else in the folder is touched,
 # and the dates come from the names, never from file times.
-readonly RE_BACKUP_NAME='^trailden-([0-9]{4})([0-9]{2})([0-9]{2})T[0-9]{6}Z(-pre-update)?\.dump$'
+readonly RE_BACKUP_NAME='^trailden-([0-9]{4})([0-9]{2})([0-9]{2})T[0-9]{6}Z(-pre-update|-pre-import)?\.dump$'
 readonly BACKUP_KEEP_NIGHTLY=14      # the newest 14 nightly dumps ...
 readonly BACKUP_KEEP_MONTHS=12       # ... and the newest nightly dump of each of the 12 newest months that have one ...
-readonly BACKUP_KEEP_PRE_UPDATE=5    # ... and, apart from those, the newest 5 pre-update dumps
+readonly BACKUP_KEEP_PRE_UPDATE=5    # ... and, apart from those, the newest 5 pre-update dumps ...
+readonly BACKUP_KEEP_PRE_IMPORT=3    # ... and the newest 3 pre-import dumps
 
 # list_backups: the dump names in the backup folder, one per line (read as the app user; "?" replaces odd characters
 # in other names, so a name can never fake a second line). Returns 1, and prints nothing, when the folder can't be
@@ -711,7 +716,7 @@ list_backups() {
 # folder belongs to the app user, so anything in it could have been put there by the app (or by whoever got hold of it):
 # only a file the manifest names, whose size and sha256 still match, is restored, tested or rotated away. The others are
 # left alone and counted (unlisted_files in the result files).
-readonly RE_MANIFEST_LINE='^(trailden-[0-9]{8}T[0-9]{6}Z(-pre-update)?\.dump) ([0-9]{1,15}) ([0-9a-f]{64}) (nightly|pre-update) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$'
+readonly RE_MANIFEST_LINE='^(trailden-[0-9]{8}T[0-9]{6}Z(-pre-update|-pre-import)?\.dump) ([0-9]{1,15}) ([0-9a-f]{64}) (nightly|pre-update|pre-import) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$'
 
 # manifest_lines: the valid lines of the manifest, as they are written (a line that isn't of exactly that shape is skipped).
 manifest_lines() {
@@ -797,30 +802,37 @@ unlisted_backups() {
     return 0
 }
 
-# newest_backup KIND: reads names on stdin; prints the newest of that kind ("nightly" or "pre-update"), or nothing.
+# newest_backup KIND: reads names on stdin; prints the newest of that kind ("nightly", "pre-update" or "pre-import"),
+# or nothing.
 newest_backup() {
-    local LC_ALL=C name best=""
+    local LC_ALL=C name best="" suffix=""
+    if [[ $1 != nightly ]]; then suffix=-$1; fi
     while IFS= read -r name; do
         [[ $name =~ $RE_BACKUP_NAME ]] || continue
-        if [[ $1 == pre-update ]]; then [[ -n ${BASH_REMATCH[4]} ]] || continue; else [[ -z ${BASH_REMATCH[4]} ]] || continue; fi
+        [[ ${BASH_REMATCH[4]} == "$suffix" ]] || continue
         if [[ -z $best || $name > $best ]]; then best=$name; fi
     done
     if [[ -n $best ]]; then printf '%s\n' "$best"; fi
     return 0
 }
 
-# backup_names_to_delete: reads names on stdin; prints the ones the rotation removes (see the three KEEP numbers).
+# backup_names_to_delete: reads names on stdin; prints the ones the rotation removes (see the four KEEP numbers).
 backup_names_to_delete() {
     local LC_ALL=C name month count
-    local -a all=() nightly=() pre=()
+    local -a all=() nightly=() pre=() import=()
     local -A keep=() months=()
     while IFS= read -r name; do
         [[ $name =~ $RE_BACKUP_NAME ]] || continue
         all+=("$name")
-        if [[ -n ${BASH_REMATCH[4]} ]]; then pre+=("$name"); else nightly+=("$name"); fi
+        case ${BASH_REMATCH[4]} in
+            -pre-update) pre+=("$name") ;;
+            -pre-import) import+=("$name") ;;
+            *) nightly+=("$name") ;;
+        esac
     done
     if ((${#nightly[@]})); then mapfile -t nightly < <(printf '%s\n' "${nightly[@]}" | sort -r); fi
     if ((${#pre[@]})); then mapfile -t pre < <(printf '%s\n' "${pre[@]}" | sort -r); fi
+    if ((${#import[@]})); then mapfile -t import < <(printf '%s\n' "${import[@]}" | sort -r); fi
     count=0
     for name in "${nightly[@]}"; do
         if ((count < BACKUP_KEEP_NIGHTLY)); then keep[$name]=1; fi
@@ -834,6 +846,11 @@ backup_names_to_delete() {
     count=0
     for name in "${pre[@]}"; do
         if ((count < BACKUP_KEEP_PRE_UPDATE)); then keep[$name]=1; fi
+        count=$((count + 1))
+    done
+    count=0
+    for name in "${import[@]}"; do
+        if ((count < BACKUP_KEEP_PRE_IMPORT)); then keep[$name]=1; fi
         count=$((count + 1))
     done
     for name in "${all[@]}"; do

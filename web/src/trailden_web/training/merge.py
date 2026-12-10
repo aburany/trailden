@@ -1,36 +1,54 @@
-"""The merge's one decision rule (importer part 4a): which records of the sources are one workout, which of
-them is its **primary** (the one whose values the workout shows), and why. Pure: no database, no file, no log.
-The importers and the processing job decide through ``decide`` over facts read from the stored rows
-(``merge_store``); the combined dry run of both archives calls the same function over facts read from the two
-folders (``importers.strava.merge_members``, ``importers.garmin.merge_members``), so the numbers it prints
+"""The merge's one decision rule (importer parts 4a and 4b): which records of the sources are one workout,
+which of them is its **primary** (the one whose values the workout shows), and why. Pure: no database, no
+file, no log. The importers and the processing job decide through ``decide`` over facts read from the stored
+rows (``merge_store``); the combined dry run of both archives calls the same function over facts read from the
+two folders (``importers.strava.merge_members``, ``importers.garmin.merge_members``), so the numbers it prints
 are what the import does.
 
 **A member** (``Member``) is one record of one source: a file one export holds (once per source and content:
 the same bytes in two exports are two members with one sha256), or an entry of a source's list that has no
-file (a simple workout).
+file (a simple workout). **A record** below is a content (all its members) or an entry.
 
-**The tiers** (Ákos' decisions, plan Appendix F "Duplicates"; the tier code is stored on the link):
+**What joins records** (Ákos' decisions, plan Appendix F "Duplicates" and "Same workout twice in one export";
+the tier code is stored on the link):
 
 1. ``same_bytes``: the same sha256. One stored file, one workout, whatever the sources.
 2. ``same_file_id``: the same FIT file_id (serial number and time created, **both there**; a serial of 0 is
-   none). The contents that share one are joined only when they come from **different sources, one content
-   per source**, and their starts are at most ``START_TOLERANCE_S`` apart. Otherwise nothing of that key is
-   joined, and it is counted (``file_id_same_source``: one source holds two of them, as when a recording was
-   uploaded to Strava twice in other bytes; ``file_id_starts_differ``: an app that writes a placeholder
-   serial and time must not fold many workouts into one). Two Strava files and one Garmin file on one key:
-   three workouts, counted, whatever came first.
-3. ``entered_pair``: two entries without a file, of different sources, that ``compare.fuzzy_match`` holds
+   none). The contents that share one are one workout when **all their starts agree** (at most
+   ``START_TOLERANCE_S`` between the earliest and the latest), whatever sources hold them: two files of one
+   export on one key are the same recording too (part 4b; they used to be counted). When the starts differ,
+   nothing of that key is joined by it and it is counted (``file_id_starts_differ``: an app that writes a
+   placeholder serial and time must not fold many workouts into one).
+3. ``same_source_twice`` (part 4b): **the same workout twice in one export**. Two records that share a source
+   (``same_twice``): both files or both entries without a file, the same family, their times meet, their
+   starts at most ``START_TOLERANCE_S`` (2 min) apart. A file both exports hold shares a source with the
+   files of either. **A file and an entry of one export are not joined** (counted, as before:
+   ``overlap_in_one_source_file_and_entered``; the brief's allowed fallback).
+4. ``entered_pair``: two entries without a file, of different sources, that ``compare.fuzzy_match`` holds
    for, each the other's **only** candidate. Counted and not joined when one of them has a second candidate
-   (``entered_several_candidates``).
+   (``entered_several_candidates``). Asked entry by entry, as in part 4a.
 
-**Never two records of one source in a workout.** **The primary**: the best-ranked member the engine read
-(``rank``: Garmin's export FIT, Garmin's API FIT, Strava's FIT, another FIT, then GPX and TCX; for entries
-without a file the source alone, Garmin's first). A file the engine did not read is in no workout
+**One workout is what these connect**, with one guard: **every record of a workout starts within 2 minutes of
+every other**. A chain (A meets B, B meets C, A and C more than 2 min apart) is never a guess between two:
+when the records connected by all of the above start more than ``START_TOLERANCE_S`` apart, **none** of
+that set's ``same_source_twice`` joins is made, and the set is counted (``same_source_chain``). The other
+joins of the set stay. The answer never depends on the order the records come in.
+
+**The tier of a workout**: ``same_source_twice`` when it needed such a join to be one (the same bytes, the
+file_id and the entered pair alone leave it in several pieces); else ``same_file_id`` (several contents),
+``same_bytes`` (one content, several sources), ``entered_pair``, ``alone``.
+
+**The primary**: the best-ranked member the engine read (``rank``: Garmin's export FIT, Garmin's API FIT,
+Strava's FIT, another FIT, then GPX and TCX; for entries without a file the source alone, Garmin's first);
+inside one source and format, **the file with more samples** (the engine's count); then a fixed tie break on
+the facts alone (the earlier start, the shorter time, the shorter distance, the sha256), so the answer is the
+same over the folders and over the stored rows. A file the engine did not read is in no workout
 (``Decision.not_read``): a refused Garmin copy never beats a readable Strava one.
 
-**Counted, never joined here** (part 4b's review list): a fuzzy match between files of different sources, a
-fuzzy match between a file and an entry without a file of another source, every other overlap in time between
-workouts of different sources, and every overlap in time inside one source.
+**Counted, never joined here**: a fuzzy match between files of different sources, a fuzzy match between a
+file and an entry without a file of another source, every other overlap in time between workouts of different
+sources, and every overlap in time inside one source that is not the same workout twice (another family,
+starts further apart, a file and an entry, a chain).
 
 Only fixed words and the callers' own ``ref`` handles leave this module; no value of a member is put into a
 text.
@@ -47,22 +65,25 @@ from trailden_web.training.codes import (
     TIER_ENTERED_PAIR,
     TIER_SAME_BYTES,
     TIER_SAME_FILE_ID,
+    TIER_SAME_SOURCE_TWICE,
     TIERS,
     ConnectionKind,
 )
 from trailden_web.training.importers.compare import START_WINDOW_S, WorkoutSpan, fuzzy_match, overlap_s
 
-# The starts of two files with one file_id agree within this (our choice: the fuzzy tier's window, 2 min).
+# The starts of the records of one workout agree within this (our choice in part 4a: the fuzzy tier's window;
+# Ákos' in part 4b: "starts at most 2 minutes apart").
 START_TOLERANCE_S = START_WINDOW_S
 
 FORMAT_FIT = "fit"
 
-__all__ = ["TIERS", "TIER_ALONE", "TIER_ENTERED_PAIR", "TIER_SAME_BYTES", "TIER_SAME_FILE_ID", "Counted",
-           "Decision", "Group", "Member", "best", "decide", "rank"]
+__all__ = ["TIERS", "TIER_ALONE", "TIER_ENTERED_PAIR", "TIER_SAME_BYTES", "TIER_SAME_FILE_ID",
+           "TIER_SAME_SOURCE_TWICE", "Counted", "Decision", "Group", "Member", "best", "decide", "rank",
+           "same_twice"]
 
 # Counted, not joined.
-FILE_ID_SAME_SOURCE = "file_id_same_source"
 FILE_ID_STARTS_DIFFER = "file_id_starts_differ"
+SAME_SOURCE_CHAIN = "same_source_chain"
 ENTERED_SEVERAL = "entered_several_candidates"
 FUZZY_FILES = "fuzzy_files_of_two_sources"
 FUZZY_FILE_AND_ENTERED = "fuzzy_file_and_entered_of_two_sources"
@@ -70,9 +91,10 @@ OVERLAP_OTHER_SOURCE = "overlap_of_two_sources"
 OVERLAP_SAME_SOURCE_FILES = "overlap_in_one_source_files"
 OVERLAP_SAME_SOURCE_FILE_AND_ENTERED = "overlap_in_one_source_file_and_entered"
 OVERLAP_SAME_SOURCE_ENTERED = "overlap_in_one_source_entered"
-# Stored rows only (``merge_store``): two workouts that exist and should be one. Left for part 4b.
+# Stored rows only (``merge_store``): two workouts that exist and are one by the rule, each with the athlete's
+# own edit (a row that carries an edit is never deleted): left as they are.
 NEEDS_MERGE = "two_existing_workouts"
-COUNTED = (FILE_ID_SAME_SOURCE, FILE_ID_STARTS_DIFFER, ENTERED_SEVERAL, FUZZY_FILES, FUZZY_FILE_AND_ENTERED,
+COUNTED = (FILE_ID_STARTS_DIFFER, SAME_SOURCE_CHAIN, ENTERED_SEVERAL, FUZZY_FILES, FUZZY_FILE_AND_ENTERED,
            OVERLAP_OTHER_SOURCE, OVERLAP_SAME_SOURCE_FILES, OVERLAP_SAME_SOURCE_FILE_AND_ENTERED,
            OVERLAP_SAME_SOURCE_ENTERED)
 
@@ -94,7 +116,8 @@ def rank(source: str, fmt: str = FORMAT_FIT, *, entered: bool = False) -> int:
 class Member:
     """One record of one source, as small facts. ``ref``: the caller's own handle for it (a row's id, a place
     in a list); several members may share one (the same stored file in two exports). ``read``: the engine
-    read the file (an entry without a file always counts as read). The times are epoch seconds (UTC)."""
+    read the file (an entry without a file always counts as read). The times are epoch seconds (UTC).
+    ``samples``: how many samples the engine read of a file (None: not known, or an entry)."""
 
     ref: str
     source: str  # a ``ConnectionKind`` value
@@ -108,6 +131,7 @@ class Member:
     family: str | None = None
     distance_m: float | None = None
     read: bool = True
+    samples: int | None = None
 
     def __post_init__(self) -> None:
         if self.entered == bool(self.sha256):
@@ -128,10 +152,20 @@ class Member:
         return self.fit_serial, self.fit_created
 
 
-def _order(member: Member) -> tuple[int, str, bool, str, str]:
-    """The fixed order of members: the best copy first. Whatever order the facts come in, the answer is the
-    same."""
+def _last_if_none(value: float | None) -> tuple[bool, float]:
+    return value is None, value if value is not None else 0.0
+
+
+_Order = tuple[int, str, bool, str, int, tuple[bool, float], tuple[bool, float], tuple[bool, float], str, str]
+
+
+def _order(member: Member) -> _Order:
+    """The fixed order of members: the best copy first (the module's text: the rank; inside one source and
+    format the file with more samples; then the facts alone, and only last the caller's ``ref``). Whatever
+    order the facts come in, the answer is the same."""
     return (rank(member.source, member.fmt, entered=member.entered), member.source, member.entered,
+            member.fmt, -(member.samples if member.samples is not None else -1),
+            _last_if_none(member.start), _last_if_none(member.elapsed_s), _last_if_none(member.distance_m),
             member.sha256, member.ref)
 
 
@@ -140,7 +174,7 @@ class Group:
     """One workout: its members (the best copy first), the primary among them, and why they are together."""
 
     members: tuple[Member, ...]
-    tier: str  # one of ``TIERS``: the strongest reason this workout has more than one record
+    tier: str  # one of ``TIERS`` (the module's text)
 
     @property
     def primary(self) -> Member:
@@ -161,9 +195,10 @@ class Group:
 
     @property
     def link_tier(self) -> str:
-        """What a file's link to the workout says (``ActivitySource.tier``): the same file_id when the workout
-        has several contents; else alone (the same bytes in two exports are one stored file, one link)."""
-        return TIER_SAME_FILE_ID if len(self.contents) > 1 else TIER_ALONE
+        """What a record's link to the workout says (``ActivitySource.tier`` of a file, ``SourceRecord.tier``
+        of an entry without a file): the workout's own tier, but ``alone`` for the same bytes in two exports
+        (one stored file, one link)."""
+        return TIER_ALONE if self.tier == TIER_SAME_BYTES else self.tier
 
     @property
     def entered(self) -> bool:
@@ -204,56 +239,84 @@ class Decision:
                 *((f"counted, not joined: {code}", counted.get(code, 0)) for code in COUNTED))
 
 
-def _contents(files: Sequence[Member]) -> dict[str, list[Member]]:
-    """The file members by content, each list in the fixed order."""
-    found: dict[str, list[Member]] = {}
-    for member in files:
-        found.setdefault(member.sha256, []).append(member)
-    return found
+# A record: the members of one content (one per source that holds it), or one entry without a file.
+Record = Sequence[Member]
 
 
-def _file_groups(files: Sequence[Member]) -> tuple[list[Group], list[Counted], list[str]]:
-    contents = _contents(files)
-    read = {sha: members for sha, members in contents.items() if any(m.read for m in members)}
-    not_read = [m.ref for sha, members in contents.items() if sha not in read for m in members]
-    by_key: dict[tuple[int, float], list[str]] = {}
-    for sha, members in read.items():
-        key = next((m.file_id for m in members if m.file_id is not None), None)
+def _span(record: Record) -> WorkoutSpan | None:
+    return next((member.span for member in record if member.span is not None), None)
+
+
+def _start(record: Record) -> float | None:
+    return next((member.start for member in record if member.start is not None), None)
+
+
+def same_twice(one: Record, two: Record) -> bool:
+    """Whether two records are **the same workout twice in one export** (the module's text): they share a
+    source, both are files or both entries without a file, the same family, their times meet, their starts
+    at most ``START_TOLERANCE_S`` apart. ``one``, ``two``: the members of one content each (one per source
+    that holds it), or one entry each. Also asked by ``merge_store``, to find a stored file's neighbours."""
+    if one[0].entered != two[0].entered:
+        return False  # a file and an entry of one export: counted, never joined (the allowed fallback)
+    if not {member.source for member in one} & {member.source for member in two}:
+        return False
+    first, second = _span(one), _span(two)
+    if first is None or second is None:
+        return False
+    return (first.family == second.family and abs(first.start - second.start) <= START_TOLERANCE_S
+            and overlap_s(first, second) > 0)
+
+
+class _Sets:
+    """Disjoint sets of record numbers (union-find)."""
+
+    def __init__(self, count: int, parent: list[int] | None = None) -> None:
+        self.parent = list(range(count)) if parent is None else list(parent)
+
+    def find(self, item: int) -> int:
+        while self.parent[item] != item:
+            self.parent[item] = self.parent[self.parent[item]]
+            item = self.parent[item]
+        return item
+
+    def join(self, one: int, two: int) -> None:
+        first, second = self.find(one), self.find(two)
+        if first != second:
+            self.parent[max(first, second)] = min(first, second)
+
+    def copy(self) -> _Sets:
+        return _Sets(0, self.parent)
+
+    def sets(self) -> dict[int, list[int]]:
+        found: dict[int, list[int]] = {}
+        for item in range(len(self.parent)):
+            found.setdefault(self.find(item), []).append(item)
+        return found
+
+
+def _refs(records: Iterable[Record]) -> tuple[str, ...]:
+    return tuple(sorted({member.ref for record in records for member in record}))
+
+
+def _file_id_joins(records: Sequence[Record], joined: _Sets) -> list[Counted]:
+    """The contents that share a FIT file_id are one workout when all their starts agree; else counted."""
+    by_key: dict[tuple[int, float], list[int]] = {}
+    for number, record in enumerate(records):
+        key = next((member.file_id for member in record if member.file_id is not None), None)
         if key is not None:
-            by_key.setdefault(key, []).append(sha)
-    joined: dict[str, tuple[str, ...]] = {}  # a content -> the contents of its workout
+            by_key.setdefault(key, []).append(number)
     counted: list[Counted] = []
-    for shas in by_key.values():
-        if len(shas) < 2:
+    for numbers in by_key.values():
+        if len(numbers) < 2:
             continue
-        refs = tuple(sorted({m.ref for sha in shas for m in read[sha]}))
-        per_source = Counter(source for sha in shas for source in {m.source for m in read[sha]})
-        if any(count > 1 for count in per_source.values()):
-            counted.append(Counted(FILE_ID_SAME_SOURCE, refs))
-            continue
-        starts = [next((m.start for m in read[sha] if m.start is not None), None) for sha in shas]
+        starts = [_start(records[number]) for number in numbers]
         known = [start for start in starts if start is not None]
         if len(known) < len(starts) or max(known) - min(known) > START_TOLERANCE_S:
-            counted.append(Counted(FILE_ID_STARTS_DIFFER, refs))
+            counted.append(Counted(FILE_ID_STARTS_DIFFER, _refs(records[number] for number in numbers)))
             continue
-        for sha in shas:
-            joined[sha] = tuple(shas)
-    groups: list[Group] = []
-    done: set[str] = set()
-    for sha, members in read.items():
-        if sha in done:
-            continue
-        together = joined.get(sha, (sha,))
-        done.update(together)
-        all_members = sorted((m for one in together for m in read[one]), key=_order)
-        if len(together) > 1:
-            tier = TIER_SAME_FILE_ID
-        elif len({m.source for m in members}) > 1:
-            tier = TIER_SAME_BYTES
-        else:
-            tier = TIER_ALONE
-        groups.append(Group(tuple(all_members), tier))
-    return groups, counted, not_read
+        for number in numbers[1:]:
+            joined.join(numbers[0], number)
+    return counted
 
 
 def _near_pairs(spans: Sequence[tuple[int, WorkoutSpan]]) -> Iterable[tuple[int, int]]:
@@ -268,7 +331,10 @@ def _near_pairs(spans: Sequence[tuple[int, WorkoutSpan]]) -> Iterable[tuple[int,
             yield (first, second) if first < second else (second, first)
 
 
-def _entered_groups(entered: Sequence[Member]) -> tuple[list[Group], list[Counted]]:
+def _entered_pairs(entered: Sequence[Member]) -> tuple[list[tuple[int, int]], list[Counted]]:
+    """The entries without a file of two sources that are one workout (``entered_pair``: each the other's
+    only candidate), by their place in ``entered``; and the pairs counted because one has a second
+    candidate."""
     spans = [(index, member.span) for index, member in enumerate(entered)]
     comparable = [(index, span) for index, span in spans if span is not None]
     by_index = dict(comparable)
@@ -277,22 +343,55 @@ def _entered_groups(entered: Sequence[Member]) -> tuple[list[Group], list[Counte
         if entered[first].source != entered[second].source and fuzzy_match(by_index[first], by_index[second]):
             candidates[first].append(second)
             candidates[second].append(first)
-    groups: list[Group] = []
+    pairs: list[tuple[int, int]] = []
     counted: list[Counted] = []
-    paired: set[int] = set()
     for index, found in sorted(candidates.items()):
         for other in found:
             if other < index:
                 continue
             if found == [other] and candidates[other] == [index]:
-                paired.update((index, other))
-                members = sorted((entered[index], entered[other]), key=_order)
-                groups.append(Group(tuple(members), TIER_ENTERED_PAIR))
+                pairs.append((index, other))
             else:
                 counted.append(Counted(ENTERED_SEVERAL, tuple(sorted((entered[index].ref,
                                                                       entered[other].ref)))))
-    groups.extend(Group((member,), TIER_ALONE) for index, member in enumerate(entered) if index not in paired)
-    return groups, counted
+    return pairs, counted
+
+
+def _twice_joins(records: Sequence[Record], joined: _Sets) -> tuple[_Sets, list[Counted]]:
+    """The same workout twice in one export, added to what the stronger tiers joined (``joined``); a set of
+    records these would connect whose starts are more than the tolerance apart gets none of them and is
+    counted (the module's guard)."""
+    spans = [(number, span) for number, record in enumerate(records) if (span := _span(record)) is not None]
+    twice = [(first, second) for first, second in _near_pairs(spans)
+             if same_twice(records[first], records[second])]
+    if not twice:
+        return joined, []
+    connected = joined.copy()
+    for first, second in twice:
+        connected.join(first, second)
+    counted: list[Counted] = []
+    chains: set[int] = set()
+    for root, numbers in connected.sets().items():
+        starts = [start for number in numbers if (start := _start(records[number])) is not None]
+        if starts and max(starts) - min(starts) > START_TOLERANCE_S:
+            chains.add(root)
+            counted.append(Counted(SAME_SOURCE_CHAIN, _refs(records[number] for number in numbers)))
+    final = joined.copy()
+    for first, second in twice:
+        if connected.find(first) not in chains:
+            final.join(first, second)
+    return final, counted
+
+
+def _tier(records: Sequence[Record], pieces: int) -> str:
+    """Why these records are one workout. ``pieces``: how many pieces the stronger tiers alone leave it in."""
+    if pieces > 1:
+        return TIER_SAME_SOURCE_TWICE
+    if records[0][0].entered:
+        return TIER_ENTERED_PAIR if len(records) > 1 else TIER_ALONE
+    if len(records) > 1:
+        return TIER_SAME_FILE_ID
+    return TIER_SAME_BYTES if len({member.source for member in records[0]}) > 1 else TIER_ALONE
 
 
 def _overlaps(groups: Sequence[Group]) -> list[Counted]:
@@ -331,10 +430,29 @@ def decide(members: Iterable[Member]) -> Decision:
     """Which members are one workout, each workout's primary, why, and what is counted and not joined (the
     module's text). The answer does not depend on the order of ``members``."""
     ordered = sorted(members, key=_order)
-    file_groups, counted, not_read = _file_groups([m for m in ordered if not m.entered])
-    entered_groups, entered_counted = _entered_groups([m for m in ordered if m.entered])
-    groups = sorted([*file_groups, *entered_groups], key=_group_order)
-    counted = [*counted, *entered_counted, *_overlaps(groups)]
+    contents: dict[str, list[Member]] = {}
+    for member in ordered:
+        if not member.entered:
+            contents.setdefault(member.sha256, []).append(member)
+    not_read = [member.ref for found in contents.values() if not any(m.read for m in found)
+                for member in found]
+    files: list[Record] = [found for found in contents.values() if any(m.read for m in found)]
+    entered = [member for member in ordered if member.entered]
+    records: list[Record] = [*files, *([member] for member in entered)]
+    strong = _Sets(len(records))
+    counted = _file_id_joins(files, strong)
+    pairs, pairs_counted = _entered_pairs(entered)
+    for first, second in pairs:
+        strong.join(len(files) + first, len(files) + second)
+    final, chains = _twice_joins(records, strong)
+    groups = []
+    for numbers in final.sets().values():
+        together = [records[number] for number in numbers]
+        pieces = len({strong.find(number) for number in numbers})
+        found = sorted((member for record in together for member in record), key=_order)
+        groups.append(Group(tuple(found), _tier(together, pieces)))
+    groups.sort(key=_group_order)
+    counted = [*counted, *pairs_counted, *chains, *_overlaps(groups)]
     return Decision(tuple(groups), tuple(sorted(counted, key=lambda item: (item.code, item.refs))),
                     tuple(sorted(set(not_read))))
 

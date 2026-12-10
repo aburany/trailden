@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+from django.core.management.base import CommandError
 from django.db import connection
 from procrastinate.contrib.django import app
 
@@ -26,9 +28,23 @@ from trailden_engine.records import ActivityEfforts, HistoryItem, RecordEntry, R
 from trailden_engine.records import records_of as engine_records_of
 from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, files, fitness, jobs, merge_store, processing, routes, store
+from trailden_web.training import (
+    batches,
+    files,
+    fitness,
+    jobs,
+    merge_entered,
+    merge_store,
+    processing,
+    routes,
+    store,
+)
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.days import home_zone_of
+from trailden_web.training.importers import both as both_importer
+from trailden_web.training.importers import garmin as garmin_importer
+from trailden_web.training.importers import layout
+from trailden_web.training.importers import strava as strava_importer
 from trailden_web.training.models import (
     Achievement,
     Activity,
@@ -181,6 +197,41 @@ def _run_jobs_with(monkeypatch: pytest.MonkeyPatch, owner: object, name: str, st
                 app.tasks[row[1]](**_args(row[2]))
             except jobs.JobFailed:
                 failed += 1
+
+
+def import_one_for_real(name: str, folder: Path, *args: str) -> str:
+    """One export alone through its importer's real path (``strava.import_for_real`` /
+    ``garmin.import_for_real``), printed as the real import of both prints an export's counts, then the merge
+    against the stored workouts. **For tests only**: since importer part 4b no command imports one export
+    alone (both go in together: ``import_both --import-for-real``, which calls these same paths); the
+    importers' own tests still drive each path by itself. ``name``: ``"strava"`` or ``"garmin"``. ``args``:
+    ``--athlete-id N``, ``--number N``. A refusal is a ``CommandError`` with the importer's fixed code, as
+    the commands say it."""
+    options = dict(zip(args[::2], args[1::2], strict=True))
+    assert set(options) <= {"--athlete-id", "--number"}, sorted(options)
+    module: Any = strava_importer if name == "strava" else garmin_importer
+    command = f"import_{name}"
+    number = int(options.get("--number", "1"))
+    if "--athlete-id" in options:
+        athletes = list(Athlete.objects.filter(pk=int(options["--athlete-id"])))
+    else:
+        athletes = list(Athlete.objects.order_by("pk")[:2])
+        if len(athletes) > 1:
+            raise CommandError(f"{command}: refused: athlete_ambiguous (give --athlete-id)")
+    if not athletes:
+        raise CommandError(f"{command}: refused: no_athlete")
+    try:
+        if name == "garmin":
+            if folder.is_symlink() or not folder.is_dir():
+                raise strava_importer.ImportRefused("folder_missing")
+            found = layout.kind_of(folder)
+            if found is not layout.ExportKind.GARMIN:
+                raise CommandError(f"{command}: refused: {layout.refusal(number, found)}")
+        counts = module.import_for_real(athletes[0], module.analyse(folder))
+    except strava_importer.ImportRefused as refused:
+        raise CommandError(f"{command}: refused: {refused.code}") from None
+    title = f"TRAILDEN {name.upper()} IMPORT, REAL: archive #{number}"
+    return both_importer.counts_text(title, counts) + "\n" + merge_entered.audit_text(athletes[0].pk) + "\n"
 
 
 def store_and_process(athlete: Athlete, *files: bytes) -> tuple[ImportBatch, list[store.StoreOutcome]]:

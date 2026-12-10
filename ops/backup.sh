@@ -2,6 +2,8 @@
 # Dumps the database to the NAS dataset. Run as root; trailden-backup.timer does it every night.
 #   ops/backup.sh                  a nightly dump: trailden-<UTC time>.dump
 #   ops/backup.sh --before-update  the dump update.sh takes first: trailden-<UTC time>-pre-update.dump
+#   ops/backup.sh --before-import  the dump import.sh takes before the real import of both exports:
+#                                  trailden-<UTC time>-pre-import.dump
 #
 # The dump is made by pg_dump logged in as the app's own database role (not as PostgreSQL's superuser: what is in the
 # database is the app's), and the file is written by the app user (the one user known to reach the NAS dataset), as a
@@ -13,11 +15,12 @@
 # user, so a file in it proves nothing: only dumps in the manifest, with a sha256 that still matches, are ever restored,
 # tested or rotated away (lib.sh). Files in the folder that the manifest doesn't list are never touched; they are
 # counted as unlisted_files in the result. After a good dump old ones are rotated away (14 nightly, the newest of each
-# of 12 months, 5 pre-update). Secrets are not in a dump: they are in /etc/training. The result goes to
+# of 12 months, 5 pre-update, 3 pre-import). Secrets are not in a dump: they are in /etc/training. The result goes to
 # /var/lib/trailden-state/backup-result for the status page.
 #
 # update.sh sets TRAINING_BACKUP_NAME_FILE to a file of its own: the name of the dump made is written there, so that
-# the update restores exactly this file if it has to roll back.
+# the update restores exactly this file if it has to roll back. import.sh does the same, to say which dump puts the
+# database back to what it was before the import.
 #
 # Every line printed is safe to paste: numbers and fixed words. Tool output goes to the backup log.
 set -euo pipefail
@@ -31,9 +34,10 @@ kind=nightly suffix=""
 case ${1:-} in
     "") ;;
     --before-update) kind=pre-update suffix=-pre-update ;;
-    *) echo "Usage: ops/backup.sh [--before-update]"; exit 2 ;;
+    --before-import) kind=pre-import suffix=-pre-import ;;
+    *) echo "Usage: ops/backup.sh [--before-update | --before-import]"; exit 2 ;;
 esac
-[[ $# -le 1 ]] || { echo "Usage: ops/backup.sh [--before-update]"; exit 2; }
+[[ $# -le 1 ]] || { echo "Usage: ops/backup.sh [--before-update | --before-import]"; exit 2; }
 [[ -n ${TRAINING_CONF_DIR:-} ]] || require_root
 
 # How long pg_dump may run (10 minutes; tests make it short). Well under the unit's hour (trailden-backup.service)

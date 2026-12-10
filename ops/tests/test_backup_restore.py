@@ -35,7 +35,7 @@ from trailden_web import statefiles
 from trailden_web.report import Stamped
 
 LIB = OPS / "lib.sh"
-NAME = re.compile(r"trailden-[0-9]{8}T[0-9]{6}Z(-pre-update)?\.dump")
+NAME = re.compile(r"trailden-[0-9]{8}T[0-9]{6}Z(-pre-update|-pre-import)?\.dump")
 
 
 # --- the rotation rule, on fixed names (no database, no clock) -------------------------------------------
@@ -57,6 +57,10 @@ def nightly(day: str) -> str:
 
 def pre_update(day: str) -> str:
     return f"trailden-{day}T101500Z-pre-update.dump"
+
+
+def pre_import(day: str) -> str:
+    return f"trailden-{day}T111500Z-pre-import.dump"
 
 
 def deleted(names: list[str]) -> list[str]:
@@ -134,6 +138,21 @@ def test_pre_update_dumps_have_their_own_five_and_never_count_as_nightly() -> No
     # Alongside nightly ones they change nothing there, and nothing there changes them.
     mixed = [*pre, *days("20261205", 14)]
     assert deleted(mixed) == sorted([pre_update("20260701"), pre_update("20260601")])
+
+
+def test_pre_import_dumps_have_their_own_three_and_count_as_nothing_else() -> None:
+    """The dump ops/import.sh takes before the real import of both exports (importer part 4b)."""
+    taken = [pre_import(day) for day in ("20261210", "20261209", "20261208", "20261207", "20261101")]
+    assert deleted(taken) == sorted([pre_import("20261207"), pre_import("20261101")])
+    pre = [pre_update(day) for day in ("20261201", "20261110", "20261015", "20260901", "20260815")]
+    mixed = [*taken, *pre, *days("20261205", 14)]
+    assert deleted(mixed) == sorted([pre_import("20261207"), pre_import("20261101")])
+    names = "\n".join(mixed)
+    assert bash_lines('printf "%s\\n" "$1" | newest_backup pre-import', names) == [pre_import("20261210")]
+    # Never taken for a nightly dump (the restore test's pick) or for an update's.
+    assert bash_lines('printf "%s\\n" "$1" | newest_backup nightly', names) == [nightly("20261205")]
+    assert bash_lines('printf "%s\\n" "$1" | newest_backup pre-update', names) == [pre_update("20261201")]
+    assert bash_lines('printf "%s\\n" "$1" | newest_backup nightly', "\n".join(taken)) == []
 
 
 def test_names_that_are_not_ours_are_never_listed_for_deletion() -> None:
@@ -288,6 +307,29 @@ def test_the_before_update_dump_is_labelled(box: Sandbox) -> None:
     [name] = backup_files(box)
     assert name.endswith("-pre-update.dump")
     assert state_file(box.state / "backup-result")["kind"] == "pre-update"
+
+
+def test_the_before_import_dump_is_labelled_listed_and_restorable(box: Sandbox, cluster: PrivateCluster,
+                                                                  tmp_path: Path) -> None:
+    """Importer part 4b: the dump before the real import of both. It is one backup.sh made (in the manifest,
+    with its kind), it says which file it is (for import.sh), and restore.sh takes it by name."""
+    name_file = tmp_path / "name"
+    result = box.run("backup.sh", "--before-import", TRAINING_BACKUP_NAME_FILE=str(name_file))
+    assert result.returncode == 0, result.stdout
+    assert re.fullmatch(r"backup \(pre-import, 1 MB, 1 kept\):\s+ok\n", result.stdout)
+    [name] = backup_files(box)
+    assert name.endswith("-pre-import.dump")
+    assert name_file.read_text() == f"{name}\n"
+    assert state_file(box.state / "backup-result")["kind"] == "pre-import"
+    [line] = (box.state / "backups").read_text().splitlines()
+    assert line.split()[0] == name
+    assert line.split()[3] == "pre-import"
+    assert box.run("backup.sh", "--before-import", "--before-update").returncode == 2
+    # The way back the README names: the database as it was before the import, by the dump's name.
+    damage(cluster)
+    restored = box.run("restore.sh", "--yes", "--db-only", name)
+    assert restored.returncode == 0, restored.stdout
+    assert cluster.sql("training", "SELECT count(*) FROM core_athlete") == "2"
 
 
 def test_a_second_dump_in_the_same_second_never_replaces_the_first(box: Sandbox) -> None:

@@ -1,5 +1,6 @@
-"""The dry run of both exports together (importer part 4a, second half): what the real import of Strava's and
-Garmin's archives would make of them **as one**, before anything is imported for real.
+"""Both exports together (importer parts 4a and 4b): the dry run (what the real import of Strava's and
+Garmin's archives would make of them **as one**, before anything is imported for real) and the real import
+of both (``import_for_real``: both exports checked before the first write, then Strava's, then Garmin's).
 
 It prints each export's own dry run (``strava.dry_run_report``, ``garmin.dry_run_report`` with its compare),
 then **the merge section**: the merge's own rule (``merge.decide``) over the records of both exports as the
@@ -21,11 +22,16 @@ two tables by sha256):
 - how the same recording in other bytes differs (tier ``same_file_id``, Garmin's file against Strava's):
   the starts, the elapsed times, the distances, and which file has more samples (the engine's count, kept
   from the one reading of each file);
-- the overlaps inside one export (counted, never joined: part 4b decides), by export and kind (files, a file
-  and an entry, entries), each split into "starts within 2 min, same family" (a double upload, two devices,
-  a workout entered twice) and "other overlap". Two workouts that are each in both exports (most of Ákos'
-  Garmin recordings are) overlap inside both: such a pair is counted once, on lines of its own ("both
-  exports"), so the lines add up to the rule's three ``overlap_in_one_source_*`` counts.
+- **the same workout twice in one export, joined** (tier ``same_source_twice``, part 4b): how many workouts,
+  by the export that holds it twice and the kind (files, entries without a file), how many extra copies stay
+  attached, and what picked the copy that shows (a FIT over a GPX or TCX, the other export's better-ranked
+  file, more samples, or the fixed tie break);
+- **the overlaps inside one export that stay counted, not joined**, by export and kind (files, a file and an
+  entry, entries), each split into "starts within 2 min, same family" (what the rule joins when it is two
+  files or two entries: a line there that is not 0 is a file and an entry of one export, or a chain) and
+  "other overlap". Two workouts that are each in both exports overlap inside both: such a pair is counted
+  once, on lines of its own ("both exports"), so the lines add up to the rule's three
+  ``overlap_in_one_source_*`` counts (the first line).
 
 The bucket words (our choices): a time difference under a millisecond is "0 s"; a distance that is none or
 0 is "missing" (the fuzzy rule's reading, ``compare``); a distance difference is a share of the larger one.
@@ -39,8 +45,9 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 
 from trailden_engine.version import ENGINE_VERSION
+from trailden_web.core.models import Athlete
 from trailden_web.training import merge
-from trailden_web.training.codes import TIER_SAME_FILE_ID, ConnectionKind
+from trailden_web.training.codes import TIER_SAME_FILE_ID, TIER_SAME_SOURCE_TWICE, ConnectionKind
 from trailden_web.training.importers import garmin, strava
 from trailden_web.training.importers.compare import START_WINDOW_S
 from trailden_web.training.importers.strava import Report
@@ -67,6 +74,7 @@ OTHER_OVERLAP = "other overlap"
 _EXPORTS = {STRAVA: "Strava's", GARMIN: "Garmin's"}
 # Two workouts each held by both exports: their overlap is inside both, printed once on lines of their own.
 BOTH_EXPORTS = "both exports (each workout in both)"
+BOTH_EXPORTS_TWICE = "both exports (each holds it twice)"
 
 TITLE = "TRAILDEN BOTH IMPORTS"
 REAL_IMPORT = "the real import"
@@ -162,13 +170,62 @@ def _same_file_id(decision: merge.Decision, samples: Mapping[str, int]) -> Lines
              else SAMPLES[1] if two > one else SAMPLES[2]] += 1
     time_order = ("0 s", *(label for _, label in TIME_BUCKETS), MORE)
     return (("workouts", len(groups)),
-            *((("of them not Garmin's file against Strava's (left out below)", other),) if other else ()),
+            *((("of them not one Garmin file against one Strava file (left out below)", other),)
+              if other else ()),
             *((f"start difference: {label}", value) for label, value in _counted(
                 start, ("0 s", *(label for _, label in START_BUCKETS)))),
             *((f"elapsed time difference: {label}", value) for label, value in _counted(elapsed, time_order)),
             *((f"distance difference: {label}", value) for label, value in _counted(
                 distance, (BOTH_MISSING, ONE_MISSING, *(label for _, label in DISTANCE_BUCKETS), MORE))),
             *((f"more samples: {label}", value) for label, value in _counted(more, SAMPLES)))
+
+
+TWICE_KINDS = ("files", "entries")
+SHOWN_BY = ("a FIT over a GPX or TCX", "the other export's better-ranked file", "more samples",
+            "the fixed tie break (the earlier start, ...)")
+
+
+def _records(group: merge.Group) -> list[list[merge.Member]]:
+    """A workout's records: the members of each content, and each entry without a file (the best first)."""
+    found: dict[str, list[merge.Member]] = {}
+    for member in group.members:
+        found.setdefault(member.sha256 or f"entry {member.ref}", []).append(member)
+    return list(found.values())
+
+
+def _shown_by(first: merge.Member, second: merge.Member) -> str:
+    """What put the workout's primary before its next record (``merge``'s order)."""
+    if first.entered or merge.rank(first.source, first.fmt) == merge.rank(second.source, second.fmt):
+        if not first.entered and first.source == second.source and first.fmt == second.fmt and (
+                first.samples or -1) != (second.samples or -1):
+            return SHOWN_BY[2]
+        return SHOWN_BY[3]
+    return SHOWN_BY[0] if first.source == second.source or first.fmt != merge.FORMAT_FIT else SHOWN_BY[1]
+
+
+def _same_source_twice(decision: merge.Decision) -> Lines:
+    groups = [group for group in decision.groups if group.tier == TIER_SAME_SOURCE_TWICE]
+    where: Counter[str] = Counter()
+    shown: Counter[str] = Counter()
+    extra = 0
+    for group in groups:
+        records = _records(group)
+        extra += len(records) - 1
+        twice = sorted(source for source in group.sources
+                       if sum(1 for record in records if any(m.source == source for m in record)) > 1)
+        export = (BOTH_EXPORTS_TWICE if len(twice) > 1
+                  else _EXPORTS.get(twice[0], "another source's") if twice else "another source's")
+        where[f"{export}, {TWICE_KINDS[group.entered]}"] += 1
+        shown[_shown_by(records[0][0], records[1][0])] += 1
+    order = [f"{export}, {kind}" for export in (_EXPORTS[STRAVA], _EXPORTS[GARMIN], BOTH_EXPORTS_TWICE)
+             for kind in TWICE_KINDS]
+    chains = sum(1 for item in decision.counted if item.code == merge.SAME_SOURCE_CHAIN)
+    return (("workouts", len(groups)),
+            *((f"twice in {label}", value) for label, value in _counted(where, order)),
+            ("extra copies, stored and attached to their workout", extra),
+            *((f"the copy that shows was picked by: {label}", value)
+              for label, value in _counted(shown, SHOWN_BY)),
+            ("chains (three records in a row, the ends over 2 min apart): not joined, counted", chains))
 
 
 def _overlaps(decision: merge.Decision) -> Lines:
@@ -191,7 +248,7 @@ def _overlaps(decision: merge.Decision) -> Lines:
         found[f"{export}, {kinds[item.code]}: {SAME_START if same else OTHER_OVERLAP}"] += 1
     order = [f"{export}, {kind}: {split}" for export in (_EXPORTS[STRAVA], _EXPORTS[GARMIN], BOTH_EXPORTS)
              for _, kind in OVERLAP_KINDS for split in (SAME_START, OTHER_OVERLAP)]
-    return _counted(found, order)
+    return (("overlaps inside one export left counted", sum(found.values())), *_counted(found, order))
 
 
 def merge_sections(decision: merge.Decision, garmin_links: Mapping[str, str],
@@ -207,7 +264,9 @@ def merge_sections(decision: merge.Decision, garmin_links: Mapping[str, str],
          _garmin_files(decision, garmin_links)),
         ("the merge: the same recording in other bytes (same_file_id), Garmin's file against Strava's",
          _same_file_id(decision, samples)),
-        ("the merge: overlaps inside one export (counted, not joined: part 4b decides)", _overlaps(decision)),
+        ("the merge: the same workout twice in one export (same_source_twice): joined",
+         _same_source_twice(decision)),
+        ("the merge: overlaps inside one export that stay counted, not joined", _overlaps(decision)),
     )
 
 
@@ -228,15 +287,67 @@ def decide(strava_analysis: strava.Analysis, garmin_analysis: garmin.Analysis) -
     return merge.decide([*strava.merge_members(strava_analysis), *garmin.merge_members(garmin_analysis)])
 
 
+def refusals(strava_analysis: strava.Analysis, garmin_analysis: garmin.Analysis) -> list[str]:
+    """Why the real import of both would be refused before it writes anything: each export's own fixed code
+    (``strava.refusal``, ``garmin.refusal``: what the real imports themselves ask), with whose it is. Empty:
+    neither. No value."""
+    return [f"{name} {code}" for name, code in (("Strava's", strava.refusal(strava_analysis)),
+                                                ("Garmin's", garmin.refusal(garmin_analysis)))
+            if code is not None]
+
+
 def refusal_line(strava_analysis: strava.Analysis, garmin_analysis: garmin.Analysis) -> str:
-    """One line: whether the real import would be refused, and by which export's fixed code
-    (``strava.refusal``, ``garmin.refusal``: what the real imports themselves ask). No value."""
-    found = [f"{name} {code}" for name, code in (("Strava's", strava.refusal(strava_analysis)),
-                                                  ("Garmin's", garmin.refusal(garmin_analysis)))
-             if code is not None]
+    """One line: whether the real import would be refused, and by which export's fixed code (``refusals``)."""
+    found = refusals(strava_analysis, garmin_analysis)
     if not found:
         return f"{REAL_IMPORT}: would not be refused"
     return f"{REAL_IMPORT}: would be refused: {', '.join(found)}"
+
+
+class BothRefused(Exception):
+    """The real import of both can't run: nothing was written. ``found``: ``refusals``' fixed words."""
+
+    def __init__(self, found: list[str]) -> None:
+        self.found = found
+        super().__init__(", ".join(found))
+
+
+# What an import wrote, of its counts (``strava.import_for_real``, ``garmin.import_for_real``): any of these
+# above 0 is a row or a file written. The others count what was found as it is.
+WROTE = ("files_new", "files_refused_kept", "records_new", "records_updated",
+         "files_stored_already_new_to_this_source", "entered_new", "entered_joined", "entered_renamed",
+         "entered_unpaired", "entered_merged", "simple_new", "simple_joined", "simple_renamed",
+         "simple_unpaired", "simple_merged")
+
+
+def wrote_nothing(*counts: Mapping[str, int]) -> bool:
+    """Whether these imports wrote nothing: every file and record was stored already, as it is."""
+    return not any(found.get(key, 0) for found in counts for key in WROTE)
+
+
+def import_for_real(athlete: Athlete, strava_analysis: strava.Analysis,
+                    garmin_analysis: garmin.Analysis) -> tuple[dict[str, int], dict[str, int]]:
+    """The real import of both exports (importer part 4b; Ákos: both go in together): **both are checked
+    before the first write** (``refusals``: the layout, the kind, the list files, the units; ``BothRefused``
+    when either would be refused, and nothing is written), then Strava's export is imported, then Garmin's,
+    each through its own real path. Returns each one's counts (Strava's, Garmin's). The order only decides
+    which import stores a file both hold: the merge ends the same either way, and after importing again."""
+    found = refusals(strava_analysis, garmin_analysis)
+    if found:
+        raise BothRefused(found)
+    from_strava = strava.import_for_real(athlete, strava_analysis)
+    from_garmin = garmin.import_for_real(athlete, garmin_analysis)
+    return from_strava, from_garmin
+
+
+def real_title(strava_number: int, garmin_number: int) -> str:
+    return (f"{TITLE}, REAL: Strava's archive #{strava_number} and Garmin's archive #{garmin_number}, "
+            f"engine {ENGINE_VERSION}.")
+
+
+def counts_text(title: str, counts: Mapping[str, int]) -> str:
+    """One import's counts as the real import prints them: a title, then ``  key: count``."""
+    return "\n".join([title, *(f"  {key}: {value}" for key, value in counts.items())])
 
 
 def merge_report(strava_analysis: strava.Analysis, garmin_analysis: garmin.Analysis, *, strava_number: int,

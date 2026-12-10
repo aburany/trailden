@@ -1,6 +1,9 @@
-"""ops/import.sh: the inbox listing, the name checks, the real import held back, the inventory's sandbox for
-the unpacking (the same properties, a test holds the two lists equal), a run of both steps, the Garmin dry run
-with its compare (two archives, each unpacked the same way), and the refusal of an archive of the wrong kind.
+"""ops/import.sh: the inbox listing, the name checks, one export alone never imported for real, the
+inventory's sandbox for the unpacking (the same properties, a test holds the two lists equal), a run of both
+steps, the Garmin dry run with its compare (two archives, each unpacked the same way), the refusal of an
+archive of the wrong kind, and the real import of both exports (importer part 4b): its arguments, the backup
+first (the real backup.sh, with stand-ins for pg_dump and pg_restore), a failed backup that stops it, the
+wait passed on, a run of it twice.
 
 Step 1 is real: the engine's ``unpack`` runs through a stand-in for systemd-run that runs the program as the
 current user (its options are only recorded). Step 2 goes through ops/manage.sh to systemd-run too; there the
@@ -34,7 +37,11 @@ if [[ $1 == */trailden-web ]]; then
         [[ $word == */unpacked/* && -d $word ]] && echo "there: ${word##*/}" >>"$FAKE_STATE/web-folders"
     done
     name=${2#import_}
-    echo "TRAILDEN ${name^^} IMPORT, DRY RUN: made up for the test"
+    if [[ " $* " == *" --import-for-real "* ]]; then
+        echo "TRAILDEN BOTH IMPORTS, REAL: made up for the test"
+    else
+        echo "TRAILDEN ${name^^} IMPORT, DRY RUN: made up for the test"
+    fi
     [[ -e $FAKE_STATE/web-fails ]] && exit 1
     exit 0
 fi
@@ -174,24 +181,33 @@ def test_usage_errors_change_nothing(box: Box, flags: list[str]) -> None:
     assert not box.unpacked.exists()
 
 
-def test_the_real_import_is_held_back_without_the_switch(box: Box) -> None:
+@pytest.mark.parametrize("source", ["strava", "garmin"])
+def test_nothing_runs_without_a_mode(box: Box, source: str) -> None:
     box.export()
-    result = box.run("strava", "1")
+    result = box.run(source, "1")
     assert result.returncode == 2
-    assert "held back" in result.stdout
-    assert "ops/import.sh strava 1 --dry-run" in result.stdout
-    assert "--real-import-before-the-merge" in result.stdout
+    assert "a mode is needed" in result.stdout
+    assert f"ops/import.sh {source} 1 --dry-run" in result.stdout
+    assert "One export alone is never imported for real" in result.stdout
     assert not box.calls()
     assert not box.unpacked.exists()
 
 
-def test_the_garmin_real_import_is_held_back_too(box: Box) -> None:
-    box.garmin()
-    result = box.run("garmin", "1")
-    assert result.returncode == 2
-    assert "held back" in result.stdout
-    assert "ops/import.sh garmin 1 --dry-run" in result.stdout
-    assert not box.calls()
+@pytest.mark.parametrize("flags", [
+    ["strava", "1", "--import-for-real"], ["garmin", "1", "--import-for-real"],
+    ["strava", "1", "--real-import-before-the-merge"], ["garmin", "1", "--real-import-before-the-merge"],
+    ["both", "--strava", "2", "--garmin", "1", "--real-import-before-the-merge"],
+])
+def test_one_export_alone_is_never_imported_for_real_and_the_old_switch_is_refused(box: Box,
+                                                                                    flags: list[str]) -> None:
+    """Importer part 4b (Ákos: both go in together): the single-export real mode is gone."""
+    box.garmin()  # #1
+    box.export()  # #2
+    result = box.run(*flags)
+    assert result.returncode == 2, result.stdout
+    assert "one export alone is never imported for real: both go in together." in result.stdout
+    assert "ops/import.sh both --strava NUMBER --garmin NUMBER --import-for-real" in result.stdout
+    assert not box.sandbox.calls()
     assert not box.unpacked.exists()
 
 
@@ -467,14 +483,6 @@ def test_keep_keeps_the_unpacked_files_and_says_where(box: Box) -> None:
     assert f"kept in {stamp}" in result.stdout
 
 
-def test_the_switch_runs_the_real_import(box: Box) -> None:
-    box.export()
-    result = box.run("strava", "1", "--real-import-before-the-merge")
-    assert result.returncode == 0, result.stdout
-    assert box.calls()[1].endswith(" --real-import-before-the-merge --number 1")
-    assert "Paste the report" not in result.stdout
-
-
 def test_a_refused_unpacking_says_so_in_fixed_words_and_reads_nothing(box: Box) -> None:
     archives.HOSTILE["traversal"](box.inbox / "evil_Zorbald.zip")
     result = box.run("strava", "1", "--dry-run")
@@ -547,17 +555,189 @@ def test_both_usage_errors_change_nothing(box: Box, flags: list[str]) -> None:
     assert not box.unpacked.exists()
 
 
-@pytest.mark.parametrize("mode", [[], ["--real-import-before-the-merge"]])
-def test_both_is_a_dry_run_only(box: Box, mode: list[str]) -> None:
+def test_both_needs_a_mode(box: Box) -> None:
     box.garmin()  # #1
     box.export()  # #2
-    result = box.run("both", "--strava", "2", "--garmin", "1", *mode)
+    result = box.run("both", "--strava", "2", "--garmin", "1")
     assert result.returncode == 2, result.stdout
-    assert "dry run only" in result.stdout
-    assert "part 4b" in result.stdout
+    assert "both exports together needs a mode" in result.stdout
     assert "ops/import.sh both --strava 2 --garmin 1 --dry-run" in result.stdout
-    assert not box.calls()
+    assert "ops/import.sh both --strava 2 --garmin 1 --import-for-real" in result.stdout
+    assert not box.sandbox.calls()
     assert not box.unpacked.exists()
+
+
+# ------------------------------------------------------------------ the real import of both (part 4b)
+
+# Stand-ins for the two PostgreSQL programs the real ops/backup.sh runs (as the app user): a dump of made-up
+# bytes (another one each time), read back as whole. "dump-fails" in $FAKE_STATE makes the dump fail.
+PG_DUMP = r"""#!/bin/bash
+echo "pg_dump" >>"$FAKE_STATE/calls"
+[[ -e $FAKE_STATE/dump-fails ]] && exit 1
+count=$(( $(cat "$FAKE_STATE/dumps" 2>/dev/null || echo 0) + 1 ))
+echo "$count" >"$FAKE_STATE/dumps"
+echo "a made-up dump, number $count"
+"""
+PG_RESTORE = r"""#!/bin/bash
+echo "pg_restore" >>"$FAKE_STATE/calls"
+exit 0
+"""
+REAL = ["both", "--strava", "2", "--garmin", "1", "--import-for-real"]
+PRE_IMPORT = r"trailden-\d{8}T\d{6}Z-pre-import\.dump"
+
+
+@pytest.fixture
+def real_box(box: Box) -> Box:
+    """The inbox with Garmin's export (#1) and Strava's (#2), and the stand-ins the backup needs."""
+    box.garmin()
+    box.export()
+    write_script(box.sandbox.bin / "pg_dump", PG_DUMP)
+    write_script(box.sandbox.bin / "pg_restore", PG_RESTORE)
+    return box
+
+
+def manifest(box: Box) -> list[str]:
+    path = box.sandbox.state / "backups"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+@pytest.mark.parametrize("flags", [
+    [*REAL, "--dry-run"], [*REAL, "--wait-minutes"], [*REAL, "--wait-minutes", "0"],
+    [*REAL, "--wait-minutes", "10", "--wait-minutes", "10"], [*REAL, "--wait-minutes", "99999"],
+    [*REAL, "--compare", "2"], ["both", "--strava", "2", "--import-for-real"],
+    ["both", "--strava", "2", "--garmin", "1", "--dry-run", "--wait-minutes", "10"],
+    ["both", "2", "--garmin", "1", "--import-for-real"],
+])
+def test_the_real_imports_usage_errors_change_nothing(real_box: Box, flags: list[str]) -> None:
+    result = real_box.run(*flags)
+    assert result.returncode == 2, result.stdout
+    assert not real_box.sandbox.calls()
+    assert not real_box.unpacked.exists()
+    assert manifest(real_box) == []
+
+
+def test_the_real_import_unpacks_both_backs_up_the_database_then_imports_and_waits(real_box: Box) -> None:
+    box = real_box
+    result = box.run(*REAL, "--athlete-id", "3")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr == ""
+    # The order: Strava's unpacking, Garmin's, the dump (read back), and only then the import.
+    calls = [call for call in box.sandbox.calls() if not call.startswith("systemctl")]
+    assert [call.split()[0] for call in calls] == ["systemd-run", "systemd-run", "pg_dump", "pg_restore",
+                                                   "systemd-run"]
+    web_call = calls[-1]
+    assert "--unit=trailden-import-both" in web_call.split()  # a second one can't start while it runs
+    found = re.search(r"import_both --strava (\S+) --garmin (\S+) --import-for-real --strava-number 2 "
+                      r"--garmin-number 1 --wait-minutes 60 --athlete-id 3$", web_call)
+    assert found is not None, web_call
+    assert (box.sandbox.fake / "web-folders").read_text().splitlines() == [
+        f"there: {Path(found.group(1)).name}", f"there: {Path(found.group(2)).name}"]
+    out = result.stdout
+    steps = [line for line in out.splitlines() if line.startswith("Step ")]
+    assert [line[:12] for line in steps] == ["Step 1 of 3:", "Step 1 of 3:", "Step 2 of 3:", "Step 3 of 3:"]
+    assert re.search(r"^backup \(pre-import, 1 MB, 1 kept\): +ok$", out, re.MULTILINE), out
+    assert re.search(r"^import, step 2 \(the backup\): +ok$", out, re.MULTILINE), out
+    assert re.search(r"^import, step 3 \(#2 and #1\): +ok$", out, re.MULTILINE), out
+    assert out.index("import, step 2 (the backup)") < out.index("TRAILDEN BOTH IMPORTS, REAL")
+    assert "everything from TRAILDEN BOTH IMPORTS on" in out
+    # The dump is one backup.sh made: in the folder, in the manifest (so restore.sh takes it), named.
+    [line] = manifest(box)
+    name, _, _, kind, _ = line.split()
+    assert re.fullmatch(PRE_IMPORT, name)
+    assert kind == "pre-import"
+    assert (box.sandbox.backups / name).read_text() == "a made-up dump, number 1\n"
+    assert f"The database as it was before this import is the dump {name}" in out
+    assert "kind=pre-import" in (box.sandbox.state / "backup-result").read_text().splitlines()
+    assert not list(box.sandbox.locks.glob("import-backup.*"))
+    assert box.stamps() == []
+    assert out.count("The unpacked files were removed.") == 1
+    for marker in [*MARKERS, "mailzz", f"{box.inbox}/"]:
+        assert marker not in out + result.stderr + "".join(calls), marker
+
+    # Run again (the web command then writes nothing: tested with it): another dump first, the same steps.
+    time.sleep(1.1)  # the dump's name is its second
+    again = box.run(*REAL, "--wait-minutes", "5")
+    assert again.returncode == 0, again.stdout
+    assert box.sandbox.calls()[-1].endswith(" --wait-minutes 5")
+    names = [line.split()[0] for line in manifest(box)]
+    assert len(set(names)) == 2
+    assert all(re.fullmatch(PRE_IMPORT, name) for name in names)
+    assert re.search(r"^backup \(pre-import, 1 MB, 2 kept\): +ok$", again.stdout, re.MULTILINE)
+
+
+def test_a_failed_backup_stops_the_real_import_before_anything_is_imported(real_box: Box) -> None:
+    box = real_box
+    box.sandbox.switch("dump-fails")
+    result = box.run(*REAL)
+    assert result.returncode == 1, result.stdout
+    assert re.search(r"^backup: +FAILED: pg_dump didn't finish", result.stdout, re.MULTILINE), result.stdout
+    assert re.search(r"^import, step 2 \(the backup\): +FAILED: no backup, no import\. Nothing was "
+                     r"imported\.", result.stdout, re.MULTILINE), result.stdout
+    assert "run it again: ops/import.sh both --strava 2 --garmin 1 --import-for-real" in result.stdout
+    assert not any("trailden-web" in call for call in box.sandbox.calls())  # the import never started
+    assert "Step 3" not in result.stdout
+    assert manifest(box) == []
+    assert box.stamps() == []
+    assert "The unpacked files were removed." in result.stdout
+    assert not list(box.sandbox.locks.glob("import-backup.*"))
+
+
+def test_a_real_import_that_fails_says_what_stays_and_names_the_dump(real_box: Box) -> None:
+    box = real_box
+    box.sandbox.switch("web-fails")
+    result = box.run(*REAL)
+    assert result.returncode == 1
+    assert re.search(r"^import, step 3 \(#2 and #1\): +FAILED: exit 1\.", result.stdout, re.MULTILINE)
+    assert "running it again goes on from there (it stores nothing twice): ops/import.sh both --strava 2 " \
+           "--garmin 1 --import-for-real" in result.stdout
+    [line] = manifest(box)
+    assert f"The database as it was before this import is the dump {line.split()[0]}" in result.stdout
+    assert box.stamps() == []
+
+
+def test_no_import_starts_while_an_import_of_both_still_runs(real_box: Box) -> None:
+    box = real_box
+    box.sandbox.switch("active-trailden-import-both.service")
+    for args in (REAL, ["both", "--strava", "2", "--garmin", "1", "--dry-run"], ["strava", "2", "--dry-run"]):
+        result = box.run(*args)
+        assert result.returncode == 75, args
+        assert "an import of both exports is still running" in result.stdout
+        assert "ops/manage.sh merge_audit" in result.stdout
+        assert not box.calls()
+    assert manifest(box) == []
+
+
+def test_a_wrong_kind_stops_the_real_import_before_the_backup(real_box: Box) -> None:
+    result = real_box.run("both", "--strava", "1", "--garmin", "2", "--import-for-real")  # mixed up
+    assert result.returncode == 4, result.stdout
+    assert "archive #1: this looks like a Garmin export" in result.stdout
+    assert not any(call.startswith("pg_dump") for call in real_box.sandbox.calls())
+    assert manifest(real_box) == []
+    assert real_box.stamps() == []
+
+
+def test_a_stop_during_the_real_import_says_it_goes_on_and_where_its_check_is(real_box: Box) -> None:
+    box = real_box
+    write_script(box.sandbox.bin / "systemd-run", SLOW_WEB)
+    process = subprocess.Popen([str(OPS / "import.sh"), *REAL],  # noqa: S603
+                               env=box.sandbox.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not (box.sandbox.fake / "web-started").exists():
+            assert time.monotonic() < deadline, "step 3 never started"
+            assert process.poll() is None, process.communicate()
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGINT)
+        out, _ = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert process.returncode == 130
+    first, second = box.stamps()
+    assert "THE IMPORT GOES ON without this terminal (the unit trailden-import-both)" in out
+    assert f"rm -r {first} {second}" in out
+    assert "Its check, when it has ended: ops/manage.sh merge_audit" in out
 
 
 @pytest.mark.parametrize("names", [("1", "1"), ("a_garmin_zorbald.quixley@mailzz.example.zip", "1")])

@@ -35,6 +35,7 @@ from trailden_engine.testing.archives import (
     build_combined_exports,
     build_garmin_export,
     build_strava_export_sharing,
+    build_twice_exports,
     garmin_workout_fit,
 )
 from trailden_web.core.models import Athlete
@@ -58,8 +59,14 @@ from trailden_web.training.models import (
 CLEAN = {merge.NEEDS_MERGE: 0, "stored_together_against_the_rule": 0, "primary_not_the_rules": 0,
          "workouts_with_files_and_no_primary": 0, "read_files_in_no_workout": 0}
 # The made-up exports together: Garmin's 14 files and 3 simple workouts, Strava's 7 files and 3 rows without a
-# file; one file is the same bytes, one the same file_id, one simple workout is in both lists.
-WORKOUTS = 17 + 10 - 3
+# file; one file is the same bytes, one the same file_id, one simple workout is in both lists, and Strava's
+# two GPX files of one hike are the same workout twice in one export (part 4b).
+WORKOUTS = 17 + 10 - 3 - 1
+# The exports of the same workout twice in one export (``build_twice_exports``). Garmin's: 3 plain files, two
+# watches (one workout), a chain of three (three), a swim entered twice (one). Strava's own: a FIT and a GPX
+# (one), two FIT files (one), a FIT and a row by hand (two: counted), a swim entered twice (one), its ride and
+# its row by hand.
+TWICE_WORKOUTS = 3 + 1 + 3 + 1 + 1 + 1 + 2 + 1 + 2
 NOT_COMPARED = {"id", "athlete", "created_at", "updated_at", "streams_path"}
 VALUES = [f.name for f in Activity._meta.fields if f.name not in NOT_COMPARED]
 
@@ -138,7 +145,7 @@ def state(athlete: Athlete) -> dict[str, dict[str, str]]:
         }
     out["(files)"] = {raw.sha256[:12]: digest([
         raw.status, raw.error_code, raw.format, raw.fit_serial_number, raw.fit_time_created, raw.read_start,
-        raw.read_elapsed_s, raw.read_family, raw.read_distance_m, sources[raw.pk],
+        raw.read_elapsed_s, raw.read_family, raw.read_distance_m, raw.read_samples, sources[raw.pk],
         ActivitySource.objects.of(athlete).filter(raw_file=raw).exists()])
         for raw in RawFile.objects.of(athlete)}
     out["(all)"] = {
@@ -186,9 +193,65 @@ def sha_of(data: bytes) -> str:
 Step = Callable[[Athlete], Any]
 
 
+@pytest.fixture
+def twice(tmp_path: Path) -> Exports:
+    """The exports of the same workout twice in one export (part 4b), unpacked and read."""
+    built = build_twice_exports(tmp_path / "garmin.zip", tmp_path / "strava.zip")
+    unpack(built.garmin.path, tmp_path / "unpacked-garmin")
+    unpack(built.strava.path, tmp_path / "unpacked-strava")
+    return Exports(built.garmin, built.strava, garmin.analyse(tmp_path / "unpacked-garmin"),
+                   strava.analyse(tmp_path / "unpacked-strava"))
+
+
 @pytest.mark.django_db
 def test_the_exports_end_the_same_in_either_order_with_the_jobs_in_any_order_and_imported_again(
         exports: Exports) -> None:
+    order_gate(exports, WORKOUTS, "order")
+
+
+@pytest.mark.django_db
+def test_the_same_workout_twice_in_one_export_ends_the_same_in_every_order(twice: Exports) -> None:
+    """The order gate over the exports of part 4b's cases: two files of one export within 2 min (a FIT and a
+    GPX; two FIT files with other sample counts; two watches, one of them in the other export too), a file
+    and an entry of one export, two entries of one export (in each list), a chain of three with its middle
+    one in the other export too."""
+    assert strava.refusal(twice.strava_analysis) is None
+    assert garmin.refusal(twice.garmin_analysis) is None
+    athlete = order_gate(twice, TWICE_WORKOUTS, "twice")
+    dry = merge.decide([*strava.merge_members(twice.strava_analysis),
+                        *garmin.merge_members(twice.garmin_analysis)])
+    stored = merge_entered.stored_decision(athlete.pk)
+    assert dry.summary() == stored.summary()
+    tiers = Counter(group.tier for group in dry.groups)
+    assert tiers[merge.TIER_SAME_SOURCE_TWICE] == 5  # two watches, FIT and GPX, two FITs, a swim in each list
+    counted = Counter(item.code for item in dry.counted)
+    assert counted[merge.SAME_SOURCE_CHAIN] == 1
+    assert counted[merge.OVERLAP_SAME_SOURCE_FILE_AND_ENTERED] == 1  # the fallback: counted, not joined
+    # The better file shows: Garmin's two watches by the samples, Strava's FIT over its GPX, the denser FIT.
+    by_key = {w.key: w for w in twice.garmin.workouts}
+    shown = {w.id: w.name for w in activities_read.page(athlete, 0, 200).items}
+    watches = ActivitySource.objects.of(athlete).get(
+        raw_file__sha256=sha_of(garmin_workout_fit(by_key["two_watches"])))
+    assert (watches.primary, watches.tier) == (True, merge.TIER_SAME_SOURCE_TWICE)
+    assert ActivitySource.objects.of(athlete).filter(activity_id=watches.activity_id).count() == 2
+    assert shown[watches.activity_id] == f"{PERSONA.first_name} on Strava"  # Strava's name, as ever
+    joined = ActivitySource.objects.of(athlete).filter(tier=merge.TIER_SAME_SOURCE_TWICE)
+    primaries = set(joined.filter(primary=True).values_list("raw_file__format", flat=True))
+    others = sorted(joined.filter(primary=False).values_list("raw_file__format", flat=True))
+    assert primaries == {"fit"}
+    assert others == ["fit", "fit", "gpx"]
+    # The swim entered twice, in each list: one simple workout with two entries of one source.
+    for kind in (ConnectionKind.STRAVA_ARCHIVE.value, ConnectionKind.GARMIN_EXPORT.value):
+        twice_entered = SourceRecord.objects.of(athlete).filter(connection__kind=kind,
+                                                                tier=merge.TIER_SAME_SOURCE_TWICE)
+        assert twice_entered.count() == 2
+        assert len(set(twice_entered.values_list("activity_id", flat=True))) == 1
+
+
+def order_gate(exports: Exports, workouts: int, label: str) -> Athlete:
+    """Both exports imported in either order, with the jobs in any order, each imported again: the same
+    workouts, values, primaries, names, ratings, tier codes and derived rows every time, and a further import
+    writes nothing. Returns the last athlete."""
     def from_strava(athlete: Athlete) -> Any:
         return strava.import_for_real(athlete, exports.strava_analysis)
 
@@ -216,12 +279,12 @@ def test_the_exports_end_the_same_in_either_order_with_the_jobs_in_any_order_and
     ]
     first: dict[str, dict[str, str]] | None = None
     for number, steps in enumerate(scenarios):
-        athlete = Athlete.objects.create(email=f"order{number}@example.invalid")
+        athlete = Athlete.objects.create(email=f"{label}{number}@example.invalid")
         for step in steps:
             step(athlete)
         assert queued() == []
         found = state(athlete)
-        assert Activity.objects.of(athlete).count() == WORKOUTS, number
+        assert Activity.objects.of(athlete).count() == workouts, number
         assert merge_entered.audit(athlete.pk) == CLEAN, number
         if first is None:
             first = found
@@ -235,6 +298,7 @@ def test_the_exports_end_the_same_in_either_order_with_the_jobs_in_any_order_and
         assert queued() == []
         assert all(c["files_new"] == 0 and c["files_stored_already_new_to_this_source"] == 0 for c in counts)
         assert differences(first, state(athlete)) == [], number
+    return athlete
 
 
 @pytest.mark.django_db
@@ -286,16 +350,23 @@ def test_what_the_merge_makes_of_the_made_up_exports(exports: Exports, athlete: 
                                                              pytest.approx(19200.0))
     assert shown[spin.pk] == strava_name
 
-    # Everything else stays apart and is counted for the review list (part 4b).
+    # Strava's two GPX of the one hike are the same workout twice in one export (part 4b): one workout, the
+    # one with more samples the primary (the earlier, when they have as many).
+    hike = ActivitySource.objects.of(athlete).filter(tier=merge.TIER_SAME_SOURCE_TWICE)
+    assert sorted(hike.values_list("raw_file__format", "primary")) == [("gpx", False), ("gpx", True)]
+    assert len(set(hike.values_list("activity_id", flat=True))) == 1
+    assert shown[hike[0].activity_id] == strava_name
+
+    # Everything else stays apart and is counted.
     decision = merge_entered.stored_decision(athlete.pk)
     assert Activity.objects.of(athlete).count() == len(decision.groups) == WORKOUTS
     tiers = Counter(group.tier for group in decision.groups)
-    assert (tiers[merge.TIER_SAME_BYTES], tiers[merge.TIER_SAME_FILE_ID], tiers[merge.TIER_ENTERED_PAIR]) == (
-        1, 1, 1)
+    assert (tiers[merge.TIER_SAME_BYTES], tiers[merge.TIER_SAME_FILE_ID], tiers[merge.TIER_ENTERED_PAIR],
+            tiers[merge.TIER_SAME_SOURCE_TWICE]) == (1, 1, 1, 1)
     counted = Counter(item.code for item in decision.counted)
-    assert counted[merge.FUZZY_FILES] == 3  # a GPX of a Garmin run, and two GPX of a Garmin hike
+    assert counted[merge.FUZZY_FILES] == 2  # a GPX of a Garmin run; Strava's hike (two GPX) of Garmin's
     assert counted[merge.FUZZY_FILE_AND_ENTERED] >= 2  # a row by hand over a file; a file over a list entry
-    assert counted[merge.OVERLAP_SAME_SOURCE_FILES] == 1  # Strava's two GPX of the one hike
+    assert counted[merge.OVERLAP_SAME_SOURCE_FILES] == 0  # Strava's two GPX of the one hike: joined now
     assert merge_entered.audit(athlete.pk) == CLEAN
 
 
@@ -320,7 +391,7 @@ def combined(tmp_path: Path) -> Combined:
 def facts(member: merge.Member) -> tuple[object, ...]:
     """A member's facts, without its ``ref`` (a sha256 in the dry run, a row's id in the database)."""
     return (member.source, member.entered, member.fmt, member.sha256, member.file_id, member.start,
-            member.elapsed_s, member.family, member.distance_m, member.read)
+            member.elapsed_s, member.family, member.distance_m, member.read, member.samples)
 
 
 def unmatched(one: list[merge.Member], other: list[merge.Member]) -> list[str]:
@@ -365,7 +436,13 @@ def test_the_rule_over_the_two_folders_says_what_the_import_stores(combined: Com
     links = garmin.link_kinds(combined.garmin_analysis)
     samples = both.samples_of(combined.strava_analysis, combined.garmin_analysis)
     assert both.merge_sections(dry, links, samples) == both.merge_sections(stored, links, samples)
-    assert len(dry.groups) == Activity.objects.of(athlete).count() == 48
+    # 48 before part 4b; five fewer by the same workout twice in one export (three files on one key are one
+    # workout, as are Strava's two GPX of a hike, Garmin's two watches and a swim entered twice), and the ten
+    # workouts of the part 4b cases.
+    assert len(dry.groups) == Activity.objects.of(athlete).count() == 48 - 5 + 10
+    tiers = Counter(group.tier for group in dry.groups)
+    assert tiers[merge.TIER_SAME_SOURCE_TWICE] == 3 + 5
+    assert Counter(item.code for item in dry.counted)[merge.SAME_SOURCE_CHAIN] == 1
 
     # The same workouts, file by file: each group's contents and its primary's content.
     with_files = sorted((tuple(sorted(group.contents)), group.primary.sha256, group.link_tier)

@@ -24,9 +24,14 @@ fi
 # systemd runs the command as a unit of its own, not as a child of this script: whatever ends this script (Ctrl-C,
 # the time limit update.sh gives a bootstrap) does not end the command. For "migrate" that matters, so it gets a
 # fixed unit name: update.sh stops it by that name after a bootstrap that was cut off, and
-# "systemctl stop trailden-migrate" does the same by hand. Every other command gets a name systemd makes up.
+# "systemctl stop trailden-migrate" does the same by hand. "import_both" (both exports together: the dry run, and
+# the real import, which goes on when its terminal is closed) has a fixed name too, so a second one can't start
+# while one runs: systemd refuses a name that is in use. Every other command gets a name systemd makes up.
+# The unit has no time limit and no memory limit of its own (systemd-run sets none unless asked): a command runs
+# as long as it needs, the real import of both and its wait for the worker included.
 unit=()
 if [[ $1 == migrate ]]; then unit=(--unit="$MIGRATE_UNIT"); fi
+if [[ $1 == import_both ]]; then unit=(--unit="$IMPORT_BOTH_UNIT"); fi
 exec systemd-run --quiet --pipe --wait --collect \
     "${unit[@]}" \
     --uid="$APP_UID" --gid="$APP_UID" \

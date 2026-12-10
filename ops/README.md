@@ -8,7 +8,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 |---|---|
 | `bootstrap.sh` | Checks the container, then installs what is missing, starts the web app and the worker, and checks they answer. Safe to run again. `--preflight` only checks (and leaves nothing behind). `--non-interactive` asks no question (the Garmin key prompt is skipped): `update.sh` uses it. One at a time, and never while an update runs (a lock). Exit code `0`: every step worked; `1`: a core step failed; `3`: only the optional steps (`recompute`, `tunnel package`, `tunnel`) failed, and the app runs. |
 | `update.sh` | Looks for a newer release and updates to it, with a backup first and a rollback if it fails. The status page's buttons start it. `update.sh --check` only looks, `update.sh vN.N.N` updates by hand. See "Updates". |
-| `backup.sh` | Dumps the database to the NAS dataset and enters the dump in the manifest. The nightly timer runs it. See "Backups". |
+| `backup.sh` | Dumps the database to the NAS dataset and enters the dump in the manifest. The nightly timer runs it; `update.sh` and `import.sh` (before the real import) take one first. See "Backups". |
 | `restore-test.sh` | Proves the newest backup restores: into a scratch database, then compares the row counts. The monthly timer runs it. |
 | `restore.sh <dump>` | Replaces the live database with a dump that `backup.sh` made. For a disaster: see "After a disaster" (`--unlisted`). |
 | `set-secret.sh garmin` | Asks for the Garmin key (hidden) and stores it. Run again to replace it. |
@@ -16,8 +16,8 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `set-config.sh access` | Asks for your Cloudflare team name, the Access application's AUD tag and your email (not secret, so they show as you type; nothing is printed back), checks them with the app's own rules, saves them in `app.env` and restarts the web app. |
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
-| `import.sh strava N --dry-run` | Imports one of your export ZIPs, for now the Strava archive and only as a **dry run**: it writes nothing and prints counts and fixed codes only (safe to paste). The real import waits for the Garmin importer and the merge. Without an argument it lists the inbox. See "Importing an export". |
-| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. No terminal, so not for commands that ask questions. |
+| `import.sh` | Imports your export ZIPs (Strava's and Garmin's). `strava N --dry-run`, `garmin N --dry-run` and `both --strava N --garmin M --dry-run` are **dry runs**: they write nothing and print counts and fixed codes only (safe to paste). `both --strava N --garmin M --import-for-real` is **the real import of both exports together** (a backup of the database first, then the import, a wait for the worker and the merge's check). One export alone is never imported for real. Without an argument it lists the inbox. See "Importing an export". |
+| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
 | `keys/cloudflare-main.gpg` | The key that signs Cloudflare's package repository. The NAS copies it from here and never downloads it (see "The signing key" below). |
 
@@ -408,7 +408,7 @@ reads as `never`; anything else that is wrong reads as `unknown`. Nothing of a f
 | `/var/lib/trailden-state/update-available` | one line: the newest release tag the last check found (`v0.10.0`) | `update.sh --check` |
 | `/var/lib/trailden-state/update-check` | `time`, `outcome` = `ok`, `fetch_failed` or `no_tags`, `step` = `none`, `fetch` or `tag_moved` | `update.sh --check` |
 | `/var/lib/trailden-state/update-result` | `time`, `from`, `to`, `outcome`, `step`, `restored` | `update.sh` |
-| `/var/lib/trailden-state/backup-result` | `time`, `outcome` = `ok`, `dump_failed` or `write_failed`, `kind` = `nightly` or `pre-update`, `size_mb`, `kept` (dumps in the manifest), `unlisted_files` (dump-shaped files in the folder that the manifest does not list) | `backup.sh` |
+| `/var/lib/trailden-state/backup-result` | `time`, `outcome` = `ok`, `dump_failed` or `write_failed`, `kind` = `nightly`, `pre-update` or `pre-import`, `size_mb`, `kept` (dumps in the manifest), `unlisted_files` (dump-shaped files in the folder that the manifest does not list) | `backup.sh` |
 | `/var/lib/trailden-state/restore-test-result` | `time`, `outcome` = `ok`, `count_mismatch`, `restore_failed`, `no_backup` or `no_space`, `tables`, `mismatched`, `mismatched_tables` (names, comma separated), `migrations` = `same`, `differ` or `unknown`, `unlisted_files` | `restore-test.sh` |
 | `/var/lib/trailden-state/backups` | the manifest (not read for its words: the status page counts the dumps it lists that are in the folder) | `backup.sh` |
 
@@ -593,7 +593,8 @@ cut short), made mode 640, renamed to
 (root's own: the app user can't write it). The size and sha256 in the manifest are **root's own**: root takes them from the
 bytes on their way from `pg_dump` to the file, not from the file afterwards. After the rename the file in the folder must have
 exactly that size and sha256; if it hasn't (the app put another file in its place while it was written, or the disk did not
-keep it), it is removed, nothing is listed and the run is a `write_failed`. The update's dump has `-pre-update` before `.dump`. If the manifest can't be written
+keep it), it is removed, nothing is listed and the run is a `write_failed`. The update's dump has `-pre-update` before `.dump`, and the one
+`ops/import.sh` takes before the real import of both exports (`ops/backup.sh --before-import`) has `-pre-import`. If the manifest can't be written
 the new dump is removed again and the run is a `write_failed`. `pg_dump` has a time limit of its own, **10 minutes**: a
 dump that hangs (a lock it waits for, a stalled disk) fails as `dump_failed` and gives the database lock back, instead of
 holding it until the unit's hour is up. The limit runs as the app user, like `pg_dump` itself, so a taken-over app can
@@ -631,7 +632,8 @@ touches only names of exactly that shape (anything else in the folder is left al
 - the newest 14 nightly dumps,
 - and the newest nightly dump of each of the 12 newest months that have one (the current month is one of them; a gap
   in the backups doesn't cost the history before it),
-- and, apart from those, the newest 5 pre-update dumps.
+- and, apart from those, the newest 5 pre-update dumps,
+- and the newest 3 pre-import dumps (the ones taken before a real import of both exports).
 
 The dump the monthly restore test takes (`--fresh`) is a nightly dump like any other: it counts among the 14. Only
 dumps the manifest lists, and whose content is unchanged, are ever deleted. So the dumps that were in the folder before
@@ -775,11 +777,12 @@ export** (each says what it should print):
 
 ## Importing an export
 
-**For now: the Strava and the Garmin archive, as dry runs.** Ákos' decision (8 Dec): nothing is imported for real
-until the merge of the same workout from both sources exists; then both exports go in at once. Garmin's dry run
-(importer part 3) and its compare with Strava's export are below, "Garmin's export, and the compare"; the dry run
-of both together, with the merge, after it, "Both exports together". Until then
-`ops/import.sh` runs the Strava importer as a **dry run**: it reads the whole archive, says what the real import
+**The Strava and the Garmin archive: each as a dry run, and both together for real.** Ákos' decisions (8 and 9
+Dec): one export alone is never imported for real; both go in at once, with the merge of the same workout from both
+sources. Garmin's dry run (importer part 3) and its compare with Strava's export are below, "Garmin's export, and
+the compare"; the dry run of both together, with the merge, after it, "Both exports together"; **the real import**
+after that, "The real import of both exports". For one export
+`ops/import.sh` runs the importer as a **dry run**: it reads the whole archive, says what the real import
 would do, and **writes nothing** (no row in the database, no file in the data folder, no report file). It prints
 counts and fixed codes only, so you can paste it. Its first run (9 Dec) answered the inventory's open questions (764
 rows with a file, 126 without; the date shape; every type known; the TCX cause, since fixed). Since importer part 2 it
@@ -842,17 +845,11 @@ type word):
   created), none (the fuzzy tier comes with the merge); and how many of the rows' Strava records are stored. With
   no athlete yet (nobody has logged in): one line that says so.
 
-**The real import waits.** `ops/import.sh strava 1` without `--dry-run` is refused (exit 2) and says so. It runs only
-with the deliberate switch `--real-import-before-the-merge`, which the web command (`trailden-web import_strava`) needs
-too: a long name nobody types by accident. It is built and tested on made-up data, but **don't use it before the
-Garmin importer and the merge are there**: a workout imported now would not be merged with Garmin's copy of it later.
-At its end it prints, after its counts, **the merge against the stored workouts** (importer part 4a): the merge's
-own audit under fixed words (`two_existing_workouts`, `stored_together_against_the_rule`, `primary_not_the_rules`,
-`workouts_with_files_and_no_primary`, `read_files_in_no_workout`), then the files still waiting to be read and the
-jobs waiting for the worker. All 0 once nothing waits (`two_existing_workouts` aside: part 4b's); while files or
-jobs wait, the counts can still change. A `stored_together_against_the_rule`, `primary_not_the_rules` or
-`read_files_in_no_workout` that stays above 0 once nothing waits (a job of the merge that never ran) is put right
-by the update's recompute (`ops/manage.sh recompute`, plain: no `--all` needed).
+**One export alone is never imported for real.** `ops/import.sh strava 1` without a mode is refused (exit 2) and
+says so; so is `--import-for-real` without `both`, and the old switch `--real-import-before-the-merge` (importer
+part 4b removed the single-export real mode: a workout imported from one export alone would wait for its other copy).
+The web commands `trailden-web import_strava` and `import_garmin` are dry runs only too (the old switch:
+`refused: both_exports_go_in_together`). The real import is `ops/import.sh both ... --import-for-real`, below.
 
 What the script does: the inbox list and the number as `inventory.sh` (the same code, the same refusals); it takes the
 **inventory's lock** and refuses while an inventory or an import unit still runs (both unpack into the same folder and
@@ -946,12 +943,11 @@ never a name, date, id, place, e-mail, file name, type word or value.
   a file that overlap a Garmin workout with a file, only one from Garmin's list, or none; Strava's files that match no
   Garmin file, by type.
 
-**The real import waits**, as Strava's: `ops/import.sh garmin 1` without `--dry-run` is refused (exit 2); the switch
-is the same `--real-import-before-the-merge` (with `--compare` it is refused). When it runs, it stores each activity
-file once (with its Garmin activity id when it is linked, with none when it is not), keeps Garmin's name for a linked
-entry, does **not** store the `no_samples` files, and makes a simple workout of each entry with no file or with a
-`no_samples` file; it refuses while a unit it would read is not backed by the counts (`units_not_confirmed`). At its
-end it prints the merge's audit, as Strava's (above).
+**Garmin's export alone is a dry run only**, as Strava's. In the real import of both (below) each activity file is
+stored once (with its Garmin activity id when it is linked, with none when it is not), Garmin's name is kept for a
+linked entry, the `no_samples` files are **not** stored, and each entry with no file or with a `no_samples` file
+becomes a simple workout; the import is refused, before anything is written, while a unit it would read is not
+backed by the counts (`units_not_confirmed`).
 
 What only the NAS can show: the real numbers (how many link and how; Garmin's units; whether the quick look agrees with
 the full decoder on all 528; the family and offset counts; the 4 `no_samples` files and whether Strava has them; the
@@ -975,9 +971,9 @@ ops/import.sh both --strava 2 --garmin 1 --dry-run     # Strava's ZIP, #2 today;
 ```
 
 The two names are flags (either order; the number or the file name, as for the other modes), so the two exports
-can't be mixed up; both are needed, and the same archive twice is refused. **A dry run only**: `ops/import.sh both`
-without `--dry-run`, or with the real switch, is refused (exit 2): the real import of both together comes with
-importer part 4b. The same options as the others (`--keep`, `--athlete-id`, the limits, `--memory-gb`); not
+can't be mixed up; both are needed, and the same archive twice is refused. **A mode is needed**: `ops/import.sh both`
+without `--dry-run` or `--import-for-real` is refused (exit 2) and names both (the real import: the next section).
+The same options as the others (`--keep`, `--athlete-id`, the limits, `--memory-gb`); not
 `--compare` (both are read anyway). Step 1 unpacks Strava's ZIP, checks it looks like Strava's, then unpacks
 Garmin's and checks it looks like Garmin's (a wrong one: exit 4, the same three sentences, and nothing more is
 unpacked or read). Step 2 is `trailden-web import_both --strava <folder> --garmin <folder> --dry-run
@@ -997,12 +993,15 @@ import would store (a test checks them against a real import of made-up exports,
   layout_changed, Garmin's units_not_confirmed` (the codes the real imports refuse with: `layout_changed` for
   Strava's, `list_file_refused`, `units_not_confirmed` for Garmin's; no value).
 - **the rule over both exports**: workouts in all; by why their records are together (`alone`, `same_bytes`: the
-  same file in both exports, `same_file_id`: the same recording in other bytes, `entered_pair`: a hand-entered row
-  and a Garmin list entry of one session); which copy shows (the primary) by export and format; the files the engine
-  can't read (in no workout); and what is **counted, not joined**: `file_id_same_source` (one export has two files
-  of one recording), `file_id_starts_differ` (a placeholder serial number), `entered_several_candidates`,
+  same file in both exports, `same_file_id`: the same recording in other bytes, `same_source_twice`: the same
+  workout twice in one export (part 4b, below), `entered_pair`: a hand-entered row and a Garmin list entry of one
+  session); which copy shows (the primary) by export and format; the files the engine can't read (in no workout);
+  and what is **counted, not joined**: `file_id_starts_differ` (a placeholder serial number: files with one
+  file_id whose starts are more than 2 min apart), `same_source_chain` (three records of one export in a row whose
+  ends start more than 2 min apart: none of them joined), `entered_several_candidates`,
   `fuzzy_files_of_two_sources` and `fuzzy_file_and_entered_of_two_sources` (near in time, the same kind, but no
-  shared id: part 4b asks you), `overlap_of_two_sources`, and the overlaps inside one export (below).
+  shared id, in two exports), `overlap_of_two_sources`, and the overlaps inside one export (below).
+  (`file_id_same_source` is gone: two files of one export with one file_id and the same start are joined now.)
 - **the workouts by what they hold**: in both exports, only Garmin's, only Strava's, each with a file or without
   (a hand-entered row or a list entry). Your 9 Dec numbers estimated about 892 workouts: this says it exactly.
 - **Garmin's files by how they linked to Garmin's list**: within 5 s (or by the file's name), only within 1 min (the
@@ -1012,19 +1011,128 @@ import would store (a test checks them against a real import of made-up exports,
   the starts are (0 s, up to 1, 10, 60, 120 s), the elapsed times (0 s, up to 1, 10, 60 s, more), the distances
   (both missing, one missing, up to 0.1 %, 1 %, 5 %, more), and which file has more samples (Garmin's, Strava's,
   equal). Garmin's copy is the one shown either way; this says how different Strava's is.
-- **the overlaps inside one export** (counted, never joined: **you decide in part 4b**): per export, two files, a
-  file and a hand-entered row (or list entry), or two entries, whose times meet; each split into "starts within 2
-  min, same family" (most likely one workout twice: a double upload, phone and watch, a row entered twice) and
-  "other overlap" (two different things at once, or a pause: a walk inside a ride). Two workouts that are **each in
-  both exports** (most of your Garmin recordings are) overlap inside Strava's and inside Garmin's at once: such a
-  pair is counted once, on the "both exports (each workout in both)" lines, not on Strava's or Garmin's. All these
-  lines add up to the three `overlap_in_one_source_*` counts above.
+- **the same workout twice in one export** (`same_source_twice`, part 4b: **joined**): two files of one export, or
+  two hand-entered rows (list entries) of one, of the same family, whose times meet and whose starts are at most 2
+  minutes apart. How many workouts; by the export that holds it twice and the kind (`twice in Strava's, files`, ...;
+  "both exports" when each export holds it twice); how many extra copies stay stored and attached; and what picked
+  the copy that shows: a FIT over a GPX or TCX, the other export's better-ranked file (Garmin's export before
+  Strava's), more samples, or the fixed tie break (the earlier start, then the shorter time, the shorter distance,
+  the file's hash). The last line counts the chains (not joined). Your one Strava pair is on `twice in Strava's,
+  files`.
+- **the overlaps inside one export that stay counted, not joined**: the first line is their sum (**0 on your
+  exports is the answer "no overlap inside one export left counted"**); then per export, two files, a file and a
+  hand-entered row (or list entry), or two entries, whose times meet; each split into "starts within 2 min, same
+  family" and "other overlap" (two different things at once, or a pause: a walk inside a ride). Two files, or two
+  entries, on a "starts within 2 min, same family" line are a **chain** (else they would be joined); **a file and
+  an entry of one export are never joined**, whatever their starts (they stay two workouts: your exports have none
+  within 2 min). Two workouts that are **each in both exports** overlap inside Strava's and inside Garmin's at
+  once: such a pair is counted once, on the "both exports (each workout in both)" lines. All these lines add up
+  to the three `overlap_in_one_source_*` counts above.
 
-What only the NAS can show: all of the merge section's numbers on your exports (how many workouts in all; whether the
-second pass links your 3 files and whether they are the 3 Strava lacks; how the 143 pairs differ; the overlaps
-inside each export, which part 4b will ask you about); how long step 2 takes (both readings, about the two single dry
-runs' time together); that it fits the memory of `manage.sh`'s unit (each reading keeps small facts per file, about
-a few MB for both at once; the peak is one file's reading).
+What only the NAS can show: all of the merge section's numbers on your exports (how many workouts in all: 891 is
+expected, one fewer than on 9 Dec, with `workouts, same_source_twice: 1` and `overlaps inside one export left
+counted: 0`; how the 143 pairs differ); how long step 2 takes (both readings, about the two single dry runs' time
+together); that it fits the memory of `manage.sh`'s unit (each reading keeps small facts per file, about a few MB
+for both at once; the peak is one file's reading).
+
+### The real import of both exports (importer part 4b)
+
+```
+ops/import.sh both --strava 2 --garmin 1 --dry-run           # first: read its merge section
+ops/import.sh both --strava 2 --garmin 1 --import-for-real   # then: the real import (the deliberate switch)
+```
+
+Both exports go in together (Ákos, 9 Dec). The numbers are the inbox list's (`ops/import.sh`), as for the dry run.
+Other options: `--keep`, `--athlete-id N`, the unpacking's limits, and `--wait-minutes N` (how long it waits for
+the worker at most; 60 without it). **Three steps:**
+
+1. **Unpacking**, as the dry run's: Strava's ZIP, its kind checked, then Garmin's (a wrong one: exit 4, nothing
+   more happens).
+2. **A backup of the database**: `ops/backup.sh --before-import`, a dump like the nightly one (made by `pg_dump`,
+   read back whole, entered in the manifest), named `trailden-<UTC time>-pre-import.dump`, kind `pre-import`
+   (the rotation keeps the newest 3 of them, apart from the nightly and the pre-update dumps). **No whole dump, no
+   import**: if the backup fails, the script says `import, step 2 (the backup): FAILED: no backup, no import`,
+   removes the unpacked files and stops; nothing was imported.
+3. **The import**: `trailden-web import_both --strava <folder> --garmin <folder> --import-for-real` through
+   `ops/manage.sh`, under the fixed unit name `trailden-import-both` (so a second one can't start while one runs:
+   `import.sh` refuses with exit 75 while that unit is active, and systemd refuses the name). It
+   - **checks both exports before its first write**: the kinds again, then everything the real paths refuse
+     (Strava's layout changed: `layout_changed`; a list file of Garmin's that didn't read: `list_file_refused`;
+     units the counts don't back: `units_not_confirmed`; no athlete: `no_athlete`). If either export would be
+     refused it says `import_both: refused before anything was written: Strava's ..., Garmin's ...` and **nothing
+     is written**, of neither export. (The dry run's line `the real import: would not be refused` is the same
+     check.)
+   - imports **Strava's export, then Garmin's**, each as described above (files stored once, names kept, simple
+     workouts made), and prints each one's counts under `Strava's export (archive #N)` and `Garmin's export
+     (archive #M)`. The order only decides which import stores a file both hold; the merge ends the same either
+     way.
+   - **waits for the worker**: until no job of the athlete is waiting or running. A line every half minute:
+     `waiting for the worker: N jobs waiting or running, M files not read yet (S s)`. It ends with `done after S
+     s`, or `stopped after S s (the limit)` (`--wait-minutes`), or `stopped ...: nothing has moved for 10
+     minutes ... Is trailden-worker running?` (then look at `ops/manage.sh status-report`).
+   - prints **after the worker**: the files the engine refused (stored as failed: in no workout, a later engine
+     may read them), the jobs of the athlete that failed **since this import began** (and, on its own line, those
+     that had failed before it), and **the merge against the stored workouts**: `two_existing_workouts`,
+     `stored_together_against_the_rule`, `primary_not_the_rules`, `workouts_with_files_and_no_primary`,
+     `read_files_in_no_workout` (all 0 is right), the files still waiting to be read, the jobs still waiting.
+   - says in its last line whether that check is **final** (`This check is final: no job of this athlete is
+     waiting or running.`) or **PROVISIONAL** (jobs still wait: the numbers can change).
+
+Then the script names the dump (`The database as it was before this import is the dump trailden-...-pre-import.dump`)
+and removes the unpacked files. **Paste the report** (everything from `TRAILDEN BOTH IMPORTS` on): counts and fixed
+words only.
+
+**If the check was provisional** (the wait ran out, or the worker was down): nothing is wrong yet. When the worker
+is done (the status page shows no files waiting), print the check again: `ops/manage.sh merge_audit` (it reads
+only; with more than one athlete: `--athlete-id N`). Its last line says final or provisional the same way; its
+failed-jobs line counts every failed job the queue still holds.
+
+**If a count of the merge's check stays above 0 once it is final**: `stored_together_against_the_rule`,
+`primary_not_the_rules` or `read_files_in_no_workout` mean a job of the merge never ran (a job that failed is
+not tried again): run `ops/manage.sh recompute` (plain, no `--all`: it reads exactly those files again), wait for
+the worker, then `ops/manage.sh merge_audit`. `two_existing_workouts` above 0 means two workouts are one by the
+rule and **each carries an edit of yours**: a row with your edit is never deleted, so they are left for you (it
+can't happen on the first import). Failed jobs since the import began: paste the report.
+
+**Run again, it writes nothing a second time.** Every file is found by its content and every list entry by its
+id: the second run says `Nothing new: every file and every entry of both exports was stored already. This run
+wrote nothing.` (it still takes a backup first, and still prints the check). So a run that was cut off, or that
+failed halfway (the script says `running it again goes on from there`), is finished by running the same line
+again. Your own edits (a name, a sport, a rating) are never touched by an import.
+
+**If you close the terminal or press Ctrl-C during step 3**: the import goes on (it is a unit of its own); the
+script says so and where the unpacked files are (delete them when it has ended). Its check afterwards:
+`ops/manage.sh merge_audit`.
+
+**To go back to before the import** (you don't like what came in):
+
+```
+ops/restore.sh trailden-<UTC time>-pre-import.dump   # the name the import printed; you type RESTORE
+ops/manage.sh sweep_files                            # an hour later, or with --minutes 0
+```
+
+`restore.sh` stops the web app and the worker, replaces the database with the dump (it is in the manifest, so no
+`--unlisted`), migrates and starts them again. The database is then as it was before the import; **the imported
+files are still on the disk** (`/srv/training/data`, the workout files and their streams), named by no row:
+`sweep_files` deletes exactly those (files no row refers to; by default only ones older than an hour). Anything you
+did in the app after the import is gone with it. Jobs the import queued are in the dump's database no more.
+
+**Time and memory.** `ops/manage.sh` starts the command with `systemd-run` and sets **no time limit and no memory
+limit** on its unit (none of `RuntimeMaxSec`, `MemoryMax`), so the import and its wait run as long as they need;
+nothing had to change there. The import itself reads each export once, as the dry run (a few MB of facts, one
+file's reading at a time), and stores about 1,300 files and 650 entries; the worker then reads the files (286
+made-up files took about 40 s on the dev box, so a few minutes for 1,300 there; the NAS will say). The wait's own
+limit is `--wait-minutes` (60).
+
+What only the NAS can show: that the backup step works from `import.sh` (it is the nightly `backup.sh`, proven
+there, with another name); how long step 3 and the worker take on your exports; that the fixed unit name is
+accepted by its systemd and refused while in use; the real numbers of the report (`same_source_twice`: 1 workout,
+the check all 0, no failed job).
+
+**After a rolled-back update to a release before this one**: the older scripts don't know the kind `pre-import`.
+They skip its line in the manifest (and drop it the next time they rewrite the manifest), so that dump is no
+longer rotated or restorable by name there (the file stays; `ops/restore.sh --unlisted` takes it), and the status
+page of the older release shows the last backup as unknown until the next nightly one.
 
 ## After a disaster
 

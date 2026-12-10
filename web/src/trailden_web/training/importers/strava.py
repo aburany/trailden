@@ -750,7 +750,7 @@ def _keep_entered(athlete: Athlete, rows: list[RowFacts], counts: Counter[str]) 
             made = merge_entered.keep_entered(connection, new)
             counts["entered_new"] += made["new"]
             counts["entered_joined"] += made["joined"]
-            for key in ("unpaired", merge.NEEDS_MERGE):
+            for key in ("unpaired", "merged", merge.NEEDS_MERGE):
                 if made[key]:
                     counts[f"entered_{key}"] += made[key]
 
@@ -772,7 +772,7 @@ def merge_members(analysis: Analysis) -> list[merge.Member]:
             continue
         members[item.sha256] = merge_entered.file_member(
             item.sha256, source, fmt=facts.fmt, sha256=item.sha256, read=facts.read == "ok",
-            fit_id=facts.fit_id, span=facts.summary)
+            fit_id=facts.fit_id, span=facts.summary, samples=facts.samples)
     found = list(members.values())
     for number, row in enumerate(analysis.rows):
         workout = row.entered.workout if row.entered is not None else None

@@ -333,11 +333,18 @@ class StravaExport:
 
 
 def _strava_file(row: StravaRow, persona: Persona, index: int) -> bytes:
-    start = _START.replace(minute=index % 50)
+    """The file of the ``index``-th row. Each starts ten minutes after the one before and is two minutes long
+    at most, so no two are the same workout twice in one export (importer part 4b: files of one export, the
+    same family, whose times meet and whose starts are within 2 minutes, are one workout)."""
     if row.content == "same_as_first":
         index = 0  # the first row's recording, byte for byte
+    start = _START + timedelta(minutes=10 * index)
     if row.file.startswith("fit"):
-        return activity_fit(persona, index=index + 2)
+        return to_fit(Scenario(
+            (Leg(90, 3.0, heart_rate=persona.heart_rate - 40, power=persona.heart_rate, cadence=85,
+                 climb_m=3),),
+            start=start, origin=(persona.latitude, persona.longitude), serial_number=persona.serial,
+            product_name=persona.gear[0]))
     scenario = Scenario((Leg(120, 3.0, heart_rate=persona.heart_rate - 40),), "running", start=start,
                         origin=(persona.latitude, persona.longitude),
                         title=f"{persona.full_name} {persona.city}")
@@ -676,12 +683,24 @@ def settle_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
     the gate that kills an import at every point between its steps and imports again.
 
     - ``key_twice_on_strava``: in both exports (the same bytes); Strava's also holds a copy in other bytes on
-      its key, 20 s later (``same_bytes_and_copy``): Strava has two files of the key, so the rule joins
-      neither.
+      its key, 20 s later (``same_bytes_and_copy``): Strava has two files of the key. Part 4a joined neither;
+      since part 4b they are the one recording (their starts agree).
     - ``key_twice_on_garmin`` (in both, the same bytes) and ``key_twice_on_garmin_other`` (only Garmin's,
-      other bytes, the same watch and start: the same key): Garmin has two files of the key.
+      other bytes, the same watch and start: the same key): Garmin has two files of the key (one workout
+      since part 4b).
     - The plain cases of ``garmin_workouts``: the same bytes, the same file_id in other bytes, a simple
-      workout in both lists, and a recording only Garmin has."""
+      workout in both lists, and a recording only Garmin has.
+
+    For the same workout twice in one export (importer part 4b), where a source noted later still changes a
+    group (with ``settle_strava_extras``):
+
+    - **a group that must be split**: ``settle_chain_both`` (in both exports, the same bytes) starts 100 s
+      after a run only Strava's export holds and 100 s before ``settle_chain_garmin`` (only Garmin's): a
+      chain, whose ends are 200 s apart. Each export alone makes one workout of its two; once the middle one
+      is known to be in both, the three are three workouts.
+    - **two workouts that must be made one**: ``settle_pair_both`` (in both exports) and a second recording
+      of it only Strava's export holds, 60 s later: one workout, also when Strava's recording was read into
+      a workout of its own before Strava's export was known to hold the other."""
     by_key = {workout.key: workout for workout in garmin_workouts(persona)}
     return (
         by_key["run_same_bytes"],
@@ -695,6 +714,90 @@ def settle_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
         # 20 s later than the other (so no two workouts start at once), with its time created: the same key.
         GarminWorkout("key_twice_on_garmin_other", "running", hour=130, offset_s=20, speed=3.1,
                       time_created=_START + timedelta(hours=130), name="Garmin's other"),
+        GarminWorkout("settle_chain_both", "running", hour=140, offset_s=100, strava="same_bytes",
+                      name="The middle of a chain"),
+        GarminWorkout("settle_chain_garmin", "running", hour=140, offset_s=200, serial=persona.serial + 6,
+                      name="Garmin's end of a chain"),
+        GarminWorkout("settle_pair_both", "running", hour=150, strava="same_bytes",
+                      name="Both, recorded twice"),
+    )
+
+
+def _own_run(persona: Persona, hours: float, *, seconds: int = 1200, serial: int = 0, offset_s: int = 0,
+             record_every_s: int = 1) -> Scenario:
+    """A made-up run of Strava's own (another watch than Garmin's files: ``serial`` is added to the
+    persona's)."""
+    return Scenario((Leg(seconds, 3.0, heart_rate=persona.heart_rate - 65),), "running",
+                    start=_START + timedelta(hours=hours, seconds=offset_s),
+                    origin=(persona.latitude, persona.longitude), serial_number=persona.serial + serial,
+                    record_every_s=record_every_s)
+
+
+def _own_row(scenario: Scenario, name: str, ending: str = "fit") -> StravaRow:
+    return StravaRow("Run", file=ending, date=_strava_date(scenario.start), name=name)
+
+
+def settle_strava_extras(persona: Persona = PERSONA) -> tuple[tuple[StravaRow, bytes | None], ...]:
+    """Strava's own files of ``settle_workouts``' part 4b cases: its end of the chain (100 s before
+    ``settle_chain_both``) and its second recording of ``settle_pair_both`` (60 s after it)."""
+    chain_end = _own_run(persona, 140, serial=20)
+    second = _own_run(persona, 150, serial=21, offset_s=60)
+    return ((_own_row(chain_end, "Strava's end of a chain"), to_fit(chain_end)),
+            (_own_row(second, "Recorded twice, Strava's other"), to_fit(second)))
+
+
+def twice_workouts(persona: Persona = PERSONA) -> tuple[GarminWorkout, ...]:
+    """Garmin's side of **the same workout twice in one export** (importer part 4b; Strava's side:
+    ``twice_strava_extras``):
+
+    - ``two_watches`` (in both exports, the same bytes) and ``two_watches_other`` (only Garmin's: another
+      watch, 30 s later, 100 s shorter, so fewer samples): one workout, the file with more samples shows;
+    - ``chain_first``, ``chain_middle`` (in both exports) and ``chain_last``, 100 s after each other: a
+      chain of three, never joined (counted);
+    - ``list_twice`` and ``list_twice_again``: two entries of Garmin's list without a file, a minute apart
+      (a swim entered twice): one simple workout."""
+    return (
+        GarminWorkout("two_watches", "running", hour=200, strava="same_bytes", name="Two watches"),
+        GarminWorkout("two_watches_other", "running", hour=200, offset_s=30, seconds=1100,
+                      serial=persona.serial + 2, name="The second watch"),
+        GarminWorkout("chain_first", "running", hour=204, serial=persona.serial + 5, name="Chain, first"),
+        GarminWorkout("chain_middle", "running", hour=204, offset_s=100, strava="same_bytes",
+                      name="Chain, middle"),
+        GarminWorkout("chain_last", "running", hour=204, offset_s=200, serial=persona.serial + 6,
+                      name="Chain, last"),
+        GarminWorkout("list_twice", "lap_swimming", "swimming", "lap_swimming", hour=208, seconds=1800,
+                      speed=0.8, gps=False, file="", name="Pool by hand"),
+        GarminWorkout("list_twice_again", "lap_swimming", "swimming", "lap_swimming", hour=208, offset_s=60,
+                      seconds=1800, speed=0.8, gps=False, file="", name="Pool by hand again"),
+    )
+
+
+def twice_strava_extras(persona: Persona = PERSONA) -> tuple[tuple[StravaRow, bytes | None], ...]:
+    """Strava's own side of the same workout twice in one export (importer part 4b), each a row and its
+    file's bytes (None: a row without a file): a watch's FIT and a phone's GPX of one run, 45 s apart (the
+    FIT shows); two FIT files of one run from two watches, one with a fifth of the samples, 30 s apart (the
+    one with more samples shows); a FIT and a row by hand of one run, a minute apart (a file and an entry
+    of one export: counted, not joined); two rows by hand of one swim, a minute apart (one simple workout)."""
+    watch, phone = _own_run(persona, 212, serial=10), _own_run(persona, 212, offset_s=45)
+    dense = _own_run(persona, 216, serial=11)
+    sparse = _own_run(persona, 216, serial=12, offset_s=30, record_every_s=5)
+    filed = _own_run(persona, 220, serial=13)
+    by_hand = StravaRow("Run", file="", date=_strava_date(filed.start + timedelta(minutes=1)),
+                        name="The run again, by hand", elapsed=("1200", "1200.0"),
+                        distance=("3.60", "3600.0"), moving="1200.0")
+    swim = StravaRow("Swim", file="", elapsed=("1800", "1800.0"), distance=("1.50", "1500.0"),
+                     moving="1750.0", perceived_exertion="4")
+    swim_start = _START + timedelta(hours=224)
+    return (
+        (_own_row(watch, "Watch on Strava"), to_fit(watch)),
+        (_own_row(phone, "Phone on Strava", "gpx"), to_gpx(phone)),
+        (_own_row(dense, "Every second"), to_fit(dense)),
+        (_own_row(sparse, "Every fifth second"), to_fit(sparse)),
+        (_own_row(filed, "The run, recorded"), to_fit(filed)),
+        (by_hand, None),
+        (replace(swim, date=_strava_date(swim_start), name="Pool on Strava"), None),
+        (replace(swim, date=_strava_date(swim_start + timedelta(minutes=1)), name="Pool on Strava again",
+                 perceived_exertion=""), None),
     )
 
 
@@ -1062,18 +1165,34 @@ class CombinedExports:
 
 def build_combined_exports(garmin_path: Path, strava_path: Path,
                            persona: Persona = PERSONA) -> CombinedExports:
-    """Both made-up exports of the combined dry run (importer part 4a): every case its merge section counts
-    (``combined_workouts``, ``strava_own_extras``)."""
-    garmin = build_garmin_export(garmin_path, persona, combined_workouts(persona))
-    strava = build_strava_export_sharing(strava_path, garmin, persona, strava_own_extras(persona))
+    """Both made-up exports of the combined dry run (importer parts 4a and 4b): every case its merge section
+    counts (``combined_workouts``, ``strava_own_extras``) and the same workout twice in one export
+    (``twice_workouts``, ``twice_strava_extras``)."""
+    garmin = build_garmin_export(garmin_path, persona,
+                                 (*combined_workouts(persona), *twice_workouts(persona)))
+    strava = build_strava_export_sharing(strava_path, garmin, persona,
+                                         (*strava_own_extras(persona), *twice_strava_extras(persona)))
+    return CombinedExports(garmin, strava)
+
+
+def build_twice_exports(garmin_path: Path, strava_path: Path, persona: Persona = PERSONA) -> CombinedExports:
+    """Both made-up exports of the same workout twice in one export alone (importer part 4b:
+    ``twice_workouts``, ``twice_strava_extras``, and the plain cases that make Garmin's list readable: the
+    same bytes, the same file_id, a recording only Garmin has): small, for the gate that imports them in
+    every order."""
+    by_key = {workout.key: workout for workout in garmin_workouts(persona)}
+    plain = (by_key["run_same_bytes"], by_key["ride_same_file_id"], by_key["swim_pool"])
+    garmin = build_garmin_export(garmin_path, persona, (*plain, *twice_workouts(persona)))
+    strava = build_strava_export_sharing(strava_path, garmin, persona, twice_strava_extras(persona))
     return CombinedExports(garmin, strava)
 
 
 def build_settle_exports(garmin_path: Path, strava_path: Path, persona: Persona = PERSONA) -> CombinedExports:
     """Both made-up exports of the merge's settle cases (``settle_workouts``; Strava's sharing it, with its
-    own ride and row by hand): for the gate of the importers' settle step (importer part 4a, review S1)."""
+    own ride and row by hand, and ``settle_strava_extras``): for the gate of the importers' settle step
+    (importer part 4a, review S1; part 4b)."""
     garmin = build_garmin_export(garmin_path, persona, settle_workouts(persona))
-    strava = build_strava_export_sharing(strava_path, garmin, persona)
+    strava = build_strava_export_sharing(strava_path, garmin, persona, settle_strava_extras(persona))
     return CombinedExports(garmin, strava)
 
 

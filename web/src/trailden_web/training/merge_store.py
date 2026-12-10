@@ -1,5 +1,6 @@
-"""The merge on the stored rows (importer part 4a): the facts ``training.merge`` decides over, read from the
-database, and what its answer changes there. The rule itself is ``merge.decide``; nothing here decides.
+"""The merge on the stored rows (importer parts 4a and 4b): the facts ``training.merge`` decides over, read
+from the database, and what its answer changes there. The rule itself is ``merge.decide``; nothing here
+decides.
 
 **Which source a file is**: its ``FileOrigin`` rows (one per connection whose export holds the content),
 never ``RawFile.batch`` or ``RawFile.source_id`` (for bytes both exports hold, those are whichever import
@@ -14,23 +15,35 @@ there and adds none (review of part 4a, M2).
 retries nothing) leaves a file the engine read in no workout, a workout whose primary by the rule is not
 stored as such, or files stored in one workout that the rule now puts apart (importing again adds no origin,
 so no new settle job). ``files_wanting_reading`` finds them all at once (the first two by the same
-per-workout rule as ``wants_reading``); the recompute (``recompute.stale_raw_files``, both modes) reads them
-again, and ``merge_entered.audit`` counts them (review of part 4a, M1 and S2).
+per-workout rule as ``wants_reading``), and with them two workouts that the rule makes one (a settle that
+never ran, in the join's direction: part 4b); the recompute (``recompute.stale_raw_files``, both modes) reads
+them again, and ``merge_entered.audit`` counts them (review of part 4a, M1 and S2).
 
 **Files** (``place``, called by ``processing`` with the athlete's lock held, so twins are placed one after
-the other): the file's group is every stored file the engine read with the same FIT file_id, and every file
-stored in one workout with one of them. The rule is asked for that whole group as it is stored now:
+the other): the file's group is everything the rule could connect it with, as stored now, **followed to its
+end** (``_cluster``): the files the engine read with its FIT file_id, the files that are the same workout
+twice in one export with it (``merge.same_twice``: found by their start, ``RawFile.read_start``, through the
+index on it; a GPX or TCX file has no file_id), the files stored in one workout with any of those, and the
+same again for each file found. The rule is asked for that whole set (part of a set would get another
+answer: the rule's guard looks at all of it):
 
 - a file in no workout joins its twin's workout (the same ``Activity`` row), or starts one;
 - the rule's primary is the workout's primary: when that is the file in hand, the caller rewrites the same
   row from it (``Placed.write``); when it is another file, that file is read again by a job (``reread``:
   every write of a workout happens in the processing of the file it is written from, under that file's
   lock);
-- what is stored in one workout and is not one by the rule (a third file made the key ambiguous, a source
-  turned out to hold two of them) is split: the file leaves and a job reads it again into a workout of its
-  own. The workout keeps its row, its primary and the athlete's edit;
-- two workouts that exist and should be one by the rule are **left as they are** and counted
-  (``merge.NEEDS_MERGE``): part 4b. No ``Activity`` is ever deleted here.
+- what is stored in one workout and is not one by the rule (a file made a chain of it, the starts on a key
+  no longer agree) is split: the file leaves and a job reads it again into a workout of its own. The workout
+  keeps its row, its primary and the athlete's edit;
+- **two workouts that exist and are one by the rule are made one** (importer part 4b, ``absorb``): a file
+  read later can connect two workouts that exist (Garmin's file in one, Strava's other upload of it in
+  another, and Strava's copy of Garmin's file read last), and so can a source noted later (the settle
+  step), so without this the end would depend on the order of the jobs. The files of one workout move to
+  the other (the keeper) and **the emptied row is deleted**: the one place a workout's row is ever deleted
+  by the merge. **A row that carries the athlete's edit is never deleted**: when one of the two has an edit
+  it is the keeper; when both have one, both are left as they are and counted (``merge.NEEDS_MERGE``). The
+  keeper's values are never written here: when its primary by the rule is another file now, that file is
+  read again by a job. The fitness rows are marked from the deleted row's day and the records are marked.
 
 Entries without a file, and the whole stored state against the rule: ``merge_entered``.
 
@@ -43,7 +56,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from django.db import transaction
 from django.db.models import Count
@@ -51,16 +64,18 @@ from procrastinate.contrib.django import app
 from procrastinate.exceptions import AlreadyEnqueued
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import locks, merge
-from trailden_web.training.codes import (
-    SOURCE_FIELDS,
-    TIER_ALONE,
-    TIER_SAME_FILE_ID,
-    ConnectionKind,
-    RawFileStatus,
-)
+from trailden_web.training import fitness, locks, merge, records
+from trailden_web.training.codes import SOURCE_FIELDS, TIER_ALONE, ConnectionKind, RawFileStatus
 from trailden_web.training.merge import Member
-from trailden_web.training.models import ActivitySource, FileOrigin, RawFile, SourceConnection
+from trailden_web.training.models import (
+    Activity,
+    ActivityEdit,
+    ActivitySource,
+    FileOrigin,
+    RawFile,
+    SourceConnection,
+    SourceRecord,
+)
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -106,25 +121,59 @@ def members_of(athlete_id: int, raw_files: Sequence[RawFile]) -> dict[int, list[
         Member(ref=str(raw.pk), source=source, fmt=raw.format, sha256=raw.sha256,
                fit_serial=raw.fit_serial_number, fit_created=_epoch(raw.fit_time_created),
                start=_epoch(raw.read_start), elapsed_s=raw.read_elapsed_s, family=raw.read_family or None,
-               distance_m=raw.read_distance_m, read=raw.status == PROCESSED)
+               distance_m=raw.read_distance_m, read=raw.status == PROCESSED, samples=raw.read_samples)
         for source in sources[raw.pk]] for raw in raw_files}
 
 
+_NEAR = timedelta(seconds=merge.START_TOLERANCE_S)
+
+
+def _neighbours(file: RawFile, known: set[int]) -> dict[int, RawFile]:
+    """The files the rule could join to ``file`` by what ``file`` itself says (not in ``known``): the files
+    the engine read with its FIT file_id, and the files that are the same workout twice in one export with it
+    (``merge.same_twice``), found by their start."""
+    athlete_id = file.athlete_id
+    found: dict[int, RawFile] = {}
+    if file.status != PROCESSED:
+        return found
+    read = RawFile.objects.of(athlete_id).filter(status=PROCESSED)
+    if file.fit_serial_number and file.fit_time_created is not None:
+        for twin in read.filter(fit_serial_number=file.fit_serial_number,
+                                fit_time_created=file.fit_time_created).exclude(pk=file.pk):
+            if twin.pk not in known:
+                found[twin.pk] = twin
+    if file.read_start is not None and file.read_family:
+        near = [other for other in read.filter(read_family=file.read_family,
+                                               read_start__gte=file.read_start - _NEAR,
+                                               read_start__lte=file.read_start + _NEAR).exclude(pk=file.pk)
+                if other.pk not in known and other.pk not in found]
+        if near:
+            members = members_of(athlete_id, [file, *near])
+            for other in near:
+                if merge.same_twice(members[file.pk], members[other.pk]):
+                    found[other.pk] = other
+    return found
+
+
 def _cluster(raw: RawFile) -> dict[int, RawFile]:
-    """The file's group as stored now: the files the engine read with its FIT file_id, and the files stored in
-    one workout with any of them."""
+    """The file's group as stored now, followed to its end (the module's text): everything the rule could
+    connect with it (``_neighbours``), the files stored in one workout with any of those, and the same again
+    for each file found."""
     athlete_id = raw.athlete_id
     found = {raw.pk: raw}
-    if raw.status == PROCESSED and raw.fit_serial_number and raw.fit_time_created is not None:
-        for twin in RawFile.objects.of(athlete_id).filter(
-                fit_serial_number=raw.fit_serial_number, fit_time_created=raw.fit_time_created,
-                status=PROCESSED).exclude(pk=raw.pk):
-            found[twin.pk] = twin
-    workouts = set(ActivitySource.objects.of(athlete_id).filter(raw_file_id__in=list(found))
-                   .values_list("activity_id", flat=True))
-    for link in (ActivitySource.objects.of(athlete_id).filter(activity_id__in=workouts)
-                 .exclude(raw_file_id__in=list(found)).select_related("raw_file")):
-        found[link.raw_file_id] = link.raw_file
+    new = [raw]
+    while new:
+        added: dict[int, RawFile] = {}
+        workouts = set(ActivitySource.objects.of(athlete_id).filter(raw_file_id__in=[f.pk for f in new])
+                       .values_list("activity_id", flat=True))
+        for link in (ActivitySource.objects.of(athlete_id).filter(activity_id__in=workouts)
+                     .select_related("raw_file")):
+            if link.raw_file_id not in found:
+                added[link.raw_file_id] = link.raw_file
+        for file in new:
+            added.update(_neighbours(file, set(found) | set(added)))
+        found.update(added)
+        new = list(added.values())
     return found
 
 
@@ -174,6 +223,50 @@ def best_file(members: dict[int, list[Member]], ids: Iterable[int]) -> int | Non
     return None if found is None else int(found.ref)
 
 
+def edited(athlete_id: int, activity_ids: Iterable[int]) -> set[int]:
+    """Of these workouts, the ones that carry the athlete's own edit (a name, a sport or a rating of his): a
+    row the merge never deletes."""
+    rows = (ActivityEdit.objects.of(athlete_id).filter(activity_id__in=list(activity_ids))
+            .values_list("activity_id", "name", "sport_override", "rpe"))
+    return {activity_id for activity_id, name, sport, rpe in rows if name or sport or rpe is not None}
+
+
+def keeper_of(athlete_id: int, workouts: Iterable[int], preferred: int | None) -> int | None:
+    """Of workouts that exist and are one by the rule: the row that stays. The one that carries the athlete's
+    edit; without an edit, ``preferred`` (the row of the rule's primary) when it is one of them, else the
+    oldest row. None: more than one carries an edit: they are left as they are (``merge.NEEDS_MERGE``)."""
+    found = sorted(set(workouts))
+    with_edit = edited(athlete_id, found)
+    if len(with_edit) > 1:
+        return None
+    if with_edit:
+        return next(iter(with_edit))
+    return preferred if preferred in found else found[0]
+
+
+def absorb(athlete_id: int, keeper: int, other: int) -> None:
+    """Make two workouts that exist one (the module's text): every record of ``other`` moves to ``keeper``
+    (its files the engine read, as files that are not the primary; its entries without a file), a file of
+    it that no longer reads leaves, the fitness rows are marked from ``other``'s day and the records are
+    marked, and ``other``'s row, now empty, is deleted with its derived rows. The caller chose ``keeper``
+    (``keeper_of``: a row with an edit is never ``other``) and holds the athlete's lock, in a transaction;
+    it sees to the keeper's primary and tiers afterwards."""
+    gone = Activity.objects.of(athlete_id).get(pk=other)
+    for link in ActivitySource.objects.of(athlete_id).filter(activity_id=other).select_related("raw_file"):
+        if link.raw_file.status != PROCESSED:
+            link.delete()
+            continue
+        link.activity_id = keeper
+        link.primary = False
+        link.fields = []
+        link.save(update_fields=["activity", "primary", "fields"])
+    SourceRecord.objects.of(athlete_id).filter(activity_id=other).update(activity_id=keeper)
+    fitness.mark_workouts(athlete_id, [(gone.start_time, gone.utc_offset_min)])
+    records.mark_stale(athlete_id)
+    gone.delete()
+    LOGGER.info("activity %s: two workouts that are one by the rule made one (the other row deleted)", keeper)
+
+
 def _reconcile(raw: RawFile, *, in_hand: bool) -> Placed:
     """Ask the rule for the file's group as stored now and do what it says (the module's text). ``in_hand``:
     the caller has just read ``raw`` with the engine and stored its facts. The caller holds the athlete's
@@ -184,8 +277,12 @@ def _reconcile(raw: RawFile, *, in_hand: bool) -> Placed:
     members = members_of(athlete_id, [files[pk] for pk in read])
     decision = merge.decide(member for found in members.values() for member in found)
     group_of = {int(ref): group for group in decision.groups for ref in group.refs}
-    links = {link.raw_file_id: link
-             for link in ActivitySource.objects.of(athlete_id).filter(raw_file_id__in=list(files))}
+
+    def stored_links() -> dict[int, ActivitySource]:
+        return {link.raw_file_id: link
+                for link in ActivitySource.objects.of(athlete_id).filter(raw_file_id__in=list(files))}
+
+    links = stored_links()
     reread: set[int] = set()
 
     def by_workout() -> dict[int, list[ActivitySource]]:
@@ -195,7 +292,7 @@ def _reconcile(raw: RawFile, *, in_hand: bool) -> Placed:
         return dict(sorted(found.items()))
 
     # 1. What is stored in one workout and is not one by the rule is split; a file that no longer reads
-    #    leaves (the primary only once another file has been read in its place: step 3).
+    #    leaves (the primary only once another file has been read in its place: step 4).
     for attached in by_workout().values():
         readable = [link.raw_file_id for link in attached if link.raw_file_id in group_of]
         if not readable:
@@ -216,16 +313,32 @@ def _reconcile(raw: RawFile, *, in_hand: bool) -> Placed:
             if pk in group_of and not (in_hand and pk == raw.pk):
                 reread.add(pk)  # read, and in no workout now: it makes its own
 
-    # 2. The file in hand, when it is in no workout: its twin's workout, or one of its own (the caller's).
+    # 2. Two workouts that exist and are one by the rule are made one (``absorb``), unless both carry the
+    #    athlete's edit.
+    apart = 0
+    for group in decision.groups:
+        workouts = {links[int(ref)].activity_id for ref in group.refs if int(ref) in links}
+        if len(workouts) < 2:
+            continue
+        primary_link = links.get(int(group.primary.ref))
+        row = keeper_of(athlete_id, workouts, primary_link.activity_id if primary_link is not None else None)
+        if row is None:
+            apart += 1
+            continue
+        for other in sorted(workouts - {row}):
+            absorb(athlete_id, row, other)
+        links = stored_links()
+
+    # 3. The file in hand, when it is in no workout: its twin's workout, or one of its own (the caller's).
     if in_hand and raw.pk not in links:
         others = [int(ref) for ref in group_of[raw.pk].refs if int(ref) != raw.pk and int(ref) in links]
         twin = best_file(members, others)
         if twin is not None:
             links[raw.pk] = ActivitySource.objects.create(
                 athlete_id=athlete_id, activity_id=links[twin].activity_id, raw_file=raw, fields=[],
-                primary=False, tier=TIER_SAME_FILE_ID)
+                primary=False, tier=group_of[raw.pk].link_tier)
 
-    # 3. Each workout's primary, and why its files are together.
+    # 4. Each workout's primary, and why its files are together.
     write = in_hand and raw.pk not in links
     for attached in by_workout().values():
         readable = [link.raw_file_id for link in attached if link.raw_file_id in group_of]
@@ -251,16 +364,16 @@ def _reconcile(raw: RawFile, *, in_hand: bool) -> Placed:
                 mine.save(update_fields=["primary", "fields"])
         elif stored is None or stored.raw_file_id != best:
             reread.add(best)  # it is the primary by the rule: its own processing writes the workout
-        tier = TIER_SAME_FILE_ID if len(readable) > 1 else TIER_ALONE
+        # The rule's tier of the workout (of its part stored here, when two edited rows were left apart).
+        tier = group_of[best].link_tier if len(readable) > 1 else TIER_ALONE
         for link in attached:
             if link.tier != tier:
                 link.tier = tier
                 link.save(update_fields=["tier"])
 
-    apart = sum(1 for group in decision.groups
-                if len({links[int(ref)].activity_id for ref in group.refs if int(ref) in links}) > 1)
     if apart:
-        LOGGER.info("raw file %s: %s (%s), left as they are", raw.pk, merge.NEEDS_MERGE, apart)
+        LOGGER.info("raw file %s: %s (%s), left as they are: each carries an edit", raw.pk, merge.NEEDS_MERGE,
+                    apart)
     if in_hand:
         reread.discard(raw.pk)  # it is being read now: never a job that reads it again from its own reading
     for pk in sorted(reread):
@@ -354,10 +467,18 @@ def files_wanting_reading(athlete_id: int) -> list[int]:
     - A settle that never ran (its job lost: the worker killed in it, or it failed once; importing again adds
       no origin, so no job): a workout whose read files the rule puts in **more than one group**, as stored
       now (a file got one more source and its group changed). The first of its files outside its primary's
-      group: its processing (``place``) splits the workout as the settle job would have."""
+      group: its processing (``place``) splits the workout as the settle job would have. And the other
+      way round (part 4b): **a group of the rule whose files are in more than one workout** (a source noted
+      later made two workouts one). Its primary by the rule: its processing makes them one. Not when more
+      than one of those workouts carries the athlete's edit: they stay apart (``keeper_of``), and reading
+      a file again would change nothing.
+    - A file the engine read before it kept the sample count (``read_samples`` empty: a file that was not a
+      primary when migration 0012 ran): its own reading fills it in."""
     files = RawFile.objects.of(athlete_id)
     wanting = set(files.filter(status=PROCESSED, stored_path__isnull=False, source__isnull=True)
                   .values_list("id", flat=True))
+    wanting |= set(files.filter(status=PROCESSED, stored_path__isnull=False, read_samples__isnull=True)
+                   .values_list("id", flat=True))
     links = ActivitySource.objects.of(athlete_id)
     workouts = set(links.order_by().values("activity_id").annotate(files=Count("id")).filter(files__gt=1)
                    .values_list("activity_id", flat=True))
@@ -369,9 +490,19 @@ def files_wanting_reading(athlete_id: int) -> list[int]:
         for link in links.filter(activity_id__in=ids[start:start + _CHUNK]).select_related("raw_file"):
             by_workout[link.activity_id].append(link)
     # The rule over every file the engine read: a group can reach files of other workouts (the same key).
-    members = members_of(athlete_id, list(files.filter(status=PROCESSED).order_by("id")))
+    read_files = {file.pk: file for file in files.filter(status=PROCESSED).order_by("id")}
+    members = members_of(athlete_id, list(read_files.values()))
     decision = merge.decide(member for found in members.values() for member in found)
     group_of = {int(ref): index for index, group in enumerate(decision.groups) for ref in group.refs}
+    workout_of = dict(links.filter(raw_file_id__in=[pk for group in decision.groups if len(group.refs) > 1
+                                                    for pk in map(int, group.refs)])
+                      .values_list("raw_file_id", "activity_id"))
+    for group in decision.groups:
+        in_workouts = {workout_of[int(ref)] for ref in group.refs if int(ref) in workout_of}
+        first = int(group.primary.ref)
+        if (len(in_workouts) > 1 and keeper_of(athlete_id, in_workouts, None) is not None
+                and read_files[first].stored_path is not None):
+            wanting.add(first)
     for found in by_workout.values():
         primary = next((link.raw_file_id for link in found if link.primary), None)
         stored = {link.raw_file_id: link.raw_file for link in found}

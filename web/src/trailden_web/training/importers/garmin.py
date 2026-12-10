@@ -1334,7 +1334,7 @@ def _keep_simple(athlete: Athlete, analysis: Analysis, simple: list[SimpleFacts]
             made = merge_entered.keep_entered(connection, new)
             counts["simple_new"] += made["new"]
             counts["simple_joined"] += made["joined"]
-            for key in ("unpaired", merge.NEEDS_MERGE):
+            for key in ("unpaired", "merged", merge.NEEDS_MERGE):
                 if made[key]:
                     counts[f"simple_{key}"] += made[key]
 
@@ -1375,7 +1375,7 @@ def merge_members(analysis: Analysis) -> list[merge.Member]:
         facts = content.facts
         found.append(merge_entered.file_member(
             facts.sha256, source, fmt=facts.fmt, sha256=facts.sha256, read=facts.read == "ok",
-            fit_id=facts.fit_id, span=facts.span))
+            fit_id=facts.fit_id, span=facts.span, samples=facts.samples))
     for simple in analysis.simple:
         if simple.workout is not None:
             found.append(merge_entered.entered_member(f"{source}:{simple.entry}", source, simple.workout))

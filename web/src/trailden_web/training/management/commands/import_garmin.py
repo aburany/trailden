@@ -2,24 +2,22 @@
 (``training/importers/garmin.py``).
 
 ``FOLDER`` is Garmin's export as ``trailden-engine unpack`` unpacked it; ``--compare`` names Strava's export,
-unpacked the same way (``ops/import.sh`` does both steps on the NAS). One of two modes, always named:
+unpacked the same way (``ops/import.sh`` does both steps on the NAS). **Only the dry run** (``--dry-run``,
+always named): it reads the folder (and, with ``--compare``, Strava's) and, for the matching, the athlete's
+stored files; **writes nothing** (no row, no file) and prints counts and fixed codes only, so the output can
+be pasted.
 
-- ``--dry-run``: reads the folder (and, with ``--compare``, Strava's) and, for the matching, the athlete's
-  stored files; **writes nothing** (no row, no file) and prints counts and fixed codes only, so the output can
-  be pasted;
-- ``--real-import-before-the-merge``: stores the files, the names and the simple workouts (one
-  ``ImportBatch`` of kind ``garmin_export``). Ákos' decision: nothing is imported for real until the merge
-  exists, and then both archives go in together; so this mode is held back by its own long name (Strava's
-  switch), and ``ops/import.sh`` refuses it unless given the same switch. ``--compare`` is the dry run's only.
-  After its counts it prints the merge against the stored workouts (``merge_entered.audit_text``: the
-  audit's counts, and what still waits for the worker).
+The real import is of both exports at once (``trailden-web import_both --import-for-real``, importer part
+4b; Ákos: both archives go in together). This command's old real switch
+(``--real-import-before-the-merge``) is refused in fixed words (``both_exports_go_in_together``); the
+importer's real path itself (``garmin.import_for_real``) is what the import of both calls.
 
 The kind of each export is checked first, before anything is read: Garmin's folder must look like Garmin's
 export, the compared one like Strava's, else a fixed refusal ("this looks like a Strava export", "... a
 Garmin export", "... neither").
 
-``--athlete-id`` picks the athlete; without it, the only one (none: the dry run says so, the real mode
-refuses; more than one: both refuse). ``--number`` and ``--compare-number`` are the archives' numbers in the
+``--athlete-id`` picks the athlete; without it, the only one (none: the dry run says so; more than one: it
+refuses). ``--number`` and ``--compare-number`` are the archives' numbers in the
 inbox list, for the report.
 
 Nothing it prints names a folder, a file, a workout's name, date, id or type: errors are fixed words and a
@@ -35,26 +33,25 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import merge_entered
 from trailden_web.training.importers import garmin, layout, strava
 from trailden_web.training.importers.layout import ExportKind
-from trailden_web.training.management.commands.import_strava import REAL_SWITCH, _whole_number
+from trailden_web.training.management.commands.import_strava import BOTH_TOGETHER, REAL_SWITCH, _whole_number
 
 LOGGER = logging.getLogger("trailden_web.training")
 NAME = "import_garmin"
 
 
 class Command(BaseCommand):
-    help = ("Import a Garmin archive unpacked by 'trailden-engine unpack'. --dry-run writes nothing and "
-            "prints counts only (--compare: against Strava's unpacked export too); "
-            f"{REAL_SWITCH} stores (held back until the merge exists).")
+    help = ("The dry run of a Garmin archive unpacked by 'trailden-engine unpack': writes nothing and prints "
+            "counts only (--compare: against Strava's unpacked export too). (The real import is of both "
+            "exports: import_both --import-for-real.)")
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("folder", type=Path, help="the unpacked Garmin export")
         mode = parser.add_mutually_exclusive_group(required=True)
         mode.add_argument("--dry-run", action="store_true", help="write nothing; print counts and codes only")
         mode.add_argument(REAL_SWITCH, action="store_true", dest="real",
-                          help="store the files, names and simple workouts (held back: see ops/README.md)")
+                          help="refused: the real import is of both exports (import_both)")
         parser.add_argument("--compare", type=Path, default=None,
                             help="the unpacked Strava export to compare with (dry run only)")
         parser.add_argument("--athlete-id", type=_whole_number, default=None)
@@ -76,10 +73,10 @@ class Command(BaseCommand):
             raise CommandError(f"{NAME}: internal_error ({type(exc).__name__})") from None
 
     def _handle(self, options: dict[str, Any]) -> None:
+        if options["real"]:
+            raise CommandError(f"{NAME}: {BOTH_TOGETHER}")
         number = options["number"]
         compare_folder: Path | None = options["compare"]
-        if compare_folder is not None and options["real"]:
-            raise CommandError(f"{NAME}: refused: compare_is_for_the_dry_run")
         compare_number = options["compare_number"] or (number + 1)
         # The kinds first: the inbox numbers shift when a ZIP is added, so a wrong number is refused before
         # the long reading.
@@ -95,17 +92,8 @@ class Command(BaseCommand):
             other = layout.kind_of(compare_folder)
             if other is not ExportKind.STRAVA:
                 raise CommandError(f"{NAME}: refused: {layout.refusal(compare_number, other)}")
-        athlete = self._athlete(options["athlete_id"], required=bool(options["real"]))
+        athlete = self._athlete(options["athlete_id"])
         analysis = garmin.analyse(folder)
-        if options["real"]:
-            assert athlete is not None  # _athlete refuses none for the real mode
-            counts = garmin.import_for_real(athlete, analysis)
-            self.stdout.write(f"TRAILDEN GARMIN IMPORT, REAL: archive #{number}")
-            for key, value in counts.items():
-                self.stdout.write(f"  {key}: {value}")
-            # The merge against the stored workouts, with what still waits for the worker (importer part 4a).
-            self.stdout.write(merge_entered.audit_text(athlete.pk))
-            return
         compared = None
         if compare_folder is not None:
             compared = garmin.compare(analysis, strava.analyse(compare_folder))
@@ -115,7 +103,7 @@ class Command(BaseCommand):
         self.stdout.write(report.to_text())
 
     @staticmethod
-    def _athlete(athlete_id: int | None, *, required: bool) -> Athlete | None:
+    def _athlete(athlete_id: int | None) -> Athlete | None:
         if athlete_id is not None:
             found = Athlete.objects.filter(pk=athlete_id).first()
             if found is None:
@@ -124,6 +112,4 @@ class Command(BaseCommand):
         athletes = list(Athlete.objects.order_by("pk")[:2])
         if len(athletes) > 1:
             raise CommandError(f"{NAME}: refused: athlete_ambiguous (give --athlete-id)")
-        if not athletes and required:
-            raise CommandError(f"{NAME}: refused: no_athlete")
         return athletes[0] if athletes else None

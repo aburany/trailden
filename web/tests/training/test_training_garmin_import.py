@@ -21,7 +21,7 @@ import pytest
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from training_helpers import run_jobs
+from training_helpers import import_one_for_real, run_jobs
 
 from trailden_engine.archive import unpack
 from trailden_engine.load.codes import FAMILIES
@@ -81,9 +81,8 @@ def dry_run(folder: Path, *args: str) -> str:
 
 
 def real_run(folder: Path, *args: str) -> str:
-    out = io.StringIO()
-    call_command("import_garmin", str(folder), "--real-import-before-the-merge", *args, stdout=out)
-    return out.getvalue()
+    """The importer's real path for this one export (the commands import both exports together)."""
+    return import_one_for_real("garmin", folder, *args)
 
 
 def full_dry_run(unpacked: Unpacked) -> str:
@@ -247,11 +246,15 @@ def test_an_export_of_the_wrong_kind_is_refused_before_anything_is_read(
 
 
 @pytest.mark.django_db
-def test_the_compare_is_the_dry_runs_and_the_modes_are_named(unpacked: Unpacked, athlete: Athlete) -> None:
-    with pytest.raises(CommandError, match="refused: compare_is_for_the_dry_run"):
-        real_run(unpacked.folder, "--compare", str(unpacked.strava_folder))
+def test_the_command_is_the_dry_run_only_and_its_old_real_switch_is_refused(unpacked: Unpacked,
+                                                                           athlete: Athlete) -> None:
+    """Part 4b: one export alone is never imported for real (both go in together: ``import_both``)."""
+    with pytest.raises(CommandError, match="refused: both_exports_go_in_together"):
+        call_command("import_garmin", str(unpacked.folder), "--real-import-before-the-merge",
+                     stdout=io.StringIO())
     with pytest.raises(CommandError):
         call_command("import_garmin", str(unpacked.folder), stdout=io.StringIO())
+    assert RawFile.objects.of(athlete).count() == SourceRecord.objects.of(athlete).count() == 0
 
 
 @pytest.mark.django_db
@@ -356,8 +359,7 @@ def test_a_second_real_import_adds_nothing(unpacked: Unpacked, athlete: Athlete)
 
 @pytest.mark.django_db
 def test_a_page_shows_stravas_name_for_a_file_both_exports_hold(unpacked: Unpacked, athlete: Athlete) -> None:
-    out = io.StringIO()
-    call_command("import_strava", str(unpacked.strava_folder), "--real-import-before-the-merge", stdout=out)
+    import_one_for_real("strava", unpacked.strava_folder)
     real_run(unpacked.folder)
     run_jobs()
     names = {w.name for w in activities_read.page(athlete, 0, 200).items}

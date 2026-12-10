@@ -17,13 +17,15 @@ written too, and the athlete's records are marked as stale (``records``); and it
 **The same recording from two sources** (importer part 4a, ``training.merge``, ``merge_store``): a workout
 can have several files (``ActivitySource``), one of them its **primary**. The join is made here, where the
 file's identity is known: once the file is read and its own facts are stored (``RawFile``: the FIT file_id,
-its start, time, family and distance), the athlete's lock is taken, **before** the file's twins are looked up
-(two twins processed at once are then placed one after the other: the file lock is per sha256 and would let
-both find no twin), and ``merge_store.place`` asks the rule over the whole group as stored now. The primary's
-processing writes the workout: the same row, rewritten when the primary changes (so the athlete's edit stays),
-its values and ``streams_path`` the new primary's, the old and the new day marked for the fitness rows. A
-file that is not the primary, read the first time or by a recompute, writes only its own facts, never the
-workout, and no streams file. No workout is ever deleted here.
+its start, time, family, distance and sample count), the athlete's lock is taken, **before** the file's twins
+are looked up (two twins processed at once are then placed one after the other: the file lock is per sha256
+and would let both find no twin), and ``merge_store.place`` asks the rule over the whole group as stored
+now. The primary's processing writes the workout: the same row, rewritten when the primary changes (so the
+athlete's edit stays), its values and ``streams_path`` the new primary's, the old and the new day marked
+for the fitness rows. A file that is not the primary, read the first time or by a recompute, writes only its
+own facts, never the workout, and no streams file. The same workout twice in one export (part 4b) is joined
+the same way. No workout is deleted here; ``merge_store`` deletes one row when two workouts that exist are
+one by the rule (never one that carries the athlete's edit).
 
 **A workout without a file** (importer part 2, ``training.entered``) has no streams to read: its rows are its
 stage-A row (its totals only, which the records leave out) and its load, from its duration and a rating
@@ -369,6 +371,7 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> tuple[bool, bo
     raw.read_elapsed_s = float(engine.summary.elapsed_s)
     raw.read_family = engine.sport_family
     raw.read_distance_m = _finite(engine.summary.distance_m)
+    raw.read_samples = int(engine.summary.sample_count)
     raw.status = RawFileStatus.PROCESSED.value
     raw.error_code = ""
     raw.engine_version = ENGINE_VERSION

@@ -60,9 +60,13 @@ TIER_ALONE = "alone"  # the workout's only record (or only content)
 TIER_SAME_BYTES = "same_bytes"  # the same sha256 in two exports: one stored file (never stored on a link)
 TIER_SAME_FILE_ID = "same_file_id"  # the same FIT file_id (serial number and time created), other bytes
 TIER_ENTERED_PAIR = "entered_pair"  # two entries without a file, of two sources, that match
-TIERS: tuple[str, ...] = (TIER_ALONE, TIER_SAME_BYTES, TIER_SAME_FILE_ID, TIER_ENTERED_PAIR)
-FILE_TIERS: tuple[str, ...] = (TIER_ALONE, TIER_SAME_FILE_ID)
-RECORD_TIERS: tuple[str, ...] = (TIER_ALONE, TIER_ENTERED_PAIR)
+# The same workout twice in one export (importer part 4b): two files, or two entries without a file, of one
+# source, the same family, whose times meet and whose starts are at most 2 minutes apart.
+TIER_SAME_SOURCE_TWICE = "same_source_twice"
+TIERS: tuple[str, ...] = (TIER_ALONE, TIER_SAME_BYTES, TIER_SAME_FILE_ID, TIER_SAME_SOURCE_TWICE,
+                          TIER_ENTERED_PAIR)
+FILE_TIERS: tuple[str, ...] = (TIER_ALONE, TIER_SAME_FILE_ID, TIER_SAME_SOURCE_TWICE)
+RECORD_TIERS: tuple[str, ...] = (TIER_ALONE, TIER_ENTERED_PAIR, TIER_SAME_SOURCE_TWICE)
 
 # The report of an import batch: counts under these keys, and the error codes of its failed files.
 REPORT_COUNTS: tuple[str, ...] = ("received", "new", "duplicate", "processed", "failed", "waiting")

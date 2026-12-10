@@ -22,7 +22,17 @@ from api_helpers import ApiClient
 from django.core.management import call_command
 from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
-from training_helpers import T0, days, fresh_records, run, run_jobs, scratch, store_all, store_and_process
+from training_helpers import (
+    T0,
+    days,
+    fresh_records,
+    import_one_for_real,
+    run,
+    run_jobs,
+    scratch,
+    store_all,
+    store_and_process,
+)
 
 from trailden_engine.archive import unpack
 from trailden_engine.load import DEFAULT_FALLBACK_POINTS_PER_HOUR, Method
@@ -84,10 +94,9 @@ def unpacked(tmp_path: Path) -> tuple[StravaExport, Path]:
 
 
 def real_run(folder: Path, *args: str) -> dict[str, int]:
-    out = io.StringIO()
-    call_command("import_strava", str(folder), "--real-import-before-the-merge", *args, stdout=out)
+    printed = import_one_for_real("strava", folder, *args)
     found = {}
-    counts, _, audit = out.getvalue().partition("\n\n")  # the counts, then the merge's audit (part 4a)
+    counts, _, audit = printed.partition("\n\n")  # the counts, then the merge's audit (part 4a)
     assert audit.startswith(merge_entered.AUDIT_TITLE)
     for line in counts.splitlines()[1:]:
         key, _, value = line.strip().partition(": ")
@@ -730,8 +739,10 @@ def test_the_database_keeps_a_workout_without_a_file_simple(athlete: Athlete) ->
     _, (outcome,) = store_all(athlete, run(T0 + days(1)))
     refused(lambda: SourceRecord.objects.filter(pk=record.pk).update(raw_file_id=outcome.raw_file_id))
     refused(lambda: SourceRecord.objects.filter(pk=record.pk).update(perceived_exertion=11.0))
-    refused(lambda: SourceRecord.objects.create(athlete=athlete, connection=record.connection,
-                                                source_id="another", activity=activity))  # one per workout
+    # A second entry of the same list may share the workout since part 4b (the same workout entered twice).
+    twice = SourceRecord.objects.create(athlete=athlete, connection=record.connection, source_id="another",
+                                        activity=activity, tier="same_source_twice")
+    twice.delete()
     other = Athlete.objects.create(email="three@example.invalid")
     their_connection = SourceConnection.objects.of(other).create(athlete=other,
                                                                  kind=ConnectionKind.MADE_UP.value)

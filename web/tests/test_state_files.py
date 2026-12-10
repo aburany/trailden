@@ -241,6 +241,7 @@ def test_only_dumps_named_exactly_like_the_script_names_them_and_listed_are_coun
         "trailden-20261205T033112Z.dump",
         "trailden-20261204T033112Z.dump",
         "trailden-20261203T101500Z-pre-update.dump",
+        "trailden-20261203T111500Z-pre-import.dump",  # before the real import of both exports (part 4b)
     ]
     odd = [
         "notes.txt",
@@ -264,8 +265,14 @@ def test_only_dumps_named_exactly_like_the_script_names_them_and_listed_are_coun
     (folder / "trailden-20261129T033112Z.dump").write_bytes(b"planted")
     listed = [*good, "trailden-20261202T033112Z.dump", "trailden-20261201T033112Z.dump",
               "trailden-20261130T033112Z.dump", "trailden-20261128T033112Z.dump"]  # the last one is gone
-    manifest = put(tmp_path, "".join(manifest_line(name) for name in listed), "backups-manifest")
-    assert statefiles.count_backups(folder, manifest) == 3
+    kinds = {good[2]: "pre-update", good[3]: "pre-import"}
+    manifest = put(tmp_path, "".join(manifest_line(name, kinds.get(name, "nightly")) for name in listed),
+                   "backups-manifest")
+    assert statefiles.count_backups(folder, manifest) == 4
+    # The last backup's result, of each kind the script writes.
+    for kind in ("nightly", "pre-update", "pre-import"):
+        result = put(tmp_path, BACKUP.replace("kind=nightly", f"kind={kind}"), f"result-{kind}")
+        assert statefiles.read_backup_result(result, now=NOW) == Stamped(508, "ok")
 
 
 def test_a_dump_counts_only_when_the_manifest_lists_it(tmp_path: Path) -> None:

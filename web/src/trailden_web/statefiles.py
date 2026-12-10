@@ -59,19 +59,20 @@ def _words(words: frozenset[str]) -> str:
 UPDATE_CHECK_SHAPE = {"time": _TIME, "outcome": _words(CHECK_OUTCOMES), "step": _words(CHECK_STEPS)}
 UPDATE_RESULT_SHAPE = {"time": _TIME, "from": _TAG_OR_UNKNOWN, "to": _TAG_OR_NONE,
                        "outcome": _words(UPDATE_OUTCOMES), "step": _words(UPDATE_STEPS), "restored": "yes|no"}
-BACKUP_RESULT_SHAPE = {"time": _TIME, "outcome": _words(BACKUP_OUTCOMES), "kind": "nightly|pre-update",
-                       "size_mb": _COUNT, "kept": _COUNT, "unlisted_files": _COUNT}
+BACKUP_RESULT_SHAPE = {"time": _TIME, "outcome": _words(BACKUP_OUTCOMES),
+                       "kind": "nightly|pre-update|pre-import", "size_mb": _COUNT, "kept": _COUNT,
+                       "unlisted_files": _COUNT}
 RESTORE_TEST_SHAPE = {"time": _TIME, "outcome": _words(RESTORE_TEST_OUTCOMES), "tables": _COUNT,
                       "mismatched": _COUNT, "mismatched_tables": rf"none|{_TABLE}(,{_TABLE}){{0,19}}",
                       "migrations": "same|differ|unknown", "unlisted_files": _COUNT}
 
 # ops/backup.sh's file names. Only names of exactly this shape are ever counted; none is ever shown.
-_BACKUP_NAME = re.compile(r"trailden-[0-9]{8}T[0-9]{6}Z(-pre-update)?\.dump", re.ASCII)
+_BACKUP_NAME = re.compile(r"trailden-[0-9]{8}T[0-9]{6}Z(-pre-update|-pre-import)?\.dump", re.ASCII)
 _UPDATE_REQUEST = re.compile(rf"update {_TAG}", re.ASCII)
 # One line of the backup manifest (ops/lib.sh, RE_MANIFEST_LINE): name, size, sha256, kind, time.
 _MANIFEST_LINE = re.compile(
-    r"(trailden-[0-9]{8}T[0-9]{6}Z(?:-pre-update)?\.dump) [0-9]{1,15} [0-9a-f]{64} "
-    r"(?:nightly|pre-update) " + _TIME,
+    r"(trailden-[0-9]{8}T[0-9]{6}Z(?:-pre-update|-pre-import)?\.dump) [0-9]{1,15} [0-9a-f]{64} "
+    r"(?:nightly|pre-update|pre-import) " + _TIME,
     re.ASCII)
 
 

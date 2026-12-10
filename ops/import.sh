@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Imports one of your export ZIPs. For now: the Strava and the Garmin archive, as a DRY RUN that writes nothing
-# and prints counts and fixed codes only (safe to paste). Run as root, in the container.
+# Imports your export ZIPs: the Strava and the Garmin archive. A DRY RUN writes nothing and prints counts and
+# fixed codes only (safe to paste); the real import is of BOTH exports together. Run as root, in the container.
 #   ops/import.sh                              lists the files in the inbox, as ops/inventory.sh does
 #   ops/import.sh strava 2 --dry-run           the dry run of #2 in that list (or its file name instead of 2)
 #   ops/import.sh garmin 1 --dry-run           the dry run of Garmin's export, #1
@@ -9,19 +9,26 @@
 #   ops/import.sh both --strava 2 --garmin 1 --dry-run
 #                                              both exports together: each one's dry run, then the merge
 #                                              (what the real import of both would make of them, as one)
+#   ops/import.sh both --strava 2 --garmin 1 --import-for-real
+#                                              THE REAL IMPORT of both (the deliberate switch): a backup of
+#                                              the database first, then Strava's export, then Garmin's; it
+#                                              waits for the worker and prints the merge's check at the end
 #   --keep                                     the unpacked files are kept (it says where)
-#   --athlete-id N                             whose files to match against, if the app has more than one athlete
-# The real import waits until the merge exists (Akos, 8 Dec): then both archives go in together. Without
-# --dry-run it is refused; it runs only with the deliberate switch --real-import-before-the-merge (see
-# ops/README.md). "both" is a dry run only: the real import of both comes with importer part 4b. An archive of
-# the wrong kind is refused right after it is unpacked (the inbox numbers are by file name, and shift when a
-# ZIP is added): "this looks like a Strava export", "... a Garmin export", "... neither".
+#   --athlete-id N                             whose files these are, if the app has more than one athlete
+#   --wait-minutes N                           how long the real import waits for the worker at most (60)
+# One export alone is never imported for real (Akos, 9 Dec: both go in together): "strava" and "garmin" are
+# dry runs only, and the old switch --real-import-before-the-merge is refused. Without a mode (--dry-run or
+# --import-for-real) nothing runs. An archive of the wrong kind is refused right after it is unpacked (the
+# inbox numbers are by file name, and shift when a ZIP is added): "this looks like a Strava export", "... a
+# Garmin export", "... neither". The real import checks both exports before its first write (a changed layout,
+# a list file that does not read, units the counts don't back): if either would be refused, nothing is written.
+# Run again, it writes nothing a second time (and says so).
 # Optional limits (whole numbers), when the unpacking says an archive was refused for being too big:
 #   --max-members N   --max-total-gb N   --max-member-gb N   --max-ratio N
 # Optional, the memory the unpacking may use (the default is 3 GB):
 #   --memory-gb N
 #
-# Two steps, as for the inventory:
+# Two steps, as for the inventory (three for the real import: the backup comes between them):
 # 1. The ZIP is unpacked into /srv/training/data/unpacked/<UTC yyyymmddTHHMMSSZ>/ by "trailden-engine unpack",
 #    as the app user inside the inventory's systemd sandbox, property for property (no network and no sockets,
 #    so no database; the inbox read-only; only the unpacked folder writable; the database socket, the app's
@@ -30,6 +37,8 @@
 #    then Garmin's.
 # 2. "trailden-web import_strava" (or "import_garmin", "import_both") reads the unpacked folder(s) as the app
 #    user, with the database, through ops/manage.sh (the app's settings; no secret on a command line).
+#    Before the real import, "ops/backup.sh --before-import" dumps the database (kind pre-import: in the
+#    manifest, rotated like the others, the newest 3 kept); no whole dump, no import.
 # The unpacked folders are removed at the end (unless --keep). A ZIP's own file name is never printed after the
 # listing and is on no command line: the program gets the path on standard input.
 set -euo pipefail
@@ -43,13 +52,16 @@ source "$here/lib.sh"
 readonly UNIT=trailden-import.service
 readonly INVENTORY_UNIT=trailden-inventory.service
 readonly DEFAULT_MEMORY_GB=3
-readonly REAL_SWITCH=--real-import-before-the-merge
+readonly REAL_SWITCH=--import-for-real
+readonly OLD_REAL_SWITCH=--real-import-before-the-merge  # the single-export real mode of before: refused
+readonly RE_PRE_IMPORT_NAME='^trailden-[0-9]{8}T[0-9]{6}Z-pre-import\.dump$'
+readonly DEFAULT_WAIT_MINUTES=60
 NAMES=()
 SIZES=()
 
 usage() {
     echo "Usage: ops/import.sh [strava|garmin NUMBER|FILE-NAME --dry-run [--compare NUMBER|FILE-NAME (garmin only)] [--keep] [--athlete-id N] [--max-members N] [--max-total-gb N] [--max-member-gb N] [--max-ratio N] [--memory-gb N]]"
-    echo "   or: ops/import.sh both --strava NUMBER|FILE-NAME --garmin NUMBER|FILE-NAME --dry-run [the same options but --compare]"
+    echo "   or: ops/import.sh both --strava NUMBER|FILE-NAME --garmin NUMBER|FILE-NAME --dry-run|--import-for-real [the same options but --compare] [--wait-minutes N (the real import)]"
 }
 
 # read_inbox: NAMES and SIZES (bytes), the plain files directly in the inbox, sorted by name. Read as the app
@@ -109,6 +121,7 @@ show_list() {
     echo "Next: ops/import.sh strava 1 --dry-run     (the number of the Strava ZIP)"
     echo "  or: ops/import.sh garmin 1 --dry-run --compare 2   (Garmin's ZIP, compared with Strava's)"
     echo "  or: ops/import.sh both --strava 2 --garmin 1 --dry-run   (both together: the merge)"
+    echo "The real import, once the dry run of both reads right: the same line with --import-for-real"
 }
 
 # select_archive SELECTION: sets NUMBER (its place in the list) and NAME. Exits 2 for anything that is not a
@@ -141,16 +154,25 @@ select_archive() {
     exit 2
 }
 
-held_back() {
-    echo "import: the real import is held back: nothing is imported for real until the merge exists (then both"
-    echo "archives go in together). Run the dry run instead (it writes nothing): ops/import.sh $1 $2 --dry-run"
-    echo "(To import for real all the same, the deliberate switch is $REAL_SWITCH; see ops/README.md.)"
+# one_export_alone: a real import of one export was asked for (the old switch, or the new one without "both").
+# Nothing that was typed is printed.
+one_export_alone() {
+    echo "import: one export alone is never imported for real: both go in together."
+    echo "The dry run of one (it writes nothing): ops/import.sh strava NUMBER --dry-run   (or garmin)"
+    echo "The real import of both: ops/import.sh both --strava NUMBER --garmin NUMBER $REAL_SWITCH"
 }
 
-# both_dry_run_only STRAVA GARMIN: "both" without --dry-run (or with the real switch).
-both_dry_run_only() {
-    echo "import: both exports together is a dry run only for now: the real import of both comes with importer"
-    echo "part 4b. Run the dry run (it writes nothing): ops/import.sh both --strava $1 --garmin $2 --dry-run"
+# mode_needed SOURCE NUMBER [GARMIN-NUMBER]: no mode was given. Nothing runs without one.
+mode_needed() {
+    if [[ $1 == both ]]; then
+        echo "import: both exports together needs a mode. The dry run (it writes nothing):"
+        echo "  ops/import.sh both --strava $2 --garmin $3 --dry-run"
+        echo "The real import of both (a backup first; see ops/README.md):"
+        echo "  ops/import.sh both --strava $2 --garmin $3 $REAL_SWITCH"
+    else
+        echo "import: a mode is needed. The dry run (it writes nothing): ops/import.sh $1 $2 --dry-run"
+        echo "(One export alone is never imported for real: both go in together, with \"both\".)"
+    fi
 }
 
 # remove_unpacked KEEP TARGET...: the unpacked folders go, unless KEEP is 1; either way the script says where one is
@@ -225,10 +247,11 @@ looks_like() {
 }
 
 # unpack_into TARGET NUMBER NAME: step 1 for one archive, in the inventory's sandbox. Returns its exit status.
+# (steps is main's: how many steps this run has.)
 unpack_into() {
     local target=$1 NUMBER=$2 NAME=$3 status=0
     trap 'systemctl stop "$UNIT" >/dev/null 2>&1 || true' INT TERM
-    echo "Step 1 of 2: unpacking archive #$NUMBER (this can take a while for a big export)..."
+    echo "Step 1 of $steps: unpacking archive #$NUMBER (this can take a while for a big export)..."
     # The inventory's sandbox, line for line (ops/inventory.sh; a test holds the two lists equal): every property
     # is proven on the NAS. Only the unit's name, its description and the program's command differ.
     systemd-run --quiet --pipe --wait --collect --unit="${UNIT%.service}" \
@@ -292,7 +315,8 @@ check_kind() {
 main() {
     local source="" selection="" mode="" keep=0 target="" compare_target="" status=0 memory_gb=$DEFAULT_MEMORY_GB
     local compare_selection="" first_number first_name compare_number="" compare_name="" command again title numbers
-    local strava_selection="" garmin_selection="" first_kind second_kind=strava
+    local strava_selection="" garmin_selection="" first_kind second_kind=strava steps=2 wait_minutes=""
+    local name_file="" backup_name=""
     local -a limits=() athlete=() compare=() web=()
     if (($# == 0)); then
         show_list
@@ -325,6 +349,18 @@ main() {
                 fi
                 mode=$1
                 shift
+                ;;
+            "$OLD_REAL_SWITCH")
+                one_export_alone
+                exit 2
+                ;;
+            --wait-minutes)
+                if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]{0,3}$ || -n $wait_minutes ]]; then
+                    usage
+                    exit 2
+                fi
+                wait_minutes=$2
+                shift 2
                 ;;
             --compare)
                 if (($# < 2)) || [[ -z $2 || $2 == --* || $source != garmin || -n $compare_selection ]]; then
@@ -395,8 +431,12 @@ main() {
         }
         first_kind=$source
     fi
-    # The compare is the dry run's: it writes nothing either.
-    if [[ $source == garmin && -n $compare_selection && $mode == "$REAL_SWITCH" ]]; then
+    # One export alone is a dry run only; the wait is the real import's.
+    if [[ $source != both && $mode == "$REAL_SWITCH" ]]; then
+        one_export_alone
+        exit 2
+    fi
+    if [[ -n $wait_minutes && $mode != "$REAL_SWITCH" ]]; then
         usage
         exit 2
     fi
@@ -420,18 +460,15 @@ main() {
             exit 2
         fi
     fi
+    if [[ -z $mode ]]; then
+        mode_needed "$source" "$first_number" "$compare_number"
+        exit 2
+    fi
     if [[ $source == both ]]; then
-        if [[ $mode != --dry-run ]]; then
-            both_dry_run_only "$first_number" "$compare_number"
-            exit 2
-        fi
         again="ops/import.sh both --strava $first_number --garmin $compare_number $mode"
         title="TRAILDEN BOTH IMPORTS"
+        if [[ $mode == "$REAL_SWITCH" ]]; then steps=3; fi
     else
-        if [[ -z $mode ]]; then
-            held_back "$source" "$NUMBER"
-            exit 2
-        fi
         again="ops/import.sh $source $first_number $mode${compare_selection:+ --compare $compare_number}"
         title="TRAILDEN ${source^^} IMPORT"
     fi
@@ -445,6 +482,12 @@ main() {
     }
     if systemctl is-active --quiet "$UNIT" || systemctl is-active --quiet "$INVENTORY_UNIT"; then
         echo "import: a previous inventory or import is still running, nothing done"
+        exit 75
+    fi
+    # A real import of both whose terminal was closed goes on as a unit of its own (ops/manage.sh).
+    if systemctl is-active --quiet "$IMPORT_BOTH_UNIT.service"; then
+        echo "import: an import of both exports is still running (started earlier), nothing done."
+        echo "When it has ended, its check: ops/manage.sh merge_audit"
         exit 75
     fi
     as_app install -d -m 750 -- "$UNPACKED_DIR" </dev/null || {
@@ -475,29 +518,70 @@ main() {
         compare=(--compare "$compare_target" --compare-number "$compare_number")
     fi
 
+    # The real import: a dump of the database first (ops/backup.sh, kind pre-import: in the manifest, so
+    # restore.sh takes it). No whole dump, no import. backup.sh says which file it made, through a file of
+    # root's own. (A stop here removes what was unpacked: the trap of unpack_into is still set.)
+    if [[ $mode == "$REAL_SWITCH" ]]; then
+        echo "Step 2 of $steps: a backup of the database, before anything is imported..."
+        name_file=$(mktemp "$LOCK_DIR/import-backup.XXXXXX") || {
+            failed "import, step 2 (the backup)" "can't make a note in $LOCK_DIR. Nothing was imported."
+            remove_unpacked "$keep" "$target" "$compare_target"
+            exit 1
+        }
+        TRAINING_BACKUP_NAME_FILE=$name_file "$here/backup.sh" --before-import </dev/null || status=$?
+        backup_name=$(head -n 1 -- "$name_file" 2>/dev/null || true)
+        rm -f -- "$name_file"
+        if ((status != 0)) || [[ ! $backup_name =~ $RE_PRE_IMPORT_NAME ]]; then
+            echo
+            failed "import, step 2 (the backup)" "no backup, no import. Nothing was imported. The line above says why; when the backup works again (ops/backup.sh), run it again: $again"
+            remove_unpacked "$keep" "$target" "$compare_target"
+            if ((status == 0)); then status=1; fi
+            exit "$status"
+        fi
+        ok "import, step 2 (the backup)"
+    fi
+
     command=import_$source
     if [[ $source == both ]]; then
         web=(--strava "$target" --garmin "$compare_target" "$mode" --strava-number "$NUMBER"
             --garmin-number "$compare_number")
+        if [[ $mode == "$REAL_SWITCH" ]]; then web+=(--wait-minutes "${wait_minutes:-$DEFAULT_WAIT_MINUTES}"); fi
     else
         web=("$target" "$mode" --number "$NUMBER" "${compare[@]}")
     fi
-    echo "Step 2 of 2: reading it as the app user ($mode)..."
-    # A stop here can't stop the command (manage.sh starts it as a unit of its own), which may still be reading
-    # the folders: so they are not removed, the script says where they are.
-    trap 'echo; echo "import: stopped. The command may still be running; the unpacked files are in $target${compare_target:+ and $compare_target}: delete them when it has ended: rm -r $target${compare_target:+ $compare_target}"; exit 130' INT TERM
+    if [[ $mode == "$REAL_SWITCH" ]]; then
+        echo "Step $steps of $steps: importing both for real as the app user, then waiting for the worker..."
+        # A stop here can't stop the import (manage.sh starts it as a unit of its own): it goes on, and the
+        # folders it reads are not removed.
+        trap 'echo; echo "import: stopped. THE IMPORT GOES ON without this terminal (the unit $IMPORT_BOTH_UNIT); it reads the unpacked files in $target and $compare_target: delete them when it has ended: rm -r $target $compare_target"; echo "Its check, when it has ended: ops/manage.sh merge_audit"; exit 130' INT TERM
+    else
+        echo "Step $steps of $steps: reading it as the app user ($mode)..."
+        # A stop here can't stop the command (manage.sh starts it as a unit of its own), which may still be
+        # reading the folders: so they are not removed, the script says where they are.
+        trap 'echo; echo "import: stopped. The command may still be running; the unpacked files are in $target${compare_target:+ and $compare_target}: delete them when it has ended: rm -r $target${compare_target:+ $compare_target}"; exit 130' INT TERM
+    fi
     "$here/manage.sh" "$command" "${web[@]}" "${athlete[@]}" </dev/null || status=$?
     trap - INT TERM
     echo
-    # Step 2 reads both archives with --compare and both: it names both (Strava's first for both, as unpacked).
+    # The last step reads both archives with --compare and both: it names both (Strava's first for both, as
+    # unpacked).
     numbers="#$NUMBER${compare_number:+ and #$compare_number}"
     if ((status == 0)); then
-        ok "import, step 2 ($numbers)"
+        ok "import, step $steps ($numbers)"
         if [[ $mode == --dry-run ]]; then
             echo "Paste the report above (everything from $title on): it holds counts and codes only."
+        else
+            echo "Paste the report above (everything from $title on): it holds counts and codes only."
+            echo "The database as it was before this import is the dump $backup_name"
+            echo "(to go back to it: \"The real import of both exports\" in ops/README.md)."
         fi
+    elif [[ $mode == "$REAL_SWITCH" ]]; then
+        failed "import, step $steps ($numbers)" "exit $status. The lines above say why, in fixed words; paste them."
+        echo "If it says \"refused before anything was written\", nothing was imported. Else what was stored stays,"
+        echo "and running it again goes on from there (it stores nothing twice): $again"
+        echo "The database as it was before this import is the dump $backup_name"
     else
-        failed "import, step 2 ($numbers)" "exit $status. The lines above say why, in fixed words; paste them."
+        failed "import, step $steps ($numbers)" "exit $status. The lines above say why, in fixed words; paste them."
     fi
     remove_unpacked "$keep" "$target" "$compare_target"
     return "$status"

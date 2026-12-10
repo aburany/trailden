@@ -1423,12 +1423,14 @@ segments auto-pause makes; whether the 20 km around home holds nearly everything
 
 ### The Strava importer (parts 1 and 2)
 
-`training/importers/` and the command `trailden-web import_strava FOLDER (--dry-run | --real-import-before-the-merge)
-[--athlete-id N] [--number N]`. `FOLDER` is the export as `trailden-engine unpack` unpacked it; on the NAS
+`training/importers/` and the command `trailden-web import_strava FOLDER --dry-run [--athlete-id N] [--number N]`
+(the dry run only: since part 4b the real import is of both exports at once, `import_both --import-for-real`,
+which calls this importer's real path, `strava.import_for_real`; the old switch `--real-import-before-the-merge`
+is refused, `both_exports_go_in_together`). `FOLDER` is the export as `trailden-engine unpack` unpacked it; on the NAS
 `ops/import.sh` runs both steps (`ops/README.md`, "Importing an export"). Ákos' decisions of 8 Dec: from Strava's
 details only the **name** comes in, for a workout with a file (the numbers come from the file, worked out by our
-engine); a row without a file comes in as a simple workout (part 2: "Workouts without a file"); **nothing is
-imported for real until the Garmin importer and the merge exist**, so only the dry run is for use now.
+engine); a row without a file comes in as a simple workout (part 2: "Workouts without a file"); **one export
+alone is never imported for real**: both go in together (below, "The real import of both").
 
 - **The dry run** reads the folder and, to say how each file would match, the athlete's stored files (sha256, FIT
   file_id) and Strava records: **only SELECTs** (a test captures every statement), no file written, nothing saved
@@ -1454,7 +1456,7 @@ imported for real until the Garmin importer and the merge exist**, so only the d
   looked up by its last part in a listing of the `activities` folder (regular files only: a link is not in it).
   Each file a row names is read once by the engine (loader, reader; for an `xml_malformed` GPX or TCX the engine's
   diagnosis, `engine/README.md`, "Archives and the inventory").
-- **The real mode** (`--real-import-before-the-merge`, the deliberate switch): one `ImportBatch` of kind
+- **The real path** (`strava.import_for_real`, called by the real import of both): one `ImportBatch` of kind
   `strava_archive`, opened only when a file is new; each new content through `store.store_file`, with the Strava
   activity id as the raw file's source id; then one `SourceRecord` per row with a file (in its own transaction:
   `store_file` owns one per file). **Idempotent:** a second import of the same archive finds every file stored and
@@ -1500,7 +1502,8 @@ holds the model; the importer makes them (`training/importers/strava.py`), and t
   totals only (no effort), which the streaks and totals read like any other; the records pass leaves it out
   (`records.stored_items`), so it never earns an entry, however long it was.
 - **Identity**: one workout per Strava row, by the Strava activity id through `SourceRecord` (unique per
-  connection and id, and one entry per workout). A second import adds nothing and writes nothing. It never joins a
+  connection and id; two rows of one list share a workout only when they are the same workout entered twice:
+  the merge, part 4b). A second import adds nothing and writes nothing. It never joins a
   workout from a file: an entry holds a file or a workout without one, never both (the database says so). A later
   export with a renamed row changes its name only; its numbers stay those of the first import (the merge, part 3,
   decides what a source may change). A workout deleted since comes back with the next import.
@@ -1548,12 +1551,11 @@ holds the model; the importer makes them (`training/importers/strava.py`), and t
 ### The Garmin importer (part 3)
 
 `training/importers/garmin.py` (with `garmin_list.py`, `garmin_types.py`, `layout.py`, `compare.py`) and the command
-`trailden-web import_garmin FOLDER (--dry-run [--compare STRAVA-FOLDER] | --real-import-before-the-merge)
-[--athlete-id N] [--number N] [--compare-number N]`. `FOLDER` is Garmin's export as `trailden-engine unpack`
+`trailden-web import_garmin FOLDER --dry-run [--compare STRAVA-FOLDER] [--athlete-id N] [--number N]
+[--compare-number N]` (the dry run only, as Strava's: the old real switch is refused). `FOLDER` is Garmin's export as `trailden-engine unpack`
 unpacked it (the ZIPs inside it become folders); `--compare` names Strava's export unpacked the same way. On the NAS
-`ops/import.sh garmin N --dry-run [--compare M]` runs the steps (`ops/README.md`). Ákos' decisions: **nothing is
-imported for real until the merge exists** (then both archives go in together), so only the dry run is for use now;
-the real mode is built and tested behind Strava's switch.
+`ops/import.sh garmin N --dry-run [--compare M]` runs the steps (`ops/README.md`). Ákos' decision: **both archives
+go in together**; the real path (`garmin.import_for_real`) is called by the real import of both.
 
 - **The kind first** (`layout.py`): before anything is read, the folder must look like Garmin's export (a
   `DI_CONNECT` folder with an uploaded-files folder and a `summarizedActivities` list) and the compared one like
@@ -1638,7 +1640,7 @@ the real mode is built and tested behind Strava's switch.
   leak test plants markers in file and folder names, names, ids, type words, times and files, and reads the output
   of both modes (with the compare) and the log at DEBUG.
 
-### The merge: one workout from two sources (importer part 4a)
+### The merge: one workout from two sources, and the same workout twice in one (importer parts 4a and 4b)
 
 The same workout is in Strava's export and in Garmin's. The merge makes it **one workout**. Code:
 `training/merge.py` (the rule: pure, no database), `merge_store.py` (files) and `merge_entered.py` (entries
@@ -1653,30 +1655,55 @@ stored rows; the combined dry run of both archives asks the same function over t
 (`strava.merge_members`, `garmin.merge_members`), so its numbers are what the import does (a test compares
 them). It is always asked over the **whole group as stored now**, never from what arrived first.
 
-**The tiers:**
+**What joins records** (a record: a file's content, or an entry without a file):
 
 1. **The same bytes** (`same_bytes`): the same sha256 after gunzip. One stored file, one workout. Both exports
    are noted as holding it (`FileOrigin`).
 2. **The same recording in other bytes** (`same_file_id`): the same FIT file_id, that is the watch's serial
-   number **and** the time the file was created, both there (a serial of 0 counts as none). Joined only when
-   the files come from **different sources, one per source**, and their starts are at most **2 minutes** apart
-   (our choice: the fuzzy rule's window). Otherwise nothing with that key is joined, and it is counted: one
-   source holding two of them (`file_id_same_source`: a recording uploaded to Strava twice in other bytes), or
-   starts that differ (`file_id_starts_differ`: an app that writes one placeholder serial and time into every
-   file must not fold many workouts into one). **Two Strava files and one Garmin file on one key stay three
-   workouts**, in whatever order they come.
-3. **The simple pair** (`entered_pair`): an entry without a file in Garmin's list and one in Strava's that the
+   number **and** the time the file was created, both there (a serial of 0 counts as none). The contents that
+   share one are one workout when **all their starts agree**: at most **2 minutes** between the earliest and
+   the latest (our choice in part 4a: the fuzzy rule's window), **whatever sources hold them** (part 4b: two
+   files of one export on one key are the same recording too; part 4a counted them as `file_id_same_source` and
+   joined nothing of that key). When the starts differ, nothing is joined by that key and it is counted
+   (`file_id_starts_differ`: an app that writes one placeholder serial and time into every file must not fold
+   many workouts into one). **Two Strava files and one Garmin file on one key with one start are one workout**,
+   Garmin's the primary, in whatever order they come.
+3. **The same workout twice in one export** (`same_source_twice`, part 4b; Ákos, 9 Dec: "one workout,
+   automatically"): two records that **share a source**, both files or both entries without a file, of the
+   **same family**, whose **times meet** and whose **starts are at most 2 minutes apart** (`merge.same_twice`).
+   Either export; a file both exports hold shares a source with the files of either, so a workout of the tiers
+   above takes one export's second copy too. **A file and an entry of one export are not joined** (the brief's
+   allowed fallback: they stay two workouts and are counted, `overlap_in_one_source_file_and_entered`; joining
+   them would need a simple workout's row to turn into a file's and back. Ákos' exports have none).
+4. **The simple pair** (`entered_pair`): an entry without a file in Garmin's list and one in Strava's that the
    fuzzy rule holds for (`compare.fuzzy_match`: starts within 2 min, 80 % of the longer one's time covered by
    both, the same family, distances within 5 %), each the other's **only** candidate. One workout: **Garmin's
    list values** (start, times, distance), **Strava's name and rating**, in either order of the imports (the
    same row is rewritten when Garmin's entry comes second). A second candidate: nothing is joined, and it is
    counted (`entered_several_candidates`).
 
-**Never two records of one source in a workout** (also in the database: one entry per workout and connection).
-Two Strava recordings of one workout stay two workouts here.
+**One workout is what these connect, with one guard** (our choice): **every record of a workout starts within 2
+minutes of every other**. A chain (A meets B, B meets C, A and C more than 2 minutes apart) is never a guess
+between two: when the records all of the above connect start more than 2 minutes apart, **none** of that set's
+`same_source_twice` joins is made and the set is counted (`same_source_chain`); its other joins stay. So the
+answer never depends on which record came first, and a third record can take a pair apart again (the split
+below). **The tier of a workout** is `same_source_twice` when it needed such a join to be one; else
+`same_file_id`, `same_bytes`, `entered_pair`, `alone`. A link stores the workout's tier (`ActivitySource.tier`,
+`SourceRecord.tier`; `alone` for the same bytes in two exports: one stored file).
+
+Since part 4b **two entries of one list may share a workout** (the same workout entered twice: one simple workout,
+the values of the rule's primary entry, the name and rating by the readers' rule), so the database no longer says
+"one entry per workout and connection" (migration 0011 drops that constraint).
 
 **Which copy wins** (the primary): his edits, then Garmin's export FIT, Garmin's API FIT, Strava's FIT, then
-GPX and TCX (a FIT of another source, an upload, comes after Strava's: our choice). **Exactly one primary per
+GPX and TCX (a FIT of another source, an upload, comes after Strava's: our choice). **Inside one source and
+format: the file with more samples** (part 4b; the engine's count, kept on `RawFile.read_samples` with the other
+`read_*` facts and filled by migration 0012 for files that were primaries; a file whose count is not known
+ranks last there and is read again by the next recompute), then a fixed tie break on the facts alone (the
+earlier start, the shorter time, the shorter distance, the sha256), so the dry run and the stored rows agree.
+A file always wins over an entry without a file (they are never in one workout). The other copy **stays stored
+and attached** (a file that is not the primary; an entry that keeps its own list values), so it can be split
+apart later. **Exactly one primary per
 workout**, enforced in the database (a partial unique index and a constraint trigger checked at the commit, so
 one transaction may hand the primary from one file to another): the best-ranked source **the engine read**. A refused Garmin copy never beats a readable Strava
 one: a file the engine refuses is in no workout. The workout's values and streams are the primary's; its
@@ -1685,7 +1712,8 @@ touched and counts for the rows worked out from the new primary.
 
 **Counted, never joined here** (the rule names them; the combined dry run prints them): a fuzzy match between
 files of two sources, a fuzzy match between a file and an entry without a file of the other source, any other
-overlap in time between workouts of two sources, and **every overlap in time inside one source**.
+overlap in time between workouts of two sources, and **every overlap in time inside one source that is not the
+same workout twice** (another family, starts more than 2 minutes apart, a file and an entry, a chain).
 
 **Which source a file is** (our choice): `FileOrigin`, one row per file and connection, never
 `RawFile.batch` or `source_id` (for bytes both exports hold, those are whichever import ran first), and not
@@ -1702,7 +1730,11 @@ UPDATE`, so a holder of the athlete's lock may add a row that points at the file
 SHARE lock, which does not wait for it); with `FOR UPDATE` the two would wait for each other (review S3).
 
 **Where the join is made**: in `processing`, where the file's identity is known. The file is read, its own
-facts are stored on its `RawFile`, then **the athlete's lock is taken before its twins are looked up** (the
+facts are stored on its `RawFile`, then **the athlete's lock is taken before its twins are looked up**
+(`merge_store._cluster`: the files with its file_id, the files of its export that start within 2 minutes of it,
+found through an index on `RawFile.read_start` (a GPX or TCX file has no file_id), the files stored in one
+workout with any of those, and the same again for each file found, **to the end**: the guard above looks at the
+whole set, so part of it would get another answer) (the
 file lock is per sha256, so two twins processed at once would each find no twin; the lock order stays file
 lock, athlete lock, batch row; a test runs two workers' threads on twins). Then:
 
@@ -1714,12 +1746,21 @@ lock, athlete lock, batch row; a test runs two workers' threads on twins). Then:
 - when the rule's primary is **another** file than the one in hand (a source was added, the primary was
   refused), that file is read again by a job (`trailden.reread_raw_file`), so every write of a workout happens
   under the lock of the file it is written from;
-- what is stored as one workout and is not one by the rule any more (a third file made the key ambiguous, a
-  source turned out to hold two of them) is **split**: the file leaves, and a job reads it again into a
+- what is stored as one workout and is not one by the rule any more (a third record made a chain of it, a file
+  of the key starts more than 2 minutes off) is **split**: the file leaves, and a job reads it again into a
   workout of its own (a new row). The workout keeps its row, its primary and his edit: an edit made while
   the two were one workout stays with the primary's row;
-- **no workout is ever deleted, and two workouts that exist are never merged** (part 4b): they are counted
-  (`two_existing_workouts`, `merge_entered.audit`).
+- **two workouts that exist and are one by the rule are made one** (part 4b, `merge_store.absorb`). It can't be
+  avoided: files are read one by one, in any order, so a file read last can connect two workouts that exist
+  (Garmin's file in one, Strava's own second recording in another, and Strava's copy of Garmin's file, which
+  links both, read last), and so can a source noted later (the settle step). The files of one workout move
+  to the other (as files that are not the primary), its entries too, the fitness rows are marked from its
+  day and the records are marked, and **its emptied row is deleted**: the one place the merge deletes a row.
+  **A row that carries his edit** (a name, a sport or a rating of his) **is never deleted**: when one of the
+  two has an edit, it is the row that stays, whichever file is the primary (the rule's primary is then read
+  again and rewrites that row, his edit counted); when both have one, both are left and counted
+  (`two_existing_workouts`, `merge_entered.audit`). The row that stays is otherwise the rule's primary's.
+  Entries without a file: the same, in `merge_entered.keep_entered` (at the next import that brings new entries).
 
 **A recompute** reads every file of a workout again; its count `activities=` counts a workout once (the
 primary's reading; another file's reading writes only that file's facts and is not counted). **When it
@@ -1735,10 +1776,12 @@ When a later engine reads the file again, it joins again by the rule.
 **A reread or a settle that never ran** (the worker killed in its job, the job failed once: Procrastinate tries
 a job once) leaves a file the engine read in no workout (it left a workout, and its own was never made), a
 workout whose primary by the rule is not stored as such, or files stored in one workout that the rule now puts
-apart (a lost settle job: importing again adds no origin, so no new job). `merge_store.files_wanting_reading`
+apart (a lost settle job: importing again adds no origin, so no new job), or, the other way round, **two
+workouts the rule makes one** (part 4b). `merge_store.files_wanting_reading`
 finds them (the first two by the reread job's own rule, `wants_reading`, per workout `wanted_in`; the third by
 the rule over every file the engine read: the first file outside the primary's group, whose processing splits
-the workout), and the recompute takes them **in both modes**, so the plain `recompute` of every update puts them
+the workout; the fourth: the group's primary, whose processing makes the workouts one, unless both carry his
+edit), and the recompute takes them **in both modes**, so the plain `recompute` of every update puts them
 right (review M1, S2). `merge_entered.audit` counts them (`read_files_in_no_workout`, `primary_not_the_rules`,
 `stored_together_against_the_rule`).
 
@@ -1750,10 +1793,10 @@ processing writes it again.
 file keeps what its own list said (`SourceRecord.entered`), also when the workout shows Garmin's values.
 `merge_entered.stored_decision(athlete_id)` is the rule asked over everything stored, and
 `merge_entered.audit(athlete_id)` counts where the stored workouts differ from it: `two_existing_workouts`
-(part 4b's), `stored_together_against_the_rule`, `primary_not_the_rules`, `workouts_with_files_and_no_primary`,
-`read_files_in_no_workout`; all 0 once every job has run, but the first. **The real imports print it at their
-end** (`import_strava`, `import_garmin` with the real switch; part 4b's import of both will too:
-`merge_entered.audit_lines`), under fixed words, with the files waiting to be read and the athlete's jobs
+(once every job has run: only two workouts that each carry his edit), `stored_together_against_the_rule`,
+`primary_not_the_rules`, `workouts_with_files_and_no_primary`, `read_files_in_no_workout`; all 0 once every job
+has run. **The real import of both prints it at its end** (`merge_entered.audit_lines`), and so does
+`trailden-web merge_audit`, under fixed words, with the files waiting to be read and the athlete's jobs
 waiting for the worker: until those are 0, a file not read yet is in no group and a settle or reread job may
 still change the counts.
 
@@ -1763,12 +1806,13 @@ comparing every workout's values, files, primary, tier codes, entries, name, rat
 fitness rows and the records.
 
 **The combined dry run of both archives** (the second half of part 4a: `training/importers/both.py`, the command
-`trailden-web import_both --strava STRAVA-FOLDER --garmin GARMIN-FOLDER --dry-run [--strava-number N]
-[--garmin-number M] [--athlete-id N]`; on the NAS `ops/import.sh both --strava N --garmin M --dry-run`): it
+`trailden-web import_both --strava STRAVA-FOLDER --garmin GARMIN-FOLDER (--dry-run | --import-for-real)
+[--strava-number N] [--garmin-number M] [--athlete-id N] [--wait-minutes N]`; on the NAS `ops/import.sh both
+--strava N --garmin M --dry-run`): it
 reads both unpacked exports once each (the kinds checked first, as the single commands do), prints each
 export's own dry run as `import_strava` and `import_garmin --compare` print it, then **the merge section**:
 `merge.decide` over `strava.merge_members` + `garmin.merge_members`, as if both went into an empty database.
-It writes nothing; without `--dry-run` it is refused (`dry_run_only`: the real import of both is part 4b's).
+It writes nothing; without a mode the command is refused (`one_mode_is_needed`).
 Under the merge's title, one line says whether the real import would be refused and by which export's fixed code
 (`the real import: would not be refused`, or `... would be refused: Strava's layout_changed, Garmin's
 units_not_confirmed`; `both.refusal_line`, from the importers' own `refusal`, which their real mode raises).
@@ -1785,12 +1829,16 @@ reads a decision over the stored rows):
   missing, up to 0.1 %, 1 %, 5 %, more; none or 0 is missing, as in the fuzzy rule, and a difference is a share
   of the larger one) and which file has more samples (the engine's `sample_count`, kept from the one reading of
   each file: one number per file, no second decode). "0 s" is a difference under a millisecond;
-- the overlaps inside one export (counted, never joined: part 4b decides), by export and kind (files, a file
-  and an entry, entries), each split into "starts within 2 min, same family" (a double upload, two devices, a
-  workout entered twice) and "other overlap", from the primaries of the two workouts. Two workouts that are
-  each in both exports (most of Ákos' Garmin recordings are) overlap inside both: such a pair is counted once,
-  on lines of their own ("both exports (each workout in both)"), so the lines add up to the rule's three
-  `overlap_in_one_source_*` counts.
+- **the same workout twice in one export** (tier `same_source_twice`, joined): how many workouts, by the export
+  that holds it twice and the kind (files, entries), how many extra copies stay attached, what picked the copy
+  that shows (a FIT over a GPX or TCX, the other export's better-ranked file, more samples, the fixed tie break),
+  and the chains (not joined);
+- **the overlaps inside one export that stay counted, not joined**: their sum first, then by export and kind
+  (files, a file and an entry, entries), each split into "starts within 2 min, same family" (two files or two
+  entries there are a chain; a file and an entry of one export are never joined) and "other overlap", from the
+  primaries of the two workouts. Two workouts that are each in both exports overlap inside both: such a pair is
+  counted once, on lines of their own ("both exports (each workout in both)"), so the lines add up to the
+  rule's three `overlap_in_one_source_*` counts.
 
 **Its facts are what the import stores** (`merge_entered.file_member`, used by both importers'
 `merge_members`): a file's format is the one the loader reads the bytes as (`store.identify`, what the store
@@ -1810,9 +1858,29 @@ dry runs: a capped read reserves its cap before it knows the size (Garmin's `_re
 once and never filled: tracemalloc's peak on the made-up exports, 67 MB, is that), then one file's decode;
 nothing of it grows with the number of files.
 
-**What part 4b adds**: the real import of both together, the review list (everything counted above, with the
-stored reasons), joining what the fuzzy rule finds once Ákos has said yes, merging two workouts that exist
-(with a rule for two edits), and undo.
+**The real import of both** (part 4b: `import_both --import-for-real`; on the NAS `ops/import.sh both --strava N
+--garmin M --import-for-real`, which takes a backup of the database first: `ops/README.md`). Ákos: both go in
+together. `both.import_for_real` **checks both exports before the first write** (`both.refusals`: each
+importer's own `refusal`, the same codes the dry run's line names; `BothRefused`, nothing written, of neither
+export), then calls `strava.import_for_real`, then `garmin.import_for_real` (the order only decides which import
+stores a file both hold). The command prints each one's counts, says when **nothing new** was written (a second
+run finds every file by its content and every entry by its id: it writes nothing, a test captures the
+statements), then **waits for the worker**: until no job of the athlete is `todo` or `doing` (one query for
+both, so a job and the job it saves are never missed between), at most `--wait-minutes` (60), a line every 30 s,
+and not while nothing has moved for 10 minutes (the worker is down). Then: the files the engine refused, the
+athlete's jobs that failed since the import began (the failed ones counted before it, taken off), the merge's
+check (`audit_text`), and a last line: **final** (nothing waits) or **provisional** (with the command that
+prints it again: `trailden-web merge_audit`, on the NAS `ops/manage.sh merge_audit`, which reads only).
+
+**Migrations 0011 and 0012** (part 4b): `RawFile.read_samples` and an index on `(athlete, read_start)`; the tier
+columns made wide enough for `same_source_twice` and their CHECK constraints; the constraint "one entry per
+workout and connection" dropped; then, in a transaction of its own (as 0010), `read_samples` filled from the
+activity for every file that is its workout's primary. On an empty database, and on one with an athlete and no
+workouts, the fill touches no row.
+
+**Not built** (Ákos, 9 Dec: later, with the Garmin auto-sync): a review page, a stored "these are one / keep
+apart", undo of an automatic join, joining what the fuzzy rule finds between the exports, a file and an entry of
+one export. The dry run keeps counting them.
 
 ### The made-up athlete
 
@@ -1959,21 +2027,41 @@ a workout's only file; every file of a workout refused, in either order (the sam
 a split, and one of a new primary, put right by a plain recompute (and by `--all`); a holder of the athlete's
 lock adding an origin to a file a worker holds (no deadlock), and a refused file waiting for the athlete's lock
 (two connections each); the sweep and the old primary's streams; a duplicate from another source; an importer's
-settle step (its job saved with the origin); two workouts that exist and should be one (left, counted); the database's own rules (exactly
-one primary, also when a transaction ends without one; one entry per source); **two workers' threads on twins** (it fails when the athlete's lock is taken
+settle step (its job saved with the origin); two workouts that exist and are one by the rule (made one, by a
+plain recompute too; the row with his edit kept; two edited rows left and counted); the database's own rules (exactly
+one primary, also when a transaction ends without one; the tier codes); **two workers' threads on twins** (it fails when the athlete's lock is taken
 after the lookup); the simple pair in both orders with an edit, a start that moves the day, two candidates in
 either order and a later one; the migrations on rows as they were before. On the made-up exports: ten orders
 of the two imports and their jobs (shuffled, imported twice and three times) end in the same state, and a
-further import of both writes nothing; what the merge makes of them (24 workouts of 27 records); the rule over
-the two folders alone against the stored rows, on the combined dry run's exports (`build_combined_exports`: 48
+further import of both writes nothing; what the merge makes of them (23 workouts of 27 records); the rule over
+the two folders alone against the stored rows, on the combined dry run's exports (`build_combined_exports`: 53
 workouts), in either order of the two imports, every job run until none is left: the members fact by fact, the
 rule's summary, the whole merge section, the workouts file by file, and Garmin's links (both passes) as stored.
 
-The importers' settle step (`test_training_merge_settle.py`, about 40 s; review of part 4a, S1), on
+The same workout twice in one export (part 4b, in the same files): the rule alone (two files of one export
+at 2 minutes and a second past it, another family, times that don't meet, another export; a FIT over a GPX, more
+samples, the tie break on the facts whatever the handles; a workout of the stronger tiers taking one export's
+second copy; a chain in every order, across the exports, with its stronger joins kept; a file and an entry of one
+export counted; two entries of one list). In the database, **in every order of storing, with the jobs after each
+file and shuffled at the end**: a FIT and a GPX of one export (one workout, the FIT shows; two workouts when they
+are in two exports), two FIT files with other sample counts, an edit that survives the second copy becoming the
+primary, a chain of three (three workouts), **a file read last that connects two workouts that exist** (made
+one), a source noted later that makes two workouts one (by the settle job, and by a plain recompute when that job
+is lost), three files on one key (one workout now) and a file 200 s off its key (the split, as before); a
+workout entered twice in one list, with and without Garmin's entry, in six orders. **The order gate on
+`build_twice_exports`** (two watches with one of them in both exports, a FIT and a GPX, two FIT files with other
+sample counts, a file and a row by hand of one export, a swim entered twice in each list, a chain of three with
+its middle one in both exports): the same ten orders, 15 workouts every time.
+
+The importers' settle step (`test_training_merge_settle.py`, about 2 min; review of part 4a, S1), on
 `build_settle_exports` (`settle_workouts`: a content of both exports with another file on its key in Strava's
-export, and one with another in Garmin's, next to the plain cases): both plain orders end the same, as the rule
+export, and one with another in Garmin's, next to the plain cases; since part 4b those are one workout each, so
+the exports also hold what a source noted later still changes: **a chain** whose middle file is in both exports
+and whose ends are in one each, which the settle step must take apart, and **a content of both exports with
+Strava's own second recording of it**, which it must make one workout of two) and, for the first two gates, on
+`build_twice_exports` too: both plain orders end the same, as the rule
 over the two folders says; with the worker keeping up (every job run as each file is stored, before the
-importer writes its origins: a file joined by the rule as it stood, put apart by the settle step) both orders
+importer writes its origins: a file placed by the rule as it stood, put right by the settle step) both orders
 end the same; each import killed at every point between its steps (after its first file, its files, its
 records, its origins, its entries without a file), as the first and as the second, in both orders, then
 imported again: the same end; the rereads lost by the worker, and the settle jobs lost: put right by a plain
@@ -1984,12 +2072,20 @@ The combined dry run (`test_training_both_import.py`, about 20 s, on `build_comb
 same file_id with differences in every bucket, a placeholder serial, three files on one key, the simple pair,
 an overlap inside each export of each kind, files 30 and 40 s off their list entries, a FIT named `.gpx`, a FIT
 without samples): the whole output line by line (each export's own dry run as its command prints it, and the
-merge section written out in the test, each count explained); without an athlete; the refusals (not a dry run,
-a missing name, a folder of the wrong kind or none, before anything is read); it writes nothing (SELECTs only,
+merge section written out in the test, each count explained); without an athlete; the refusals (no mode or
+both, a missing name, a folder of the wrong kind or none, before anything is read); it writes nothing (SELECTs only,
 no file); no name, date, id, serial number, sha256 (whole or its first 12 characters), path or start in the
 output, the log at DEBUG or an unexpected failure's error. The merge section alone, on made-up facts: two
 workouts each in both exports that overlap (counted once, on the "both exports" lines), every overlap line adding
-up to the rule's counts, a same file_id of another source; and a refused file's member without the engine's facts. The second link pass (`test_training_garmin_import.py`):
+up to the rule's counts, a same file_id of another source; and a refused file's member without the engine's facts.
+**The real import of both** (the same file, on `build_twice_exports`, with a stand-in for the clock behind which
+the test's worker runs): Strava's then Garmin's, each one's counts, the wait's lines, the check final; run again:
+no statement that writes, and it says so; a refusal of either export's real path (or both) before anything is
+written, of neither export; no athlete, a wrong kind; a wait that runs out (provisional, the command to print
+the check again, which then says final); a worker that does nothing (ten minutes, then it stops waiting) and
+failed jobs counted since the import began and before; `merge_audit`'s own refusals; nothing of the archives
+in the real output or the log; an unexpected failure as a code and a class name, and the import run again
+going on from there. The second link pass (`test_training_garmin_import.py`):
 on made-up facts (30 s and 60 s apart linked, 60.5 s not, two candidates either way, a first-pass link and a name
 link never moved, a conflict, an ambiguous file, an unclear entry and a repeated id never taken) and on the made-up
 export (30 s off: linked in the dry run's counts and stored with its id and name; two candidates: nothing; 90 s

@@ -1,10 +1,13 @@
-"""The dry run of both exports together (importer part 4a, second half): ``import_both``, its merge section,
-its refusals, that it writes nothing and leaks nothing.
+"""Both exports together (importer parts 4a and 4b): ``import_both``. Its dry run (the merge section, its
+refusals, that it writes nothing and leaks nothing) and its real mode (both exports checked before the first
+write, Strava's then Garmin's, the wait for the worker, the merge's check at the end, run twice), and
+``merge_audit``.
 
-The exports are ``trailden_engine.testing.archives.build_combined_exports``: Garmin's (``combined_workouts``)
-and Strava's sharing it (with ``strava_own_extras``), with every case the merge section counts. No real data,
-ever. That the numbers are what the real import stores is tested in ``test_training_merge_exports.py``
-(``test_the_rule_over_the_two_folders_says_what_the_import_stores``, both orders).
+The exports are ``trailden_engine.testing.archives.build_combined_exports``: Garmin's (``combined_workouts``,
+``twice_workouts``) and Strava's sharing it (with ``strava_own_extras``, ``twice_strava_extras``), with every
+case the merge section counts. No real data, ever. That the numbers are what the real import stores is tested
+in ``test_training_merge_exports.py`` (``test_the_rule_over_the_two_folders_says_what_the_import_stores``,
+both orders).
 """
 
 from __future__ import annotations
@@ -23,7 +26,9 @@ from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from test_training_garmin_import import _rewrite_list
+from test_training_merge_exports import CLEAN, TWICE_WORKOUTS
 from test_training_strava_import import rewrite_csv
+from training_helpers import queued, run_jobs
 
 from trailden_engine.archive import unpack
 from trailden_engine.testing.archives import (
@@ -31,15 +36,18 @@ from trailden_engine.testing.archives import (
     PLACEHOLDER_CREATED,
     CombinedExports,
     build_combined_exports,
+    build_twice_exports,
 )
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import merge, merge_entered, store
 from trailden_web.training.importers import both, garmin, strava
 from trailden_web.training.importers.compare import WorkoutSpan
+from trailden_web.training.management.commands import import_both, merge_audit
 from trailden_web.training.models import Activity, ImportBatch, RawFile, SourceConnection, SourceRecord
 
 DUMP = os.environ.get("TRAILDEN_BOTH_REPORT_DUMP")  # a path: the dry run's text is written there
+REAL_DUMP = os.environ.get("TRAILDEN_BOTH_REAL_DUMP")  # a path: the real import's output, run twice
 STRAVA_STAMP = "20311231T235958Z"
 GARMIN_STAMP = "20311231T235959Z"
 
@@ -76,49 +84,53 @@ def full_dry_run(unpacked: Unpacked) -> str:
     return dry_run(unpacked, "--dry-run", "--strava-number", "2", "--garmin-number", "1")
 
 
-# The merge section of the made-up exports, line by line. Garmin's export holds 28 contents the import
-# stores (14 of part 3's, 14 more), 6 entries that come in as simple workouts and 2 no_samples files (not
-# stored); Strava's 20 files (19 read: a FIT without samples is stored as failed) and 6 rows by hand.
+# The merge section of the made-up exports, line by line. Garmin's export holds 33 contents the import
+# stores (14 of part 3's, 14 more of part 4a's, 5 of part 4b's), 8 entries that come in as simple workouts and
+# 2 no_samples files (not stored); Strava's 27 files (26 read: a FIT without samples is stored as failed)
+# and 9 rows by hand.
 MERGE = [
     "TRAILDEN BOTH IMPORTS, THE MERGE: Strava's archive #2 and Garmin's archive #1 as one. Nothing was "
     "written.",
     "the real import: would not be refused",  # each export's own check (review of part 4a, C5)
     "",
     "the merge: the rule over both exports, as if both went into an empty database",
-    "  workouts: 48",
-    "  workouts, alone: 37",
-    "  workouts, same_bytes: 2",  # part 3's run, and the file 40 s off its entry
-    "  workouts, same_file_id: 8",  # part 3's ride, and the seven copies of the combined workouts
+    "  workouts: 53",
+    "  workouts, alone: 32",
+    "  workouts, same_bytes: 3",  # part 3's run, the file 40 s off its entry, the middle of the chain
+    "  workouts, same_file_id: 9",  # part 3's ride, the seven copies, and three files on one key (part 4b)
+    # Part 4b. Strava's: two GPX of a hike, a FIT and a GPX, two FITs, a swim by hand twice (two of them).
+    # Garmin's: two watches (twice: one pair also in Strava's export), a swim entered twice in its list.
+    "  workouts, same_source_twice: 8",
     "  workouts, entered_pair: 1",  # Garmin's list-only spin and Strava's row by hand
-    "  primary, garmin_export: fit: 28",  # every workout with a Garmin file: Garmin's copy wins
-    "  primary, garmin_export: no file: 6",  # Garmin's 5 simple workouts, and the pair's
-    "  primary, strava_archive: fit: 6",  # the FIT named .gpx counts as a FIT: the loader's format
-    "  primary, strava_archive: gpx: 3",  # the GPX near Garmin's run, two of Garmin's hike
-    "  primary, strava_archive: no file: 5",
+    "  primary, garmin_export: fit: 31",  # every workout with a Garmin file: Garmin's copy wins
+    "  primary, garmin_export: no file: 7",  # Garmin's 6 simple workouts, and the pair's
+    "  primary, strava_archive: fit: 7",  # the FIT named .gpx counts as a FIT: the loader's format
+    "  primary, strava_archive: gpx: 2",  # the GPX near Garmin's run, and the hike's (two GPX, one workout)
+    "  primary, strava_archive: no file: 6",
     "  files not read by the engine (in no workout): 1",  # Strava's FIT without samples
-    "  counted, not joined: file_id_same_source: 1",  # three files on one key: three workouts
     "  counted, not joined: file_id_starts_differ: 1",  # the placeholder serial and time, hours apart
+    "  counted, not joined: same_source_chain: 1",  # three of Garmin's files 100 s after each other
     "  counted, not joined: entered_several_candidates: 0",
-    "  counted, not joined: fuzzy_files_of_two_sources: 5",  # 3 GPX of part 3; Garmin's run and 2 copies
+    "  counted, not joined: fuzzy_files_of_two_sources: 2",  # Strava's GPX of Garmin's run, and of its hike
     "  counted, not joined: fuzzy_file_and_entered_of_two_sources: 2",
     "  counted, not joined: overlap_of_two_sources: 0",
-    "  counted, not joined: overlap_in_one_source_files: 3",
-    "  counted, not joined: overlap_in_one_source_file_and_entered: 2",
-    "  counted, not joined: overlap_in_one_source_entered: 2",
+    "  counted, not joined: overlap_in_one_source_files: 3",  # the chain's three pairs
+    "  counted, not joined: overlap_in_one_source_file_and_entered: 3",
+    "  counted, not joined: overlap_in_one_source_entered: 1",
     "",
     "the merge: the workouts by what they hold",
-    "  in both exports, with a file: 10",  # 2 same bytes, 8 same file_id
+    "  in both exports, with a file: 13",  # 2 same bytes, 9 same file_id, two watches, the chain's middle
     "  in both exports, without a file: 1",  # the simple pair
     "  only Garmin's, with a file: 18",
-    "  only Garmin's, without a file: 5",
+    "  only Garmin's, without a file: 6",
     "  only Strava's, with a file: 9",
-    "  only Strava's, without a file: 5",
+    "  only Strava's, without a file: 6",
     "",
     "the merge: Garmin's files by how they linked to Garmin's list (each content once)",
-    "  files (each content once): 28",
+    "  files (each content once): 33",
     "  not read by the engine (in no workout): 0",
-    "  linked within 5 s, or by name (the first pass): in a workout with a Strava file: 9",
-    "  linked within 5 s, or by name (the first pass): Garmin's only: 15",
+    "  linked within 5 s, or by name (the first pass): in a workout with a Strava file: 13",
+    "  linked within 5 s, or by name (the first pass): Garmin's only: 16",
     "  linked only within 1 min (the second pass): in a workout with a Strava file: 1",  # 40 s early
     "  linked only within 1 min (the second pass): Garmin's only: 1",  # 30 s late
     "  not linked: ambiguous or conflict: in a workout with a Strava file: 0",
@@ -127,7 +139,8 @@ MERGE = [
     "  no entry: Garmin's only: 1",  # a file the list doesn't have
     "",
     "the merge: the same recording in other bytes (same_file_id), Garmin's file against Strava's",
-    "  workouts: 8",
+    "  workouts: 9",
+    "  of them not one Garmin file against one Strava file (left out below): 1",  # three files on one key
     "  start difference: 0 s: 4",  # the ride, the indoor ride, the lifts, the copy cut short
     "  start difference: up to 1 s: 1",
     "  start difference: up to 10 s: 1",
@@ -149,15 +162,32 @@ MERGE = [
     "  more samples: equal: 3",
     "  more samples: unknown: 0",
     "",
-    "the merge: overlaps inside one export (counted, not joined: part 4b decides)",
-    "  Strava's, files: starts within 2 min, same family: 2",  # the hike's two GPX; the two copies
+    "the merge: the same workout twice in one export (same_source_twice): joined",
+    "  workouts: 8",
+    "  twice in Strava's, files: 3",  # the hike's two GPX; a FIT and a GPX; two FITs
+    "  twice in Strava's, entries: 2",  # a swim by hand twice, two times
+    "  twice in Garmin's, files: 2",  # two watches 30 s apart, two times (one pair's first is Strava's too)
+    "  twice in Garmin's, entries: 1",  # a swim twice in Garmin's list
+    "  twice in both exports (each holds it twice), files: 0",
+    "  twice in both exports (each holds it twice), entries: 0",
+    "  extra copies, stored and attached to their workout: 8",
+    "  the copy that shows was picked by: a FIT over a GPX or TCX: 1",
+    "  the copy that shows was picked by: the other export's better-ranked file: 0",
+    "  the copy that shows was picked by: more samples: 2",  # every second over every fifth; 1200 s over 1100
+    "  the copy that shows was picked by: the fixed tie break (the earlier start, ...): 5",
+    "  chains (three records in a row, the ends over 2 min apart): not joined, counted: 1",
+    "",
+    "the merge: overlaps inside one export that stay counted, not joined",
+    "  overlaps inside one export left counted: 7",
+    "  Strava's, files: starts within 2 min, same family: 0",  # joined now (they were 2)
     "  Strava's, files: other overlap: 0",
-    "  Strava's, a file and an entry: starts within 2 min, same family: 0",
+    # The fallback of part 4b: a file and a row by hand of one run, a minute apart, stay two workouts.
+    "  Strava's, a file and an entry: starts within 2 min, same family: 1",
     "  Strava's, a file and an entry: other overlap: 1",  # a walk by hand inside Strava's own ride
-    "  Strava's, entries: starts within 2 min, same family: 1",  # a swim entered twice
+    "  Strava's, entries: starts within 2 min, same family: 0",  # joined now (it was 1)
     "  Strava's, entries: other overlap: 0",
-    "  Garmin's, files: starts within 2 min, same family: 1",  # two watches, 30 s apart
-    "  Garmin's, files: other overlap: 0",
+    "  Garmin's, files: starts within 2 min, same family: 2",  # the chain: first and middle, middle and last
+    "  Garmin's, files: other overlap: 1",  # the chain's first and last, 200 s apart
     "  Garmin's, a file and an entry: starts within 2 min, same family: 0",
     "  Garmin's, a file and an entry: other overlap: 1",  # a list entry inside a recorded ride
     "  Garmin's, entries: starts within 2 min, same family: 0",
@@ -199,8 +229,8 @@ def test_the_dry_run_of_both_exports_line_by_line(unpacked: Unpacked, athlete: A
                  "  second pass: two candidates within 1 min (no link): 0",
                  "  second pass: still unlinked (no candidate within 1 min): 2",
                  "  entries: near_an_unlinked_file: 0", "  contents with no entry: 2",
-                 "  of them linked to an entry (stored with its activity id, and its name kept): 26",
-                 "  simple workouts from the list: 6"):
+                 "  of them linked to an entry (stored with its activity id, and its name kept): 31",
+                 "  simple workouts from the list: 8"):
         assert line in garmin_lines, line
 
 
@@ -253,9 +283,10 @@ def test_only_the_dry_run_and_the_kinds_are_checked_before_anything_is_read(
 
     monkeypatch.setattr(garmin, "analyse", never)
     monkeypatch.setattr(strava, "analyse", never)
-    with pytest.raises(CommandError, match=r"^import_both: refused: dry_run_only \(the real import of both "
-                                           r"comes with part 4b\)$"):
+    with pytest.raises(CommandError, match=r"^import_both: refused: one_mode_is_needed "):
         dry_run(unpacked)
+    with pytest.raises(CommandError, match=r"^import_both: refused: one_mode_is_needed "):
+        dry_run(unpacked, "--dry-run", "--import-for-real")
     with pytest.raises(CommandError):
         call_command("import_both", "--garmin", str(unpacked.garmin), "--dry-run", stdout=io.StringIO())
     empty = tmp_path / "empty"
@@ -310,6 +341,286 @@ def test_the_dry_run_of_both_writes_nothing(unpacked: Unpacked, athlete: Athlete
     assert sorted(p.name for p in unpacked.strava.parent.iterdir()) == [STRAVA_STAMP, GARMIN_STAMP]
 
 
+# ------------------------------------------------------------------ the real import of both
+
+
+@pytest.fixture
+def twice(tmp_path: Path) -> Unpacked:
+    """The small exports of the same workout twice in one export (part 4b), unpacked."""
+    exports = build_twice_exports(tmp_path / f"garmin_{PERSONA.email}.zip",
+                                  tmp_path / f"strava_{PERSONA.last_name}.zip")
+    strava_folder = tmp_path / "unpacked" / STRAVA_STAMP
+    garmin_folder = tmp_path / "unpacked" / GARMIN_STAMP
+    strava_folder.parent.mkdir()
+    unpack(exports.strava.path, strava_folder)
+    unpack(exports.garmin.path, garmin_folder)
+    return Unpacked(exports, strava_folder, garmin_folder)
+
+
+class Worker:
+    """A stand-in for the clock of the real import's wait: each sleep moves the time on and lets the worker
+    (the test's ``run_jobs``) do some of its jobs, or none."""
+
+    def __init__(self, jobs_per_sleep: int | None = None, step_s: float = import_both.POLL_S) -> None:
+        self.now = 1000.0
+        self.jobs_per_sleep = jobs_per_sleep  # None: every job at the first sleep; 0: the worker is down
+        self.step_s = step_s
+        self.sleeps = 0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        assert seconds == import_both.POLL_S
+        self.sleeps += 1
+        self.now += self.step_s
+        if self.jobs_per_sleep is None:
+            run_jobs()
+        else:
+            for _ in range(self.jobs_per_sleep):
+                run_one_job()
+
+
+def run_one_job() -> None:
+    from procrastinate.contrib.django import app
+    from training_helpers import _args
+
+    app.perform_import_paths()
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT id, task_name, args FROM procrastinate_jobs WHERE status = 'todo' "
+                       "ORDER BY priority DESC, id LIMIT 1")
+        row = cursor.fetchone()
+        if row is None:
+            return
+        cursor.execute("DELETE FROM procrastinate_jobs WHERE id = %s", [row[0]])
+    app.tasks[row[1]](**_args(row[2]))
+
+
+def for_real(unpacked: Unpacked, *args: str, worker: Worker | None = None,
+             monkeypatch: pytest.MonkeyPatch) -> str:
+    """``import_both --import-for-real`` with a stand-in for the clock (and, behind it, the worker)."""
+    monkeypatch.setattr(import_both, "time", worker or Worker())
+    return dry_run(unpacked, "--import-for-real", "--strava-number", "2", "--garmin-number", "1", *args)
+
+
+def writes(queries: CaptureQueriesContext) -> set[str]:
+    return {query["sql"].lstrip().split(None, 1)[0].upper() for query in queries.captured_queries} - {
+        "SELECT", "SAVEPOINT", "RELEASE", "ROLLBACK"}
+
+
+@pytest.mark.django_db
+def test_the_real_import_of_both_imports_stravas_then_garmins_waits_and_prints_the_merges_check(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    real_strava, real_garmin = strava.import_for_real, garmin.import_for_real
+    monkeypatch.setattr(strava, "import_for_real", lambda *a: (order.append("strava"), real_strava(*a))[1])
+    monkeypatch.setattr(garmin, "import_for_real", lambda *a: (order.append("garmin"), real_garmin(*a))[1])
+    worker = Worker()
+    text = for_real(twice, worker=worker, monkeypatch=monkeypatch)
+    assert order == ["strava", "garmin"]
+    lines = text.rstrip("\n").split("\n")
+    assert lines[0] == (f"TRAILDEN BOTH IMPORTS, REAL: Strava's archive #2 and Garmin's archive #1, engine "
+                        f"{ENGINE_VERSION}.")
+    assert lines[1] == "Both exports were checked before the first write: neither is refused."
+    assert "Strava's export (archive #2)" in lines
+    assert "Garmin's export (archive #1)" in lines
+    assert "Both exports are stored. The worker reads the files now." in lines
+    files_new = [line for line in lines if line.startswith("  files_new: ")]
+    assert [int(line.rsplit(" ", 1)[1]) > 0 for line in files_new] == [True, True]
+    # The wait: a first line with what waits, then done; and the check, final.
+    waiting = [line for line in lines if line.startswith("waiting for the worker: ")]
+    assert re.fullmatch(r"waiting for the worker: \d+ jobs waiting or running, \d+ files not read yet "
+                        r"\(0 s\)", waiting[0])
+    assert waiting[-1] == ("waiting for the worker: done after 5 s (no job of this athlete is waiting or "
+                           "running)")
+    assert worker.sleeps == 1
+    tail = lines[lines.index("after the worker"):]
+    assert tail[1] == "  files the engine refused (stored as failed, in no workout): 0"
+    assert tail[2] == "  jobs of this athlete that failed since this import began: 0"
+    assert tail[3] == "  jobs of this athlete that had failed before it: 0"
+    assert tail[5] == merge_entered.AUDIT_TITLE
+    assert tail[6:13] == [*(f"  {code}: 0" for code in merge_entered.AUDIT_CODES),
+                          "  files waiting to be read: 0", "  jobs of this athlete waiting for the worker: 0"]
+    assert tail[-1] == import_both.FINAL
+    assert queued() == []
+    assert Activity.objects.of(athlete).count() == TWICE_WORKOUTS
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+    # Run again: it writes nothing, and says so.
+    with CaptureQueriesContext(connection) as queries:
+        again = for_real(twice, monkeypatch=monkeypatch)
+    assert writes(queries) == set()
+    assert ("Nothing new: every file and every entry of both exports was stored already. This run wrote "
+            "nothing.") in again.split("\n")
+    assert "Both exports are stored. The worker reads the files now." not in again
+    assert "waiting for the worker: done after 0 s (no job of this athlete is waiting or running)" in again
+    assert again.rstrip("\n").endswith(import_both.FINAL)
+    assert Activity.objects.of(athlete).count() == TWICE_WORKOUTS
+    # The audit's own command prints the same check.
+    out = io.StringIO()
+    call_command("merge_audit", stdout=out)
+    printed = out.getvalue().rstrip("\n").split("\n")
+    assert printed[0] == merge_audit.TITLE
+    assert "  jobs of this athlete that failed (all the queue still holds): 0" in printed
+    assert printed[-1] == import_both.FINAL
+    assert printed[printed.index(merge_entered.AUDIT_TITLE):][1:6] == [
+        f"  {code}: 0" for code in merge_entered.AUDIT_CODES]
+    if REAL_DUMP:
+        Path(REAL_DUMP).write_text(f"{text}\n===== run again =====\n{again}\n===== merge_audit =====\n"
+                                   f"{out.getvalue()}")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("broken", ["strava", "garmin", "both"])
+def test_both_exports_are_checked_before_the_first_write(twice: Unpacked, athlete: Athlete, broken: str,
+                                                         monkeypatch: pytest.MonkeyPatch,
+                                                         data_dir: Path) -> None:
+    """A refusal of either export's real path (here: Strava's layout changed, a list file of Garmin's that
+    does not read) stops the import of both before anything is written: Strava's export is not imported
+    either when only Garmin's is refused."""
+    said = []
+    if broken in ("strava", "both"):
+        rewrite_csv(twice.strava, lambda rows: [[*row[:12], *row[13:], row[12]] for row in rows])
+        said.append("Strava's layout_changed")
+    if broken in ("garmin", "both"):
+        listed = sorted(twice.garmin.rglob("*_summarizedActivities.json"))
+        listed[0].write_text("{ not json")
+        said.append("Garmin's list_file_refused")
+    before, tree = _row_counts(), _tree(data_dir)
+    with CaptureQueriesContext(connection) as queries, pytest.raises(CommandError) as raised:
+        for_real(twice, monkeypatch=monkeypatch)
+    assert str(raised.value) == f"import_both: refused before anything was written: {', '.join(said)}"
+    assert writes(queries) == set()
+    assert (_row_counts(), _tree(data_dir)) == (before, tree)
+
+
+@pytest.mark.django_db
+def test_the_real_import_needs_an_athlete_and_the_right_kinds(twice: Unpacked,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(CommandError, match=r"^import_both: refused: no_athlete$"):
+        for_real(twice, monkeypatch=monkeypatch)
+    Athlete.objects.create(email="one@example.invalid")
+    with pytest.raises(CommandError, match="wrong_export: archive #2: this looks like a Garmin export"):
+        dry_run(twice, "--import-for-real", "--strava-number", "2", "--garmin-number", "1",
+                strava_folder=twice.garmin)
+    assert not RawFile.objects.exists()
+
+
+@pytest.mark.django_db
+def test_when_the_wait_runs_out_the_check_is_provisional_and_says_how_to_print_it_again(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The worker does one job every five seconds; the import waits one minute at most.
+    worker = Worker(jobs_per_sleep=1)
+    text = for_real(twice, "--wait-minutes", "1", worker=worker, monkeypatch=monkeypatch)
+    lines = text.rstrip("\n").split("\n")
+    progress = [line for line in lines if line.startswith("waiting for the worker: ")]
+    assert len(progress) == 3  # at 0 s and at 30 s, then how it ended (at 60 s: the limit)
+    assert re.fullmatch(r"waiting for the worker: stopped after 60 s \(the limit\): \d+ jobs still waiting "
+                        r"or running", progress[-1])
+    assert worker.sleeps == 12
+    assert lines[-1] == import_both.PROVISIONAL
+    assert "ops/manage.sh merge_audit" in lines[-1]
+    left = [line for line in lines if line.startswith("  jobs of this athlete waiting for the worker: ")]
+    assert int(left[0].rsplit(" ", 1)[1]) > 0
+    # Later, the worker done: the audit's command says the check is final.
+    out = io.StringIO()
+    call_command("merge_audit", stdout=out)
+    assert out.getvalue().rstrip("\n").endswith(import_both.PROVISIONAL)
+    run_jobs()
+    out = io.StringIO()
+    call_command("merge_audit", "--athlete-id", str(athlete.pk), stdout=out)
+    assert out.getvalue().rstrip("\n").endswith(import_both.FINAL)
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_a_worker_that_does_nothing_ends_the_wait_after_ten_minutes_and_failed_jobs_are_counted(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A job of the athlete that failed before the import, and one that fails during it (made up: the rows'
+    # status set by hand; the tests' own runner deletes a job before it runs it).
+    from trailden_web.training import jobs as training_jobs
+
+    def fail(count: int) -> None:
+        with connection.cursor() as cursor:
+            cursor.execute("UPDATE procrastinate_jobs SET status = 'failed' WHERE id IN (SELECT id FROM "
+                           "procrastinate_jobs WHERE status = 'todo' ORDER BY id LIMIT %s)", [count])
+
+    training_jobs.recompute_stale.defer(athlete_id=athlete.pk, everything=False)
+    fail(1)
+
+    class Down(Worker):
+        def sleep(self, seconds: float) -> None:
+            if self.sleeps == 0:
+                fail(2)
+            super().sleep(seconds)
+
+    worker = Down(jobs_per_sleep=0, step_s=60.0)
+    text = for_real(twice, worker=worker, monkeypatch=monkeypatch)
+    lines = text.rstrip("\n").split("\n")
+    stopped = [line for line in lines if line.startswith("waiting for the worker: stopped")]
+    assert len(stopped) == 1
+    assert re.fullmatch(r"waiting for the worker: stopped after 660 s: nothing has moved for 10 minutes "
+                        r"\(\d+ jobs waiting or running\)\. Is trailden-worker running\? "
+                        r"\(ops/manage\.sh status-report\)", stopped[0])
+    assert "  jobs of this athlete that failed since this import began: 2" in lines
+    assert "  jobs of this athlete that had failed before it: 1" in lines
+    assert lines[-1] == import_both.PROVISIONAL
+    out = io.StringIO()
+    call_command("merge_audit", stdout=out)
+    assert "  jobs of this athlete that failed (all the queue still holds): 3" in out.getvalue().split("\n")
+
+
+@pytest.mark.django_db
+def test_the_audit_command_needs_one_athlete(athlete: Athlete, other_athlete: Athlete) -> None:
+    with pytest.raises(CommandError, match=r"^merge_audit: refused: athlete_ambiguous "):
+        call_command("merge_audit", stdout=io.StringIO())
+    with pytest.raises(CommandError, match=r"^merge_audit: refused: no_such_athlete$"):
+        call_command("merge_audit", "--athlete-id", "999999", stdout=io.StringIO())
+    out = io.StringIO()
+    call_command("merge_audit", "--athlete-id", str(other_athlete.pk), stdout=out)
+    assert out.getvalue().rstrip("\n").endswith(import_both.FINAL)
+    Athlete.objects.all().delete()
+    with pytest.raises(CommandError, match=r"^merge_audit: refused: no_athlete$"):
+        call_command("merge_audit", stdout=io.StringIO())
+
+
+@pytest.mark.django_db
+def test_nothing_from_the_archives_reaches_the_real_imports_output_or_the_log(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    text = for_real(twice, monkeypatch=monkeypatch)
+    out = io.StringIO()
+    call_command("merge_audit", stdout=out)
+    text += out.getvalue()
+    assert "files_new" in text
+    assert "processed" in caplog.text
+    assert_clean(text, twice, "the output")
+    assert_clean(caplog.text, twice, "the log")
+    for line in text.splitlines():  # a count under fixed words, wherever a line is indented
+        assert not line.startswith("  ") or re.fullmatch(r"  \D.*: \d+", line), "a line that isn't a count"
+
+
+@pytest.mark.django_db
+def test_an_unexpected_failure_of_the_real_import_is_a_code_and_a_class_name(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    def broken(*args: object, **kwargs: object) -> object:
+        raise RuntimeError(f"{PERSONA.email} {twice.garmin}")
+
+    monkeypatch.setattr(garmin, "import_for_real", broken)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(CommandError) as raised:
+        for_real(twice, monkeypatch=monkeypatch)
+    assert str(raised.value) == "import_both: internal_error (RuntimeError)"
+    assert_clean(str(raised.value) + caplog.text, twice, "the error")
+    # Strava's export went in before Garmin's failed: importing again goes on from there.
+    monkeypatch.undo()
+    for_real(twice, monkeypatch=monkeypatch)
+    assert Activity.objects.of(athlete).count() == TWICE_WORKOUTS
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+
 # ------------------------------------------------------------------ leaks
 
 
@@ -333,7 +644,9 @@ def markers(unpacked: Unpacked) -> list[str]:
              "Copy 1 s", "Copy lifts", "Three copies", "Placeholder app", "Watch one", "Watch two",
              "Gym ride", "Run in the ride", "List ride", "List walk", "Placeholder on Strava",
              "Fit named gpx", "No samples on Strava", "Swim by hand", "Swim again", "Walk in the ride",
-             "on Strava"]
+             "on Strava", "Two watches", "The second watch", "Chain,", "Pool by hand", "Every second",
+             "Every fifth second", "The run, recorded", "The run again", "Pool on Strava",
+             *(str(PERSONA.serial + number) for number in (5, 6, 10, 11, 12, 13))]
     found += [str(value) for value in garmin_export.ids.values()]
     found += [str(value) for value in garmin_export.name_numbers.values()]
     for workout in garmin_export.workouts:
@@ -421,20 +734,26 @@ def test_overlaps_of_workouts_in_both_exports_are_printed_apart_and_every_overla
     decision = merge.decide(members)
     sections = both.merge_sections(decision, {"a" * 64: garmin.LINK_KIND_FIRST}, {})
     overlaps = section(sections, "the merge: overlaps inside one export")
+    total = overlaps.pop("overlaps inside one export left counted")
     assert {label: value for label, value in overlaps.items() if value} == {
-        "both exports (each workout in both), files: starts within 2 min, same family": 1,
         "both exports (each workout in both), a file and an entry: other overlap": 1,
         "Strava's, files: other overlap": 1,
         "Strava's, a file and an entry: other overlap": 1}
     summary = dict(decision.summary())
     counted = [summary[f"counted, not joined: {code}"] for code, _ in both.OVERLAP_KINDS]
-    assert sum(overlaps.values()) == sum(counted) == 4
+    assert sum(overlaps.values()) == sum(counted) == total == 3
+    # The two watches, each file in both exports: the same workout twice in one export, in both (part 4b).
+    twice = section(sections, "the merge: the same workout twice in one export")
+    assert {label: value for label, value in twice.items() if value} == {
+        "workouts": 1, "twice in both exports (each holds it twice), files": 1,
+        "extra copies, stored and attached to their workout": 1,
+        "the copy that shows was picked by: the fixed tie break (the earlier start, ...)": 1}
     held = section(sections, "the merge: the workouts by what they hold")
-    assert (held["in both exports, with a file"], held["in both exports, without a file"]) == (3, 1)
+    assert (held["in both exports, with a file"], held["in both exports, without a file"]) == (2, 1)
     assert held["only Strava's, with a file"] == 1
     same = section(sections, "the merge: the same recording in other bytes")
     assert same["workouts"] == 1
-    assert same["of them not Garmin's file against Strava's (left out below)"] == 1
+    assert same["of them not one Garmin file against one Strava file (left out below)"] == 1
     assert sum(value for label, value in same.items() if label.startswith("start difference")) == 0
     files = section(sections, "the merge: Garmin's files")
     assert files["files (each content once)"] == 1
@@ -444,8 +763,10 @@ def test_overlaps_of_workouts_in_both_exports_are_printed_apart_and_every_overla
 def test_a_file_the_engine_refuses_is_a_member_without_the_engines_facts() -> None:
     span = WorkoutSpan(T, 1800.0, "run", math.nan)
     refused = merge_entered.file_member("x", G, fmt="fit", sha256="x" * 64, read=False, fit_id=(7, T),
-                                        span=span)
+                                        span=span, samples=None)
     assert (refused.read, refused.file_id, refused.start, refused.elapsed_s, refused.family,
-            refused.distance_m) == (False, None, None, None, None, None)
-    read = merge_entered.file_member("y", G, fmt="fit", sha256="y" * 64, read=True, fit_id=(7, T), span=span)
-    assert (read.file_id, read.start, read.family, read.distance_m) == ((7, T), T, "run", None)  # NaN: none
+            refused.distance_m, refused.samples) == (False, None, None, None, None, None, None)
+    read = merge_entered.file_member("y", G, fmt="fit", sha256="y" * 64, read=True, fit_id=(7, T), span=span,
+                                     samples=1800)
+    assert (read.file_id, read.start, read.family, read.distance_m, read.samples) == (
+        (7, T), T, "run", None, 1800)  # NaN: none

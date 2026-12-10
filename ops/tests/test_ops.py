@@ -352,6 +352,26 @@ def test_migrate_runs_as_a_unit_with_a_name_of_its_own_and_no_other_command_does
     assert report.endswith("/bin/trailden-web status-report")
 
 
+def test_the_import_of_both_runs_as_a_unit_with_a_fixed_name_and_no_limit_of_time_or_memory(
+        tmp_path: Path) -> None:
+    # Importer part 4b: a second import of both can't start while one runs (systemd refuses a name in use),
+    # and import.sh can ask whether one still runs. The unit has no time or memory limit: the real import
+    # and its wait for the worker run as long as they need.
+    from ops_helpers import Sandbox
+
+    box = Sandbox(tmp_path)
+    assert box.run("manage.sh", "import_both", "--dry-run").returncode == 0
+    assert box.run("manage.sh", "merge_audit").returncode == 0
+    both, audit = (call for call in box.calls() if call.startswith("systemd-run"))
+    assert "--unit=trailden-import-both " in both
+    assert "--unit" not in audit
+    assert audit.endswith("/bin/trailden-web merge_audit")
+    text = (OPS / "manage.sh").read_text()
+    for limit in ("RuntimeMaxSec", "MemoryMax", "MemoryHigh", "TimeoutSec", "TasksMax"):
+        assert f"property={limit}" not in text, limit
+    assert lib('echo "$IMPORT_BOTH_UNIT"', Path("/nonexistent")).stdout.split() == ["trailden-import-both"]
+
+
 # --- the systemd units ---------------------------------------------------------------------------------
 
 UNITS = OPS / "systemd"

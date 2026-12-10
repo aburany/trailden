@@ -20,7 +20,7 @@ from django.core.management import CommandError, call_command
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from pydantic import ValidationError
-from training_helpers import run_jobs, store_all
+from training_helpers import import_one_for_real, run_jobs, store_all
 
 from trailden_engine.archive import unpack
 from trailden_engine.load.codes import FAMILIES
@@ -70,9 +70,8 @@ def dry_run(folder: Path, *args: str) -> str:
 
 
 def real_run(folder: Path, *args: str) -> str:
-    out = io.StringIO()
-    call_command("import_strava", str(folder), "--real-import-before-the-merge", *args, stdout=out)
-    return out.getvalue()
+    """The importer's real path for this one export (the commands import both exports together)."""
+    return import_one_for_real("strava", folder, *args)
 
 
 def markers(unpacked: Unpacked) -> list[str]:
@@ -195,10 +194,11 @@ def test_the_dry_run_writes_nothing(unpacked: Unpacked, athlete: Athlete, data_d
 
 @pytest.mark.django_db
 def test_the_dry_run_tells_how_each_file_matches_what_is_stored(unpacked: Unpacked, athlete: Athlete) -> None:
-    # The first row's file as it is (the second row naming the same content too), and a recording of the third
-    # FIT row's watch and start with other samples: the same FIT file_id, another sha256.
+    # The first row's file as it is (the second row naming the same content too), and a recording of the
+    # second row's watch and start (ten minutes after the first) with other samples: the same FIT file_id,
+    # another sha256.
     first = (unpacked.folder / unpacked.export.filenames[0]).read_bytes()
-    other = to_fit(Scenario((Leg(60, 2.0, heart_rate=120),), "running", start=START.replace(minute=3),
+    other = to_fit(Scenario((Leg(60, 2.0, heart_rate=120),), "running", start=START.replace(minute=10),
                             origin=(PERSONA.latitude, PERSONA.longitude), serial_number=PERSONA.serial))
     store_all(athlete, first, other)
     run_jobs()
@@ -394,7 +394,11 @@ def test_the_command_needs_a_mode(unpacked: Unpacked, athlete: Athlete) -> None:
     with pytest.raises(CommandError):
         call_command("import_strava", str(unpacked.folder), "--dry-run", "--real-import-before-the-merge",
                      stdout=io.StringIO())
-    assert RawFile.objects.of(athlete).count() == 0
+    # Part 4b: one export alone is never imported for real (both go in together: ``import_both``).
+    with pytest.raises(CommandError, match="refused: both_exports_go_in_together"):
+        call_command("import_strava", str(unpacked.folder), "--real-import-before-the-merge",
+                     stdout=io.StringIO())
+    assert RawFile.objects.of(athlete).count() == SourceRecord.objects.of(athlete).count() == 0
 
 
 def _refused_at_commit(make: object) -> None:
