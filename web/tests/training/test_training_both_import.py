@@ -40,6 +40,7 @@ from trailden_engine.testing.archives import (
 )
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
+from trailden_web.training import jobs as training_jobs
 from trailden_web.training import merge, merge_entered, store
 from trailden_web.training.importers import both, garmin, strava
 from trailden_web.training.importers.compare import WorkoutSpan
@@ -436,11 +437,18 @@ def test_the_real_import_of_both_imports_stravas_then_garmins_waits_and_prints_t
     assert worker.sleeps == 1
     tail = lines[lines.index("after the worker"):]
     assert tail[1] == "  files the engine refused (stored as failed, in no workout): 0"
-    assert tail[2] == "  jobs of this athlete that failed since this import began: 0"
-    assert tail[3] == "  jobs of this athlete that had failed before it: 0"
-    assert tail[5] == merge_entered.AUDIT_TITLE
-    assert tail[6:13] == [*(f"  {code}: 0" for code in merge_entered.AUDIT_CODES),
-                          "  files waiting to be read: 0", "  jobs of this athlete waiting for the worker: 0"]
+    assert tail[2] == "  files that failed in a job (internal_error: a plain recompute reads them again): 0"
+    assert tail[3] == "  jobs of this athlete that failed since this import began: 0"
+    assert tail[4] == "  jobs of this athlete that had failed before it: 0"
+    assert tail[6] == merge_entered.AUDIT_TITLE
+    assert tail[7:17] == [*(f"  {code}: 0" for code in merge_entered.AUDIT_CODES),
+                          "  files waiting to be read: 0", "  jobs of this athlete waiting for the worker: 0",
+                          "  of these jobs, not started yet: 0", "  of these jobs, running: 0",
+                          "  of the running ones, with no living worker (stopped: they never end): 0"]
+    assert tail[17:20] == ["", import_both.STORED_TITLE, f"  workouts stored: {TWICE_WORKOUTS}"]
+    key, value = merge_entered.stored_decision(athlete.pk).summary()[-1]
+    last_total = f"  {key}: {value}"
+    assert tail[-3:] == [last_total, "", import_both.FINAL]  # no repair line before the last
     assert tail[-1] == import_both.FINAL
     assert queued() == []
     assert Activity.objects.of(athlete).count() == TWICE_WORKOUTS
@@ -619,6 +627,204 @@ def test_an_unexpected_failure_of_the_real_import_is_a_code_and_a_class_name(
     for_real(twice, monkeypatch=monkeypatch)
     assert Activity.objects.of(athlete).count() == TWICE_WORKOUTS
     assert merge_entered.audit(athlete.pk) == CLEAN
+
+
+# ------------------------------------------------------------------ what the end tells him (the final check's
+# fix round: review 1 M1, S1, S2, S3; review 3 M1, S2)
+
+DRY_RULE = "the merge: the rule over both exports, as if both went into an empty database"
+INTERNAL_LINE = "  files that failed in a job (internal_error: a plain recompute reads them again): "
+NOT_STARTED_LINE = "  of these jobs, not started yet: "
+RUNNING_LINE = "  of these jobs, running: "
+NO_WORKER_LINE = "  of the running ones, with no living worker (stopped: they never end): "
+
+
+def lines_under(text: str, title: str) -> list[str]:
+    """The lines under the first line that is ``title``, up to the next blank line."""
+    lines = text.split("\n")
+    start = lines.index(title) + 1
+    return lines[start:lines.index("", start)]
+
+
+def repairs(text: str) -> list[str]:
+    """Every line that names the repair's command."""
+    return [line for line in text.split("\n") if "ops/manage.sh recompute" in line]
+
+
+def audit_command() -> str:
+    out = io.StringIO()
+    call_command("merge_audit", stdout=out)
+    return out.getvalue()
+
+
+def start_a_job(*, heartbeat_age_s: int | None) -> int:
+    """One waiting job that reads a file set to ``doing`` by a worker, as the real worker does when it takes
+    it: a worker row whose last heartbeat is ``heartbeat_age_s`` old (None: the worker row is gone, as after a
+    new worker pruned it). Procrastinate's models are read-only, so by SQL. Returns the job's file."""
+    with connection.cursor() as cursor:
+        worker_id = None
+        if heartbeat_age_s is not None:
+            cursor.execute("INSERT INTO procrastinate_workers (last_heartbeat) VALUES "
+                           "(NOW() - make_interval(secs => %s)) RETURNING id", [heartbeat_age_s])
+            worker_id = cursor.fetchone()[0]
+        cursor.execute("UPDATE procrastinate_jobs SET status = 'doing', worker_id = %s WHERE id = (SELECT id "
+                       "FROM procrastinate_jobs WHERE status = 'todo' AND task_name = %s ORDER BY id "
+                       "LIMIT 1) RETURNING (args->>'raw_file_id')::int",
+                       [worker_id, training_jobs.PROCESS_TASK])
+        return int(cursor.fetchone()[0])
+
+
+@pytest.mark.django_db
+def test_a_clean_import_prints_the_stored_totals_in_the_dry_runs_own_lines_and_no_repair(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review 1 S3, review 3 S2: the totals he compares with his dry run (891 / 368 / 378 / 143 / 1 / 1 and
+    the primaries), line by line, in the dry run's own format; and a clean end names no repair."""
+    dry = dry_run(twice, "--dry-run", "--strava-number", "2", "--garmin-number", "1")
+    text = for_real(twice, monkeypatch=monkeypatch)
+    lines = text.rstrip("\n").split("\n")
+    assert lines[-1] == import_both.FINAL
+    assert lines_under(text, import_both.STORED_TITLE) == [f"  workouts stored: {TWICE_WORKOUTS}"]
+    printed = lines_under(text, import_both.STORED_RULE)  # final: the titles without "so far"
+    assert printed == lines_under(dry, DRY_RULE)
+    stored = merge_entered.stored_decision(athlete.pk).summary()
+    assert printed == [f"  {key}: {value}" for key, value in stored]
+    assert f"  workouts: {TWICE_WORKOUTS}" in printed
+    for line in (f"{INTERNAL_LINE}0", f"{NOT_STARTED_LINE}0", f"{RUNNING_LINE}0", f"{NO_WORKER_LINE}0",
+                 "  files the engine refused (stored as failed, in no workout): 0"):
+        assert line in lines, line
+    assert repairs(text) == []
+    # merge_audit prints the same end.
+    again = audit_command()
+    assert lines_under(again, import_both.STORED_RULE) == printed
+    assert repairs(again) == []
+    assert again.rstrip("\n").endswith(import_both.FINAL)
+
+
+@pytest.mark.django_db
+def test_files_whose_job_failed_are_counted_apart_and_name_the_repair_until_it_has_worked(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review 3's F7 (a write that failed, then the rerun the README asks for, which exits 0): the files whose
+    job failed are no longer counted as refused by the engine, the end names the repair (it read as clean),
+    and after the repair the line goes away, although the failed jobs stay in the queue for ever."""
+    from trailden_web.training import processing
+
+    class FullDisk(Worker):
+        """At the first sleep three file readings fail as on a full disk: each job fails (its row stays
+        ``failed``: the app asks for no retry) and marks its file failed with ``internal_error``."""
+
+        def sleep(self, seconds: float) -> None:
+            if self.sleeps == 0:
+                with connection.cursor() as cursor:
+                    cursor.execute("UPDATE procrastinate_jobs SET status = 'failed' WHERE id IN (SELECT "
+                                   "id FROM procrastinate_jobs WHERE status = 'todo' AND task_name = %s "
+                                   "ORDER BY id LIMIT 3) RETURNING (args->>'raw_file_id')::int",
+                                   [training_jobs.PROCESS_TASK])
+                    failed = [row[0] for row in cursor.fetchall()]
+                for raw_file_id in failed:
+                    processing.record_internal_failure(athlete.pk, raw_file_id, training_jobs.INTERNAL)
+            super().sleep(seconds)
+
+    dry = dry_run(twice, "--dry-run", "--strava-number", "2", "--garmin-number", "1")
+    first = for_real(twice, worker=FullDisk(), monkeypatch=monkeypatch)
+    rerun = for_real(twice, monkeypatch=monkeypatch)  # exits 0: every file is stored already
+    for text in (first, rerun):
+        lines = text.rstrip("\n").split("\n")
+        assert lines[-1] == import_both.FINAL  # the rule for "final" is unchanged
+        assert f"{INTERNAL_LINE}3" in lines
+        assert "  files the engine refused (stored as failed, in no workout): 0" in lines
+        assert repairs(text) == [import_both.REPAIR]
+        assert lines[-3] == import_both.REPAIR  # just above the last line
+        assert lines_under(text, import_both.STORED_TITLE) != [f"  workouts stored: {TWICE_WORKOUTS}"]
+        assert lines_under(text, import_both.STORED_RULE) != lines_under(dry, DRY_RULE)
+        assert_clean(text, twice, "the output")
+        for line in lines:
+            assert not line.startswith("  ") or re.fullmatch(r"  \D.*: \d+", line), line
+    assert "  jobs of this athlete that had failed before it: 3" in rerun.split("\n")
+    # The repair: a plain recompute, the worker, then merge_audit.
+    call_command("recompute", stdout=io.StringIO())
+    run_jobs()
+    after = audit_command()
+    assert repairs(after) == []
+    assert f"{INTERNAL_LINE}0" in after.split("\n")
+    assert "  jobs of this athlete that failed (all the queue still holds): 3" in after.split("\n")
+    assert lines_under(after, import_both.STORED_TITLE) == [f"  workouts stored: {TWICE_WORKOUTS}"]
+    assert lines_under(after, import_both.STORED_RULE) == lines_under(dry, DRY_RULE)
+    assert after.rstrip("\n").endswith(import_both.FINAL)
+    # The printed text only: the log holds the rows' ids by design (a raw file's id can equal a made-up
+    # number of the persona once the suite has run long enough).
+    assert_clean(after, twice, "the audit")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("heartbeat_age_s", [300, None])
+def test_a_job_whose_worker_died_is_counted_apart_and_names_the_repair_until_it_has_worked(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch,
+        heartbeat_age_s: int | None) -> None:
+    """Review 3's F5, review 1 M1 and S1: the worker killed while it read a file. Its job stays ``doing`` for
+    ever (the app asks for no retry) and its file waits; nothing else moves. The end tells that job apart and
+    names the repair; after the repair the line goes away, although the stopped job stays listed (and so the
+    check stays provisional: when it says final is not this round's)."""
+    dry = dry_run(twice, "--dry-run", "--strava-number", "2", "--garmin-number", "1")
+
+    class Killed(Worker):
+        def sleep(self, seconds: float) -> None:
+            if self.sleeps == 0:
+                start_a_job(heartbeat_age_s=heartbeat_age_s)
+            super().sleep(seconds)
+
+    text = for_real(twice, worker=Killed(step_s=60.0), monkeypatch=monkeypatch)
+    lines = text.rstrip("\n").split("\n")
+    assert lines[-1] == import_both.PROVISIONAL
+    for line in ("  files waiting to be read: 1", f"{NOT_STARTED_LINE}0", f"{RUNNING_LINE}1",
+                 f"{NO_WORKER_LINE}1"):
+        assert line in lines, line
+    assert repairs(text) == [import_both.REPAIR]
+    assert lines[-3] == import_both.REPAIR
+    assert f"{import_both.STORED_TITLE}, so far" in lines
+    assert f"{import_both.STORED_RULE}, so far" in lines
+    assert_clean(text, twice, "the output")
+    # The repair.
+    call_command("recompute", stdout=io.StringIO())
+    run_jobs()
+    after = audit_command()
+    afterlines = after.rstrip("\n").split("\n")
+    assert repairs(after) == []
+    for line in ("  files waiting to be read: 0", f"{RUNNING_LINE}1", f"{NO_WORKER_LINE}1"):
+        assert line in afterlines, line
+    assert afterlines[-1] == import_both.PROVISIONAL  # the stopped job stays listed
+    assert lines_under(after, f"{import_both.STORED_RULE}, so far") == lines_under(dry, DRY_RULE)
+    assert lines_under(after, f"{import_both.STORED_TITLE}, so far") == [
+        f"  workouts stored: {TWICE_WORKOUTS}"]
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_a_job_that_runs_with_a_living_worker_keeps_the_check_provisional_and_asks_for_no_repair_yet(
+        twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A normal provisional end: a job still runs and its worker is alive (its heartbeat is fresh). The check
+    stays provisional (a job ``doing`` counts as running: review 3's mutation M12, counting ``todo`` only,
+    survived the old tests), the totals say "so far", and the end does not say "repair now": only what to do
+    if it stays that way."""
+    class Busy(Worker):
+        def sleep(self, seconds: float) -> None:
+            if self.sleeps == 0:
+                start_a_job(heartbeat_age_s=0)
+            super().sleep(seconds)
+
+    text = for_real(twice, "--wait-minutes", "1", worker=Busy(), monkeypatch=monkeypatch)
+    lines = text.rstrip("\n").split("\n")
+    assert lines[-1] == import_both.PROVISIONAL
+    for line in (f"{NOT_STARTED_LINE}0", f"{RUNNING_LINE}1", f"{NO_WORKER_LINE}0",
+                 "  files waiting to be read: 1", "  jobs of this athlete waiting for the worker: 1"):
+        assert line in lines, line
+    assert repairs(text) == [import_both.REPAIR_IF_IT_STAYS]
+    assert import_both.REPAIR not in lines
+    assert f"{import_both.STORED_TITLE}, so far" in lines
+    assert f"{import_both.STORED_RULE}, so far" in lines
+    # merge_audit says the same while the job runs.
+    again = audit_command()
+    assert repairs(again) == [import_both.REPAIR_IF_IT_STAYS]
+    assert again.rstrip("\n").endswith(import_both.PROVISIONAL)
 
 
 # ------------------------------------------------------------------ leaks

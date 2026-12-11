@@ -696,7 +696,8 @@ readonly RE_BACKUP_NAME='^trailden-([0-9]{4})([0-9]{2})([0-9]{2})T[0-9]{6}Z(-pre
 readonly BACKUP_KEEP_NIGHTLY=14      # the newest 14 nightly dumps ...
 readonly BACKUP_KEEP_MONTHS=12       # ... and the newest nightly dump of each of the 12 newest months that have one ...
 readonly BACKUP_KEEP_PRE_UPDATE=5    # ... and, apart from those, the newest 5 pre-update dumps ...
-readonly BACKUP_KEEP_PRE_IMPORT=3    # ... and the newest 3 pre-import dumps
+readonly BACKUP_KEEP_PRE_IMPORT=3    # ... and the newest 3 pre-import dumps, and the oldest one (never rotated away:
+                                     # the way back when an import took more than one run, see ops/import.sh)
 
 # list_backups: the dump names in the backup folder, one per line (read as the app user; "?" replaces odd characters
 # in other names, so a name can never fake a second line). Returns 1, and prints nothing, when the folder can't be
@@ -816,6 +817,19 @@ newest_backup() {
     return 0
 }
 
+# oldest_backup KIND: as newest_backup, but the oldest of that kind (ops/import.sh names the oldest pre-import dump).
+oldest_backup() {
+    local LC_ALL=C name best="" suffix=""
+    if [[ $1 != nightly ]]; then suffix=-$1; fi
+    while IFS= read -r name; do
+        [[ $name =~ $RE_BACKUP_NAME ]] || continue
+        [[ ${BASH_REMATCH[4]} == "$suffix" ]] || continue
+        if [[ -z $best || $name < $best ]]; then best=$name; fi
+    done
+    if [[ -n $best ]]; then printf '%s\n' "$best"; fi
+    return 0
+}
+
 # backup_names_to_delete: reads names on stdin; prints the ones the rotation removes (see the four KEEP numbers).
 backup_names_to_delete() {
     local LC_ALL=C name month count
@@ -853,6 +867,9 @@ backup_names_to_delete() {
         if ((count < BACKUP_KEEP_PRE_IMPORT)); then keep[$name]=1; fi
         count=$((count + 1))
     done
+    # The oldest pre-import dump stays too: every real run takes one, and after a run that failed or was stopped
+    # the newer ones may hold part of an import. The oldest is the database as it was before it.
+    if ((${#import[@]})); then keep[${import[-1]}]=1; fi
     for name in "${all[@]}"; do
         if [[ -z ${keep[$name]:-} ]]; then printf '%s\n' "$name"; fi
     done | sort

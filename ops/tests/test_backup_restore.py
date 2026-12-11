@@ -140,19 +140,35 @@ def test_pre_update_dumps_have_their_own_five_and_never_count_as_nightly() -> No
     assert deleted(mixed) == sorted([pre_update("20260701"), pre_update("20260601")])
 
 
-def test_pre_import_dumps_have_their_own_three_and_count_as_nothing_else() -> None:
-    """The dump ops/import.sh takes before the real import of both exports (importer part 4b)."""
+def test_pre_import_dumps_have_their_own_three_and_the_oldest_and_count_as_nothing_else() -> None:
+    """The dump ops/import.sh takes before the real import of both exports (importer part 4b): the newest 3,
+    and the oldest one, the way back to before an import that took more than one run (final check 3, S1)."""
     taken = [pre_import(day) for day in ("20261210", "20261209", "20261208", "20261207", "20261101")]
-    assert deleted(taken) == sorted([pre_import("20261207"), pre_import("20261101")])
+    assert deleted(taken) == [pre_import("20261207")]
     pre = [pre_update(day) for day in ("20261201", "20261110", "20261015", "20260901", "20260815")]
     mixed = [*taken, *pre, *days("20261205", 14)]
-    assert deleted(mixed) == sorted([pre_import("20261207"), pre_import("20261101")])
+    assert deleted(mixed) == [pre_import("20261207")]
     names = "\n".join(mixed)
     assert bash_lines('printf "%s\\n" "$1" | newest_backup pre-import', names) == [pre_import("20261210")]
+    assert bash_lines('printf "%s\\n" "$1" | oldest_backup pre-import', names) == [pre_import("20261101")]
     # Never taken for a nightly dump (the restore test's pick) or for an update's.
     assert bash_lines('printf "%s\\n" "$1" | newest_backup nightly', names) == [nightly("20261205")]
     assert bash_lines('printf "%s\\n" "$1" | newest_backup pre-update', names) == [pre_update("20261201")]
     assert bash_lines('printf "%s\\n" "$1" | newest_backup nightly', "\n".join(taken)) == []
+    assert bash_lines('printf "%s\\n" "$1" | oldest_backup pre-import', "\n".join(days("20261205", 3))) == []
+
+
+def test_the_oldest_pre_import_dump_is_never_rotated_away() -> None:
+    """Twelve real runs of the import, one a day, each rotating what the one before left: the first dump is
+    kept every time, and never more than 4 pre-import dumps stay (the newest 3 and the oldest)."""
+    kept: list[str] = []
+    for day in range(1, 13):
+        kept = [pre_import(f"202612{day:02d}"), *kept]
+        gone = deleted(kept)
+        kept = [name for name in kept if name not in gone]
+        assert pre_import("20261201") in kept, day
+        assert len(kept) <= 4
+    assert kept == [pre_import(f"202612{day}") for day in ("12", "11", "10", "01")]
 
 
 def test_names_that_are_not_ours_are_never_listed_for_deletion() -> None:

@@ -15,8 +15,8 @@
 # user, so a file in it proves nothing: only dumps in the manifest, with a sha256 that still matches, are ever restored,
 # tested or rotated away (lib.sh). Files in the folder that the manifest doesn't list are never touched; they are
 # counted as unlisted_files in the result. After a good dump old ones are rotated away (14 nightly, the newest of each
-# of 12 months, 5 pre-update, 3 pre-import). Secrets are not in a dump: they are in /etc/training. The result goes to
-# /var/lib/trailden-state/backup-result for the status page.
+# of 12 months, 5 pre-update, the newest 3 pre-import and the oldest pre-import one). Secrets are not in a dump: they
+# are in /etc/training. The result goes to /var/lib/trailden-state/backup-result for the status page.
 #
 # update.sh sets TRAINING_BACKUP_NAME_FILE to a file of its own: the name of the dump made is written there, so that
 # the update restores exactly this file if it has to roll back. import.sh does the same, to say which dump puts the

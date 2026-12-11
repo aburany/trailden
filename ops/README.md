@@ -633,7 +633,9 @@ touches only names of exactly that shape (anything else in the folder is left al
 - and the newest nightly dump of each of the 12 newest months that have one (the current month is one of them; a gap
   in the backups doesn't cost the history before it),
 - and, apart from those, the newest 5 pre-update dumps,
-- and the newest 3 pre-import dumps (the ones taken before a real import of both exports).
+- and the newest 3 pre-import dumps (the ones taken before a real import of both exports), and the oldest
+  pre-import dump, which the rotation never deletes: the way back to before an import that took more than one run
+  (see "The real import of both exports"; delete it by hand when you no longer need it).
 
 The dump the monthly restore test takes (`--fresh`) is a nightly dump like any other: it counts among the 14. Only
 dumps the manifest lists, and whose content is unchanged, are ever deleted. So the dumps that were in the folder before
@@ -1050,7 +1052,9 @@ the worker at most; 60 without it). **Three steps:**
    more happens).
 2. **A backup of the database**: `ops/backup.sh --before-import`, a dump like the nightly one (made by `pg_dump`,
    read back whole, entered in the manifest), named `trailden-<UTC time>-pre-import.dump`, kind `pre-import`
-   (the rotation keeps the newest 3 of them, apart from the nightly and the pre-update dumps). **No whole dump, no
+   (the rotation keeps the newest 3 of them and the oldest one, apart from the nightly and the pre-update dumps).
+   The step names it: `The dump of the database as it was before this run: trailden-...-pre-import.dump`.
+   **Write that name down on your first try: it is your way back** (see "To go back" below). **No whole dump, no
    import**: if the backup fails, the script says `import, step 2 (the backup): FAILED: no backup, no import`,
    removes the unpacked files and stops; nothing was imported.
 3. **The import**: `trailden-web import_both --strava <folder> --garmin <folder> --import-for-real` through
@@ -1070,52 +1074,114 @@ the worker at most; 60 without it). **Three steps:**
      `waiting for the worker: N jobs waiting or running, M files not read yet (S s)`. It ends with `done after S
      s`, or `stopped after S s (the limit)` (`--wait-minutes`), or `stopped ...: nothing has moved for 10
      minutes ... Is trailden-worker running?` (then look at `ops/manage.sh status-report`).
-   - prints **after the worker**: the files the engine refused (stored as failed: in no workout, a later engine
-     may read them), the jobs of the athlete that failed **since this import began** (and, on its own line, those
-     that had failed before it), and **the merge against the stored workouts**: `two_existing_workouts`,
+   - prints **after the worker**: the files the engine refused (stored as failed for a reason of the file's own:
+     in no workout, a later engine may read them) and, on their own line, **the files that failed in a job**
+     (`internal_error`: the job stopped on them, for example on a full disk; a plain recompute reads them
+     again); the jobs of the athlete that failed **since this import began** (and, on its own line, those that
+     had failed before it); and **the merge against the stored workouts**: `two_existing_workouts`,
      `stored_together_against_the_rule`, `primary_not_the_rules`, `workouts_with_files_and_no_primary`,
-     `read_files_in_no_workout` (all 0 is right), the files still waiting to be read, the jobs still waiting.
+     `read_files_in_no_workout` (all 0 is right), the files still waiting to be read, the jobs still waiting or
+     running, and of those: how many have not started yet, how many run, and how many run **with no living
+     worker** (their worker was killed: such a job stays listed as running for ever).
+   - prints **the stored totals**: `workouts stored: N`, then the lines under `the merge: the rule over the
+     stored workouts`, in the dry run's own words (see "The totals" below). Both titles end in `, so far` while
+     the check is provisional.
+   - prints **a repair line** when something needs the repair (see "When to repair" below).
    - says in its last line whether that check is **final** (`This check is final: no job of this athlete is
      waiting or running.`) or **PROVISIONAL** (jobs still wait: the numbers can change).
 
-Then the script names the dump (`The database as it was before this import is the dump trailden-...-pre-import.dump`)
-and removes the unpacked files. **Paste the report** (everything from `TRAILDEN BOTH IMPORTS` on): counts and fixed
-words only.
+Then the script names the way back (see "To go back" below) and removes the unpacked files. **Paste the report**
+(everything from `TRAILDEN BOTH IMPORTS` on): counts and fixed words only.
 
 **If the check was provisional** (the wait ran out, or the worker was down): nothing is wrong yet. When the worker
 is done (the status page shows no files waiting), print the check again: `ops/manage.sh merge_audit` (it reads
-only; with more than one athlete: `--athlete-id N`). Its last line says final or provisional the same way; its
-failed-jobs line counts every failed job the queue still holds.
+only; with more than one athlete: `--athlete-id N`). It prints the same end, totals and repair line included. Its
+last line says final or provisional the same way; its failed-jobs line counts every failed job the queue still
+holds.
 
-**If a count of the merge's check stays above 0 once it is final**: `stored_together_against_the_rule`,
-`primary_not_the_rules` or `read_files_in_no_workout` mean a job of the merge never ran (a job that failed is
-not tried again): run `ops/manage.sh recompute` (plain, no `--all`: it reads exactly those files again), wait for
-the worker, then `ops/manage.sh merge_audit`. `two_existing_workouts` above 0 means two workouts are one by the
-rule and **each carries an edit of yours**: a row with your edit is never deleted, so they are left for you (it
-can't happen on the first import). Failed jobs since the import began: paste the report.
+**The totals.** Compare the lines under `the merge: the rule over the stored workouts` with your dry run's lines
+under `the merge: the rule over both exports, as if both went into an empty database`, line by line: the
+workouts, the five kinds (`alone`, `same_bytes`, `same_file_id`, `same_source_twice`, `entered_pair`), the
+primaries and the rest. Once the import is done and repaired (if it needed it), they are the same numbers, and
+`workouts stored` is the number of workouts.
+
+**When to repair.** The end prints `To repair: ops/manage.sh recompute (plain, no --all), wait for the worker,
+then ops/manage.sh merge_audit` when something needs it and no job can change it any more. In words, run that
+once the import has ended if:
+
+- `files waiting to be read` stays above 0 while nothing moves (a job stopped on that file);
+- a count of the merge's check is above 0 (a job of the merge stopped);
+- `files that failed in a job` is above 0 (a job failed on that file).
+
+While a job still runs the end says instead `If this stays so once nothing moves any more (...), repair it: ...`:
+nothing is wrong yet; print the check again later with `ops/manage.sh merge_audit`. A plain recompute does no
+harm when nothing is wrong (a second one does nothing), so when in doubt, run it. **It is repaired** when files
+waiting is 0, the five counts are 0, files that failed in a job is 0 and the totals equal the dry run's: the
+repair line is gone then. Two things can stay, and don't matter then: the failed-jobs lines keep their numbers
+(failed jobs stay in the queue), and a job whose worker was killed can stay listed as running (`with no living
+worker`), which keeps the check `PROVISIONAL`. `two_existing_workouts` above 0 is cured by the same plain recompute
+(a job that should have made the two workouts one stopped). Only if it stays above 0 after that do both workouts
+carry an edit of yours: a row with your edit is never deleted, so they are left for you (and the repair line then
+stays). If the repair line is still there after one repair for any other reason, don't run it again and again:
+paste the report.
 
 **Run again, it writes nothing a second time.** Every file is found by its content and every list entry by its
 id: the second run says `Nothing new: every file and every entry of both exports was stored already. This run
 wrote nothing.` (it still takes a backup first, and still prints the check). So a run that was cut off, or that
 failed halfway (the script says `running it again goes on from there`), is finished by running the same line
-again. Your own edits (a name, a sport, a rating) are never touched by an import.
+again, then the repair if the end asks for it. Your own edits (a name, a sport, a rating) are never touched by an
+import.
 
-**If you close the terminal or press Ctrl-C during step 3**: the import goes on (it is a unit of its own); the
-script says so and where the unpacked files are (delete them when it has ended). Its check afterwards:
-`ops/manage.sh merge_audit`.
+**During and right after the import:**
+
+- Don't press Update on the status page until the import has ended (an update restarts the worker and swaps the
+  app under the import).
+- Don't edit workouts (a name, a sport, a rating) until the check says final, or, if a stopped job keeps it
+  provisional, until the repair is done. Going back (below) loses every edit made after the import.
+- Keep the ssh session up until the end. If it drops, or you press Ctrl-C: in steps 1 and 2 the script stops and
+  removes what it unpacked. In step 3 the import goes on without the terminal (it is a unit of its own), but its
+  report is lost: when it has ended (`systemctl is-active trailden-import-both` says `inactive`), print it again
+  with `ops/manage.sh merge_audit`. The folders it read stay; the next run of `ops/import.sh` names them
+  (`unpacked folders left from an earlier run ...: N`, and the `rm -r` line that deletes them): delete them once no
+  import runs.
+- Type the `ops/manage.sh` arguments exactly as they are written here. `ops/manage.sh` runs the command through
+  `systemd-run`, which replaces a `$NAME` in its command line with a value of the unit's environment, and that
+  holds the app's secrets: a `$` you type would be replaced by a secret (or by nothing). No command here has one.
+
+**Some Strava workouts may come in as sport "other".** A Strava GPX or TCX file names its sport in a word of its
+own. When the engine doesn't know that word (a trail run, Nordic skiing, a workout in the gym, ...), the workout
+comes in as "other", whatever Strava's list says. Nothing is lost: a sport edit on the workout fixes each one,
+and a later engine that knows more words can fix those at its recompute.
 
 **To go back to before the import** (you don't like what came in):
 
 ```
-ops/restore.sh trailden-<UTC time>-pre-import.dump   # the name the import printed; you type RESTORE
-ops/manage.sh sweep_files                            # an hour later, or with --minutes 0
+ops/restore.sh trailden-<UTC time>-pre-import.dump   # the dump of your FIRST try (see below); you type RESTORE
+ops/manage.sh sweep_files                            # an hour later, or with --minutes 0 (see below)
 ```
+
+Every real run takes a dump of its own, so after a run that failed or was stopped, the next run's dump may hold
+part of the import. **The way back is the dump of your first try**: the name step 2 printed then. The rotation
+keeps the newest 3 pre-import dumps and the oldest one, so that one stays, however often you run it again (refused
+runs too). The end of each run names it: one line, `The database as it was before this import is the dump ...`,
+when this run's dump is the oldest kept; else this run's own dump and `The oldest dump kept from before an import:
+...`, which is the way back when an earlier run began this import. The nightly dump from the night before the
+import is clean too (14 nightly dumps are kept). The oldest pre-import dump is never rotated away: once you won't
+go back any more, delete it by hand, as the app user, who owns the folder
+(`runuser -u training -- rm /srv/training/data/backups/trailden-<UTC time>-pre-import.dump`); the next backup drops
+its line from the manifest, and from then the oldest pre-import dump left is the one kept. **Before a later import**
+(another pair of exports, months on), delete the old one first in this way: else the "oldest dump kept" the end
+names is the first import's, and if the later import needs more than one run, its own first dump can be rotated
+away.
 
 `restore.sh` stops the web app and the worker, replaces the database with the dump (it is in the manifest, so no
 `--unlisted`), migrates and starts them again. The database is then as it was before the import; **the imported
 files are still on the disk** (`/srv/training/data`, the workout files and their streams), named by no row:
-`sweep_files` deletes exactly those (files no row refers to; by default only ones older than an hour). Anything you
-did in the app after the import is gone with it. Jobs the import queued are in the dump's database no more.
+`sweep_files` deletes exactly those (files no row refers to; by default only ones older than an hour). Use
+`--minutes 0` **only once the import has ended** (`systemctl is-active trailden-import-both` says `inactive`): a
+file written in that moment would be deleted before its row is saved, and importing again does not put it back.
+Anything you did in the app after the import is gone with it. Jobs the import queued are in the dump's database no
+more.
 
 **Time and memory.** `ops/manage.sh` starts the command with `systemd-run` and sets **no time limit and no memory
 limit** on its unit (none of `RuntimeMaxSec`, `MemoryMax`), so the import and its wait run as long as they need;
@@ -1132,7 +1198,9 @@ the check all 0, no failed job).
 **After a rolled-back update to a release before this one**: the older scripts don't know the kind `pre-import`.
 They skip its line in the manifest (and drop it the next time they rewrite the manifest), so that dump is no
 longer rotated or restorable by name there (the file stays; `ops/restore.sh --unlisted` takes it), and the status
-page of the older release shows the last backup as unknown until the next nightly one.
+page of the older release shows the last backup as unknown until the next nightly one. A release that knows the
+kind but not the oldest-one rule (v0.3.5) keeps only the newest 3 pre-import dumps: after a rollback to it, its
+next backup can delete the oldest one, so keep its name and the nightly dump from before the import in mind.
 
 ## After a disaster
 

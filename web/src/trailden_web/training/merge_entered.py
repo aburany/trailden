@@ -293,8 +293,9 @@ def audit(athlete_id: int) -> dict[str, int]:
     }
 
 
-AUDIT_TITLE = ("the merge against the stored workouts (all 0 once no job waits; two_existing_workouts only "
-               "for two workouts that both carry an edit of yours)")
+AUDIT_TITLE = ("the merge against the stored workouts (all 0 once no job waits. Above 0 then: a job stopped, "
+               "and a plain recompute repairs it. If two_existing_workouts stays above 0 after that, both "
+               "workouts carry an edit of yours: they are left for you)")
 
 
 def audit_lines(athlete_id: int) -> tuple[tuple[str, int], ...]:

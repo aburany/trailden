@@ -38,7 +38,9 @@
 # 2. "trailden-web import_strava" (or "import_garmin", "import_both") reads the unpacked folder(s) as the app
 #    user, with the database, through ops/manage.sh (the app's settings; no secret on a command line).
 #    Before the real import, "ops/backup.sh --before-import" dumps the database (kind pre-import: in the
-#    manifest, rotated like the others, the newest 3 kept); no whole dump, no import.
+#    manifest, rotated like the others: the newest 3 kept, and the oldest one); no whole dump, no import. The
+#    end names this run's dump and, when an older one is kept, the oldest: after a run that failed or was
+#    stopped, that one is the way back to before the import.
 # The unpacked folders are removed at the end (unless --keep). A ZIP's own file name is never printed after the
 # listing and is on no command line: the program gets the path on standard input.
 set -euo pipefail
@@ -196,15 +198,71 @@ remove_unpacked() {
     fi
 }
 
-# stopped_between_steps: a stop (Ctrl-C) after an unpacking and before step 2 (the kind check, the second unpacking's
-# start): what was unpacked goes (or is named, with --keep), as on every other exit. The trap of these moments;
-# target, compare_target and keep are main's.
+# A stop is Ctrl-C (INT), TERM, or a hang-up (HUP: the ssh session dropped, final check 3 S3). Each one does the
+# same at each step; a hang-up ends with 129, the others with 130. After a hang-up the terminal is gone and a print
+# to it fails (EIO): so the handlers below clean up first, then print, and a print that fails neither stops them
+# nor turns into a failure of its own (set +e, its error to nowhere). A second signal can't cut them short.
+
+# stopped_between_steps [CODE]: a stop after an unpacking and before step 3 (the kind check, the second unpacking's
+# start, the backup): what was unpacked goes (or is named, with --keep), as on every other exit. The trap of these
+# moments; target, compare_target and keep are main's.
 stopped_between_steps() {
-    trap - INT TERM
-    echo
-    echo "import: stopped."
-    remove_unpacked "$keep" "$target" "$compare_target"
-    exit 130
+    local said
+    trap '' INT TERM HUP
+    set +e
+    said=$(remove_unpacked "$keep" "$target" "$compare_target")
+    {
+        echo
+        echo "import: stopped."
+        if [[ -n $said ]]; then printf '%s\n' "$said"; fi
+    } 2>/dev/null
+    exit "${1:-130}"
+}
+
+# stopped_in_the_last_step CODE: a stop while the last step runs. It can't stop that command (manage.sh starts it as
+# a unit of its own): it goes on, and the folders it reads are not removed: the script says where they are.
+stopped_in_the_last_step() {
+    trap '' INT TERM HUP
+    set +e
+    {
+        echo
+        if [[ $mode == "$REAL_SWITCH" ]]; then
+            echo "import: stopped. THE IMPORT GOES ON without this terminal (the unit $IMPORT_BOTH_UNIT); it reads the unpacked files in $target and $compare_target: delete them when it has ended: rm -r $target $compare_target"
+            echo "Its check, when it has ended: ops/manage.sh merge_audit"
+        else
+            echo "import: stopped. The command may still be running; the unpacked files are in $target${compare_target:+ and $compare_target}: delete them when it has ended: rm -r $target${compare_target:+ $compare_target}"
+        fi
+    } 2>/dev/null
+    exit "$1"
+}
+
+# name_leftovers: the unpacked folders of earlier runs (named by a UTC time stamp, as new_target names them) that are
+# still there: how many, and the one line that deletes them. Not deleted here (see main).
+name_leftovers() {
+    local LC_ALL=C name listing
+    local -a left=()
+    listing=$(as_app find "$UNPACKED_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' </dev/null 2>/dev/null) || return 0
+    while IFS= read -r name; do
+        if [[ $name =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then left+=("$UNPACKED_DIR/$name"); fi
+    done < <(sort <<<"$listing")
+    ((${#left[@]} > 0)) || return 0
+    echo "import: unpacked folders left from an earlier run (it was stopped or killed, its ssh session dropped, or it had --keep): ${#left[@]}. They hold your exports."
+    echo "Delete them when no import or inventory is running: rm -r ${left[*]}"
+}
+
+# way_back DUMP: the end of a real run (whether step 3 worked or not): the way back to before the import. Every real run
+# takes a dump of its own (DUMP), and after a run that failed or was stopped the next one's may hold part of the
+# import. The rotation keeps the oldest pre-import dump (lib.sh), so when that is not DUMP it is named too.
+way_back() {
+    local oldest
+    oldest=$(manifest_names | oldest_backup pre-import) || oldest=""
+    if [[ -z $oldest || $oldest == "$1" ]]; then
+        echo "The database as it was before this import is the dump $1"
+        return 0
+    fi
+    echo "This run's own dump (the database as it was before this run): $1"
+    echo "The oldest dump kept from before an import: $oldest"
+    echo "If an earlier run began this import (it failed, was stopped or was refused), that oldest dump is the way back to before the import."
 }
 
 # new_target: a new folder name under the unpacked folder (a UTC time stamp no folder has yet).
@@ -247,10 +305,14 @@ looks_like() {
 }
 
 # unpack_into TARGET NUMBER NAME: step 1 for one archive, in the inventory's sandbox. Returns its exit status.
-# (steps is main's: how many steps this run has.)
+# (steps is main's: how many steps this run has. TARGET is one of main's folders: it is called "into" here, so that
+# a stop handled in here, stopped_between_steps, sees main's target and compare_target.)
 unpack_into() {
-    local target=$1 NUMBER=$2 NAME=$3 status=0
+    local into=$1 NUMBER=$2 NAME=$3 status=0
     trap 'systemctl stop "$UNIT" >/dev/null 2>&1 || true' INT TERM
+    # A hang-up: systemd-run's own wait may end with it and the unit would go on, so it is stopped here too; then
+    # what was unpacked goes (it runs once systemd-run has come back).
+    trap 'systemctl stop "$UNIT" >/dev/null 2>&1 || true; stopped_between_steps 129' HUP
     echo "Step 1 of $steps: unpacking archive #$NUMBER (this can take a while for a big export)..."
     # The inventory's sandbox, line for line (ops/inventory.sh; a test holds the two lists equal): every property
     # is proven on the NAS. Only the unit's name, its description and the program's command differ.
@@ -287,10 +349,11 @@ unpack_into() {
         --property=MemorySwapMax=0 \
         --property=TasksMax=64 \
         --property=RuntimeMaxSec=14400 \
-        "$VENV/bin/trailden-engine" unpack --archive-from-stdin --into "$target" --number "$NUMBER" \
+        "$VENV/bin/trailden-engine" unpack --archive-from-stdin --into "$into" --number "$NUMBER" \
         "${limits[@]}" < <(printf '%s' "$INBOX_DIR/$NAME") || status=$?
-    # From here until step 2, a stop removes what was unpacked (the caller's folders: stopped_between_steps).
+    # From here until step 3, a stop removes what was unpacked (the caller's folders: stopped_between_steps).
     trap stopped_between_steps INT TERM
+    trap 'stopped_between_steps 129' HUP
     echo
     if ((status != 0)); then
         failed "import, step 1 (#$NUMBER)" "exit $status. The lines above say why, in fixed words and numbers; paste them."
@@ -496,6 +559,10 @@ main() {
     }
     # Holding the lock, any ".partial-*" folder is left over from a run that was killed.
     as_app find "$UNPACKED_DIR" -maxdepth 1 -type d -name '.partial-*' -exec rm -rf -- {} + </dev/null || true
+    # Holding the lock, with no import or inventory unit active: unpacked folders an earlier run left (it was killed,
+    # or stopped in its last step, whose command goes on reading them, or it had --keep) are named, never deleted
+    # here: while systemd stops a unit ("deactivating") is-active already says no, and that run may still read them.
+    name_leftovers
 
     # Step 1, then right away the kind (the inbox numbers shift): a wrong archive is refused before anything
     # more is unpacked or read. With --compare, Strava's ZIP is unpacked the same way, after the first; with
@@ -539,6 +606,7 @@ main() {
             exit "$status"
         fi
         ok "import, step 2 (the backup)"
+        echo "The dump of the database as it was before this run: $backup_name"
     fi
 
     command=import_$source
@@ -552,16 +620,16 @@ main() {
     if [[ $mode == "$REAL_SWITCH" ]]; then
         echo "Step $steps of $steps: importing both for real as the app user, then waiting for the worker..."
         # A stop here can't stop the import (manage.sh starts it as a unit of its own): it goes on, and the
-        # folders it reads are not removed.
-        trap 'echo; echo "import: stopped. THE IMPORT GOES ON without this terminal (the unit $IMPORT_BOTH_UNIT); it reads the unpacked files in $target and $compare_target: delete them when it has ended: rm -r $target $compare_target"; echo "Its check, when it has ended: ops/manage.sh merge_audit"; exit 130' INT TERM
+        # folders it reads are not removed (stopped_in_the_last_step).
     else
         echo "Step $steps of $steps: reading it as the app user ($mode)..."
         # A stop here can't stop the command (manage.sh starts it as a unit of its own), which may still be
-        # reading the folders: so they are not removed, the script says where they are.
-        trap 'echo; echo "import: stopped. The command may still be running; the unpacked files are in $target${compare_target:+ and $compare_target}: delete them when it has ended: rm -r $target${compare_target:+ $compare_target}"; exit 130' INT TERM
+        # reading the folders: so they are not removed, the script says where they are (stopped_in_the_last_step).
     fi
+    trap 'stopped_in_the_last_step 130' INT TERM
+    trap 'stopped_in_the_last_step 129' HUP
     "$here/manage.sh" "$command" "${web[@]}" "${athlete[@]}" </dev/null || status=$?
-    trap - INT TERM
+    trap - INT TERM HUP
     echo
     # The last step reads both archives with --compare and both: it names both (Strava's first for both, as
     # unpacked).
@@ -572,14 +640,14 @@ main() {
             echo "Paste the report above (everything from $title on): it holds counts and codes only."
         else
             echo "Paste the report above (everything from $title on): it holds counts and codes only."
-            echo "The database as it was before this import is the dump $backup_name"
-            echo "(to go back to it: \"The real import of both exports\" in ops/README.md)."
+            way_back "$backup_name"
+            echo "(how to go back: \"The real import of both exports\" in ops/README.md)."
         fi
     elif [[ $mode == "$REAL_SWITCH" ]]; then
         failed "import, step $steps ($numbers)" "exit $status. The lines above say why, in fixed words; paste them."
         echo "If it says \"refused before anything was written\", nothing was imported. Else what was stored stays,"
         echo "and running it again goes on from there (it stores nothing twice): $again"
-        echo "The database as it was before this import is the dump $backup_name"
+        way_back "$backup_name"
     else
         failed "import, step $steps ($numbers)" "exit $status. The lines above say why, in fixed words; paste them."
     fi

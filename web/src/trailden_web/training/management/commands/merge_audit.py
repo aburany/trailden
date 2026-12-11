@@ -1,9 +1,12 @@
 """``trailden-web merge_audit [--athlete-id N]``: the merge against the stored workouts, printed again
 (importer part 4b). What the real import of both prints at its end (``import_both --import-for-real``), for
-when its wait for the worker ran out and its check was provisional: the files the engine refused, the
-athlete's failed jobs (all the queue still holds), the merge's check (``merge_entered.audit_text``: every
-count 0 once no job waits, but ``two_existing_workouts`` when two workouts that are one each carry an edit of
-his), and whether it is final (no job of the athlete waiting or running) or still provisional.
+when its wait for the worker ran out and its check was provisional, or after the repair: the files the
+engine refused and those whose job failed, the athlete's failed jobs (all the queue still holds), the
+merge's check (every count 0 once no job waits; above 0 then a job stopped, and a plain recompute repairs
+it; ``two_existing_workouts`` that stays after that: two workouts that are one each carry an edit of his),
+the jobs left (running ones with no living worker apart), the stored totals, the repair's command when
+something needs it, and whether it is final (no job of the athlete waiting or running) or still provisional
+(``import_both.after_the_jobs``).
 
 It reads only, and prints counts and fixed words: safe to paste. On the NAS: ``ops/manage.sh merge_audit``.
 """

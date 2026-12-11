@@ -1793,7 +1793,8 @@ processing writes it again.
 file keeps what its own list said (`SourceRecord.entered`), also when the workout shows Garmin's values.
 `merge_entered.stored_decision(athlete_id)` is the rule asked over everything stored, and
 `merge_entered.audit(athlete_id)` counts where the stored workouts differ from it: `two_existing_workouts`
-(once every job has run: only two workouts that each carry his edit), `stored_together_against_the_rule`,
+(once every job has run: a settle job that stopped, which a plain recompute repairs; if it stays after that, two
+workouts that each carry his edit), `stored_together_against_the_rule`,
 `primary_not_the_rules`, `workouts_with_files_and_no_primary`, `read_files_in_no_workout`; all 0 once every job
 has run. **The real import of both prints it at its end** (`merge_entered.audit_lines`), and so does
 `trailden-web merge_audit`, under fixed words, with the files waiting to be read and the athlete's jobs
@@ -1867,10 +1868,17 @@ stores a file both hold). The command prints each one's counts, says when **noth
 run finds every file by its content and every entry by its id: it writes nothing, a test captures the
 statements), then **waits for the worker**: until no job of the athlete is `todo` or `doing` (one query for
 both, so a job and the job it saves are never missed between), at most `--wait-minutes` (60), a line every 30 s,
-and not while nothing has moved for 10 minutes (the worker is down). Then: the files the engine refused, the
-athlete's jobs that failed since the import began (the failed ones counted before it, taken off), the merge's
-check (`audit_text`), and a last line: **final** (nothing waits) or **provisional** (with the command that
-prints it again: `trailden-web merge_audit`, on the NAS `ops/manage.sh merge_audit`, which reads only).
+and not while nothing has moved for 10 minutes (the worker is down). Then (`import_both.after_the_jobs`): the
+files the engine refused and, apart, the files whose job failed (`internal_error`, which a plain recompute reads
+again), the athlete's jobs that failed since the import began (the failed ones counted before it, taken off), the
+merge's check (`audit_lines`, as `audit_text` prints it) and the jobs left (not started, running, and running with
+no living worker: a `doing` job whose worker row is gone or silent for over a minute, which never ends), the stored
+totals (the number of workouts and `stored_decision().summary()` in the dry run's own lines, "so far" while
+provisional), a repair line when a file waits, a file's job failed or a count is above 0 (`To repair: ...` when no
+job can still change that, else what to do if it stays), and a last line: **final** (nothing waits) or
+**provisional** (with the command that prints it again: `trailden-web merge_audit`, on the NAS `ops/manage.sh
+merge_audit`, which reads only). Final or provisional is decided as before (`jobs_left`); the dead-job count only
+informs.
 
 **Migrations 0011 and 0012** (part 4b): `RawFile.read_samples` and an index on `(athlete, read_start)`; the tier
 columns made wide enough for `same_source_twice` and their CHECK constraints; the constraint "one entry per

@@ -13,6 +13,7 @@ web command is tested in web/tests/training/test_training_strava_import.py).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import signal
@@ -115,7 +116,9 @@ def box(tmp_path: Path) -> Box:
 
 
 def test_the_unpacking_has_the_inventorys_sandbox_property_for_property() -> None:
-    mine = _block("import.sh", "trailden-engine")
+    # import.sh's folder is "$into" (so that a stop handled inside unpack_into sees main's "$target"):
+    # the same word.
+    mine = [word.replace('"$into"', '"$target"') for word in _block("import.sh", "trailden-engine")]
     inventory = _block("inventory.sh", "trailden-engine")
     assert _properties(mine) == _properties(inventory)  # the same lines, in the same order
     # The rest of the call too, but the unit's name, its description and the program's own words.
@@ -695,6 +698,80 @@ def test_a_real_import_that_fails_says_what_stays_and_names_the_dump(real_box: B
     assert box.stamps() == []
 
 
+# The lines that name the way back (final check 3, S1): step 2 names this run's dump; the end names it again,
+# and, when an older pre-import dump is kept, that one too (the rotation keeps the oldest).
+STEP_TWO_DUMP = re.compile(rf"^The dump of the database as it was before this run: ({PRE_IMPORT})$",
+                           re.MULTILINE)
+ONE_WAY_BACK = re.compile(rf"^The database as it was before this import is the dump ({PRE_IMPORT})$",
+                          re.MULTILINE)
+THIS_RUNS_DUMP = re.compile(
+    rf"^This run's own dump \(the database as it was before this run\): ({PRE_IMPORT})$", re.MULTILINE)
+OLDEST_DUMP = re.compile(rf"^The oldest dump kept from before an import: ({PRE_IMPORT})$", re.MULTILINE)
+EARLIER_RUN = ("If an earlier run began this import (it failed, was stopped or was refused), that oldest "
+               "dump is the way back to before the import.")
+
+
+def way_back(out: str) -> str:
+    """The dump the end names as the database as it was before the import."""
+    found = OLDEST_DUMP.search(out) or ONE_WAY_BACK.search(out)
+    assert found is not None, out
+    return found.group(1)
+
+
+@pytest.mark.parametrize(("runs", "failing"), [(5, 2), (3, 1)])
+def test_the_way_back_stays_the_first_pre_import_dump_over_reruns(real_box: Box, runs: int,
+                                                                   failing: int) -> None:
+    """Final check 3, S1: review 3's Q2 (five real runs, the second one failing in step 3) and its F7 (a run
+    that fails, then a rerun that exits 0, then another rerun). Every run takes a dump of its own; the end
+    names the first dump as the way back every time, and the rotation never deletes it (it keeps the newest 3
+    and the oldest)."""
+    box = real_box
+    first = ""
+    for run in range(1, runs + 1):
+        box.sandbox.switch("web-fails", run == failing)
+        result = box.run(*REAL)
+        out = result.stdout
+        assert result.returncode == (1 if run == failing else 0), out
+        step_two = STEP_TWO_DUMP.search(out)
+        assert step_two is not None, out
+        this = step_two.group(1)
+        names = [line.split()[0] for line in manifest(box)]
+        if run == 1:
+            first = this
+            assert ONE_WAY_BACK.search(out).group(1) == first  # type: ignore[union-attr]
+            assert not OLDEST_DUMP.search(out)
+            assert EARLIER_RUN not in out
+        else:
+            assert this != first
+            assert THIS_RUNS_DUMP.search(out).group(1) == this  # type: ignore[union-attr]
+            assert not ONE_WAY_BACK.search(out)
+            assert EARLIER_RUN in out
+        assert way_back(out) == first, run
+        assert first in names, run
+        assert (box.sandbox.backups / first).is_file(), run
+        assert len(names) <= 4
+        time.sleep(1.1)  # the dump's name is its second
+
+
+def test_the_oldest_pre_import_dump_can_be_deleted_by_hand(real_box: Box) -> None:
+    """The oldest pre-import dump is never rotated away. Deleted by hand, the next backup drops its line from
+    the manifest, and the oldest one left is the one kept from then on (and named at the end)."""
+    box = real_box
+    dumps = []
+    for _ in range(2):
+        result = box.run(*REAL)
+        assert result.returncode == 0, result.stdout
+        dumps.append(STEP_TWO_DUMP.search(result.stdout).group(1))  # type: ignore[union-attr]
+        time.sleep(1.1)
+    (box.sandbox.backups / dumps[0]).unlink()  # by hand
+    result = box.run(*REAL)
+    assert result.returncode == 0, result.stdout
+    names = [line.split()[0] for line in manifest(box)]
+    assert dumps[0] not in names
+    assert dumps[1] in names
+    assert way_back(result.stdout) == dumps[1]
+
+
 def test_no_import_starts_while_an_import_of_both_still_runs(real_box: Box) -> None:
     box = real_box
     box.sandbox.switch("active-trailden-import-both.service")
@@ -818,3 +895,220 @@ def test_a_failed_unpacking_says_how_to_run_it_again(box: Box, args: list[str], 
     assert result.returncode == 2
     assert f"for example: {again} --max-total-gb 200" in result.stdout
     assert box.stamps() == []
+
+
+# ------------------------------------------------------------------ a dropped ssh session (final check 3, S3)
+
+# A stand-in for systemd-run whose unpacking is slow. The unit runs in a session of its own, so it goes on
+# when systemd-run itself is ended by the hang-up (systemd-run(1) on this box says nothing of how --wait
+# handles a signal; review 3 recalled that its wait handles only INT and TERM). Only the script's own
+# "systemctl stop" ends it then (the sandbox's systemctl stops a unit by the pid this one notes, as
+# ops_helpers.SYSTEMD_RUN_UNITS does).
+SLOW_UNPACK_UNIT = r"""#!/bin/bash
+echo "systemd-run $*" >>"$FAKE_STATE/calls"
+# The unpackings before the one numbered in $FAKE_STATE/slow-at (1 without it) run at once, as
+# SYSTEMD_RUN's do.
+count=$(( $(cat "$FAKE_STATE/unpacks" 2>/dev/null || echo 0) + 1 ))
+echo "$count" >"$FAKE_STATE/unpacks"
+if (( count < $(cat "$FAKE_STATE/slow-at" 2>/dev/null || echo 1) )); then
+    while [[ $1 == --* ]]; do shift; done
+    exec "$@"
+fi
+unit="" into="" previous=""
+for word in "$@"; do
+    [[ $word == --unit=* ]] && unit=${word#--unit=}
+    [[ $previous == --into ]] && into=$word
+    previous=$word
+done
+record=$FAKE_STATE/unit-$unit.service
+setsid --fork bash -c \
+    'echo $$ >"$1.pid"; mkdir -p "$2"; touch "$2/partly-unpacked" "$3/unpacking"; exec sleep 30' \
+    _ "$record" "$into" "$FAKE_STATE"
+until [[ -s $record.pid ]]; do sleep 0.02; done
+while [[ -s $record.pid ]] && kill -0 "$(<"$record.pid")" 2>/dev/null; do sleep 0.05; done
+exit 1
+"""
+# A stand-in for pg_dump that takes a while (step 2, the backup).
+SLOW_PG_DUMP = r"""#!/bin/bash
+echo "pg_dump" >>"$FAKE_STATE/calls"
+touch "$FAKE_STATE/dumping"
+sleep 3
+echo "a made-up dump"
+"""
+
+
+def stop_the_run(box: Box, args: list[str], ready: Path, sig: signal.Signals, *,
+                 terminal_gone: bool = False) -> tuple[int, str]:
+    """import.sh ARGS until the file READY is there, then SIG to its whole process group, as the terminal
+    sends it. With ``terminal_gone`` its output is a terminal (a pty) that is hung up before the signal:
+    every print after that fails (EIO), as after a dropped ssh session. Returns the exit code and what it
+    printed."""
+    command = [str(OPS / "import.sh"), *args]
+    said = b""
+    if terminal_gone:
+        master, slave = os.openpty()
+        process = subprocess.Popen(command, env=box.sandbox.env(), stdin=subprocess.DEVNULL, stdout=slave,  # noqa: S603
+                                   stderr=slave, start_new_session=True)
+        os.close(slave)
+        os.set_blocking(master, False)
+    else:
+        process = subprocess.Popen(command, env=box.sandbox.env(), stdout=subprocess.PIPE,  # noqa: S603
+                                   stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not ready.exists():
+            assert time.monotonic() < deadline, "the moment never came"
+            assert process.poll() is None, said
+            if terminal_gone:
+                with contextlib.suppress(BlockingIOError):
+                    said += os.read(master, 65536)  # keep the terminal's buffer from filling up
+            time.sleep(0.05)
+        if terminal_gone:
+            os.close(master)  # the terminal goes away first
+            os.killpg(process.pid, sig)
+            process.wait(timeout=30)
+        else:
+            os.killpg(process.pid, sig)
+            out, _ = process.communicate(timeout=30)
+            said = out
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    return process.returncode, said.decode()
+
+
+def stop_left_units(box: Box) -> None:
+    """A unit of the slow stand-in that is still running (the old script left it): stopped, so that no test
+    leaves one."""
+    for record in box.sandbox.fake.glob("unit-*.pid"):
+        with contextlib.suppress(ValueError, ProcessLookupError):
+            os.killpg(int(record.read_text()), signal.SIGKILL)
+
+
+# The frozen clock of above, and a note once the second folder's name was picked: the moment of the stop.
+FROZEN_DATE_NOTED = FROZEN_DATE.replace(
+    'echo x >>"$FAKE_STATE/stamps"',
+    'echo x >>"$FAKE_STATE/stamps"; [[ $(wc -l <"$FAKE_STATE/stamps") -ge 2 ]] && touch "$FAKE_STATE/picked"')
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_hang_up_between_the_two_unpackings_removes_the_first_folder(box: Box, keep: bool) -> None:
+    """Final check 3, S3 (review 3's F6): a dropped ssh session (HUP) is a stop like Ctrl-C: what was unpacked
+    goes (or is named, with --keep). Exit 129."""
+    box.garmin()
+    box.export()
+    write_script(box.sandbox.bin / "date", FROZEN_DATE_NOTED)
+    code, out = stop_the_run(box, ["both", "--strava", "2", "--garmin", "1", "--dry-run",
+                                   *(["--keep"] if keep else [])], box.sandbox.fake / "picked", signal.SIGHUP)
+    assert code == 129, out
+    assert "import: stopped." in out
+    assert len(box.calls()) == 1  # one unpacking, no second one, no step 2
+    if keep:
+        [stamp] = box.stamps()
+        assert f"The unpacked files are kept in {stamp}" in out
+    else:
+        assert box.stamps() == []
+        assert "The unpacked files were removed." in out
+
+
+@pytest.mark.parametrize(("args", "slow_at"), [(["strava", "2", "--dry-run"], 1),
+                                               (["both", "--strava", "2", "--garmin", "1", "--dry-run"], 2)])
+def test_a_hang_up_during_an_unpacking_stops_its_unit_and_removes_the_folders(box: Box, args: list[str],
+                                                                              slow_at: int) -> None:
+    """A hang-up while an archive is unpacked: its unit is stopped (it would go on), and what was unpacked
+    goes, the first archive's folder too when the second one is being unpacked."""
+    box.garmin()
+    box.export()
+    write_script(box.sandbox.bin / "systemd-run", SLOW_UNPACK_UNIT)
+    (box.sandbox.fake / "slow-at").write_text(f"{slow_at}\n")
+    try:
+        code, out = stop_the_run(box, args, box.sandbox.fake / "unpacking", signal.SIGHUP)
+    finally:
+        stop_left_units(box)
+    assert code == 129, out
+    assert "systemctl stop trailden-import.service" in box.sandbox.calls()
+    assert not list(box.sandbox.fake.glob("unit-*.pid"))  # the unit was stopped
+    assert len(box.calls()) == slow_at
+    assert box.stamps() == []
+    assert "The unpacked files were removed." in out
+
+
+def test_a_hang_up_during_the_backup_removes_the_unpacked_folders(real_box: Box) -> None:
+    box = real_box
+    write_script(box.sandbox.bin / "pg_dump", SLOW_PG_DUMP)
+    code, out = stop_the_run(box, REAL, box.sandbox.fake / "dumping", signal.SIGHUP)
+    assert code == 129, out
+    assert box.stamps() == []
+    assert "The unpacked files were removed." in out
+    assert not any("trailden-web" in call for call in box.sandbox.calls())  # the import never started
+
+
+@pytest.mark.parametrize("args", [REAL, ["both", "--strava", "2", "--garmin", "1", "--dry-run"]])
+def test_a_hang_up_during_the_last_step_leaves_the_folders_it_reads(real_box: Box, args: list[str]) -> None:
+    """The last step runs as a unit of its own and goes on: what it reads is not removed, and the script says
+    where it is (whoever can still read it)."""
+    box = real_box
+    write_script(box.sandbox.bin / "systemd-run", SLOW_WEB)
+    code, out = stop_the_run(box, args, box.sandbox.fake / "web-started", signal.SIGHUP)
+    assert code == 129, out
+    first, second = box.stamps()
+    assert f"rm -r {first} {second}" in out
+    assert "import: stopped." in out
+
+
+@pytest.mark.parametrize("moment", ["between the unpackings", "the last step"])
+def test_a_hang_up_on_a_terminal_that_is_gone_still_cleans_up(real_box: Box, moment: str) -> None:
+    """After a dropped ssh session a print to the terminal fails (EIO). The stop must still clean up (between
+    the unpackings: the first folder goes) and must not turn into a failure of its own (exit 129, not 1)."""
+    box = real_box
+    if moment == "the last step":
+        write_script(box.sandbox.bin / "systemd-run", SLOW_WEB)
+        ready = box.sandbox.fake / "web-started"
+    else:
+        write_script(box.sandbox.bin / "date", FROZEN_DATE_NOTED)
+        ready = box.sandbox.fake / "picked"
+    code, said = stop_the_run(box, ["both", "--strava", "2", "--garmin", "1", "--dry-run"], ready,
+                              signal.SIGHUP, terminal_gone=True)
+    assert code == 129, said
+    if moment == "the last step":
+        assert len(box.stamps()) == 2  # the command goes on reading them
+    else:
+        assert box.stamps() == []
+
+
+def test_folders_left_by_a_run_that_was_cut_off_are_named_at_the_next_run_and_kept(box: Box) -> None:
+    """Final check 3, S3: holding the lock, with no import or inventory unit running, the next run names the
+    stamped folders an earlier run left (how many, and one line that deletes them), and deletes none of them:
+    while systemd stops a unit, is-active already says no and that run may still read them (review 3, C3)."""
+    box.export()
+    left = [box.unpacked / "20990101T000000Z", box.unpacked / "20990101T000001Z"]
+    for folder in left:
+        folder.mkdir(parents=True)
+        (folder / "activities.csv").write_text("an earlier run's export")
+    (box.unpacked / ".partial-abc123").mkdir()
+    (box.unpacked / "notes").mkdir()  # not a stamp: never named, never touched
+    result = box.run("strava", "1", "--dry-run")
+    assert result.returncode == 0, result.stdout
+    out = result.stdout
+    assert ("import: unpacked folders left from an earlier run (it was stopped or killed, its ssh session "
+            "dropped, or it had --keep): 2. They hold your exports.") in out
+    assert f"Delete them when no import or inventory is running: rm -r {left[0]} {left[1]}" in out
+    assert out.index("unpacked folders left") < out.index("Step 1 of 2")
+    assert sorted(p.name for p in box.unpacked.iterdir()) == ["20990101T000000Z", "20990101T000001Z", "notes"]
+    assert all((folder / "activities.csv").is_file() for folder in left)
+    assert "notes" not in out.split("rm -r", 1)[1]
+    for marker in [*MARKERS, "mailzz", f"{box.inbox}/"]:  # the line names the stamped folders only
+        assert marker not in out + result.stderr, marker
+    # Nothing is said, and nothing looked at, while an import of both still runs (exit 75 first).
+    box.sandbox.switch("active-trailden-import-both.service")
+    busy = box.run("strava", "1", "--dry-run")
+    assert busy.returncode == 75
+    assert "unpacked folders left" not in busy.stdout
+    # None left: no such line.
+    box.sandbox.switch("active-trailden-import-both.service", False)
+    for folder in left:
+        for path in folder.iterdir():
+            path.unlink()
+        folder.rmdir()
+    assert "unpacked folders left" not in box.run("strava", "1", "--dry-run").stdout

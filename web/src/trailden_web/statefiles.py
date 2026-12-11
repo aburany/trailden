@@ -41,7 +41,8 @@ from trailden_web.report import (
 )
 
 MAX_BYTES = 512
-# 31 dumps at most are kept (14 + 12 + 5); a line is about 130 bytes.
+# 35 dumps at most are kept (14 nightly + 12 monthly + 5 pre-update + 4 pre-import: the newest 3 and the
+# oldest); a line is at most about 155 bytes, so about 5.5 KB.
 MANIFEST_MAX_BYTES = 16384
 _TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 _TAG = r"v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}"

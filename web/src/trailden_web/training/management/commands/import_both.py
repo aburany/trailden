@@ -15,10 +15,12 @@ one it is refused):
   It prints each import's counts, and says so when nothing new was written (run again, it writes nothing).
   Then it **waits for the worker**: until no job of the athlete is waiting or running (``--wait-minutes``,
   default 60; a progress line every half minute; it also stops waiting when nothing has moved for ten
-  minutes: the worker is not running). At the end: how many jobs of the athlete failed since the import
-  began, and the merge against the stored workouts (``merge_entered.audit_text``): **final** when nothing
-  waits any more; else **provisional**, with the command that prints it again later
-  (``ops/manage.sh merge_audit``).
+  minutes: the worker is not running). At the end (``after_the_jobs``): the files the engine refused and,
+  apart, the files whose job failed; how many jobs of the athlete failed since the import began; the merge
+  against the stored workouts (``merge_entered.audit_lines``) and the jobs left, running ones whose worker
+  is gone counted apart; the stored totals in the dry run's own lines; the repair's command when something
+  needs it; and last: **final** when nothing waits any more, else **provisional**, with the command that
+  prints it again later (``ops/manage.sh merge_audit``).
 
 The kinds are checked first, before anything is read: the Strava folder must look like Strava's export and
 the Garmin folder like Garmin's, else the importers' fixed refusal ("archive #N: this looks like a Garmin
@@ -33,19 +35,23 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
+from django.db.models import Q
+from django.db.models.functions import Now
 from procrastinate.contrib.django.models import ProcrastinateJob
 
+from trailden_engine.errors import ErrorCode
 from trailden_web.core.models import Athlete
 from trailden_web.training import merge_entered
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.importers import both, garmin, layout, strava
 from trailden_web.training.importers.layout import ExportKind
 from trailden_web.training.management.commands.import_strava import _whole_number
-from trailden_web.training.models import RawFile
+from trailden_web.training.models import Activity, RawFile
 
 LOGGER = logging.getLogger("trailden_web.training")
 NAME = "import_both"
@@ -60,6 +66,22 @@ FINAL = "This check is final: no job of this athlete is waiting or running."
 PROVISIONAL = ("This check is PROVISIONAL: jobs are still waiting or running, so the numbers above can still "
                f"change. Print it again when the worker is done: {AUDIT_COMMAND}")
 
+# The repair (the final check's fix round): a plain recompute reads again every file still waiting, every file
+# whose job failed (internal_error) and every file the merge's rule still wants read (recompute.py,
+# ``stale_raw_files``); a second one does nothing. So it is named whenever one of those shows.
+REPAIR_COMMAND = f"ops/manage.sh recompute (plain, no --all), wait for the worker, then {AUDIT_COMMAND}"
+REPAIR = f"To repair: {REPAIR_COMMAND}"
+REPAIR_IF_IT_STAYS = ("If this stays so once nothing moves any more (files still waiting, a count of the "
+                      f"merge above 0, or files that failed in a job), repair it: {REPAIR_COMMAND}")
+# The stored totals, in the dry run's own lines (its section "the merge: the rule over both exports").
+STORED_TITLE = "the stored workouts"
+STORED_RULE = "the merge: the rule over the stored workouts"
+SO_FAR = ", so far"
+# A worker whose last heartbeat is older than this is taken for gone (Procrastinate 3.11 beats every 10 s;
+# a worker that starts deletes those silent for 30 s, and its running jobs keep no worker). Print only:
+# whether the check is final does not depend on it.
+LIVING_WORKER_S = 60
+
 
 def jobs_left(athlete_id: int) -> int:
     """The athlete's jobs that are waiting or running, in one query (a job that saves another does so before
@@ -71,22 +93,61 @@ def jobs_failed(athlete_id: int) -> int:
     return ProcrastinateJob.objects.filter(status="failed", args__athlete_id=athlete_id).count()
 
 
+def jobs_by_state(athlete_id: int) -> tuple[int, int, int]:
+    """The athlete's jobs not started yet (``todo``), running (``doing``), and of the running ones those with
+    no living worker: its worker row is gone, or silent for over ``LIVING_WORKER_S``. Such a job stays
+    ``doing`` for ever (the app asks for no retry)."""
+    jobs = ProcrastinateJob.objects.filter(args__athlete_id=athlete_id)
+    running = jobs.filter(status="doing")
+    silent = Now() - timedelta(seconds=LIVING_WORKER_S)
+    gone = running.filter(Q(worker__isnull=True) | Q(worker__last_heartbeat__lt=silent))
+    return jobs.filter(status="todo").count(), running.count(), gone.count()
+
+
 def after_the_jobs(athlete_id: int, failed_before: int | None) -> str:
-    """What follows the worker's work: the files the engine refused, the athlete's failed jobs, the merge
-    against the stored workouts, and whether that is final. ``failed_before``: the failed jobs there were
-    before an import began (None: not after an import: every failed job the queue still holds is counted)."""
+    """What follows the worker's work: the files the engine refused and, apart, those whose job failed; the
+    athlete's failed jobs; the merge against the stored workouts and the jobs left; the stored totals; the
+    repair when something needs it; and whether that is final. ``failed_before``: the failed jobs there were
+    before an import began (None: not after an import: every failed job the queue still holds is counted).
+
+    The repair's line (print only; final or provisional is decided as before, by ``jobs_left``): when a file
+    still waits, a file's job failed, or a count of the merge is above 0, and no job can still change that (no
+    job waits to start and none runs with a living worker): ``REPAIR``. While one still can:
+    ``REPAIR_IF_IT_STAYS``. Failed jobs and stopped running jobs stay in the queue for ever, so they are not
+    what asks for it: after the repair the line goes away."""
     failed = jobs_failed(athlete_id)
-    refused = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.FAILED.value).count()
+    failed_files = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.FAILED.value)
+    # Exactly the failed files a plain recompute reads again for this engine (recompute.stale_raw_files).
+    in_a_job = failed_files.filter(error_code=ErrorCode.INTERNAL.value, stored_path__isnull=False).count()
+    refused = failed_files.count() - in_a_job
     lines = ["", "after the worker",
-             f"  files the engine refused (stored as failed, in no workout): {refused}"]
+             f"  files the engine refused (stored as failed, in no workout): {refused}",
+             f"  files that failed in a job (internal_error: a plain recompute reads them again): {in_a_job}"]
     if failed_before is None:
         lines.append(f"  jobs of this athlete that failed (all the queue still holds): {failed}")
     else:
         since = max(0, failed - failed_before)
         lines.append(f"  jobs of this athlete that failed since this import began: {since}")
         lines.append(f"  jobs of this athlete that had failed before it: {failed_before}")
-    lines.append(merge_entered.audit_text(athlete_id))
-    lines.extend(["", FINAL if jobs_left(athlete_id) == 0 else PROVISIONAL])
+    # merge_entered.audit_text's lines, asked for once (the counts decide the repair's line too).
+    audit = merge_entered.audit_lines(athlete_id)
+    lines.extend(["", merge_entered.AUDIT_TITLE, *(f"  {label}: {value}" for label, value in audit)])
+    todo, running, gone = jobs_by_state(athlete_id)
+    lines.extend([f"  of these jobs, not started yet: {todo}", f"  of these jobs, running: {running}",
+                  f"  of the running ones, with no living worker (stopped: they never end): {gone}"])
+    found = dict(audit)
+    damaged = (in_a_job > 0 or found["files waiting to be read"] > 0
+               or any(found[code] > 0 for code in merge_entered.AUDIT_CODES))
+    stored = Activity.objects.of(athlete_id).count()
+    totals = merge_entered.stored_decision(athlete_id).summary()
+    final = jobs_left(athlete_id) == 0
+    so_far = "" if final else SO_FAR
+    lines.extend(["", f"{STORED_TITLE}{so_far}", f"  workouts stored: {stored}",
+                  "", f"{STORED_RULE}{so_far}", *(f"  {key}: {value}" for key, value in totals)])
+    if damaged:
+        moving = todo + running - gone
+        lines.extend(["", REPAIR if moving == 0 else REPAIR_IF_IT_STAYS])
+    lines.extend(["", FINAL if final else PROVISIONAL])
     return "\n".join(lines)
 
 
