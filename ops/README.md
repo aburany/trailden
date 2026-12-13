@@ -17,7 +17,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
 | `import.sh` | Imports your export ZIPs (Strava's and Garmin's). `strava N --dry-run`, `garmin N --dry-run` and `both --strava N --garmin M --dry-run` are **dry runs**: they write nothing and print counts and fixed codes only (safe to paste). `both --strava N --garmin M --import-for-real` is **the real import of both exports together** (a backup of the database first, then the import, a wait for the worker and the merge's check). One export alone is never imported for real. Without an argument it lists the inbox. See "Importing an export". |
-| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). No terminal, so not for commands that ask questions. |
+| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"). No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
 | `keys/cloudflare-main.gpg` | The key that signs Cloudflare's package repository. The NAS copies it from here and never downloads it (see "The signing key" below). |
 
@@ -1201,6 +1201,26 @@ longer rotated or restorable by name there (the file stays; `ops/restore.sh --un
 page of the older release shows the last backup as unknown until the next nightly one. A release that knows the
 kind but not the oldest-one rule (v0.3.5) keeps only the newest 3 pre-import dumps: after a rollback to it, its
 next backup can delete the oldest one, so keep its name and the nightly dump from before the import in mind.
+
+## Checking the swims
+
+Your swim records look wrong: 100, 200 and 400 m tops nobody swims, and your recent pool 1500 m swims missing.
+Before the code is changed, one command tells which of the suspected causes holds, from your own files:
+
+    ops/manage.sh swim_check
+
+It **changes nothing**: it reads the database (in a read-only transaction) and each swim's stored file, one at
+a time (at most 500, newest first, a progress line every 50), and queues no job. It prints **counts and fixed
+words only** (never a time, a pace, a distance, a date finer than the year, a name or an id), so paste all of
+it into the chat. For your swims, by kind (pool: lap swimming; with GPS; other: no file, or neither), by year
+and by the file's source and format, it counts the files whose records carry a distance, the files with
+`length` messages (a pool watch's lengths, active and rests), the pool length a file names (25 m, 50 m, 25 yd,
+other) and the stored best efforts for 100, 400 and 1500 m. It then compares, still in counts and fixed words:
+the pool swims whose lengths make a distance with no stored effort for it; of those with both, how many have
+the time from the lengths faster, the same (within 1 s) or slower than the stored one, on swim time (rests
+out) and on the race clock (rests in); which kind of swim holds each stored record (pool, with GPS, other,
+none); and whether the best time from all the pool swims' lengths would beat it (yes, no, or why it can't
+say). A file it can't read is counted by its code. With more than one athlete, add `--athlete-id N`.
 
 ## After a disaster
 

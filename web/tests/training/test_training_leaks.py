@@ -13,6 +13,10 @@ looked for too, in the log, the commands' output, the status report and in what 
 (``display_read``: they return the places, and print counts). A route that fails in the middle (inside the
 engine, in our own code as its row is written, in a recompute, in a reader of a broken row) logs and says no
 position. The leaks of a position are counted into a local, so not even this test's failure prints one.
+
+The swim check (``swim_check``) reads the stored files of the swims again: planted times, distances, names,
+a serial, positions and the day, in made-up pool and GPS swims, and the failures a file can have, must not
+show in its output or its log; and the same swims of a second athlete print the same text (no id in it).
 """
 
 from __future__ import annotations
@@ -23,30 +27,37 @@ import json
 import logging
 import os
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, transaction
 from training_helpers import run_jobs, store_all
 
 from trailden_engine.errors import EngineError
-from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
+from trailden_engine.testing.synth import Leg, Scenario, pool_lengths, to_fit, to_gpx, to_tcx
+from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import (
     batches,
     days,
     display_read,
+    entered,
     files,
     fitness,
     jobs,
+    locks,
+    processing,
     recompute,
     records,
     routes,
     store,
+    swim_check,
     thresholds,
 )
 from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.jobs import (
     PROCESS_TASK,
     RECOMPUTE_FITNESS_TASK,
@@ -56,6 +67,7 @@ from trailden_web.training.jobs import (
 from trailden_web.training.models import (
     Achievement,
     Activity,
+    ActivityEdit,
     ActivityRoute,
     BestEffort,
     FitnessRecomputeMark,
@@ -63,6 +75,8 @@ from trailden_web.training.models import (
     MetricSnapshot,
     RawFile,
     RecordsRecomputeMark,
+    SourceConnection,
+    SourceRecord,
 )
 
 T0 = Scenario((Leg(600, 3.0),)).start
@@ -337,3 +351,174 @@ def test_a_route_that_fails_in_the_middle_says_no_position(athlete: Athlete, cap
     leaked = sum(1 for marker in ("PLANTEDROUTEq7", "11.1122", "22.3344", "11,1122", "22,3344")
                  if marker in everything)
     assert leaked == 0
+
+
+# --- the swim check (swim_check) -------------------------------------------------------------------------
+
+SWIM_START = datetime(2031, 7, 15, 6, 7, tzinfo=UTC)
+SWIM_SERIAL = 2_718_281_828
+SWIM_POOL_M = 31.17
+SWIM_MARKERS = ("PLANTEDSWIMPRODUCTq7", "PLANTEDSWIMTITLEq7", "PLANTEDSWIMNAMEq7", "PLANTEDENTEREDq7",
+                "PLANTEDCORRUPTq7", "PLANTEDBOOMq7", str(SWIM_SERIAL), str(SWIM_SERIAL + 1), "31.17", "31,17",
+                "11.1122", "22.3344", "11,1122", "22,3344")
+# The days and the time of day of the swims (the year may show: the check counts by year), in the forms a
+# date or a time could be printed.
+SWIM_WHEN = ("2031-07-", "06:07", "6:07", "datetime", "date(",
+             *(form for day in range(15, 22) for form in (f"07-{day}", f"{day}.07", f"07/{day}", f"Jul {day}",
+                                                         f"{day} Jul")))
+# The pool swim's times from its active lengths, worked out here as the check works them out (whole lengths of
+# 31.17 m in 23 s, a rest of 17 s after every 7): 100 m, 4 lengths, 92 s on both clocks; 400 m, 13 lengths,
+# 299 s on swim time and 316 s on the race clock (one rest); 1500 m, 49 lengths, 1127 s and 1229 s (six
+# rests); the whole swim 1315 s. Its stored efforts are set to differ from those by known amounts
+# (``SWIM_PLANTED``): 113.7 s slower at 100 and 1500 m, 113.7 s faster at 400 m than the race clock (96.7 s
+# than swim time). Every one of them is looked for, as a decimal and as a whole number.
+SWIM_PLANTED = {"100m": 92.0 + 113.7, "400m": 316.0 - 113.7, "1500m": 1229.0 + 113.7}
+SWIM_TIMES = ("20:29", "18:47", "21:55", "1:32", "4:59", "5:16", "205.7", "202.3", "1342.7", "113.7", "96.7")
+SWIM_WHOLE = (92, 299, 316, 1127, 1229, 1315, 206, 202, 1343, 114, 97, 113)
+
+
+def planted_swims(athlete: Athlete) -> tuple[bytes, bytes]:
+    """Stores the planted swims for ``athlete`` and reads them (the real jobs), names one by his own edit,
+    adds a swim by hand with a planted name, then breaks two of the stored files: one is gone, one holds
+    other bytes. Returns the bytes of the pool swim that is read and of the GPS swim whose decoding fails (a
+    second GPS swim reads)."""
+    pool = pool_lengths(52, SWIM_POOL_M, 23, rest_every=7, rest_s=17, heart_rate=129)
+
+    def pool_swim(day: int, serial: int, distance: bool) -> bytes:
+        return to_fit(Scenario(pool, "swimming", "lap_swimming", start=SWIM_START.replace(day=day),
+                               origin=None, start_altitude_m=None, serial_number=serial,
+                               product_name=SWIM_MARKERS[0], device_distance=distance, lengths=True,
+                               pool_length_m=SWIM_POOL_M))
+
+    open_water = (Leg(1000, 1.21, 131),)
+    read_pool = pool_swim(15, SWIM_SERIAL, True)
+    broken_gps = to_fit(Scenario(open_water, "swimming", "open_water", start=SWIM_START.replace(day=18),
+                                 origin=(LAT, LON), serial_number=SWIM_SERIAL + 1,
+                                 product_name=SWIM_MARKERS[0]))
+    swims = [read_pool, pool_swim(16, SWIM_SERIAL, False), pool_swim(17, SWIM_SERIAL, True), broken_gps,
+             to_gpx(Scenario(open_water, "swimming", start=SWIM_START.replace(day=19), origin=(LAT, LON),
+                             title=SWIM_MARKERS[1])),
+             to_fit(Scenario(open_water, "swimming", "open_water", start=SWIM_START.replace(day=21),
+                             origin=(LAT, LON), serial_number=SWIM_SERIAL, product_name=SWIM_MARKERS[0]))]
+    _, outcomes = store_all(athlete, *swims, kind=ConnectionKind.GARMIN_EXPORT)
+    run_jobs()
+    raw = {outcome.raw_file_id: RawFile.objects.of(athlete).get(pk=outcome.raw_file_id)
+           for outcome in outcomes}
+    first = Activity.objects.of(athlete).get(sources__raw_file_id=outcomes[0].raw_file_id)
+    processing.save_edit(first, name=SWIM_MARKERS[2], sport_override="", rpe=None)
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        hand, _ = SourceConnection.objects.of(athlete).get_or_create(
+            athlete=athlete, kind=ConnectionKind.STRAVA_ARCHIVE.value)
+        entered.create(hand, f"hand-{SWIM_SERIAL}", SWIM_MARKERS[3], EnteredWorkout(
+            start=SWIM_START.replace(day=20), family="swim", sport="Swim", indoor=True, elapsed_s=1987.0,
+            moving_s=1876.0, distance_m=1543.0, climb_m=None, rating=None))
+    # The stored efforts of the pool swim that is read, set to known times (``SWIM_PLANTED``), and the records
+    # worked out again from them.
+    row = BestEffort.objects.of(athlete).get(activity=first)
+    for effort in row.data["efforts"]:
+        if effort["code"].removeprefix("distance:") in SWIM_PLANTED:
+            effort["value"] = SWIM_PLANTED[effort["code"].removeprefix("distance:")]
+    BestEffort.objects.of(athlete).filter(pk=row.pk).update(data=row.data)
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        records.recompute(athlete.pk)
+    changed, gone = (raw[outcomes[1].raw_file_id].stored_path, raw[outcomes[2].raw_file_id].stored_path)
+    assert changed is not None
+    assert gone is not None
+    files.absolute(changed).write_bytes(f"{SWIM_MARKERS[4]} at {LAT}, {LON}".encode())
+    files.absolute(gone).unlink()
+    return read_pool, broken_gps
+
+
+def stored_swim_values(athlete: Athlete) -> list[str]:
+    """The stored times, distances and speeds of the athlete's workouts and their best efforts, as Python
+    prints them and rounded (long enough not to be a count by chance)."""
+    values: set[float] = set()
+    columns = ("elapsed_s", "timer_s", "distance_m", "avg_speed_mps")
+    for row in Activity.objects.of(athlete).values_list(*columns):
+        values |= {v for v in row if v is not None}
+    for data in BestEffort.objects.of(athlete).values_list("data", flat=True):
+        values |= {e[key] for e in data["efforts"] for key in ("value", "start_s") if e[key] is not None}
+        values |= {v for v in (data["distance_m"], data["moving_s"]) if v}
+    forms = {repr(float(v)) for v in values} | {f"{v:.1f}" for v in values} | {f"{v:.2f}" for v in values}
+    return sorted(form for form in forms if len(form) >= 6)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete: Athlete,
+                                                caplog: pytest.LogCaptureFixture,
+                                                capsys: pytest.CaptureFixture[str],
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """Planted values (times, distances, names, a serial, positions, the day) in made-up pool and GPS swims,
+    with the failures a file can have (gone, other bytes, a library error with values in its text): none of
+    them is printed or logged by ``swim_check``. The same swims stored for a second athlete print the same
+    text: no id, of a row or of the athlete, is in it."""
+    caplog.set_level(logging.DEBUG)
+    real_decode = swim_check.decode_fit
+    outputs: list[str] = []
+    try:
+        read_pool, broken_gps = planted_swims(athlete)
+        planted_swims(other_athlete)
+        broken = hashlib.sha256(broken_gps).hexdigest()
+
+        def decode_or_fail(data: bytes, *args: Any, **kwargs: Any) -> dict[str, list[dict[str, Any]]]:
+            if hashlib.sha256(data).hexdigest() == broken:  # a library failure, with values in its text
+                raise RuntimeError(f"{SWIM_MARKERS[5]}: bad record at {LAT}, {LON}, serial {SWIM_SERIAL}")
+            return real_decode(data, *args, **kwargs)
+
+        monkeypatch.setattr(swim_check, "decode_fit", decode_or_fail)
+        caplog.clear()  # what the check itself logs, from here on
+        for one in (athlete, other_athlete):
+            out = io.StringIO()
+            call_command("swim_check", "--athlete-id", str(one.pk), stdout=out)
+            outputs.append(out.getvalue())
+        values = stored_swim_values(athlete)
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM procrastinate_periodic_defers")
+            cursor.execute("DELETE FROM procrastinate_jobs")
+
+    # The planted values were there: in the files, the rows and the edit (the test is meaningless otherwise).
+    messages = real_decode(read_pool)
+    assert messages["file_id_mesgs"][0]["serial_number"] == SWIM_SERIAL
+    assert messages["file_id_mesgs"][0]["product_name"] == SWIM_MARKERS[0]
+    assert messages["session_mesgs"][0]["pool_length"] == pytest.approx(SWIM_POOL_M)
+    assert len(messages["length_mesgs"]) == 52 + 7
+    gps = real_decode(broken_gps)["record_mesgs"][0]
+    assert round(gps["position_lat"] * 180 / 2**31, 4) == round(LAT, 4)
+    assert ActivityEdit.objects.of(athlete).get().name == SWIM_MARKERS[2]
+    assert SourceRecord.objects.of(athlete).get(activity__has_file=False).name == SWIM_MARKERS[3]
+    assert len(values) >= 20
+    # The check ran, read what it could and counted the rest by code.
+    assert outputs[0] == outputs[1]
+    printed = outputs[0]
+    # The bytes in place of the second file are no workout file: the loader says so (as for the processing).
+    assert "files read: 3; not read: 3 (internal_error 1, raw_file_missing 1, unknown_format 1)" in printed
+    with_gps = printed.split("\nwith GPS\n", 1)[1].split("\nother\n", 1)[0].splitlines()
+    assert with_gps[1:3] == ["  files read: 2 (FIT 1); not read: 1 (internal_error 1)",
+                             "  FIT files whose records carry a distance: 1; carry none: 0"]
+    assert "their lengths: active 52, idle (rest) 7" in printed
+    # The comparisons came out as the planted times say: counts and fixed words only.
+    compared = [line for line in printed.splitlines()
+                if line.startswith(("    100 m:", "    400 m:", "    1500 m:")) and "(rests out) 1 =" in line]
+    assert compared == [  # in the pool block, the year's and the source's
+        "    100 m: swim time (rests out) 1 = 1 / 0 / 0; race clock (rests in) 1 = 1 / 0 / 0",
+        "    400 m: swim time (rests out) 1 = 0 / 0 / 1; race clock (rests in) 1 = 0 / 0 / 1",
+        "    1500 m: swim time (rests out) 1 = 1 / 0 / 0; race clock (rests in) 1 = 1 / 0 / 0"] * 3
+    # The record of 1500 m is the other pool swim's (its file is gone; its stored effort is not): 1209 s,
+    # which the lengths beat on swim time (1127 s) and not on the race clock (1229 s).
+    assert ("  1500 m: the best time from the pool swims' lengths beats it: swim time (rests out) yes; race "
+            "clock (rests in) no") in printed
+    assert "  pool swims whose files were not read (left out of the times from the lengths): 2" in printed
+    assert caplog.text.count("swim_check: a file was not read: internal_error (cause RuntimeError)") == 2
+    shown = capsys.readouterr()
+    everything = "\n".join([caplog.text, printed, shown.out, shown.err, *(str(r.msg) for r in caplog.records),
+                            *(repr(r.args) for r in caplog.records)])
+    for marker in (*SWIM_MARKERS, *SWIM_WHEN, *SWIM_TIMES, *values, athlete.email, other_athlete.email):
+        assert marker not in everything, marker
+    for whole in SWIM_WHOLE:
+        assert not re.search(rf"(?<![\d.]){whole}(?![\d.])", everything), whole
+    assert not re.search(r"\d-\d\d-\d|\d:\d\d", everything)  # no date finer than the year, no time of day
+    # No number with a fraction at all, but the engine's version.
+    assert not re.search(r"\d[.,]\d", printed.replace(f"engine version: {ENGINE_VERSION}", ""))

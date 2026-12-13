@@ -15,6 +15,15 @@ at half the distance and comes back the same way (``out_and_back``). The shape i
 distance, and a point ``d`` metres into the workout is ``d`` metres along the scaled shape, so the distance
 the file records is still ``speed x duration``; the distance between the points is that within a fraction
 of a per cent (a curve's chords are a little shorter than its arc). The made-up athlete uses it.
+
+**A pool swim, on request** (FIT only; off by default, and then nothing above changes). ``Scenario.lengths``
+writes a ``length`` message per part, as a pool watch does: a leg that moves (speed above 0) is an active
+length, a leg that stands still an idle one (a rest at the wall, the timer running), and a pause (the timer
+stopped) writes none; each length's start, end and times are its leg's, and the session gets its count of
+lengths and of active ones. So each leg is one length (``pool_lengths`` makes such legs). ``pool_length_m``
+writes the pool's length into the session, in metres, with ``pool_length_unit`` (``metric``, or ``statute``
+for a pool in yards: 25 yd is 22.86 m). ``device_distance`` False gives a pool swim whose records carry no
+distance.
 """
 
 from __future__ import annotations
@@ -132,6 +141,25 @@ class Scenario:
     # FIT only: the file_id's time created. None: the start, as before. Another time: the same recording in
     # other bytes that starts later (a trimmed copy), or an app's placeholder written into every file.
     time_created: datetime | None = None
+    # FIT only, a pool swim: the module's **pool swim** text. None and False: neither is written, as before.
+    pool_length_m: float | None = None
+    pool_length_unit: str = "metric"
+    lengths: bool = False
+
+
+def pool_lengths(count: int, pool_m: float, seconds: int, *, rest_every: int = 0, rest_s: int = 0,
+                 heart_rate: int | None = None) -> tuple[Leg, ...]:
+    """The legs of a pool swim, one per length (for ``Scenario.lengths``): ``count`` lengths of ``pool_m``
+    metres, each in ``seconds``, and after every ``rest_every`` lengths (0: never) a rest of ``rest_s`` at the
+    wall (a leg that stands still), never after the last length."""
+    if count < 1 or seconds < 1 or pool_m <= 0:
+        raise ValueError("a pool swim has lengths, each of some metres and seconds")
+    legs: list[Leg] = []
+    for number in range(1, count + 1):
+        legs.append(Leg(seconds, pool_m / seconds, heart_rate=heart_rate))
+        if rest_every > 0 and rest_s > 0 and number % rest_every == 0 and number < count:
+            legs.append(Leg(rest_s, 0.0, heart_rate=heart_rate))
+    return tuple(legs)
 
 
 @dataclass(frozen=True)
@@ -298,12 +326,18 @@ def to_fit(scenario: Scenario) -> bytes:
         _write_event(encoder, scenario, *event)
 
     end = _when(scenario, built.elapsed_s)
-    encoder.write_mesg({
+    session: dict[str, object] = {
         "mesg_num": mesg["SESSION"], "timestamp": end, "start_time": scenario.start,
         "sport": scenario.sport, "sub_sport": scenario.sub_sport,
         "total_elapsed_time": float(built.elapsed_s), "total_timer_time": float(built.timer_s),
         "total_distance": built.distance_m,
-    })
+    }
+    if scenario.lengths:
+        session["num_lengths"], session["num_active_lengths"] = _write_lengths(encoder, scenario)
+    if scenario.pool_length_m is not None:
+        session["pool_length"] = scenario.pool_length_m
+        session["pool_length_unit"] = scenario.pool_length_unit
+    encoder.write_mesg(session)
     activity: dict[str, object] = {"mesg_num": mesg["ACTIVITY"], "timestamp": end,
                                    "total_timer_time": float(built.timer_s), "num_sessions": 1,
                                    "type": "manual", "event": "activity", "event_type": "stop"}
@@ -312,6 +346,27 @@ def to_fit(scenario: Scenario) -> bytes:
         activity["local_timestamp"] = int(end.timestamp()) - FIT_EPOCH_S + scenario.utc_offset_s
     encoder.write_mesg(activity)
     return bytes(encoder.close())
+
+
+def _write_lengths(encoder: Encoder, scenario: Scenario) -> tuple[int, int]:
+    """A ``length`` message per leg (the module's pool swim text). Returns how many, and how many active."""
+    t, written, active = 0, 0, 0
+    for part in scenario.parts:
+        if isinstance(part, Leg):
+            moving = part.speed_mps > 0
+            length: dict[str, object] = {
+                "mesg_num": Profile["mesg_num"]["LENGTH"], "message_index": written,
+                "timestamp": _when(scenario, t + part.duration_s), "start_time": _when(scenario, t),
+                "total_elapsed_time": float(part.duration_s), "total_timer_time": float(part.duration_s),
+                "length_type": "active" if moving else "idle", "event": "length", "event_type": "stop",
+            }
+            if moving:
+                length["avg_speed"] = part.speed_mps
+                active += 1
+            encoder.write_mesg(length)
+            written += 1
+        t += part.duration_s
+    return written, active
 
 
 def _write_event(encoder: Encoder, scenario: Scenario, t: int, kind: str) -> None:
