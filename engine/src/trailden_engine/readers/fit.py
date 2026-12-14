@@ -198,6 +198,7 @@ def read_fit_messages(messages: dict[str, list[dict[str, Any]]]) -> ReaderOutput
         lengths=pool_lengths(messages.get("length_mesgs") or []),
         pool_length_m=pool_length_m(sessions),
         pool_unit=_pool_unit(sessions),
+        session_count=len(sessions),
     )
 
 
@@ -219,23 +220,34 @@ def pool_lengths(lengths: Iterable[Mapping[str, Any]]) -> tuple[PoolLength, ...]
     return tuple(found)
 
 
-def pool_length_m(sessions: Iterable[Mapping[str, Any]]) -> float | None:
-    """The pool length the first session that names one gives, in metres. None: none names one."""
+# A pool length is taken only in this range, both ends in (FIT can hold 0.01 to 655.35 m): a hotel pool to a
+# long open-air one. A session with another value names none, and the file reads as one without a pool.
+POOL_LENGTH_MIN_M, POOL_LENGTH_MAX_M = 10.0, 150.0
+
+
+def _pool_session(sessions: Iterable[Mapping[str, Any]]) -> tuple[float, Mapping[str, Any]] | None:
+    """The first session that names a pool length in the range, with that length."""
     for session in sessions:
         value = number(session.get("pool_length"))
-        if value is not None and value > 0:
-            return value
+        if value is not None and POOL_LENGTH_MIN_M <= value <= POOL_LENGTH_MAX_M:
+            return value, session
     return None
+
+
+def pool_length_m(sessions: Iterable[Mapping[str, Any]]) -> float | None:
+    """The pool length the first session that names one (``POOL_LENGTH_MIN_M`` to ``POOL_LENGTH_MAX_M``)
+    gives, in metres. None: none names one."""
+    found = _pool_session(sessions)
+    return None if found is None else found[0]
 
 
 def _pool_unit(sessions: Iterable[Mapping[str, Any]]) -> str | None:
     """The unit next to that pool length (how the watch shows it): a ``POOL_UNITS`` word, else None."""
-    for session in sessions:
-        value = number(session.get("pool_length"))
-        if value is not None and value > 0:
-            unit = session.get("pool_length_unit")
-            return unit if isinstance(unit, str) and unit in POOL_UNITS else None
-    return None
+    found = _pool_session(sessions)
+    if found is None:
+        return None
+    unit = found[1].get("pool_length_unit")
+    return unit if isinstance(unit, str) and unit in POOL_UNITS else None
 
 
 def _duration(value: object) -> float | None:

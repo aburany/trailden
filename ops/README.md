@@ -1211,7 +1211,9 @@ One command counts what your swims' files hold:
 It was made when your swim records looked wrong (12 Dec). What it showed: almost every pool swim keeps its
 distance only in its `length` messages, and the app took the distance from the records alone, so those swims
 had no distance and no best efforts. **Since v0.3.8 (engine 0.1.2) a pool swim is worked out from its
-lengths.**
+lengths.** Its moving time is then its swim time, the rests at the wall left out, as on Garmin's page and
+Strava: its pace, the time totals, a streak's 10-minute day and the longest time read that, and they go down
+for swims with rests. Its load (and so your fitness) does not move for that.
 
 ### After the update to v0.3.8: two commands
 
@@ -1243,7 +1245,10 @@ the `merge_audit` you ran then):
 
 **`swim_check`**: the times from the lengths should read "same" against the stored ones, no pool swim should
 make a distance "with no stored effort", and the lengths of every file should be laid on the clock (see below:
-if "can't" is above 0, those swims have swim times and no race clock).
+if "can't" is above 0, those swims have swim times and no race clock). The lines of odd shapes (lengths not
+used, a timer time of 0, faster than a swimmer, a timer time above the elapsed time, cut short by the
+recording) are most likely 0, as in the one real lap swim we have; a number above 0 is not an error, but it
+says how many of your swims those rules touch.
 
 ### What `swim_check` reads and prints
 
@@ -1259,6 +1264,14 @@ and by the file's source and format, it counts:
   the lengths can be laid on the clock (a length runs from its start for its elapsed time; its own timestamp
   is written seconds late and is not read). **A file whose lengths can't be laid has swim times and no race
   clock**: if that count is above 0, paste the report;
+- the odd shapes the app's rules for lengths depend on (counts only): the files with `length` messages whose
+  lengths are **not used** (more than one session; a swim that is not indoor; a pool length outside 10 to 150
+  m: such a file keeps the distance its records carry), and of the active lengths, those with a **timer time
+  of 0** (no time by distance from that file), those **faster than a swimmer** (over 2.5 m/s: a turn counted
+  twice; a run of lengths with one gives no time), those whose **timer time is above their elapsed time** (a
+  run with one has no race clock) and those **cut short by the recording** (the records hold fewer seconds of
+  them than they took: they keep their own speed, and the seconds outside carry nothing), each with the number
+  of files that hold one;
 - the pool length a file names (25 m, 50 m, 25 yd, other);
 - the stored best efforts for 100, 400 and 1500 m, and how many of them have a race clock stored next to them.
 
@@ -1347,8 +1360,10 @@ still works. Repair by hand, then clear the record with `ops/update.sh vN.N.N` (
 **Back from v0.3.8 to an older release** (a `rolled_back` update to v0.3.8, or going back by hand with a pre-update
 dump): v0.3.8 keeps a pool swim's lengths in its streams file, and an older release can't read such a file. Its swims
 then show no chart, and an edit of one is refused with `streams_unreadable`. Once the older release runs, repair it
-with `ops/manage.sh recompute --all`: it reads every file again and writes the streams its own way. Nothing else is
-lost (the raw files are kept).
+with `ops/manage.sh recompute --all`: it reads every file again and writes the streams its own way. **Run it right
+away, before you change any threshold.** A threshold change works every load out again from the streams, and a
+workout whose streams the older release can't read then loses its load, so your fitness misses those swims until a
+recompute has read them again. Nothing is lost for good (the raw files are kept).
 
 ### If an update was cut off
 

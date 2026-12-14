@@ -31,6 +31,15 @@ reads is marked failed and leaves the workout, the primary once the best-ranked 
 place (a ``reread`` job: ``merge_store``); the workout's only file refused changes nothing, as before, and
 neither does a workout none of whose files reads, whichever is refused first (it keeps its primary).
 
+**A version recompute that was cut off** (the worker killed halfway) leaves files it did not reach: processed
+by the engine before. A workout with two files can then have all its rows of this engine (one file was read
+and wrote them) and its other file not read, so nothing of the workout is stale. A plain recompute still
+reads that file: ``stale_raw_files`` also takes **every processed file whose own engine version is not this
+engine's**. (Seen with the engine that reads a pool swim's lengths, 0.1.2: of two files of one export that
+tie, the one read first has a distance and its twin none yet, so it becomes the primary, and stayed it until
+``recompute --all``.) In a run that ends this adds nothing: those files are already listed through their
+workouts, and each file is read once.
+
 **The merge's rereads and settles that never ran** (a job whose worker was killed, or that failed once:
 Procrastinate retries nothing) are taken in both modes, so a plain recompute puts them right: a file the
 engine read that is in no workout (it left a workout and its own was never made), a workout's primary by the
@@ -190,6 +199,12 @@ def stale_raw_files(athlete_id: int, *, everything: bool) -> list[int]:
     waiting = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.WAITING.value)
     ids = from_activities | set(failed.values_list("id", flat=True))
     ids |= set(waiting.values_list("id", flat=True))
+    if not everything:
+        # Read by another engine, and its workout not stale (a version recompute was cut off before it came
+        # to this file: the module text). With ``everything`` its workout lists it already.
+        missed = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.PROCESSED.value,
+                                                       stored_path__isnull=False)
+        ids |= set(missed.exclude(engine_version=ENGINE_VERSION).values_list("id", flat=True))
     # The merge's rereads and settles that never ran (``merge_store.files_wanting_reading``), in both modes:
     # a file the engine read that is in no workout (it left one), a primary by the rule not stored as such,
     # files in one workout that the rule puts apart.

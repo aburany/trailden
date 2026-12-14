@@ -55,7 +55,8 @@ def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]
     streams = to_1hz(track)
     summary = summarize(track, streams)
     sport_family = family(out.sport, out.sub_sport)
-    pool = _pool(out, sport_family)
+    indoor = is_indoor(out.sub_sport, summary.has_gps)
+    pool = _pool(out, sport_family, indoor)
     if pool is not None:
         streams, summary = _with_lengths(streams, summary, pool)
     identity = FileIdentity(
@@ -73,7 +74,7 @@ def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]
         sport=out.sport,
         sub_sport=out.sub_sport,
         sport_family=sport_family,
-        indoor=is_indoor(out.sub_sport, summary.has_gps),
+        indoor=indoor,
         track=track,
         streams=streams,
         summary=summary,
@@ -89,11 +90,15 @@ DISTANCE_FROM_LENGTHS = "lengths"  # ``Summary.distance_source``: a pool swim's 
 MAX_POOL_LENGTHS = 20_000
 
 
-def _pool(out: ReaderOutput, sport_family: str) -> PoolSwim | None:
-    """A pool swim's lengths, when they give its distance: a swim whose file names a pool length and has an
-    active length at least (and no more lengths than ``MAX_POOL_LENGTHS``). Any other file: None, and nothing
-    about it changes."""
-    if sport_family != "swim" or out.pool_length_m is None or len(out.lengths) > MAX_POOL_LENGTHS:
+def _pool(out: ReaderOutput, sport_family: str, indoor: bool) -> PoolSwim | None:
+    """A pool swim's lengths, when they give its distance: an indoor swim (``sports.is_indoor``: lap swimming,
+    or a swim without positions) whose file has one session, names a pool length (10 to 150 m:
+    ``readers.fit``) and has an active length at least (and no more lengths than ``MAX_POOL_LENGTHS``). Any
+    other file: None, and nothing about it changes: a swim with GPS that also names a pool, or a pool swim
+    and an open-water swim in one file, keep the distance their records carry."""
+    if sport_family != "swim" or not indoor or out.session_count != 1:
+        return None
+    if out.pool_length_m is None or len(out.lengths) > MAX_POOL_LENGTHS:
         return None
     if not any(length.active for length in out.lengths):
         return None

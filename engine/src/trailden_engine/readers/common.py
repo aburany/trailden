@@ -58,6 +58,8 @@ class ReaderOutput:
     lengths: tuple[PoolLength, ...] = ()
     pool_length_m: float | None = None
     pool_unit: str | None = None
+    # FIT only: how many ``session`` messages the file has (0: another format, or none).
+    session_count: int = 0
 
 
 def number(value: object) -> float | None:

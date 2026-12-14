@@ -949,8 +949,8 @@ zone uses the home time zone**, at that instant: so a GPX file follows summer an
   database is then put back from the dump (a migration was added), the old release finds those swims' streams
   unreadable (no chart, an edit refused with `streams_unreadable`), and its plain recompute does not see
   them: **`ops/manage.sh recompute --all` on the old release writes them again**, and so does the next update
-  that goes through. (Keeping the lengths in a database column instead would be restored with the dump; not
-  done: Ákos to say.)
+  that goes through. (A database column would be restored with the dump and has no such window. Ákos chose
+  the streams file on 14 Dec: day to day there is no difference.)
 - Written to a temporary name in the same folder, flushed and renamed; files 0600, folders 0700; never read or
   written through a link (our choice).
 - The data folder itself is never created by the app: if it is missing (a dataset not mounted), storing stops
@@ -1066,6 +1066,15 @@ is picked by source, format and sample count first; the distance is the last tie
 files of one source and format with the same sample count, start and elapsed time (and both get the lengths'
 distance from the same engine). The fuzzy rule reads it too, but only to count (`fuzzy_files_of_two_sources`
 and its neighbours: never a join), so those counted words can move.
+
+**A version recompute that is cut off** (the worker killed halfway) can leave a workout whose rows are all of the
+new engine (one of its files was read and wrote them) while its other file was not read. Halfway, such a pair can
+have the wrong primary: of two tying files of one export, the one read first has the lengths' distance and its
+twin none yet. So `stale_raw_files` also takes **every processed file whose own engine version is not this
+engine's**, and a plain recompute finishes the job: the primary is the one before the update again, the edit on
+the same row, the merge's check clean, no job left (the review of 14 Dec, S3; tested in
+`test_training_pool_lengths.py`). In a run that ends this adds nothing: those files are listed through their
+workouts already, and each file is read once (tested: the update's recompute reads every file exactly once).
 
 **A TCX file stored as failed before the reader was tolerant** (part 2, `engine/README.md`) is read again by this
 same path: a failed file of **another** engine version is tried again, so the release that ships the tolerant
@@ -1355,7 +1364,9 @@ cleaned distance over the moving time, None without a distance or with one of 0)
 Three rules, decided here once:
 
 - **The numbers are the cleaned ones everywhere** (Ákos, 7 Dec): the best-efforts row's distance, moving time and
-  climbing, which the totals add up. A workout without its best efforts or its load (the worker hasn't run yet)
+  climbing, which the totals add up. A pool swim with lengths has its swim time as its moving time, the rests at
+  the wall left out (Ákos, 14 Dec; `engine/README.md`, "Pool swims: the lengths"), so its pace is the swum one;
+  "as recorded" keeps the file's own elapsed and timer time, and the load its own seconds. A workout without its best efforts or its load (the worker hasn't run yet)
   is `pending`, with **no numbers at all** (step 7a: also when one of the two rows is there; before, a workout
   with best efforts and no load showed its distance): it never falls back to the file's summary. The summary is
   only on the detail, as `as_recorded` (elapsed and timer seconds, distance, ascent, speed, heart rate, power,

@@ -23,7 +23,13 @@ is **not** its end: the watch writes the message 1 to 33 seconds late. So:
 
 **Second by second** (``spread``). Each active length adds the pool's length, spread evenly over its own
 seconds of the 1 Hz grid (the seconds the timer ran). A rest adds nothing: its seconds read 0 m and 0 m/s, not
-"unknown". Only for lengths that are laid on the clock.
+"unknown". Only for lengths that are laid on the clock. **A length the recording cuts short keeps its own
+speed**: when fewer of its seconds are on the grid than it took (it starts before the first second or ends
+after the last, or the records' timer was stopped inside it), the seconds that are there get the pool's
+length over the length's own time (its timer time; its elapsed time when it has none, or one of 0 or above
+its elapsed time), and the seconds outside carry nothing. So the grid then holds fewer metres than the watch
+counted; the count (``distance_m``) stays the watch's. A length never puts more than the pool's length on the
+grid.
 
 **Best efforts by distance** (``length_effort``). A distance takes whole active lengths in a row:
 ``lengths_needed`` (the pool's length is kept to 0.01 m, so three lengths of a 33 1/3 m pool make 100 m; five
@@ -32,10 +38,25 @@ lengths of 25 yd, 114.3 m, make 100 m). Two clocks:
 - **swim time**: the fastest such run, its lengths' own timer times added up. The rests at the wall between
   them are left out. This is the effort's value.
 - **race clock**: the fastest such run from the start of its first length to the end of its last, the rests
-  between them in. It may be another run. Only when the lengths are laid on the clock.
+  between them in. It may be another run. Only when the lengths are laid on the clock. A run whose race
+  clock comes out below its own swim time (a length whose timer time is above its elapsed time) has none. A
+  start within ``LAY_SLACK_S`` of the end before is moved onto that end, so for a watch that leaves real gaps
+  under 2 s between lengths and writes no rest for them, the race clock is up to 2 s short per gap.
 
-A swim with an active length that lacks its timer time has no effort by distance: a faster run could hide
-behind the missing time.
+A swim with an active length that lacks its timer time, or has one of 0, has no effort by distance: a faster
+run could hide behind the missing time.
+
+**The one cleaning the lengths get.** The lengths are the watch's own count and are taken as they are, with
+one exception: a run that holds an active length faster than the swim top speed the engine already uses for
+its speed streams (``load.grade``, 2.5 m/s: 25 m in under 10 s) gives no time, on either clock. Such a
+"length" is a turn the watch counted twice, and it would make a time nobody swims. The distance (the count)
+stays the watch's, and the runs without it keep their times.
+
+**Moving time** (``swim_s``; Ákos, 14 Dec: as Garmin's activity page and Strava do). A pool swim's moving time
+leaves the rests at the wall out: its active lengths' own times added up (each one's own time as above: its
+timer time; its elapsed time when it has none, one of 0, or one above its elapsed time). Only for lengths laid
+on the clock. The records' stage A takes it as the workout's moving time, never above the timer's seconds of
+the records (``records.efforts``); the load keeps its own seconds.
 
 Everything here prints nothing and puts no value into an error.
 """
@@ -47,7 +68,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from trailden_engine.model import BoolArray, FloatArray, PoolSwim
+from trailden_engine.model import BoolArray, FloatArray, PoolLength, PoolSwim
 
 # A length may start this long before or after the end of the one before and still follow it directly: the
 # start is in whole seconds, the durations in milliseconds (seen: up to 1.1 s either way).
@@ -55,6 +76,10 @@ LAY_SLACK_S = 2.0
 # FIT keeps the pool length to 0.01 m: a length may be up to half a hundredth longer than it says.
 POOL_ROUNDING_M = 0.005
 TIE_TOLERANCE_S = 1e-9  # two runs whose times differ by less take the same time: the earlier is taken
+# The race clock is worked out from epoch seconds (float steps of about 2e-7 s there), swim time from the
+# times themselves: without a rest the two are the same number, give or take that. FIT keeps a millisecond.
+CLOCK_TOLERANCE_S = 1e-3
+SWIM = "swim"  # the family whose top speed is the lengths' one cleaning
 
 Span = tuple[float, float]  # a length on the clock: [start, end) in epoch seconds
 
@@ -71,6 +96,19 @@ def _duration(value: object) -> float | None:
     """A duration of 0 or more seconds, else None."""
     number = _time(value)
     return number if number is not None and number >= 0 else None
+
+
+def _timer(value: object) -> float | None:
+    """A length's timer time when it is above 0; else None: a time of 0 says as little as none."""
+    number = _duration(value)
+    return number if number is not None and number > 0 else None
+
+
+def swim_top_mps() -> float:
+    """The swim top speed the engine cleans its speed streams with (``load.grade``): the one number."""
+    from trailden_engine.load.grade import top_speed_for  # here: the load package imports this module
+
+    return top_speed_for(SWIM)
 
 
 def active_count(pool: PoolSwim) -> int:
@@ -115,6 +153,24 @@ def is_laid(pool: PoolSwim) -> bool:
     return layout(pool) is not None
 
 
+def _own_s(length: PoolLength, span: Span) -> float:
+    """A length's own time (the module text): its timer time; its elapsed time on the clock when it has none,
+    one of 0, or one above its elapsed time."""
+    elapsed = span[1] - span[0]
+    timer = _timer(length.timer_s)
+    return timer if timer is not None and timer <= elapsed else elapsed
+
+
+def swim_s(pool: PoolSwim) -> float | None:
+    """A pool swim's moving time (the module text): its active lengths' own times added up, the rests at the
+    wall left out. None: the lengths can't be laid on the clock."""
+    spans = layout(pool)
+    if spans is None:
+        return None
+    return math.fsum(_own_s(length, span) for length, span in zip(pool.lengths, spans, strict=True)
+                     if length.active and span is not None)
+
+
 def spread(pool: PoolSwim, start_epoch: int, active: BoolArray) -> tuple[FloatArray, FloatArray] | None:
     """The distance and the speed of the 1 Hz grid, from the lengths (the module text): the cumulative
     distance at each second of the grid, and the metres swum during it (NaN while the timer was stopped).
@@ -137,34 +193,43 @@ def spread(pool: PoolSwim, start_epoch: int, active: BoolArray) -> tuple[FloatAr
         share[~active[first:last]] = 0.0
         total = float(share.sum())
         if total > 0:
-            moved[first:last] += pool_m * share / total
+            # Never fewer seconds than the length's own time take its metres (the module text).
+            moved[first:last] += pool_m * share / max(total, _own_s(length, span))
     distance: FloatArray = np.concatenate(([0.0], np.cumsum(moved)[:-1])) if n else moved.copy()
     speed: FloatArray = np.where(active, moved, np.nan)
     return distance, speed
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class LengthEffort:
-    """A pool swim's best effort over one distance (the module text)."""
+    """A pool swim's best effort over one distance (the module text). It prints no time."""
 
     swim_s: float  # the fastest run of lengths on swim time: the effort's value
     starts_at: float | None  # where that run starts on the clock (epoch seconds); None: lengths not laid
-    race_s: float | None  # the fastest run on the race clock; None: lengths not laid
+    race_s: float | None  # the fastest run on the race clock; None: no run has one
+
+    def __repr__(self) -> str:
+        return f"LengthEffort(laid={self.starts_at is not None}, race_clock={self.race_s is not None})"
 
 
 def length_effort(pool: PoolSwim, metres: float) -> LengthEffort | None:
     """The best effort over ``metres``, or None: too few active lengths, an active length without its timer
-    time, or no run that takes any time."""
+    time (or with one of 0), or no run without a length faster than a swimmer (the module text)."""
     numbers = [number for number, length in enumerate(pool.lengths) if length.active]
-    needed = lengths_needed(float(metres), float(pool.pool_m))
+    pool_m = float(pool.pool_m)
+    needed = lengths_needed(float(metres), pool_m)
     if needed < 1 or needed > len(numbers):
         return None
-    timers = [_duration(pool.lengths[number].timer_s) for number in numbers]
+    timers = [_timer(pool.lengths[number].timer_s) for number in numbers]
     if any(timer is None for timer in timers):
         return None
-    summed = np.concatenate(([0.0], np.cumsum(np.asarray(timers, dtype=np.float64))))
+    times = np.asarray(timers, dtype=np.float64)
+    summed = np.concatenate(([0.0], np.cumsum(times)))
     swim = summed[needed:] - summed[:-needed]  # the run that starts at each active length
-    usable = swim > 0
+    # The runs with a length no swimmer swims: out, on both clocks.
+    fast = np.concatenate(([0], np.cumsum(pool_m > swim_top_mps() * times)))
+    clean = (fast[needed:] - fast[:-needed]) == 0
+    usable = (swim > 0) & clean
     if not bool(usable.any()):
         return None
     best = float(swim[usable].min())
@@ -177,11 +242,13 @@ def length_effort(pool: PoolSwim, metres: float) -> LengthEffort | None:
         begins = np.asarray([span[0] if span is not None else math.nan for span in laid], dtype=np.float64)
         ends = np.asarray([span[1] if span is not None else math.nan for span in laid], dtype=np.float64)
         race = ends[needed - 1:] - begins[:len(numbers) - needed + 1]
-        taken = race[np.isfinite(race) & (race > 0)]
+        # A run's race clock is never below its own swim time: one that comes out so has none.
+        taken = race[np.isfinite(race) & (race > 0) & clean & (race >= swim - CLOCK_TOLERANCE_S)]
         race_s = float(taken.min()) if taken.shape[0] else None
         starts_at = float(begins[first]) if math.isfinite(float(begins[first])) else None
     return LengthEffort(best, starts_at, race_s)
 
 
-__all__ = ["LAY_SLACK_S", "POOL_ROUNDING_M", "LengthEffort", "Span", "active_count", "distance_m", "is_laid",
-           "layout", "length_effort", "lengths_needed", "spread"]
+__all__ = ["CLOCK_TOLERANCE_S", "LAY_SLACK_S", "POOL_ROUNDING_M", "LengthEffort", "Span", "active_count",
+           "distance_m", "is_laid", "layout", "length_effort", "lengths_needed", "spread", "swim_s",
+           "swim_top_mps"]

@@ -436,8 +436,11 @@ through the real store path and jobs. It fails when:
 - the swim's records don't explain the two clocks (`data-two-clocks`), or another sport's do; the planted swim's
   100 m, 400 m and 1500 m are not among the best with a link to it, or don't read "swim time X; race clock Y" with
   its known answers (`data-record-clocks="both"`); no pool swim without lengths is left with its one time;
-- its page shows a map, has no distance of 1.50 km among its numbers, doesn't say "the lengths counted" in what
-  the file said, or its badges don't read both clocks;
+- its page shows a map, has no distance of 1.50 km among its numbers, its moving time is not its swim time
+  (20:28, the rests at the wall left out) or its pace not 1:22 /100 m (with the rests in it read 1:35), doesn't say
+  "1.50 km, from lengths" in what the file said or cuts that cell off (its text wider than the cell: on the phone
+  ", the lengths counted" was), "as recorded" doesn't give the file's own elapsed and timer time (the rests in),
+  or its badges don't read both clocks (all of these are said at once);
 - its charts have no pace, their buckets are a second wide (a longer swim is needed to see a bucket at a rest's
   edge), or the pace line isn't drawn (counted on the canvas by its colour, by time and by distance).
 

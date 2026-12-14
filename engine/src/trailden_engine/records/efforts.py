@@ -91,7 +91,7 @@ from trailden_engine.load.serial import (
 )
 from trailden_engine.model import Activity, BoolArray, FloatArray, PoolSwim
 from trailden_engine.pool import distance_m as pool_distance_m
-from trailden_engine.pool import is_laid, length_effort
+from trailden_engine.pool import is_laid, length_effort, swim_s
 from trailden_engine.summary import ASCENT_THRESHOLD_M
 from trailden_engine.version import ENGINE_VERSION
 
@@ -247,7 +247,7 @@ class ActivityEfforts:
     gpx_altitude: bool  # the grade came from GPS height: grade-adjusted speed reads a little fast
     distance_source: str  # the summary's: "device", "gps", "lengths" or "none"
     distance_m: float | None  # the cleaned distance; None: the activity has no distance
-    moving_s: int  # training seconds: timer running, and not cut
+    moving_s: int  # training seconds: timer running, and not cut (a pool swim with lengths: ``moving_s_of``)
     climb_m: float | None  # None: the activity has no altitude
     efforts: tuple[Effort, ...]  # distance efforts shortest first, then the duration efforts
     engine_version: str
@@ -461,6 +461,18 @@ def _moved(activity: Activity, ready: PreparedActivity) -> FloatArray | None:
     return None
 
 
+def moving_s_of(ready: PreparedActivity, pool: PoolSwim | None) -> int:
+    """The workout's moving time: the timer's seconds, not cut. A pool swim worked out from its lengths
+    (``_counted_pool``) whose lengths are laid on the clock: its swim time, the rests at the wall left out
+    (``pool.swim_s``; Ákos, 14 Dec), never above the timer's seconds. The load keeps its own seconds
+    (``ready.seconds_active``): only what reads this moves (pace, totals, streaks, the longest time)."""
+    seconds = int(ready.seconds_active)
+    swum = None if pool is None else swim_s(pool)
+    if swum is None or not math.isfinite(swum):
+        return seconds
+    return min(seconds, round(swum))
+
+
 @guard(Stage.RECORDS)
 def cleaned_distance(activity: Activity, prepared: PreparedActivity) -> FloatArray | None:
     """The cleaned distance covered by each whole second: n + 1 values for the n seconds of the grid, from 0
@@ -548,7 +560,7 @@ def efforts_of(
         gpx_altitude=bool(found.gpx_altitude),
         distance_source=str(activity.summary.distance_source),
         distance_m=distance,
-        moving_s=int(ready.seconds_active),
+        moving_s=moving_s_of(ready, pool),
         climb_m=_climb(channels.get("altitude"), ready.active, timer),
         efforts=tuple(efforts),
         engine_version=ENGINE_VERSION,

@@ -166,13 +166,17 @@ def block(name: str, workouts: int, read: int = 0, fit: int = 0, not_read: str =
           pools: tuple[int, int, int, int] = (0, 0, 0, 0), efforts: tuple[int, int, int] = (0, 0, 0), *,
           races: tuple[int, int, int] = (0, 0, 0), missing: tuple[int, int, int] = (0, 0, 0),
           against: tuple[Clocks, Clocks, Clocks] = NOTHING, fields: tuple[int, int, int] | None = None,
-          laid: tuple[int, int] | None = None) -> list[str]:
+          laid: tuple[int, int] | None = None, unused: tuple[int, int, int] = (0, 0, 0),
+          odd: tuple[str, str, str, str] = ("0, in 0 files",) * 4, cut_unknown: int = 0) -> list[str]:
     """One group's lines, as the module text's tables say they must read: ``races``, the workouts with a
     stored race clock; ``missing``, the pool swims whose lengths make 100, 400, 1500 m with no stored effort;
     ``against``, per distance, the pool swims whose time from the lengths is faster, the same or slower than
     their stored one, on each clock; ``fields``, the active lengths with a start, an elapsed and a timer time
     (all of them when left out); ``laid``, the files whose lengths can and can't be laid on the clock (all
-    can when left out)."""
+    can when left out); ``unused``, the files with lengths that are not used (more than one session, not an
+    indoor swim, a pool length outside the range); ``odd``, the active lengths with a timer time of 0, faster
+    than a swimmer, with a timer time above their elapsed time, and cut short by the recording, each with its
+    files; ``cut_unknown``, the files for which "cut short" can't be said."""
     fields = (lengths[1],) * 3 if fields is None else fields
     laid = (lengths[0], 0) if laid is None else laid
     compared = [f"    {words}: swim time (rests out) {sum(swim)} = {swim[0]} / {swim[1]} / {swim[2]}; "
@@ -189,6 +193,16 @@ def block(name: str, workouts: int, read: int = 0, fit: int = 0, not_read: str =
         f"timer time: {fields[2]}",
         f"  FIT files whose lengths can be laid on the clock (start and elapsed time, in order): {laid[0]}; "
         f"can't: {laid[1]}",
+        f"  FIT files with length messages whose lengths are not used (a file can be in more than one): more "
+        f"than one session {unused[0]}; not an indoor swim {unused[1]}; a pool length outside 10 to 150 m "
+        f"{unused[2]}",
+        f"  active lengths with a timer time of 0: {odd[0]} (no time by distance from such a file)",
+        f"  active lengths faster than a swimmer (over the engine's swim top speed): {odd[1]} (a run of "
+        "lengths with one gives no time)",
+        f"  active lengths with a timer time above their elapsed time: {odd[2]} (a run with one has no race "
+        "clock)",
+        f"  active lengths cut short by the recording (the records hold fewer seconds of them than they "
+        f"took): {odd[3]}; files it can't be said for: {cut_unknown}",
         f"  FIT files whose session names a pool length: {sum(pools)} (25 m {pools[0]}, 50 m {pools[1]}, "
         f"25 yd {pools[2]}, other {pools[3]})",
         f"  workouts with a stored best effort: 100 m {efforts[0]}, 400 m {efforts[1]}, 1500 m {efforts[2]}",
@@ -609,13 +623,15 @@ def test_each_clock_needs_its_own_fields() -> None:
     facts = swim_check.fit_facts(no_starts)
     assert (facts.race_clock, facts.swim_time) == ((None, None, None), (120.0, 480.0, 1800.0))
     assert (facts.with_start, facts.with_elapsed, facts.laid) == (0, 30, False)
-    # No timer time of a length: swim time can't add the run up; the race clock still can.
+    # No timer time of a length: swim time can't add the run up, and then there is no time by distance at
+    # all, as in the engine (a faster run could hide behind the missing time). The lengths are still laid.
     messages = swim(30)
     for message in messages["length_mesgs"]:
         if message["length_type"] == "active":
             del message["total_timer_time"]
     no_timer = swim_check.fit_facts(messages)
-    assert (no_timer.race_clock, no_timer.swim_time) == ((150.0, 690.0, 2670.0), (None, None, None))
+    assert (no_timer.race_clock, no_timer.swim_time) == ((None, None, None), (None, None, None))
+    assert (no_timer.with_timer, no_timer.laid, no_timer.makes) == (0, True, (True, True, True))
     # Lengths out of order on the clock: no race clock.
     shuffled = swim(30)
     shuffled["length_mesgs"].reverse()
@@ -677,3 +693,180 @@ def test_lengths_of_neither_type_are_neither_active_nor_idle() -> None:
     messages = {"length_mesgs": [length("active", 0, 60), length("idle", 60, 30), {"length_type": 7}, {}]}
     facts = swim_check.fit_facts(messages)
     assert (facts.with_lengths, facts.active, facts.idle) == (True, 1, 1)
+
+
+# ------------------------------------------------------------------ the fix round after the review (14 Dec)
+
+T_ZERO = datetime(2026, 1, 1, tzinfo=UTC)  # ``length``'s clock
+
+
+def lengths_of(*times: float | tuple[float, float], pool_m: float = 25.0, first_s: float = 0.0,
+               sessions: int = 1) -> dict[str, list[dict[str, Any]]]:
+    """Decoded messages of active lengths one after the other from ``first_s``: each its seconds (timer and
+    elapsed time), or (timer time, elapsed time)."""
+    found, at = [], first_s
+    for one in times:
+        timer, whole = one if isinstance(one, tuple) else (one, one)
+        message = length("active", at, whole)
+        message["total_timer_time"] = timer
+        found.append(message)
+        at += whole
+    return {"session_mesgs": [{"pool_length": pool_m}] * sessions, "length_mesgs": found,
+            "record_mesgs": [{}]}
+
+
+def test_the_checks_own_times_follow_the_engines_rules_for_odd_lengths() -> None:
+    """So that "same" stays true for them. Each number is the review's (its probes 4 and 5), worked out by
+    the check's own code."""
+    # A length no swimmer swims (25 m in 2 s): the runs with it give no time. 100 m is four honest lengths.
+    phantom = swim_check.fit_facts(lengths_of(25, 25, 2, 25, 25, 25, 25, 25, 25))
+    assert (phantom.swim_time[0], phantom.race_clock[0]) == (100.0, 100.0)  # not 77 s
+    # Exactly the top speed (25 m in 10 s) is a swimmer's.
+    edge = swim_check.fit_facts(lengths_of(10, 10, 10, 10))
+    assert (edge.swim_time[0], edge.race_clock[0]) == (40.0, 40.0)
+    # A timer time of 0: as one without. No time by distance on either clock; the distance is still made.
+    zero = swim_check.fit_facts(lengths_of(25, (0, 25), 25, 25, 25))
+    assert (zero.makes[0], zero.swim_time[0], zero.race_clock[0]) == (True, None, None)  # not 75 s
+    # A timer time above the elapsed time: such a run has no race clock (not "swim time 120, race clock 80").
+    above = swim_check.fit_facts(lengths_of(*((30, 20),) * 4))
+    assert (above.swim_time[0], above.race_clock[0]) == (120.0, None)
+    mixed = swim_check.fit_facts(lengths_of((30, 20), 20, 20, 20, 20))
+    assert (mixed.swim_time[0], mixed.race_clock[0]) == (80.0, 80.0)  # the run without it keeps its clock
+    # More than one session, or a pool length outside 10 to 150 m: the lengths are not used, so they make
+    # no distance here either (the engine reads such a file as it did before the lengths).
+    for unused in (lengths_of(*[60] * 30, sessions=2), lengths_of(*[60] * 30, pool_m=9.99),
+                   lengths_of(*[60] * 30, pool_m=150.01)):
+        facts = swim_check.fit_facts(unused)
+        assert (facts.makes, facts.swim_time, facts.race_clock) == ((False,) * 3, (None,) * 3, (None,) * 3)
+    for used in (lengths_of(*[60] * 30, pool_m=10.0), lengths_of(*[60] * 30, pool_m=150.0)):
+        assert swim_check.fit_facts(used).makes[0]
+
+
+def test_the_odd_shapes_of_a_file_are_counted() -> None:
+    def shapes(messages: dict[str, list[dict[str, Any]]]) -> tuple[int, bool, int, int, int]:
+        facts = swim_check.fit_facts(messages)
+        return facts.sessions, facts.pool_outside, facts.timer_zero, facts.too_fast, facts.timer_above
+
+    assert shapes(lengths_of(25, 25, 25, 25)) == (1, False, 0, 0, 0)
+    assert shapes(lengths_of(25, 25, 2, 25, 9.9, 10)) == (1, False, 0, 2, 0)
+    assert shapes(lengths_of(25, (0, 25), (0, 25))) == (1, False, 2, 0, 0)
+    assert shapes(lengths_of((30, 20), (20.0005, 20), (20.01, 20))) == (1, False, 0, 0, 2)
+    assert shapes(lengths_of(25, 25, sessions=3)) == (3, False, 0, 0, 0)
+    assert shapes(lengths_of(2, 2, pool_m=9.0)) == (1, True, 0, 0, 0)  # no pool length taken: none too fast
+    assert shapes(lengths_of(25, pool_m=655.35)) == (1, True, 0, 0, 0)
+    assert swim_check.fit_facts(lengths_of(25, pool_m=9.0)).pool == "other"  # still said as named
+    both = lengths_of(25, 25)
+    both["session_mesgs"] = [{"pool_length": 400.0}, {"pool_length": 25.0}]
+    assert shapes(both) == (2, False, 0, 0, 0)  # one of them is in the range
+    assert shapes({"session_mesgs": [{}], "length_mesgs": []}) == (1, False, 0, 0, 0)
+
+
+def test_lengths_cut_short_by_the_recording_are_counted() -> None:
+    """The review's S1 shape (its probe 2): fewer of a length's seconds are in the records, with the timer
+    running, than the length took."""
+    start = int(T_ZERO.timestamp())
+    running = [True] * 200
+
+    def cut(messages: dict[str, list[dict[str, Any]]], grid: Any = (start, running)) -> int | None:
+        return swim_check.fit_facts(messages, grid).cut_short
+
+    assert cut(lengths_of(40, 40, 40, 40)) == 0  # all inside the recording
+    assert cut(lengths_of(40, 40, 40, 40, first_s=-28)) == 1  # the first started 28 s before the first record
+    assert cut(lengths_of(40, first_s=172)) == 1  # it ends 12 s after the last record
+    stopped = [not 45 <= second < 73 for second in range(200)]
+    assert cut(lengths_of(40, 40, 40, 40), (start, stopped)) == 1  # the timer stopped inside the second
+    # A first record written a second late is not that; two seconds late is.
+    assert cut(lengths_of(40, 40, first_s=-1)) == 0
+    assert cut(lengths_of(40, 40, first_s=-2.5)) == 1
+    # A length whose elapsed time holds a pause its timer time leaves out, the records' timer stopped for it:
+    # nothing is missing (its own time is its timer time).
+    paused = [not 20 <= second < 40 for second in range(200)]
+    assert cut(lengths_of((40, 60)), (start, paused)) == 0
+    assert cut(lengths_of((40, 60)), (start, [not 20 <= second < 45 for second in range(200)])) == 1
+    # A timer time of 0, or above the elapsed time: the length's own time is its elapsed time.
+    assert cut(lengths_of((0, 40), (55, 40))) == 0
+    # It can't be said without the records' seconds, or when the lengths are not laid on the clock.
+    assert cut(lengths_of(40, 40), None) is None
+    assert swim_check.fit_facts(lengths_of(40, 40)).cut_short is None
+    unlaid = lengths_of(40, 40)
+    del unlaid["length_mesgs"][1]["total_elapsed_time"]
+    assert cut(unlaid) is None
+    assert cut({"session_mesgs": [{"pool_length": 25.0}], "length_mesgs": [length("idle", 0, 30)]}) == 0
+
+
+def odd_swim(start: datetime, seconds: tuple[int, ...], pool_m: float = 25.0, sub_sport: str = "lap_swimming",
+             origin: tuple[float, float] | None = None) -> bytes:
+    """A swim with a ``length`` message per leg, each ``pool_m`` in its seconds; records with no distance and
+    no speed for a pool swim, the device's own for one with positions."""
+    legs = tuple(Leg(one, pool_m / one, 130) for one in seconds)
+    return to_fit(Scenario(legs, "swimming", sub_sport, start=start, origin=origin,
+                           start_altitude_m=None if origin is None else 100.0,
+                           device_distance=origin is not None, device_speed=origin is not None, lengths=True,
+                           pool_length_m=pool_m))
+
+
+@pytest.mark.django_db
+def test_the_shapes_are_counted_and_the_times_still_read_same(athlete: Athlete) -> None:
+    """Through the command, on made-up files: a pool swim with a miscounted length (25 m in 2 s), a pool swim
+    in a 9 m pool, and a swim with GPS whose file also names a pool and has lengths."""
+    phantom = (25, 25, 2, *[25] * 16)  # 100 m: 100 s; 400 m: the sixteen honest lengths, 400 s
+    store_all(athlete, odd_swim(at(2026, 3, 2), phantom), odd_swim(at(2026, 3, 3), (20,) * 30, pool_m=9.0),
+              odd_swim(at(2026, 3, 4), (40,) * 8, sub_sport="open_water", origin=ORIGIN), kind=GARMIN)
+    run_jobs()
+    first, tiny, lake = Activity.objects.of(athlete).order_by("start_time")
+    # The engine's side: the miscounted length is in the count and in no time; the other two files read as
+    # they did before the lengths were read.
+    assert (first.distance_m, first.distance_source) == (475.0, "lengths")
+    assert stored_clocks(athlete, first)[:2] == ((100.0, 100.0), (400.0, 400.0))
+    assert (tiny.distance_m, tiny.distance_source) == (None, "none")
+    assert (lake.indoor, lake.distance_source) == (False, "device")
+    printed = checked()
+    pool_block = printed[printed.index("pool"):printed.index("with GPS")]
+    gps_block = printed[printed.index("with GPS"):printed.index("other")]
+    assert pool_block[1:7] == block("pool", 2, 2, 2, distance=(0, 2), lengths=(2, 49, 0))[1:7]
+    assert pool_block[7:12] == [
+        "  FIT files with length messages whose lengths are not used (a file can be in more than one): "
+        "more than one session 0; not an indoor swim 0; a pool length outside 10 to 150 m 1",
+        "  active lengths with a timer time of 0: 0, in 0 files (no time by distance from such a file)",
+        "  active lengths faster than a swimmer (over the engine's swim top speed): 1, in 1 files (a run of "
+        "lengths with one gives no time)",
+        "  active lengths with a timer time above their elapsed time: 0, in 0 files (a run with one has "
+        "no race clock)",
+        "  active lengths cut short by the recording (the records hold fewer seconds of them than they "
+        "took): 0, in 0 files; files it can't be said for: 0"]
+    # The 9 m pool makes no distance (its lengths are not used), so nothing is "made with no stored effort";
+    # the swim with the miscounted length reads the same as its stored times on both clocks.
+    assert pool_block[15:] == [
+        "  pool swims whose active lengths make it, with no stored effort: 100 m 0, 400 m 0, 1500 m 0",
+        "  pool swims with a stored time and a time from the lengths; that time faster / same (within 1 s) / "
+        "slower (swim time against the stored effort, race clock against the stored race clock):",
+        "    100 m: swim time (rests out) 1 = 0 / 1 / 0; race clock (rests in) 1 = 0 / 1 / 0",
+        "    400 m: swim time (rests out) 1 = 0 / 1 / 0; race clock (rests in) 1 = 0 / 1 / 0",
+        "    1500 m: swim time (rests out) 0 = 0 / 0 / 0; race clock (rests in) 0 = 0 / 0 / 0"]
+    assert gps_block[4] == "  FIT files with length messages: 1; their lengths: active 8, idle (rest) 0"
+    assert gps_block[7] == (
+        "  FIT files with length messages whose lengths are not used (a file can be in more than one): "
+        "more than one session 0; not an indoor swim 1; a pool length outside 10 to 150 m 0")
+    assert ("  1500 m: the best time from the pool swims' lengths beats it: swim time (rests out) no time "
+            "from lengths; race clock (rests in) no time from lengths") in printed
+    assert ("  100 m: the best time from the pool swims' lengths beats it: swim time (rests out) no; race "
+            "clock (rests in) no") in printed
+
+
+def test_the_one_public_lap_swim_has_none_of_the_odd_shapes() -> None:
+    """A real Garmin lap swim (the engine tests' public sample): every active length lies inside the
+    recording, none is too fast, none has a timer time of 0 or above its elapsed time. So the threshold
+    of "cut short" (``CUT_SHORT_S``) does not count an ordinary watch's files."""
+    samples = Path(__file__).resolve().parents[3] / "engine" / "tests" / ".public-samples"
+    path = samples / "event_timestamp.fit"
+    if not path.is_file():
+        pytest.skip("public samples not fetched (run engine/scripts/fetch_public_samples.py)")
+    loaded = swim_check.load_bytes(path.read_bytes())
+    messages = swim_check.decode_fit(loaded.data)
+    grid = swim_check._grid(loaded, messages)
+    assert grid is not None
+    facts = swim_check.fit_facts(messages, grid)
+    assert facts.active > 100
+    assert facts.laid
+    assert (facts.sessions, facts.pool_outside) == (1, False)
+    assert (facts.timer_zero, facts.too_fast, facts.timer_above, facts.cut_short) == (0, 0, 0, 0)

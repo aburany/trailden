@@ -70,10 +70,15 @@ no best efforts. Since 0.1.2 (`trailden_engine.pool`, `tests/test_pool_lengths.p
 - **Read**: the reader keeps every length (its type, `start_time`, `total_elapsed_time`, `total_timer_time`)
   and the session's `pool_length` with its unit (`ReaderOutput.lengths`, `pool_length_m`, `pool_unit`). A file
   without them reads exactly as before.
-- **Which files**: a swim (the file's own sport) whose session names a pool length and that has one active
-  length at least, and no more than 20,000 length messages (`MAX_POOL_LENGTHS`: files are untrusted, and no
-  swim has 500 km of lengths; such a file reads as before). Then the lengths are kept with the streams (`Streams1Hz.pool`, a `PoolSwim`), because
-  every derived number is worked out from the streams alone, also later. Any other file: nothing changes.
+- **Which files**: an indoor swim (the file's own sport; `sports.is_indoor`: lap swimming, or a swim without
+  positions) whose file has **one session**, whose session names a pool length **from 10 to 150 m** (both ends
+  in: `readers.fit`, `POOL_LENGTH_MIN_M` / `POOL_LENGTH_MAX_M`; FIT can hold 0.01 to 655.35 m, and a value
+  outside reads as no pool length) and that has one active length at least, and no more than 20,000 length
+  messages (`MAX_POOL_LENGTHS`: files are untrusted, and no swim has 500 km of lengths; such a file reads as
+  before). Then the lengths are kept with the streams (`Streams1Hz.pool`, a `PoolSwim`), because every derived
+  number is worked out from the streams alone, also later. Any other file: nothing changes. So a swim with GPS
+  that also names a pool, and a pool swim and an open-water swim in one file, keep the distance their records
+  carry.
 - **The pool length is in metres already.** The FIT profile says so (`session.pool_length`: scale 100, units
   m), and a real file agrees (a 25 yd pool is stored as 22.86, unit `statute`). The unit only says how the
   watch shows the pool. So nothing is converted; the brief's "yards are converted" is done by the watch.
@@ -94,16 +99,40 @@ no best efforts. Since 0.1.2 (`trailden_engine.pool`, `tests/test_pool_lengths.p
   of the 1 Hz grid; a rest adds none (0 m and 0 m/s, not "unknown"). These are the streams' `distance` and
   `speed`. The samples are not touched: `sample_count` and the times are the records' own. When the lengths
   can't be laid on the clock, the streams stay as the records gave them (the total is still the lengths').
+  **A length the recording cuts short keeps its own speed**: when fewer of its seconds are on the grid than
+  it took (it starts before the first record or ends after the last, or the records' timer was stopped
+  inside it), those seconds get the pool's length over the length's own time (its timer time; its elapsed
+  time when it has none, one of 0, or one above its elapsed time), and the seconds outside carry nothing. The
+  grid then holds fewer metres than the watch counted; the count stays the watch's. A length never puts more
+  than the pool's length on the grid.
+- **The one cleaning the lengths get.** The lengths are the watch's count and are taken as they are, with one
+  exception: a run of lengths that holds an active length **faster than the swim top speed** the engine
+  already uses for its speed streams (`load.grade`, 2.5 m/s: 25 m in under 10 s; exactly 2.5 m/s counts)
+  gives **no time on either clock** in the best efforts by distance. Such a "length" is a turn the watch
+  counted twice, and it would make a time nobody swims. The distance (the count) stays the watch's, and the
+  runs without it keep their times.
 - **The speed is a real swim speed** (`PreparedActivity.speed_source` is `lengths`): the swim curves take it
   as they take a device's own speed stream, and the swim load reads it (pace over the seconds swum, the rests
   left out; no `swim_rests_unknown`, no length "in one jump").
 - **Best efforts by distance**: whole lengths on two clocks, see "Best efforts by distance".
+- **Moving time is swim time** (Ákos, 14 Dec: as Garmin's activity page and Strava do). A pool swim whose
+  lengths are laid on the clock has as its moving time (`ActivityEfforts.moving_s`) its active lengths' own
+  times added up (each its timer time; its elapsed time when it has none, one of 0, or one above its elapsed
+  time): the rests at the wall are not moving time. Rounded to the second, and never above the timer's
+  seconds of the records (`pool.swim_s`, `records.efforts.moving_s_of`). So its pace, the time totals, a
+  workout day of the streaks (10 minutes) and `longest:moving_time` read swim time. **The load does not**: its
+  methods keep their seconds (the fallback and heart rate the timer's seconds, the rests in; the swim pace the
+  seconds swum), and so does the fitness. The file's own elapsed and timer time stay as they are (the "as
+  recorded" numbers). A pool swim without lengths, whose lengths can't be laid on the clock, or that he
+  moved to another sport keeps the timer's seconds (the rests in).
 
 What this moves for a history of such files: a distance, a pace and charts appear for those swims; their
 best efforts by distance and their swim-speed efforts appear; their distance is in the totals and in the
-longest swim; with a critical swim speed set their load is the swim pace's, not the heart rate's or the
-fallback's (with no threshold set it is the fallback before and after: hours x 50); and swim curves now exist
-for the threshold code (`swim.css` is still never suggested: it stays at low confidence).
+longest swim; their moving time leaves the rests out (so their pace is the swum one, and their time in the
+totals, the streaks' days and the longest time is lower than before); with a critical swim speed set their
+load is the swim pace's, not the heart rate's or the fallback's (with no threshold set it is the fallback
+before and after: hours x 50, the rests in); and swim curves now exist for the threshold code (`swim.css` is
+still never suggested: it stays at low confidence).
 
 ## Which day a workout belongs to
 
@@ -1428,9 +1457,14 @@ The shortest time in which an activity covers a standard distance in one continu
   - **The race clock** is stored next to it (`Effort.race_s`): the fastest such run from the start of its
     first length to the end of its last, the rests between them in, a pause of the timer too. It may be
     another run of lengths. None when the file doesn't say when its lengths were swum (they can't be laid on
-    the clock): never a guess.
-  - A swim with an active length that lacks its timer time has no effort by distance: a faster run could
-    hide behind the missing time.
+    the clock): never a guess. A run whose race clock comes out below its own swim time (a length whose
+    timer time is above its elapsed time) has none; the best race clock is then the other runs'. A length
+    that starts within 2 s of the end of the one before is laid on that end, so for a watch that leaves real
+    gaps under 2 s between lengths and writes no rest for them, the race clock is up to 2 s short per gap.
+  - A swim with an active length that lacks its timer time, **or has one of 0**, has no effort by distance:
+    a faster run could hide behind the missing time.
+  - A run that holds an active length faster than the swim top speed gives no time on either clock (the one
+    cleaning the lengths get: "Pool swims: the lengths").
   - Its distance (`distance_m`) is the lengths counted. `start_s` is where the swim-time run starts (0 when
     the lengths can't be laid on the clock).
   Only an indoor swim whose streams hold lengths: his own sport change away from swimming takes the rule away
@@ -1471,7 +1505,8 @@ marks stage B needs (`indoor`, `cut`, `gpx_altitude`).
 Per sport family: every distance effort (lower time is better), every duration effort (higher is better),
 and three marks of a whole activity: `longest:distance`, `longest:moving_time`, `most:climb`. Each of them
 all-time (period `all`) and per calendar year (`year:2026`: the year of the activity's local day; **named
-in the plan** as records, the lists themselves are the step's).
+in the plan** as records, the lists themselves are the step's). A pool swim with lengths enters the longest
+time with its swim time, the rests at the wall left out ("Pool swims: the lengths").
 
 - **Who may set a record** (**our choices**):
   - An activity with a stretch **cut out** (a car, a lift) sets none, except by its power. The slow parts
@@ -1525,7 +1560,8 @@ and last day (`Streak`; of a streak of weeks, the Monday of its first week and t
   change cannot break a streak, and the week around New Year is one week.
 - **A workout day:** a day whose activities add up to at least `StreakSettings.min_day_seconds` of moving
   time, all sports together (**10 minutes, a guess**). A 3-minute walk does not keep a streak alive; a
-  warm-up and a short strength session on one day do. 0 means any activity.
+  warm-up and a short strength session on one day do. 0 means any activity. A pool swim with lengths counts
+  its swim time, the rests at the wall left out ("Pool swims: the lengths").
 - **A workout week:** a week with at least one workout day.
 - **Current:** the streak that reaches today or yesterday (this week or last week). A streak whose last
   workout was yesterday is not broken yet, because today is not over; `today_counts` and
@@ -1587,8 +1623,10 @@ the 30 seconds that make a stretch "sustained", the lift's 0.8 m/s) are step 5a'
   afterwards loses those metres (the jump is dropped as too fast), and a pool effort of a file without
   lengths holds one rest too many when its distance comes in jumps.
 - **A pool swim's whole lengths**: a distance the pool's length doesn't divide takes the next whole length
-  (114.3 m for 100 m in a 25 yd pool), so it reads slow. A length the watch miscounted (two counted as one,
-  or one as two) is in the effort as the watch wrote it. A pool length set wrong on the watch gives a wrong
+  (114.3 m for 100 m in a 25 yd pool), so it reads slow. A length the watch miscounted is in the count as
+  the watch wrote it. In the efforts: one counted twice (a "length" faster than a swimmer) leaves every run
+  that holds it out (the one cleaning the lengths get); two counted as one make a slow length, which is in
+  the effort as written. A pool length set wrong on the watch gives a wrong
   distance and wrong efforts: only he can tell (part 2 of the fix lists the suspects).
 - **A wrong distance under the sport's top speed is not caught**: GPS wobble while standing, a jump of a
   few metres, a drive in town that never goes over the run limit of 32 km/h for 30 seconds (it is then not

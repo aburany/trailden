@@ -537,6 +537,20 @@ def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete:
         in printed
     assert ("  FIT files whose lengths can be laid on the clock (start and elapsed time, in order): 1; "
             "can't: 0") in printed
+    # The lines of the odd shapes (the fix round after the review) are in what is looked through: counts and
+    # fixed words (the range is the engine's setting, in whole metres; the top speed is not printed).
+    for line in ("  FIT files with length messages whose lengths are not used (a file can be in more "
+                 "than one): more than one session 0; not an indoor swim 0; a pool length outside 10 to "
+                 "150 m 0",
+                 "  active lengths with a timer time of 0: 0, in 0 files (no time by distance from such a "
+                 "file)",
+                 "  active lengths faster than a swimmer (over the engine's swim top speed): 0, in 0 files "
+                 "(a run of lengths with one gives no time)",
+                 "  active lengths with a timer time above their elapsed time: 0, in 0 files (a run with one "
+                 "has no race clock)",
+                 "  active lengths cut short by the recording (the records hold fewer seconds of them than "
+                 "they took): 0, in 0 files; files it can't be said for: 0"):
+        assert printed.count(line) >= 3, line  # in every block
     # The comparisons came out as the planted times say: counts and fixed words only.
     compared = [line for line in printed.splitlines()
                 if line.startswith(("    100 m:", "    400 m:", "    1500 m:")) and "(rests out) 1 =" in line]

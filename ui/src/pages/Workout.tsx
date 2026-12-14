@@ -198,7 +198,7 @@ function AsRecorded({ found }: { found: WorkoutDetail }) {
     ['Sport in the file', sport || NONE],
     ['Elapsed time', duration(r.elapsed_s)],
     ['Timer time', duration(r.timer_s)],
-    ['Distance', r.distance_m === null ? NONE : `${km(r.distance_m)}${r.distance_source === 'device' ? ', the device\'s' : r.distance_source === 'gps' ? ', from GPS' : r.distance_source === 'lengths' ? ', the lengths counted' : ''}`],
+    ['Distance', r.distance_m === null ? NONE : `${km(r.distance_m)}${r.distance_source === 'device' ? ', the device\'s' : r.distance_source === 'gps' ? ', from GPS' : r.distance_source === 'lengths' ? ', from lengths' : ''}`],
     ['Ascent', metres(r.ascent_m)],
     ['Descent', metres(r.descent_m)],
     ['Average speed', speed(r.avg_speed_mps)],

@@ -38,6 +38,7 @@ from trailden_web.training import (
     streams,
     thresholds,
 )
+from trailden_web.training import recompute as recompute_rows
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.management.commands import import_both
 from trailden_web.training.merge import Member
@@ -45,6 +46,7 @@ from trailden_web.training.models import (
     Achievement,
     Activity,
     ActivityCurves,
+    ActivityEdit,
     ActivityLoad,
     ActivityRoute,
     ActivitySource,
@@ -134,6 +136,33 @@ def test_a_pool_swim_is_stored_with_its_lengths_and_both_clocks(owner: Athlete, 
     assert badges[("longest:moving_time", None)]["race_clock_s"] is None
     assert page["as_recorded"]["distance_source"] == "lengths"
     assert page["workout"]["distance_m"] == pytest.approx(200.0)
+
+
+@pytest.mark.django_db
+def test_a_pool_swims_moving_time_leaves_the_rests_out_and_moves_no_load(owner: Athlete,
+                                                                         api: ApiClient) -> None:
+    """Item 12 (Ákos, 14 Dec): a pool swim's moving time is its swim time, as on Garmin's page and Strava.
+    28 lengths of 25 m in 20 s each (560 s swum, 9:20) and six rests of 30 s at the wall: 740 s (12:20) on the
+    timer. Everything that reads the moving time follows; the file's own times and the load don't move."""
+    store_and_process(owner, pool(count=28))
+    activity = Activity.objects.of(owner).get()
+    page = json.loads(api.get(f"workouts/{activity.pk}").content)
+    assert page["workout"]["moving_s"] == 560
+    assert page["workout"]["avg_speed_mps"] == pytest.approx(700.0 / 560.0)  # the pace: 1:20 /100 m
+    assert (page["as_recorded"]["elapsed_s"], page["as_recorded"]["timer_s"]) == (740.0, 740.0)
+    listed = json.loads(api.get("workouts").content)["items"]
+    assert [(w["id"], w["moving_s"]) for w in listed] == [(activity.pk, 560)]
+    assert entries(owner, "longest:moving_time") == [(activity.pk, 560.0, None, 1)]
+    assert [t.moving_s for t in records_read.totals(owner, "year", T0.date(), T0.date()).totals] == [560]
+    # The streak's 10 minutes: 12:20 on the timer was a workout day; 9:20 swum is not.
+    now = T0 + days(1) / 12
+    assert not records_read.streaks(owner, now=now).streaks.today_counts
+    # The load keeps its seconds: with no threshold, the fallback over the timer's 740 s, as before item 12.
+    load = ActivityLoad.objects.of(owner).get(activity=activity)
+    assert (load.picked_method, load.picked_points) == ("fallback", pytest.approx(740 / 3600 * 50))
+    # The other side of the streak line: 80 s more swum the same day (four lengths, no rest) make it 10:40.
+    store_and_process(owner, pool(T0 + days(1) / 24, count=4))
+    assert records_read.streaks(owner, now=now).streaks.today_counts
 
 
 @pytest.mark.django_db
@@ -231,7 +260,7 @@ def merge_printout(athlete: Athlete) -> str:
 
 @pytest.mark.django_db
 def test_the_updates_recompute_reads_every_pool_swim_again_and_the_merge_does_not_move(
-        athlete: Athlete) -> None:
+        athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
     """As after the update: every row is of the engine before (0.1.1), the pool swims without a distance. One
     plain recompute (the update's ``recompute --defer`` and its jobs) ends with no job left, the merge's check
     all 0, the same workouts with the same files and primaries, and the pool swims worked out from their
@@ -272,8 +301,22 @@ def test_the_updates_recompute_reads_every_pool_swim_again_and_the_merge_does_no
     printed_before = merge_printout(athlete)
     assert records_read.freshness(athlete).outdated
 
+    # Every file is read exactly once by the update's recompute (no second pass), and nothing is left to read.
+    every_file = sorted(RawFile.objects.of(athlete).values_list("id", flat=True))
+    assert recompute_rows.stale_raw_files(athlete.pk, everything=False) == every_file
+    read: list[int] = []
+    real = processing.process_raw_file
+
+    def counted(athlete_id: int, raw_file_id: int, *, force: bool = False) -> processing.Outcome:
+        read.append(raw_file_id)
+        return real(athlete_id, raw_file_id, force=force)
+
+    monkeypatch.setattr(processing, "process_raw_file", counted)
     assert recompute("--defer") == f"athlete {athlete.pk}: job saved\n"
     assert run_jobs() >= 1
+    monkeypatch.undo()
+    assert sorted(read) == every_file
+    assert recompute_rows.stale_raw_files(athlete.pk, everything=False) == []
     assert queued() == []  # no job left
     assert merge_entered.audit(athlete.pk) == CLEAN
     assert workouts(athlete) == before  # the same workouts, files and primaries
@@ -311,6 +354,59 @@ def test_the_updates_recompute_reads_every_pool_swim_again_and_the_merge_does_no
     assert recompute() == f"athlete {athlete.pk}: activities=0 retried=0 failed=0 errors=none\n"
     assert queued() == []
     assert workouts(athlete) == before
+
+
+def primaries(athlete: Athlete) -> dict[int, int]:
+    """Each workout's primary file (row ids)."""
+    return dict(ActivitySource.objects.of(athlete).filter(primary=True).values_list("activity_id",
+                                                                                    "raw_file_id"))
+
+
+@pytest.mark.django_db
+def test_a_recompute_cut_off_between_a_pairs_two_files_is_finished_by_a_plain_one(athlete: Athlete) -> None:
+    """The review's S3 (its web probe W3). Two files of ONE export that are one swim and tie on everything the
+    primary is picked by before the distance. The update's recompute is cut off after it read the file that
+    is not the primary (the worker killed): that file has the lengths' distance, the stored primary none
+    yet, so the primary flips, and the workout's rows are all of the new engine. A plain recompute must still
+    read the file that was missed: it is a processed file of another engine."""
+    one = pool(T0 + days(1), serial_number=3_400_000_500)
+    two = pool(T0 + days(1), serial_number=3_400_000_500, product_name="another copy")
+    ids = keep(athlete, GARMIN, one, two)
+    run_jobs()
+    before = primaries(athlete)
+    (workout, stored_primary), = before.items()
+    other = next(pk for pk in ids if pk != stored_primary)
+    processing.save_edit(Activity.objects.of(athlete).get(), name="my swim", sport_override="", rpe=7.0)
+    run_jobs()
+    edit = list(ActivityEdit.objects.of(athlete).values_list("id", "activity_id", "name", "rpe"))
+    assert edit == [(edit[0][0], workout, "my swim", 7.0)]
+    # The state the update finds, then the run that is cut off: one file read, the worker gone.
+    pools = Activity.objects.of(athlete).filter(sub_sport="lap_swimming")
+    pools.update(distance_m=None, distance_source="none", avg_speed_mps=None)
+    RawFile.objects.of(athlete).update(read_distance_m=None)
+    for model in (Activity, ActivityCurves, ActivityLoad, BestEffort, ActivityRoute, RawFile, Achievement):
+        model.objects.of(athlete).update(engine_version=OLD)  # type: ignore[attr-defined]
+    assert processing.process_raw_file(athlete.pk, other, force=True).wrote_workout
+    run_jobs()
+    assert primaries(athlete) == {workout: other}  # flipped: the file read has a distance, its twin none
+    assert merge_entered.audit(athlete.pk) == CLEAN  # the merge's check agrees with the flipped state
+    assert sorted(RawFile.objects.of(athlete).values_list("engine_version", flat=True)) == [OLD,
+                                                                                           ENGINE_VERSION]
+    # The file that was missed is in a plain recompute's list, and only it.
+    assert recompute_rows.stale_raw_files(athlete.pk, everything=False) == [stored_primary]
+    assert recompute() == f"athlete {athlete.pk}: activities=1 retried=0 failed=0 errors=none\n"
+    run_jobs()
+    assert primaries(athlete) == before  # the primary as before the update
+    assert list(ActivityEdit.objects.of(athlete).values_list("id", "activity_id", "name", "rpe")) == edit
+    assert list(Activity.objects.of(athlete).values_list("id", flat=True)) == [workout]
+    assert merge_entered.audit(athlete.pk) == CLEAN
+    assert queued() == []
+    assert set(RawFile.objects.of(athlete).values_list("engine_version", "read_distance_m")) == {
+        (ENGINE_VERSION, 200.0)}
+    # Nothing is left to read: a second plain recompute does nothing.
+    assert recompute_rows.stale_raw_files(athlete.pk, everything=False) == []
+    assert recompute() == f"athlete {athlete.pk}: activities=0 retried=0 failed=0 errors=none\n"
+    assert queued() == []
 
 
 def member(ref: str, source: ConnectionKind, sha: str, *, distance: float | None, samples: int = 191,

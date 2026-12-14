@@ -51,9 +51,10 @@
 // The swim records fix, part 1: one more pool swim, worked out from its lengths (planted by the fixture in this
 // check's own database; the made-up athlete's pool swims have none). The swim's records explain the two clocks and
 // its entries read "swim time X; race clock Y" (its known answers), with a link to it; a pool swim without lengths
-// keeps its one time. Its page has a distance, "the lengths counted", badges with both clocks and a pace chart
-// whose line is counted on the canvas, in buckets wider than a second; the pointer on a rest at the wall and
-// distance on the x axis are in the screenshots.
+// keeps its one time. Its page has a distance, a moving time and a pace with the rests at the wall left out (swim
+// time), "from lengths" (not cut off) next to the file's own elapsed and timer time, badges with both clocks and a
+// pace chart whose line is counted on the canvas, in buckets wider than a second; the pointer on a rest at the wall
+// and distance on the x axis are in the screenshots.
 //
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
@@ -739,7 +740,7 @@ function bothClocks(effort) {
 }
 
 /** Swim records fix, part 1: the pool swim worked out from its lengths (scripts/browser_fixture.py,
- * lengths-swim). No route and no map; a distance among its numbers and "the lengths counted" in what the file
+ * lengths-swim). No route and no map; a distance among its numbers and "from lengths" (whole) in what the file
  * said; its badges with both clocks; a pace chart that is drawn (its line counted on the canvas), with the pointer
  * on a rest at the wall (the speed is 0 there: no pace) and with distance on the x axis. */
 async function lengthsSwim(page, size, screens) {
@@ -751,8 +752,33 @@ async function lengthsSwim(page, size, screens) {
   const text = async (selector) => (await article.locator(selector).first().innerText()).replace(/\s+/g, ' ')
   const distance = await text('[data-workout-numbers] [data-stat="distance"]')
   if (!distance.includes('1.50 km')) throw new Error(`${name}: its distance reads ${JSON.stringify(distance)}`)
+  // Each of these is looked at, and all that is wrong is said at once.
+  const wrong = []
+  // Its moving time is swim time (the rests at the wall left out: the fix round's item 12), and so is its pace:
+  // the swim is exactly 1500 m, so its moving time is the 1500 m swim time (20:28), and 1500 m in 20:28 is
+  // 1:22 /100 m (with the rests in, 23:43, it read 1:35).
+  const moving = await text('[data-workout-numbers] [data-stat="moving"]')
+  const swum = clock(extras.lengths_answers['distance:1500m'][0])
+  if (!moving.includes(swum)) wrong.push(`its moving time reads ${JSON.stringify(moving)}, not ${swum}`)
+  const rate = await text('[data-workout-numbers] [data-stat="rate"]')
+  if (!rate.includes('1:22 /100 m')) wrong.push(`its pace reads ${JSON.stringify(rate)}, not 1:22 /100 m`)
   const recorded = await text('[data-as-recorded]')
-  if (!recorded.includes('1.50 km, the lengths counted')) throw new Error(`${name}: "as recorded" reads ${JSON.stringify(recorded)}`)
+  // Whole, also on the phone: the cells of that table cut a long value off (the review's page item: "1.50 km, the
+  // lengths c..." was cut, and the element's own text hid it from this check).
+  const cells = await article.locator('[data-as-recorded] dd').evaluateAll((found) => found
+    .filter((cell) => cell.textContent.includes('lengths'))
+    .map((cell) => ({ text: cell.textContent, wide: cell.scrollWidth, room: cell.clientWidth })))
+  if (cells.length !== 1) wrong.push(`${cells.length} cells of "as recorded" name the lengths`)
+  else if (cells[0].wide > cells[0].room) {
+    wrong.push(`the distance in "as recorded" is cut off (${JSON.stringify(cells[0].text)}: ${cells[0].wide} px in ${cells[0].room} px)`)
+  }
+  if (!recorded.includes('1.50 km, from lengths')) wrong.push(`"as recorded" reads ${JSON.stringify(recorded)}`)
+  // Elapsed and timer time in "as recorded" stay the file's own: the rests in.
+  const own = clock(extras.lengths_elapsed_s)
+  if (!recorded.includes(`Elapsed time ${own}`) || !recorded.includes(`Timer time ${own}`)) {
+    wrong.push(`"as recorded" doesn't give the file's own elapsed and timer time (${own}): ${JSON.stringify(recorded)}`)
+  }
+  if (wrong.length > 0) throw new Error(`${name}: ${wrong.join('; ')}`)
   for (const effort of Object.keys(extras.lengths_answers)) {
     const badge = await text(`[data-records] [data-record="${effort}"]`)
     if (!badge.includes(bothClocks(effort))) throw new Error(`${name}: the badge of ${effort} reads ${JSON.stringify(badge)}`)
@@ -2061,5 +2087,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, "the lengths counted" and its pace line drawn; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call')
 }

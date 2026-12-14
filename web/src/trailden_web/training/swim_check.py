@@ -52,6 +52,24 @@ are laid end to end: one that starts within ``LAY_SLACK_S`` of the end of the on
 start is in whole seconds, the times in milliseconds). A clock gives no time when an active length lacks its
 fields, when the lengths are out of order on it, or when the run takes no time.
 
+**The engine's rules for odd lengths, kept here too** (in this module's own code), so that "same" stays true
+for them: a file's lengths are used only when it has one session and names a pool length from 10 to 150 m
+(else it makes no distance here either); an active length with a timer time of 0 counts as one without (no
+time by distance for that file, on either clock); a run that holds an active length faster than the swim top
+speed (the engine's one number, 2.5 m/s) gives no time on either clock; a run whose race clock comes out
+below its own swim time has no race clock.
+
+**The shapes those rules depend on are counted** (the review of 14 Dec: nobody can see his files), per group,
+of the FIT files with ``length`` messages: those whose lengths are **not used** (more than one session; a
+swim that is not indoor by the engine's rule, ``sports.is_indoor``, from the stored row; a pool length
+outside the range); the active lengths with a **timer time of 0**; those **faster than a swimmer**; those
+whose **timer time is above their elapsed time**; and those **cut short by the recording**: fewer of their
+seconds are in the records, with the timer running, than the length took (more than ``CUT_SHORT_S`` fewer;
+the length's own time as the engine takes it). The last one needs the seconds of the records, which the
+engine lays out (``pipeline.read_loaded`` on the messages already decoded: its 1 Hz grid and timer); the
+lengths are laid on it by this module's own code. A file the engine does not lay out is counted ("can't
+say").
+
 **The comparisons**, counts and fixed words only: per group, the pool swims that make a distance and have no
 stored effort for it; and of the pool swims with a stored time and a time from the lengths, how many have
 that time faster, the same (``against``: at most ``SAME_WITHIN_S`` apart) or slower: **swim time against the
@@ -82,12 +100,15 @@ from django.db import connection, transaction
 from django.db.models import Q
 
 from trailden_engine.errors import EngineError
+from trailden_engine.load.grade import top_speed_for
 from trailden_engine.loading import MAX_INPUT_BYTES, load_bytes
 from trailden_engine.model import SourceFormat
+from trailden_engine.pipeline import read_loaded
 from trailden_engine.readers.common import number
-from trailden_engine.readers.fit import decode_fit
+from trailden_engine.readers.fit import POOL_LENGTH_MAX_M, POOL_LENGTH_MIN_M, decode_fit
 from trailden_engine.records import PERIOD_ALL, ActivityEfforts, distance_code
 from trailden_engine.records.history import STEP_TIME_S
+from trailden_engine.sports import is_indoor
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.training import days, files, merge_store, records_read
 from trailden_web.training.codes import FORMATS, ConnectionKind, StoreError
@@ -115,6 +136,13 @@ SAME_WITHIN_S = 1.0  # a time from the lengths at most this far from the stored 
 # A length may start this long before or after the end of the one before and still follow it directly: the
 # start is in whole seconds, the times in milliseconds (the engine's rule, kept here in the check's own code).
 LAY_SLACK_S = 2.0
+# A run's race clock may be this far below its swim time and still count (the engine's margin: the two are
+# the same number worked out two ways when the run has no rest).
+CLOCK_TOLERANCE_S = 1e-3
+# A length is cut short by the recording when the records hold more than this many seconds fewer of it than
+# it took (a first record written a second late is not that).
+CUT_SHORT_S = 1.0
+SWIM_TOP_MPS = top_speed_for(SWIM)  # the engine's one number: a length faster than this is no swimmer's
 YES, NO = "yes", "no"
 NO_RECORD = "no stored best"
 NO_LENGTHS_TIME = "no time from lengths"
@@ -124,6 +152,8 @@ POOLS: tuple[tuple[str, float], ...] = (("25 m", 25.0), ("50 m", 50.0), ("25 yd"
 POOL_OTHER = "other"
 POOL_TOLERANCE_M = 0.05
 ACTIVE, IDLE = "active", "idle"  # a length message's ``length_type`` (the FIT profile's words)
+# The odd shapes of an active length that are counted (the module text).
+TIMER_ZERO, TOO_FAST, TIMER_ABOVE, CUT_SHORT = "timer_zero", "too_fast", "timer_above", "cut_short"
 # Why a file was not read, next to the engine's codes and the store's (``files.StorageError``).
 NO_PRIMARY = "no_primary"  # a workout from a file without a primary (the database allows none)
 NOT_STORED = "not_stored"  # the primary's row keeps no stored file
@@ -152,6 +182,12 @@ class FitFacts:
     with_timer: int  # ... a ``total_timer_time``
     laid: bool  # its active lengths can be laid on the clock (False also when it has none)
     pool: str | None  # the session's pool length: a ``POOLS`` name or ``POOL_OTHER``; None: it names none
+    sessions: int  # its ``session`` messages
+    pool_outside: bool  # it names a pool length, and none from 10 to 150 m (the engine takes none)
+    timer_zero: int  # of the active lengths, those with a timer time of 0
+    too_fast: int  # ... faster than a swimmer (the pool length over the timer time above ``SWIM_TOP_MPS``)
+    timer_above: int  # ... whose timer time is above their elapsed time
+    cut_short: int | None  # ... cut short by the recording (the module text); None: can't say
     makes: tuple[bool, ...]  # per ``EFFORTS``: enough active lengths in a row (and a pool length)
     swim_time: tuple[float | None, ...]  # per ``EFFORTS``: the time from the lengths, rests out (None: none)
     race_clock: tuple[float | None, ...]  # the same, the rests in
@@ -179,29 +215,61 @@ def lengths_needed(metres: float, pool_m: float) -> int:
     return math.ceil(metres / (pool_m + POOL_ROUNDING_M) - 1e-9)
 
 
-def fit_facts(messages: Mapping[str, Sequence[Mapping[str, Any]]]) -> FitFacts:
+# The records' seconds: the first one (epoch), and whether the timer ran in each.
+Grid = tuple[int, Sequence[bool]]
+
+
+def used_pool_m(sessions: Sequence[Mapping[str, Any]]) -> float | None:
+    """The pool length the engine takes: the first session's that is from 10 to 150 m, in a file with one
+    session. None: its lengths are not used."""
+    if len(sessions) != 1:
+        return None
+    value = number(sessions[0].get("pool_length"))
+    return value if value is not None and POOL_LENGTH_MIN_M <= value <= POOL_LENGTH_MAX_M else None
+
+
+def fit_facts(messages: Mapping[str, Sequence[Mapping[str, Any]]], grid: Grid | None = None) -> FitFacts:
     """What the check counts of one decoded FIT file (``readers.fit.decode_fit``), and its times from the
-    lengths (the module text). Never raises on odd values: a value not of the expected type is no value."""
+    lengths (the module text). ``grid``: the records' seconds as the engine lays them out (None: not known).
+    Never raises on odd values: a value not of the expected type is no value."""
     records = messages.get("record_mesgs") or ()
     record_distance = any(number(record.get("distance")) is not None for record in records)
     lengths = list(messages.get("length_mesgs") or ())
     active = [length for length in lengths if length.get("length_type") == ACTIVE]
     idle = sum(1 for length in lengths if length.get("length_type") == IDLE)
-    metres = pool_length_m(messages.get("session_mesgs") or ())
+    sessions = list(messages.get("session_mesgs") or ())
+    named = pool_length_m(sessions)
+    metres = used_pool_m(sessions)
     needed = [lengths_needed(distance, metres) if metres is not None else 0 for _, _, distance in EFFORTS]
     makes = tuple(0 < count <= len(active) for count in needed)
+    timers = [_seconds(length.get("total_timer_time")) for length in active]
+    elapsed = [_seconds(length.get("total_elapsed_time")) for length in active]
+    # A length no swimmer swims: a run that holds one gives no time.
+    fast = [metres is not None and timer is not None and timer > 0 and metres > SWIM_TOP_MPS * timer
+            for timer in timers]
     race_runs, swim_runs = _race_runs(lengths), _swim_runs(active)
+    # Without swim times there is no time by distance at all: a faster run could hide behind the missing one.
+    race_runs_timed = None if swim_runs is None else race_runs
+    swim_time = tuple(_fastest(swim_runs, count, fast) if made else None
+                      for count, made in zip(needed, makes, strict=True))
+    race_clock = tuple(_fastest(race_runs_timed, count, fast, swim_runs) if made else None
+                       for count, made in zip(needed, makes, strict=True))
     return FitFacts(
         record_distance=record_distance, with_lengths=bool(lengths), active=len(active), idle=idle,
         with_start=sum(1 for length in active if isinstance(length.get("start_time"), datetime)),
-        with_elapsed=sum(1 for length in active if _seconds(length.get("total_elapsed_time")) is not None),
-        with_timer=sum(1 for length in active if _seconds(length.get("total_timer_time")) is not None),
+        with_elapsed=sum(1 for seconds in elapsed if seconds is not None),
+        with_timer=sum(1 for seconds in timers if seconds is not None),
         laid=bool(active) and race_runs is not None,
-        pool=None if metres is None else pool_size(metres), makes=makes,
-        swim_time=tuple(_fastest(swim_runs, count) if made else None for count, made in zip(needed, makes,
-                                                                                             strict=True)),
-        race_clock=tuple(_fastest(race_runs, count) if made else None for count, made in zip(needed, makes,
-                                                                                              strict=True)))
+        pool=None if named is None else pool_size(named), makes=makes, swim_time=swim_time,
+        race_clock=race_clock, sessions=len(sessions),
+        pool_outside=named is not None and not any(
+            POOL_LENGTH_MIN_M <= value <= POOL_LENGTH_MAX_M
+            for value in (number(session.get("pool_length")) for session in sessions) if value is not None),
+        timer_zero=sum(1 for seconds in timers if seconds == 0),
+        too_fast=sum(fast),
+        timer_above=sum(1 for timer, whole in zip(timers, elapsed, strict=True)
+                        if timer is not None and whole is not None and timer > whole + CLOCK_TOLERANCE_S),
+        cut_short=_cut_short(race_runs, timers, grid) if active else 0)
 
 
 def _seconds(value: object) -> float | None:
@@ -239,26 +307,60 @@ def _race_runs(lengths: Sequence[Mapping[str, Any]]) -> list[tuple[float, float]
 
 def _swim_runs(active: Sequence[Mapping[str, Any]]) -> list[tuple[float, float]] | None:
     """Each active length's start and end on swim time: its timer time, the lengths one after the other
-    with no rest between them. None: a length lacks its timer time."""
+    with no rest between them. None: a length lacks its timer time, or has one of 0 (that says as little)."""
     runs: list[tuple[float, float]] = []
     at = 0.0
     for length in active:
         seconds = _seconds(length.get("total_timer_time"))
-        if seconds is None:
+        if seconds is None or seconds == 0:
             return None
         runs.append((at, at + seconds))
         at += seconds
     return runs
 
 
-def _fastest(runs: Sequence[tuple[float, float]] | None, count: int) -> float | None:
+def _fastest(runs: Sequence[tuple[float, float]] | None, count: int, skip: Sequence[bool] = (),
+             floor: Sequence[tuple[float, float]] | None = None) -> float | None:
     """The shortest time ``count`` lengths in a row take, from the first one's start to the last one's end.
-    None: no clock, or no run takes any time."""
+    A run that holds a length marked in ``skip`` (faster than a swimmer) is left out; so is, with ``floor``
+    (the same lengths on swim time), a run that comes out below its own swim time. None: no clock, or no run
+    left that takes any time."""
     if runs is None or count < 1:
         return None
-    times = [runs[first + count - 1][1] - runs[first][0] for first in range(len(runs) - count + 1)]
-    taken = [seconds for seconds in times if seconds > 0]
+    taken: list[float] = []
+    for first in range(len(runs) - count + 1):
+        last = first + count - 1
+        if any(skip[first:last + 1]):
+            continue
+        seconds = runs[last][1] - runs[first][0]
+        if seconds <= 0:
+            continue
+        if floor is not None and seconds < floor[last][1] - floor[first][0] - CLOCK_TOLERANCE_S:
+            continue
+        taken.append(seconds)
     return min(taken) if taken else None
+
+
+def _cut_short(runs: Sequence[tuple[float, float]] | None, timers: Sequence[float | None],
+               grid: Grid | None) -> int | None:
+    """How many active lengths the recording cuts short (the module text). ``runs``: each active length's
+    start and end on the clock; ``timers``: their timer times. None: the lengths are not laid on the clock,
+    or the records' seconds are not known."""
+    if runs is None or grid is None:
+        return None
+    start, running = grid
+    seconds = len(running)
+    found = 0
+    for (begins, ends), timer in zip(runs, timers, strict=True):
+        whole = ends - begins
+        own = timer if timer is not None and 0 < timer <= whole else whole
+        low, high = begins - start, ends - start
+        held = 0.0
+        for second in range(max(math.floor(low), 0), min(math.ceil(high), seconds)):
+            if running[second]:
+                held += max(0.0, min(high, second + 1.0) - max(low, float(second)))
+        found += held < own - CUT_SHORT_S
+    return found
 
 
 def against(lengths_s: float, stored_s: float) -> str:
@@ -300,6 +402,7 @@ class Swim:
     """One swim as the check groups it. Only fixed words, the year and counts made from it are printed."""
 
     kind: str  # a ``KINDS`` word
+    indoor: bool  # by the engine's rule (lap swimming, or no positions): only then are lengths used
     year: int  # of the workout's local day
     source: str  # the primary's sources and format (``source_label``), or ``NO_FILE``
     has_file: bool
@@ -399,7 +502,8 @@ def _find_swims(athlete_id: int) -> Found:
             source = source_label((), "")
         else:
             source = source_label(sources.get(primary[0], ()), primary[2])
-        swims.append(Swim(kind=kind_of(activity), year=days.day_of(activity, home).year, source=source,
+        swims.append(Swim(kind=kind_of(activity), indoor=is_indoor(activity.sub_sport, activity.has_gps),
+                          year=days.day_of(activity, home).year, source=source,
                           has_file=activity.has_file, primary=primary[1] if primary is not None else None,
                           stored=efforts.get(activity.pk, (None,) * len(EFFORTS)),
                           stored_race=races.get(activity.pk, (None,) * len(EFFORTS))))
@@ -463,7 +567,8 @@ def read_primary(primary: Primary | None) -> Read:
             return Read(StoreError.RAW_FILE_CHANGED.value)
         if loaded.format is not SourceFormat.FIT:
             return Read()
-        return Read(facts=fit_facts(decode_fit(loaded.data)))
+        messages = decode_fit(loaded.data)
+        return Read(facts=fit_facts(messages, _grid(loaded, messages)))
     except EngineError as exc:
         return Read(exc.code.value)
     except files.StorageError as exc:
@@ -471,6 +576,16 @@ def read_primary(primary: Primary | None) -> Read:
     except Exception as exc:  # noqa: BLE001 (one odd file must not end the check; its text could quote a value)
         LOGGER.warning("swim_check: a file was not read: %s (cause %s)", INTERNAL, type(exc).__name__)
         return Read(INTERNAL)
+
+
+def _grid(loaded: Any, messages: dict[str, list[dict[str, Any]]]) -> Grid | None:
+    """The records' seconds as the engine lays them out (its 1 Hz grid and timer), from the messages already
+    decoded. None when the engine does not lay this file out: the file still counts as read."""
+    try:
+        streams = read_loaded(loaded, messages).streams
+    except EngineError:
+        return None
+    return int(streams.start_epoch), [bool(value) for value in streams.active]
 
 
 # ------------------------------------------------------------------ the counts
@@ -493,6 +608,12 @@ class Counts:
     with_timer: int = 0
     laid: int = 0
     not_laid: int = 0
+    several_sessions: int = 0  # of the files with length messages: more than one session
+    not_indoor: int = 0  # ... of a swim that is not indoor
+    pool_outside: int = 0  # ... with a pool length outside the range
+    odd: Counter[str] = field(default_factory=Counter)  # active lengths of an odd shape, by ``ODD``
+    odd_files: Counter[str] = field(default_factory=Counter)  # the files that hold one at least
+    cut_unknown: int = 0  # files with length messages for which "cut short" can't be said
     pool_named: int = 0
     pools: Counter[str] = field(default_factory=Counter)
     efforts: Counter[str] = field(default_factory=Counter)
@@ -532,6 +653,16 @@ class Counts:
                 self.laid += 1
             else:
                 self.not_laid += 1
+            self.several_sessions += facts.sessions > 1
+            self.not_indoor += not swim.indoor
+            self.pool_outside += facts.pool_outside
+            for name, count in ((TIMER_ZERO, facts.timer_zero), (TOO_FAST, facts.too_fast),
+                                (TIMER_ABOVE, facts.timer_above), (CUT_SHORT, facts.cut_short)):
+                if count is None:
+                    self.cut_unknown += 1
+                elif count:
+                    self.odd[name] += count
+                    self.odd_files[name] += 1
         if facts.pool is not None:
             self.pool_named += 1
             self.pools[facts.pool] += 1
@@ -571,6 +702,18 @@ class Counts:
             f"{self.with_elapsed}; with a timer time: {self.with_timer}",
             f"  FIT files whose lengths can be laid on the clock (start and elapsed time, in order): "
             f"{self.laid}; can't: {self.not_laid}",
+            f"  FIT files with length messages whose lengths are not used (a file can be in more than one): "
+            f"more than one session {self.several_sessions}; not an indoor swim {self.not_indoor}; a pool "
+            f"length outside {POOL_LENGTH_MIN_M:g} to {POOL_LENGTH_MAX_M:g} m {self.pool_outside}",
+            f"  active lengths with a timer time of 0: {self._odd(TIMER_ZERO)} (no time by distance from "
+            "such a file)",
+            # (No number here: nothing this check prints holds a decimal.)
+            f"  active lengths faster than a swimmer (over the engine's swim top speed): "
+            f"{self._odd(TOO_FAST)} (a run of lengths with one gives no time)",
+            f"  active lengths with a timer time above their elapsed time: {self._odd(TIMER_ABOVE)} (a run "
+            "with one has no race clock)",
+            f"  active lengths cut short by the recording (the records hold fewer seconds of them than they "
+            f"took): {self._odd(CUT_SHORT)}; files it can't be said for: {self.cut_unknown}",
             f"  FIT files whose session names a pool length: {self.pool_named} ({pools})",
             f"  workouts with a stored best effort: {efforts}",
             f"  of them, with a stored race clock next to it: {races}",
@@ -580,6 +723,10 @@ class Counts:
             *(f"    {words}: swim time (rests out) {self._outcomes(name, SWIM_TIME)}; race clock (rests in) "
               f"{self._outcomes(name, RACE_CLOCK)}" for words, name, _ in EFFORTS),
         ]
+
+    def _odd(self, name: str) -> str:
+        """``3, in 2 files``: the active lengths of an odd shape, and the files that hold one."""
+        return f"{self.odd[name]}, in {self.odd_files[name]} files"
 
     def _outcomes(self, name: str, clock: str) -> str:
         """``2 = 0 / 2 / 0``: the swims compared on a clock, then faster / same / slower."""
