@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -199,8 +200,8 @@ def block(name: str, workouts: int, read: int = 0, fit: int = 0, not_read: str =
         f"  active lengths with a timer time of 0: {odd[0]} (no time by distance from such a file)",
         f"  active lengths faster than a swimmer (over the engine's swim top speed): {odd[1]} (a run of "
         "lengths with one gives no time)",
-        f"  active lengths with a timer time above their elapsed time: {odd[2]} (a run with one has no race "
-        "clock)",
+        f"  active lengths with a timer time above their elapsed time: {odd[2]} (up to a millisecond each is "
+        "rounding; a run that is above by more has no race clock)",
         f"  active lengths cut short by the recording (the records hold fewer seconds of them than they "
         f"took): {odd[3]}; files it can't be said for: {cut_unknown}",
         f"  FIT files whose session names a pool length: {sum(pools)} (25 m {pools[0]}, 50 m {pools[1]}, "
@@ -732,6 +733,15 @@ def test_the_checks_own_times_follow_the_engines_rules_for_odd_lengths() -> None
     assert (above.swim_time[0], above.race_clock[0]) == (120.0, None)
     mixed = swim_check.fit_facts(lengths_of((30, 20), 20, 20, 20, 20))
     assert (mixed.swim_time[0], mixed.race_clock[0]) == (80.0, 80.0)  # the run without it keeps its clock
+    # One tick (a millisecond) above is rounding (review 2, K1): every run keeps its race clock. Two is not.
+    tick = swim_check.fit_facts(lengths_of(*((20.001, 20),) * 60))
+    for swim, race in zip(tick.swim_time, tick.race_clock, strict=True):  # and never below the swim time
+        assert swim is not None
+        assert race is not None
+        assert race >= swim
+        assert race == pytest.approx(swim, abs=1e-9)
+    two = swim_check.fit_facts(lengths_of(*((20.002, 20),) * 4))
+    assert (two.swim_time[0], two.race_clock[0]) == (pytest.approx(80.008), None)
     # More than one session, or a pool length outside 10 to 150 m: the lengths are not used, so they make
     # no distance here either (the engine reads such a file as it did before the lengths).
     for unused in (lengths_of(*[60] * 30, sessions=2), lengths_of(*[60] * 30, pool_m=9.99),
@@ -750,7 +760,7 @@ def test_the_odd_shapes_of_a_file_are_counted() -> None:
     assert shapes(lengths_of(25, 25, 25, 25)) == (1, False, 0, 0, 0)
     assert shapes(lengths_of(25, 25, 2, 25, 9.9, 10)) == (1, False, 0, 2, 0)
     assert shapes(lengths_of(25, (0, 25), (0, 25))) == (1, False, 2, 0, 0)
-    assert shapes(lengths_of((30, 20), (20.0005, 20), (20.01, 20))) == (1, False, 0, 0, 2)
+    assert shapes(lengths_of((30, 20), (20.0004, 20), (20.001, 20), (20.01, 20))) == (1, False, 0, 0, 3)
     assert shapes(lengths_of(25, 25, sessions=3)) == (3, False, 0, 0, 0)
     assert shapes(lengths_of(2, 2, pool_m=9.0)) == (1, True, 0, 0, 0)  # no pool length taken: none too fast
     assert shapes(lengths_of(25, pool_m=655.35)) == (1, True, 0, 0, 0)
@@ -759,6 +769,16 @@ def test_the_odd_shapes_of_a_file_are_counted() -> None:
     both["session_mesgs"] = [{"pool_length": 400.0}, {"pool_length": 25.0}]
     assert shapes(both) == (2, False, 0, 0, 0)  # one of them is in the range
     assert shapes({"session_mesgs": [{}], "length_mesgs": []}) == (1, False, 0, 0, 0)
+
+
+def test_the_facts_of_a_file_print_no_time() -> None:
+    """Review 2, K2 (as C4 for the engine's ``LengthEffort``): the times are for the comparisons only."""
+    facts = swim_check.fit_facts(lengths_of(19.563, 20.437, 20.201, 19.799))
+    assert facts.swim_time[0] is not None
+    text = f"{facts!r} {facts}"
+    assert "swim_time" not in text
+    assert "race_clock" not in text
+    assert re.search(r"\d\.\d", text) is None, text
 
 
 def test_lengths_cut_short_by_the_recording_are_counted() -> None:
@@ -830,8 +850,8 @@ def test_the_shapes_are_counted_and_the_times_still_read_same(athlete: Athlete) 
         "  active lengths with a timer time of 0: 0, in 0 files (no time by distance from such a file)",
         "  active lengths faster than a swimmer (over the engine's swim top speed): 1, in 1 files (a run of "
         "lengths with one gives no time)",
-        "  active lengths with a timer time above their elapsed time: 0, in 0 files (a run with one has "
-        "no race clock)",
+        "  active lengths with a timer time above their elapsed time: 0, in 0 files (up to a millisecond "
+        "each is rounding; a run that is above by more has no race clock)",
         "  active lengths cut short by the recording (the records hold fewer seconds of them than they "
         "took): 0, in 0 files; files it can't be said for: 0"]
     # The 9 m pool makes no distance (its lengths are not used), so nothing is "made with no stored effort";
@@ -851,6 +871,21 @@ def test_the_shapes_are_counted_and_the_times_still_read_same(athlete: Athlete) 
             "from lengths; race clock (rests in) no time from lengths") in printed
     assert ("  100 m: the best time from the pool swims' lengths beats it: swim time (rests out) no; race "
             "clock (rests in) no") in printed
+
+
+@pytest.mark.django_db
+def test_a_swim_whose_lengths_give_no_time_is_not_missing_an_effort(athlete: Athlete) -> None:
+    """Review 2, K3: every run of this pool swim holds a length no swimmer swims (25 m in 2 s), so its lengths
+    make 100 and 400 m and give no time, and it rightly has no stored effort. That is not "missing"."""
+    store_all(athlete, odd_swim(at(2026, 3, 2), (25, 2) * 8), kind=GARMIN)
+    run_jobs()
+    swim = Activity.objects.of(athlete).get()
+    assert (swim.distance_m, swim.distance_source) == (400.0, "lengths")
+    assert stored_clocks(athlete, swim) == (None, None, None)
+    printed = checked()
+    pool_block = printed[printed.index("pool"):printed.index("with GPS")]
+    assert "  pool swims whose active lengths make it, with no stored effort: 100 m 0, 400 m 0, 1500 m 0" \
+        in pool_block
 
 
 def test_the_one_public_lap_swim_has_none_of_the_odd_shapes() -> None:

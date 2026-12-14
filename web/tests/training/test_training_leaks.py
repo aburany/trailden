@@ -546,8 +546,8 @@ def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete:
                  "file)",
                  "  active lengths faster than a swimmer (over the engine's swim top speed): 0, in 0 files "
                  "(a run of lengths with one gives no time)",
-                 "  active lengths with a timer time above their elapsed time: 0, in 0 files (a run with one "
-                 "has no race clock)",
+                 "  active lengths with a timer time above their elapsed time: 0, in 0 files (up to a "
+                 "millisecond each is rounding; a run that is above by more has no race clock)",
                  "  active lengths cut short by the recording (the records hold fewer seconds of them than "
                  "they took): 0, in 0 files; files it can't be said for: 0"):
         assert printed.count(line) >= 3, line  # in every block

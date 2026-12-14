@@ -57,21 +57,24 @@ for them: a file's lengths are used only when it has one session and names a poo
 (else it makes no distance here either); an active length with a timer time of 0 counts as one without (no
 time by distance for that file, on either clock); a run that holds an active length faster than the swim top
 speed (the engine's one number, 2.5 m/s) gives no time on either clock; a run whose race clock comes out
-below its own swim time has no race clock.
+below its own swim time, by more than a millisecond a length (rounding: FIT keeps each time to a millisecond),
+has no race clock; inside that margin its race clock is its swim time.
 
 **The shapes those rules depend on are counted** (the review of 14 Dec: nobody can see his files), per group,
 of the FIT files with ``length`` messages: those whose lengths are **not used** (more than one session; a
 swim that is not indoor by the engine's rule, ``sports.is_indoor``, from the stored row; a pool length
 outside the range); the active lengths with a **timer time of 0**; those **faster than a swimmer**; those
-whose **timer time is above their elapsed time**; and those **cut short by the recording**: fewer of their
+whose **timer time is above their elapsed time** (from half a millisecond: one tick above is rounding, and
+is counted so that it shows); and those **cut short by the recording**: fewer of their
 seconds are in the records, with the timer running, than the length took (more than ``CUT_SHORT_S`` fewer;
 the length's own time as the engine takes it). The last one needs the seconds of the records, which the
 engine lays out (``pipeline.read_loaded`` on the messages already decoded: its 1 Hz grid and timer); the
 lengths are laid on it by this module's own code. A file the engine does not lay out is counted ("can't
 say").
 
-**The comparisons**, counts and fixed words only: per group, the pool swims that make a distance and have no
-stored effort for it; and of the pool swims with a stored time and a time from the lengths, how many have
+**The comparisons**, counts and fixed words only: per group, the pool swims that make a distance, get a time
+for it from their lengths and have no stored effort for it (a swim whose lengths give no time rightly has
+none); and of the pool swims with a stored time and a time from the lengths, how many have
 that time faster, the same (``against``: at most ``SAME_WITHIN_S`` apart) or slower: **swim time against the
 stored effort** (its value is swim time since engine 0.1.2; a row of an engine before that holds the old
 rule's time, the rests in), **the race clock against the stored race clock** (only rows of engine 0.1.2 on
@@ -136,8 +139,9 @@ SAME_WITHIN_S = 1.0  # a time from the lengths at most this far from the stored 
 # A length may start this long before or after the end of the one before and still follow it directly: the
 # start is in whole seconds, the times in milliseconds (the engine's rule, kept here in the check's own code).
 LAY_SLACK_S = 2.0
-# A run's race clock may be this far below its swim time and still count (the engine's margin: the two are
-# the same number worked out two ways when the run has no rest).
+# A run's race clock may be this far below its swim time for each of its lengths, and once more, and still
+# count (the engine's margin: the two are the same number worked out two ways when the run has no rest, and
+# FIT keeps each length's times to a millisecond, so a timer time may be a tick above the elapsed time).
 CLOCK_TOLERANCE_S = 1e-3
 # A length is cut short by the recording when the records hold more than this many seconds fewer of it than
 # it took (a first record written a second late is not that).
@@ -186,11 +190,13 @@ class FitFacts:
     pool_outside: bool  # it names a pool length, and none from 10 to 150 m (the engine takes none)
     timer_zero: int  # of the active lengths, those with a timer time of 0
     too_fast: int  # ... faster than a swimmer (the pool length over the timer time above ``SWIM_TOP_MPS``)
-    timer_above: int  # ... whose timer time is above their elapsed time
+    timer_above: int  # ... whose timer time is above their elapsed time (by half a millisecond or more)
     cut_short: int | None  # ... cut short by the recording (the module text); None: can't say
     makes: tuple[bool, ...]  # per ``EFFORTS``: enough active lengths in a row (and a pool length)
-    swim_time: tuple[float | None, ...]  # per ``EFFORTS``: the time from the lengths, rests out (None: none)
-    race_clock: tuple[float | None, ...]  # the same, the rests in
+    # Per ``EFFORTS``: the time from the lengths, rests out (None: none), and the same with the rests in. Out
+    # of the repr (review 2, K2): the times are never printed.
+    swim_time: tuple[float | None, ...] = field(repr=False)
+    race_clock: tuple[float | None, ...] = field(repr=False)
 
 
 def pool_length_m(sessions: Iterable[Mapping[str, Any]]) -> float | None:
@@ -268,7 +274,7 @@ def fit_facts(messages: Mapping[str, Sequence[Mapping[str, Any]]], grid: Grid | 
         timer_zero=sum(1 for seconds in timers if seconds == 0),
         too_fast=sum(fast),
         timer_above=sum(1 for timer, whole in zip(timers, elapsed, strict=True)
-                        if timer is not None and whole is not None and timer > whole + CLOCK_TOLERANCE_S),
+                        if timer is not None and whole is not None and timer > whole + CLOCK_TOLERANCE_S / 2),
         cut_short=_cut_short(race_runs, timers, grid) if active else 0)
 
 
@@ -335,8 +341,11 @@ def _fastest(runs: Sequence[tuple[float, float]] | None, count: int, skip: Seque
         seconds = runs[last][1] - runs[first][0]
         if seconds <= 0:
             continue
-        if floor is not None and seconds < floor[last][1] - floor[first][0] - CLOCK_TOLERANCE_S:
-            continue
+        if floor is not None:
+            own = floor[last][1] - floor[first][0]  # the run's swim time
+            if seconds < own - CLOCK_TOLERANCE_S * (count + 1):
+                continue
+            seconds = max(seconds, own)  # inside the margin the two are one time (the engine's rule)
         taken.append(seconds)
     return min(taken) if taken else None
 
@@ -673,7 +682,9 @@ class Counts:
         """A pool swim's times from its lengths against its stored efforts (the module text): counts only."""
         for i, (_, name, _) in enumerate(EFFORTS):
             if swim.stored[i] is None:
-                self.missing[name] += facts.makes[i]
+                # A swim whose lengths give no time (a timer time of 0, a length too fast in every run)
+                # rightly has no stored effort (review 2, K3).
+                self.missing[name] += int(facts.makes[i] and facts.swim_time[i] is not None)
                 continue
             # Swim time against the stored effort, the race clock against the stored race clock.
             for clock, found, stored in ((SWIM_TIME, facts.swim_time[i], swim.stored[i]),
@@ -710,8 +721,8 @@ class Counts:
             # (No number here: nothing this check prints holds a decimal.)
             f"  active lengths faster than a swimmer (over the engine's swim top speed): "
             f"{self._odd(TOO_FAST)} (a run of lengths with one gives no time)",
-            f"  active lengths with a timer time above their elapsed time: {self._odd(TIMER_ABOVE)} (a run "
-            "with one has no race clock)",
+            f"  active lengths with a timer time above their elapsed time: {self._odd(TIMER_ABOVE)} (up to a "
+            "millisecond each is rounding; a run that is above by more has no race clock)",
             f"  active lengths cut short by the recording (the records hold fewer seconds of them than they "
             f"took): {self._odd(CUT_SHORT)}; files it can't be said for: {self.cut_unknown}",
             f"  FIT files whose session names a pool length: {self.pool_named} ({pools})",

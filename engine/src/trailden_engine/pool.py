@@ -77,7 +77,9 @@ LAY_SLACK_S = 2.0
 POOL_ROUNDING_M = 0.005
 TIE_TOLERANCE_S = 1e-9  # two runs whose times differ by less take the same time: the earlier is taken
 # The race clock is worked out from epoch seconds (float steps of about 2e-7 s there), swim time from the
-# times themselves: without a rest the two are the same number, give or take that. FIT keeps a millisecond.
+# times themselves: without a rest the two are the same number, give or take that. FIT keeps each length's
+# two times to a millisecond, so a watch may write the timer time a tick above the elapsed time: a run may
+# come out this much below its swim time for each of its lengths, and once more (``length_effort``).
 CLOCK_TOLERANCE_S = 1e-3
 SWIM = "swim"  # the family whose top speed is the lengths' one cleaning
 
@@ -242,8 +244,12 @@ def length_effort(pool: PoolSwim, metres: float) -> LengthEffort | None:
         begins = np.asarray([span[0] if span is not None else math.nan for span in laid], dtype=np.float64)
         ends = np.asarray([span[1] if span is not None else math.nan for span in laid], dtype=np.float64)
         race = ends[needed - 1:] - begins[:len(numbers) - needed + 1]
-        # A run's race clock is never below its own swim time: one that comes out so has none.
-        taken = race[np.isfinite(race) & (race > 0) & clean & (race >= swim - CLOCK_TOLERANCE_S)]
+        # A run's race clock is never below its own swim time: one that comes out so (by more than a tick a
+        # length, review 2 K1) has none. Inside that margin the two are one time worked out two ways, and the
+        # race clock is the swim time (else a page that rounds each to whole seconds could show it faster).
+        floor = swim - CLOCK_TOLERANCE_S * (needed + 1)
+        keep = np.isfinite(race) & (race > 0) & clean & (race >= floor)
+        taken = np.maximum(race, swim)[keep]
         race_s = float(taken.min()) if taken.shape[0] else None
         starts_at = float(begins[first]) if math.isfinite(float(begins[first])) else None
     return LengthEffort(best, starts_at, race_s)

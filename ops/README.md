@@ -1268,10 +1268,10 @@ and by the file's source and format, it counts:
   lengths are **not used** (more than one session; a swim that is not indoor; a pool length outside 10 to 150
   m: such a file keeps the distance its records carry), and of the active lengths, those with a **timer time
   of 0** (no time by distance from that file), those **faster than a swimmer** (over 2.5 m/s: a turn counted
-  twice; a run of lengths with one gives no time), those whose **timer time is above their elapsed time** (a
-  run with one has no race clock) and those **cut short by the recording** (the records hold fewer seconds of
-  them than they took: they keep their own speed, and the seconds outside carry nothing), each with the number
-  of files that hold one;
+  twice; a run of lengths with one gives no time), those whose **timer time is above their elapsed time** (up
+  to a millisecond each is rounding; a run that is above by more has no race clock) and those **cut short by
+  the recording** (the records hold fewer seconds of them than they took: they keep their own speed, and the
+  seconds outside carry nothing), each with the number of files that hold one;
 - the pool length a file names (25 m, 50 m, 25 yd, other);
 - the stored best efforts for 100, 400 and 1500 m, and how many of them have a race clock stored next to them.
 

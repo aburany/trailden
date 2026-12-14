@@ -1458,7 +1458,10 @@ The shortest time in which an activity covers a standard distance in one continu
     first length to the end of its last, the rests between them in, a pause of the timer too. It may be
     another run of lengths. None when the file doesn't say when its lengths were swum (they can't be laid on
     the clock): never a guess. A run whose race clock comes out below its own swim time (a length whose
-    timer time is above its elapsed time) has none; the best race clock is then the other runs'. A length
+    timer time is above its elapsed time) by more than a millisecond a length has none; the best race clock
+    is then the other runs'. Up to a millisecond a length is rounding: FIT keeps each time to a millisecond,
+    and a watch may write the timer time a tick above the elapsed time. Inside that margin the race clock is
+    the swim time, never below it. A length
     that starts within 2 s of the end of the one before is laid on that end, so for a watch that leaves real
     gaps under 2 s between lengths and writes no rest for them, the race clock is up to 2 s short per gap.
   - A swim with an active length that lacks its timer time, **or has one of 0**, has no effort by distance:

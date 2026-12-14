@@ -9,6 +9,7 @@ seconds, never by calling the code under test.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -661,6 +662,48 @@ def test_no_race_clock_below_the_swim_time() -> None:
         assert found is not None
         assert found.race_s == pytest.approx(found.swim_s, abs=1e-6)
         assert found.swim_s == pytest.approx(min(sum(times[i:i + count]) for i in range(9 - count)))
+
+
+def test_a_timer_one_tick_above_its_elapsed_time_keeps_the_race_clock() -> None:
+    """Review 2, K1: FIT keeps each length's two times to the millisecond, so a watch may write the timer time
+    one tick above the elapsed time. Over a run that adds up to a tick a length, and the run is still swum
+    without a rest: it keeps its race clock. Two ticks a length is no rounding, and such a run has none."""
+    def lengths(timer: Callable[[int], float], count: int) -> PoolSwim:
+        return PoolSwim(25.0, "metric",
+                        tuple(PoolLength(True, T0 + 20.0 * i, 20.0, timer(i)) for i in range(count)))
+
+    for every in (1, 10):  # every length one tick over, or one in ten
+        swim = lengths(lambda i, every=every: 20.001 if i % every == 0 else 20.0, 60)
+        for metres in (100.0, 200.0, 400.0, 800.0, 1500.0):
+            found = length_effort(swim, metres)
+            assert found is not None
+            assert found.race_s is not None, (every, metres)
+            # Inside the margin the two are one time: the race clock (rests in) is never below the swim time
+            # (rests out), or a page that rounds each to whole seconds could show it a second faster.
+            assert found.race_s >= found.swim_s, (every, metres)
+            assert found.race_s == pytest.approx(found.swim_s, abs=1e-9)
+    found = length_effort(lengths(lambda i: 20.002, 8), 100.0)
+    assert found is not None
+    assert (found.swim_s, found.race_s) == (pytest.approx(80.008), None)
+
+
+def test_a_race_clock_inside_the_margin_is_stored_as_the_swim_time() -> None:
+    """The same through ``efforts_of`` and the stored row: a lap swim read from a file, its lengths' timer
+    times then a tick above their elapsed times."""
+    activity = read(pool(legs_of(60, 25.0, 20)))
+    counted = activity.streams.pool
+    assert isinstance(counted, PoolSwim)
+    ticked = tuple(replace(one, timer_s=one.timer_s + 0.001)
+                   if one.active and one.timer_s is not None else one for one in counted.lengths)
+    activity = replace(activity, streams=replace(activity.streams, pool=replace(counted, lengths=ticked)))
+    found = efforts_of(activity)
+    for name, value in (("100m", 80.004), ("400m", 320.016), ("1500m", 1200.06)):
+        effort = found.effort(f"distance:{name}")
+        assert effort is not None
+        assert (effort.value, effort.race_s) == (pytest.approx(value), pytest.approx(value, abs=1e-9))
+        assert effort.race_s is not None
+        assert effort.race_s >= effort.value
+    assert stored(found) == found
 
 
 def test_only_an_indoor_swim_with_one_session_takes_its_distance_from_lengths() -> None:
