@@ -427,6 +427,23 @@ them apart without breaking the step. It fails when:
 - a call for the heatmap asks for more than a year;
 - any policy violation, or any request but the app and the tile host.
 
+The swim records fix, part 1, at both sizes (screenshots `records`, `records-swim`, `workout-lengths-swim`,
+`workout-lengths-swim-rest-hover`, `workout-lengths-swim-distance`). The made-up athlete's pool swims have no
+lengths, so the fixture's `lengths-swim` plants one pool swim that is worked out from its lengths, in the check's
+own database only: 60 lengths of 25 m and six rests at the wall, nine days before today, stored and processed
+through the real store path and jobs. It fails when:
+
+- the swim's records don't explain the two clocks (`data-two-clocks`), or another sport's do; the planted swim's
+  100 m, 400 m and 1500 m are not among the best with a link to it, or don't read "swim time X; race clock Y" with
+  its known answers (`data-record-clocks="both"`); no pool swim without lengths is left with its one time;
+- its page shows a map, has no distance of 1.50 km among its numbers, doesn't say "the lengths counted" in what
+  the file said, or its badges don't read both clocks;
+- its charts have no pace, their buckets are a second wide (a longer swim is needed to see a bucket at a rest's
+  edge), or the pace line isn't drawn (counted on the canvas by its colour, by time and by distance).
+
+The pointer on a rest at the wall is in a screenshot, for the eye: the speed is 0 there, and the chart shows no
+pace ("–"), not a number.
+
 A second Django server on the same database signs in an athlete without workouts (another made-up email) for the
 empty states (the list, the calendar, the form chart, the records). A page is loaded only once the current page's calls are done (`go`): a load cancels the calls
 under way, which the check would count as failed requests (Playwright's `networkidle` is reached once per

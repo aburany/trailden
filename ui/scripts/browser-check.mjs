@@ -48,6 +48,13 @@
 // shown), the heatmap's first view said to be where most lines are, and its poll every half minute (two polls at
 // least 25 s apart; a missing line not asked for again in 35 s).
 //
+// The swim records fix, part 1: one more pool swim, worked out from its lengths (planted by the fixture in this
+// check's own database; the made-up athlete's pool swims have none). The swim's records explain the two clocks and
+// its entries read "swim time X; race clock Y" (its known answers), with a link to it; a pool swim without lengths
+// keeps its one time. Its page has a distance, "the lengths counted", badges with both clocks and a pace chart
+// whose line is counted on the canvas, in buckets wider than a second; the pointer on a rest at the wall and
+// distance on the x axis are in the screenshots.
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
@@ -701,6 +708,89 @@ async function openWorkout(page, id) {
   return article.getAttribute('data-route-state')
 }
 
+const SPEED_RGB = [37, 99, 235] // the pace line's colour (chart/WorkoutCharts.tsx: blue-600)
+
+/** How many pixels of the workout's charts have the colour `rgb` (a channel's line). */
+async function chartPixels(page, rgb) {
+  return page.evaluate((colour) => {
+    let count = 0
+    for (const canvas of document.querySelectorAll('[data-charts] [data-chart] canvas')) {
+      const context = canvas.getContext('2d')
+      if (context === null || canvas.width === 0) continue
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 200 && Math.abs(data[i] - colour[0]) < 10 && Math.abs(data[i + 1] - colour[1]) < 10
+          && Math.abs(data[i + 2] - colour[2]) < 10) count += 1
+      }
+    }
+    return count
+  }, rgb)
+}
+
+/** Seconds as the pages write them: m:ss (the made-up swim is under an hour). */
+function clock(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+/** What a pool swim's entry with both clocks reads (src/records.ts, clocksValue). */
+function bothClocks(effort) {
+  const [swim, race] = extras.lengths_answers[effort]
+  return `swim time ${clock(swim)}; race clock ${clock(race)}`
+}
+
+/** Swim records fix, part 1: the pool swim worked out from its lengths (scripts/browser_fixture.py,
+ * lengths-swim). No route and no map; a distance among its numbers and "the lengths counted" in what the file
+ * said; its badges with both clocks; a pace chart that is drawn (its line counted on the canvas), with the pointer
+ * on a rest at the wall (the speed is 0 there: no pace) and with distance on the x axis. */
+async function lengthsSwim(page, size, screens) {
+  const id = extras.lengths
+  const name = 'workout-lengths-swim'
+  if ((await openWorkout(page, id)) !== 'none') throw new Error(`${name}: the route isn't "none"`)
+  if ((await page.locator('[data-map], [data-route]').count()) !== 0) throw new Error(`${name}: a map is shown`)
+  const article = page.locator(`[data-workout-page="${id}"]`)
+  const text = async (selector) => (await article.locator(selector).first().innerText()).replace(/\s+/g, ' ')
+  const distance = await text('[data-workout-numbers] [data-stat="distance"]')
+  if (!distance.includes('1.50 km')) throw new Error(`${name}: its distance reads ${JSON.stringify(distance)}`)
+  const recorded = await text('[data-as-recorded]')
+  if (!recorded.includes('1.50 km, the lengths counted')) throw new Error(`${name}: "as recorded" reads ${JSON.stringify(recorded)}`)
+  for (const effort of Object.keys(extras.lengths_answers)) {
+    const badge = await text(`[data-records] [data-record="${effort}"]`)
+    if (!badge.includes(bothClocks(effort))) throw new Error(`${name}: the badge of ${effort} reads ${JSON.stringify(badge)}`)
+  }
+  // The charts: pace (from the lengths) and heart rate, in buckets wider than a second (a bucket at a rest's edge
+  // holds some swimming and some standing).
+  const chart = await chartReady(page)
+  const channels = (await chart.getAttribute('data-channels')).split(',')
+  if (!channels.includes('speed')) throw new Error(`${name}: its charts are ${channels}: no pace`)
+  const bucket = Number(await chart.getAttribute('data-bucket-s'))
+  if (!(bucket > 1)) throw new Error(`${name}: its chart's buckets are ${bucket} s: too short a swim to show a bucket at a rest's edge`)
+  const drawn = await chartPixels(page, SPEED_RGB)
+  if (drawn < 150) throw new Error(`${name}: the pace line is not drawn (${drawn} pixels of its colour)`)
+  notes.push(`${size}: the pool swim with lengths: ${distance}; a pace line of ${drawn} pixels, buckets of ${bucket} s`)
+  await noSidewaysScroll(page, name)
+  await shot(page, screens, size, name)
+  // The pointer in the middle of the first rest at the wall: the tooltip (drawn in the canvas) is in the
+  // screenshot, for the eye; the policy and the console are watched as everywhere.
+  const [from, to] = extras.lengths_rests_s[0]
+  await chart.scrollIntoViewIfNeeded()
+  let box = await chart.boundingBox()
+  if (box === null) throw new Error(`${name}: the chart is not on the page`)
+  // The plot is 56 px from the left and 16 px from the right of its box (chart/WorkoutCharts.tsx, grid).
+  const x = box.x + 56 + (box.width - 72) * ((from + to) / 2 / extras.lengths_elapsed_s)
+  await page.mouse.move(x, box.y + 70)
+  await page.waitForTimeout(500) // the tooltip drawn
+  if (screens) await page.screenshot({ path: join(screens, `${size}-${name}-rest-hover.png`), fullPage: true }) // not scrolled
+  await chart.scrollIntoViewIfNeeded()
+  box = await chart.boundingBox()
+  await page.mouse.move(box.x + box.width * 0.7, box.y - 80) // off the chart
+  // Distance on the x axis: a rest adds no metres.
+  await page.locator('[data-axis-button="distance"]').click()
+  await page.locator('[data-charts] [data-chart="ready"][data-axis="distance"]').waitFor({ timeout: 20_000 })
+  const byDistance = await chartPixels(page, SPEED_RGB)
+  if (byDistance < 150) throw new Error(`${name}: by distance, the pace line is not drawn (${byDistance} pixels of its colour)`)
+  await shot(page, screens, size, `${name}-distance`)
+}
+
 /** Step 7b: the workout page of each kind of workout, and a route that appears by itself. */
 async function workoutPages(page, size, screens) {
   // A run with its line: the map drawn, nothing cut; its cleaned numbers.
@@ -743,10 +833,14 @@ async function workoutPages(page, size, screens) {
       // A strength file's speed of zeros: no speed chart, only heart rate.
       const shown = await (await chartReady(page)).getAttribute('data-channels')
       if (shown !== 'heart_rate') throw new Error(`the strength session charts ${shown}`)
+      // The other side of the pool swim's count (lengthsSwim): charts without a pace have no pixel of its colour.
+      const blue = await chartPixels(page, SPEED_RGB)
+      if (blue !== 0) throw new Error(`the strength session's charts have ${blue} pixels of the pace line's colour`)
     }
     await noSidewaysScroll(page, name) // the swim has the very long name
     await shot(page, screens, size, name)
   }
+  await lengthsSwim(page, size, screens)
   // Two workouts entered by hand (no file): marked so, their numbers and "as entered", no map, no charts (none
   // asked for) and no records.
   for (const [id, name] of [[extras.by_hand, 'workout-by-hand'], [extras.by_hand_walk, 'workout-by-hand-walk']]) {
@@ -1055,6 +1149,28 @@ async function seen(page, selector, what, options = {}) {
   }
 }
 
+/** Swim records fix, part 1: the swim's records explain the two clocks (and no other sport's do), and the pool swim
+ * with lengths (scripts/browser_fixture.py, lengths-swim) has entries with both: its made-up known answers, each
+ * with a link to it. A made-up pool swim without lengths in the same list keeps its one time. */
+async function twoClocks(page, where) {
+  await seen(page, '[data-record-sport="swim"] [data-two-clocks]', `${where}: the two clocks explained`)
+  if ((await page.locator('[data-record-sport]:not([data-record-sport="swim"]) [data-two-clocks]').count()) !== 0) {
+    throw new Error(`${where}: another sport's records explain two clocks`)
+  }
+  await seen(page, '[data-record-sport="swim"] [data-record-entry] [data-record-clocks="both"]', `${where}: an entry with both clocks`)
+  for (const effort of Object.keys(extras.lengths_answers)) {
+    const entries = page.locator(`[data-record-sport="swim"] [data-record-effort="${effort}"] [data-record-entry]`)
+    const own = entries.filter({ has: page.locator(`a[href="/workouts/${extras.lengths}"]`) })
+    if ((await own.count()) !== 1) throw new Error(`${where}: the pool swim with lengths is not among the best of ${effort}`)
+    const value = (await own.locator('[data-record-clocks="both"]').innerText()).replace(/\s+/g, ' ')
+    if (value !== bothClocks(effort)) throw new Error(`${where}: its ${effort} reads ${JSON.stringify(value)}, not ${JSON.stringify(bothClocks(effort))}`)
+  }
+  // The made-up athlete's own pool swims have no lengths: their entries keep their one time.
+  const plain = page.locator('[data-record-sport="swim"] [data-record-effort="distance:100m"] [data-record-entry]')
+    .filter({ hasNot: page.locator('[data-record-clocks]') })
+  if ((await plain.count()) === 0) throw new Error(`${where}: no pool swim without lengths is left in the best 100 m`)
+}
+
 /** Step 7c, phase B: the records page with the made-up athlete. All sports, then one (the address says it), a
  * year, the totals by weeks; each effort's best three with their links (one followed to its workout); what is
  * new; the page saying when the records may change (pending) or come from older maths (outdated). */
@@ -1071,6 +1187,7 @@ async function recordsPage(page, size, screens) {
     if (!/^\/workouts\/\d+$/.test(href ?? '')) throw new Error(`a new record links to ${href}`)
   }
   notes.push(`${size}: the records page lists ${sports.join(', ')}; ${fresh} new records in the last 7 days`)
+  await twoClocks(page, 'all sports\' records')
   await noSidewaysScroll(page, 'the records page')
   await shot(page, screens, size, 'records')
   // One sport, from the picker: the address says it, only its records show, each effort its best three at most.
@@ -1137,6 +1254,12 @@ async function recordsPage(page, size, screens) {
   fixture('clear')
   await seen(page, '[data-records-state="pending"]', 'the pending notice to go', { state: 'detached' })
   // Outdated: entries of other record settings. Said on the page.
+  // The swim's records alone: the pool swim with lengths, both clocks.
+  await go(page, '/records?sport=swim')
+  await seen(page, '[data-records-of="swim:all"] [data-record-sport="swim"] [data-record-entry]', 'the swim\'s records')
+  await twoClocks(page, 'the swim\'s records')
+  await noSidewaysScroll(page, 'the swim\'s records')
+  await shot(page, screens, size, 'records-swim')
   fixture('records-outdated')
   try {
     await go(page, '/records')
@@ -1886,6 +2009,11 @@ async function main() {
       + `${extras.records}`)
     notes.push(`importer part 2: workouts entered by hand ${extras.by_hand} (a rating) and ${extras.by_hand_walk} `
       + '(none), on the crowded day')
+    // Swim records fix, part 1: one pool swim worked out from its lengths, in this throwaway database only.
+    const before = extras.records
+    extras = { ...extras, ...JSON.parse(fixture('lengths-swim', start, DAYS).trim().split('\n').at(-1)) }
+    notes.push(`swim records fix: a pool swim with lengths ${extras.lengths} on ${extras.lengths_day}; the most `
+      + `records after it ${extras.records} (before it ${before})`)
 
     const { base, log } = await startServer(env, ATHLETE)
 
@@ -1933,5 +2061,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, "the lengths counted" and its pace line drawn; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call')
 }

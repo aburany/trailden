@@ -13,6 +13,13 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   ``START`` and ``DAYS`` are what the made-up athlete was made with: the made-up plan says which of its
   workouts is the run with a car drive and which the virtual ride (``madeup.PlannedWorkout.variant``). Prints
   what it made and found, as JSON (ids only).
+- ``lengths-swim EMAIL START DAYS``: one more pool swim, nine days before today at an hour the made-up plan
+  never uses: **worked out from its lengths** (swim records fix, part 1), as most real pool files are (60
+  lengths of 25 m and six rests at the wall in ``length`` messages, a pool length, records with no distance
+  and no speed). Stored and processed through the real store path and jobs, like ``setup``'s files, so its
+  streams file, efforts and records are real. The made-up athlete's own pool swims are left as they are (no
+  lengths). Run once, after ``setup``. Prints its id, what the pages must show of it (made-up known answers)
+  and the workout with the most records now (never this one), as JSON.
 - ``pending EMAIL``: a records mark with its job waiting, and a worker that answers: the pages say "updating".
 - ``stalled EMAIL``: a records mark and no job: the pages say "stuck".
 - ``clear EMAIL``: no mark, no waiting job of the athlete, a worker that answers: nothing to say.
@@ -57,7 +64,7 @@ from django.db import connection, transaction
 from django.db.models import Count
 from django.utils import timezone
 
-from trailden_engine.testing.synth import Leg, Scenario, to_fit, to_gpx, to_tcx
+from trailden_engine.testing.synth import Leg, Scenario, pool_lengths, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
 from trailden_web.training import (
     activities_read,
@@ -215,13 +222,71 @@ def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
             "strength": by_sport["strength"].id, "records": _most_records(athlete), **by_hand}
 
 
-def _most_records(athlete: Athlete) -> int:
-    """The workout with the most record entries (its badges at the time)."""
+def _most_records(athlete: Athlete, but: int | None = None) -> int:
+    """The workout with the most record entries (its badges at the time); never ``but``."""
     found = (Achievement.objects.of(athlete).filter(retired_at__isnull=True, activity__isnull=False)
+             .exclude(activity_id=but)
              .values("activity_id").annotate(entries=Count("id")).order_by("-entries", "activity_id").first())
     if found is None:
         raise SystemExit("the made-up athlete has no records")
     return int(found["activity_id"])
+
+
+# The pool swim with lengths (swim records fix, part 1). Every value is made up; the known answers below
+# follow from the legs: a warm-up of 8 lengths in 24 s each and 45 s at the wall, five sets of 8 lengths in
+# 19 s each with 30 s at the wall after each, 12 lengths in 23 s each to end with.
+LENGTHS_DAYS_BACK = 9  # older than the "new in the last 7 days" list
+LENGTHS_HOUR = 4  # the made-up plan's earliest start is 05:40 (UTC), its latest 23:15
+LENGTHS_CLEAR_S = 3600.0  # nothing of the plan may start this near it
+LENGTHS_POOL_M = 25.0
+LENGTHS_RESTS_S = ((192, 237), (389, 419), (571, 601), (753, 783), (935, 965), (1117, 1147))
+LENGTHS_ELAPSED_S = 1423
+LENGTHS_ANSWERS = {  # effort -> (swim time, race clock), in seconds
+    "distance:100m": (76, 76), "distance:400m": (304, 334), "distance:1500m": (1228, 1423),
+}
+
+
+def _lengths_scenario(when: datetime) -> Scenario:
+    rest_45, rest_30 = Leg(45, 0.0, heart_rate=128), Leg(30, 0.0, heart_rate=134)
+    parts: tuple[Leg, ...] = (*pool_lengths(8, LENGTHS_POOL_M, 24, heart_rate=122), rest_45)
+    for _ in range(5):
+        parts += (*pool_lengths(8, LENGTHS_POOL_M, 19, heart_rate=152), rest_30)
+    parts += pool_lengths(12, LENGTHS_POOL_M, 23, heart_rate=126)
+    # As a real pool watch writes it: no distance and no speed in the records, each length's own timestamp
+    # written a little after its end.
+    return Scenario(parts, "swimming", "lap_swimming", start=when, origin=None, start_altitude_m=None,
+                    lengths=True, pool_length_m=LENGTHS_POOL_M, device_distance=False, device_speed=False,
+                    length_stamp_late_s=2, serial_number=3_100_007_005)
+
+
+def lengths_swim(athlete: Athlete, start: date, span: int) -> dict[str, object]:
+    home = days.home_zone_of(athlete)
+    day = timezone.now().astimezone(home).date() - timedelta(days=LENGTHS_DAYS_BACK)
+    when = datetime.combine(day, time(LENGTHS_HOUR, 0, MARK_SECOND), tzinfo=UTC)
+    planned = [*(p.scenario.start for p in madeup.plan(start=start, days=span)),
+               *(p.start for p in madeup.plan_entered(start=start, days=span))]
+    if any(abs((other - when).total_seconds()) < LENGTHS_CLEAR_S for other in planned):
+        raise SystemExit("a made-up workout starts near the pool swim with lengths")
+    efforts_before = BestEffort.objects.of(athlete).count()
+    workouts_before = Activity.objects.of(athlete).count()
+    batch = batches.open_batch(athlete, ConnectionKind.MADE_UP)
+    store.store_file(athlete, to_fit(_lengths_scenario(when)), batch, source_id="browser-check-lengths")
+    batches.close_batch(athlete, batch)
+    call_command("procrastinate", "worker", "--one-shot")
+    clear(athlete)
+    activity = Activity.objects.of(athlete).get(start_time=when)
+    # One new workout of its own (joined to none), worked out from its lengths; nothing else was worked out
+    # again (the pending workout stays pending).
+    alone = ActivitySource.objects.of(athlete).filter(activity=activity).count() == 1
+    if not alone or Activity.objects.of(athlete).count() != workouts_before + 1:
+        raise SystemExit("the pool swim with lengths is not a workout of its own")
+    if BestEffort.objects.of(athlete).count() != efforts_before + 1:
+        raise SystemExit("storing the pool swim with lengths worked another workout out again")
+    if (activity.distance_source, activity.distance_m) != ("lengths", 60 * LENGTHS_POOL_M):
+        raise SystemExit("the pool swim was not worked out from its lengths")
+    return {"lengths": activity.pk, "lengths_day": day.isoformat(), "lengths_elapsed_s": LENGTHS_ELAPSED_S,
+            "lengths_rests_s": LENGTHS_RESTS_S, "lengths_answers": LENGTHS_ANSWERS,
+            "records": _most_records(athlete, but=activity.pk)}
 
 
 def noroute(athlete: Athlete, activity_id: int) -> None:
@@ -342,6 +407,8 @@ def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
         print(json.dumps(setup(athlete, date.fromisoformat(rest[0]), int(rest[1]))))
+    elif mode == "lengths-swim":
+        print(json.dumps(lengths_swim(athlete, date.fromisoformat(rest[0]), int(rest[1]))))
     elif mode == "noroute":
         noroute(athlete, int(rest[0]))
     elif mode == "unroute":

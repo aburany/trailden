@@ -1211,9 +1211,41 @@ One command counts what your swims' files hold:
 It was made when your swim records looked wrong (12 Dec). What it showed: almost every pool swim keeps its
 distance only in its `length` messages, and the app took the distance from the records alone, so those swims
 had no distance and no best efforts. **Since v0.3.8 (engine 0.1.2) a pool swim is worked out from its
-lengths.** Run the check again once the update's recompute is through (the status page, or the notice at the
-top of the pages, says when): the times from the lengths should then read "same" against the stored ones, and
-no pool swim should make a distance "with no stored effort".
+lengths.**
+
+### After the update to v0.3.8: two commands
+
+The update reads every workout's file again (the engine is a new one). Wait until that is through: the status
+page shows no files waiting, and the notice at the top of the pages is gone. Then run both, and **paste all
+that both print** into the chat (counts and fixed words only):
+
+    ops/manage.sh merge_audit
+    ops/manage.sh swim_check
+
+**`merge_audit`: the same workouts as after your import of 11 Dec.** Put it next to that import's end (or
+the `merge_audit` you ran then):
+
+- `workouts stored` and every line under `the merge: the rule over the stored workouts` down to `files not
+  read by the engine`: **the same numbers** (the workouts, the five kinds, the primaries). The fix joins and
+  splits nothing.
+- The five counts under `the merge against the stored workouts`, `files waiting to be read` and `files that
+  failed in a job`: **all 0**, and the last line should say the check is final. If a count is above 0, see
+  "When to repair" above (one plain `ops/manage.sh recompute`).
+- `files the engine refused`: **the same number as on 11 Dec.** Every file was read again, by a reader that
+  now also reads the lengths: a higher number means the new reader refuses a file the old one read. Say so.
+- The `counted, not joined` lines: the same, **except that three of them may trade a few counts for pool
+  swims**: `fuzzy_files_of_two_sources`, `fuzzy_file_and_entered_of_two_sources` and `overlap_of_two_sources`.
+  They count pairs of workouts from your two exports that are near each other in time and were never joined:
+  as "fuzzy" when their distances agree (or neither has one), as an "overlap" when they don't. A pool swim had
+  no distance before and has one now, so such a pair can move from one line to the other. **The three lines
+  together add up to the same number as on 11 Dec.** Nothing is wrong when they trade; say so if the sum
+  differs.
+
+**`swim_check`**: the times from the lengths should read "same" against the stored ones, no pool swim should
+make a distance "with no stored effort", and the lengths of every file should be laid on the clock (see below:
+if "can't" is above 0, those swims have swim times and no race clock).
+
+### What `swim_check` reads and prints
 
 It **changes nothing**: it reads the database (in a read-only transaction) and each swim's stored file, one at
 a time (at most 500, newest first, a progress line every 50), and queues no job. It prints **counts and fixed

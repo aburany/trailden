@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -36,6 +39,7 @@ from trailden_web.training import (
     thresholds,
 )
 from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.management.commands import import_both
 from trailden_web.training.merge import Member
 from trailden_web.training.models import (
     Achievement,
@@ -49,6 +53,8 @@ from trailden_web.training.models import (
 )
 
 OLD = "0.1.1"  # the engine before the lengths were read
+# A path: the merge's whole printout before and after the update's recompute, written there (to paste).
+AUDIT_DUMP = os.environ.get("TRAILDEN_POOL_AUDIT_DUMP")
 STRAVA, GARMIN = ConnectionKind.STRAVA_ARCHIVE, ConnectionKind.GARMIN_EXPORT
 CLEAN = {merge.NEEDS_MERGE: 0, "stored_together_against_the_rule": 0, "primary_not_the_rules": 0,
          "workouts_with_files_and_no_primary": 0, "read_files_in_no_workout": 0}
@@ -216,27 +222,40 @@ def recompute(*args: str) -> str:
     return out.getvalue()
 
 
+def merge_printout(athlete: Athlete) -> str:
+    """All that ``ops/manage.sh merge_audit`` prints."""
+    out = io.StringIO()
+    call_command("merge_audit", "--athlete-id", str(athlete.pk), stdout=out)
+    return out.getvalue()
+
+
 @pytest.mark.django_db
 def test_the_updates_recompute_reads_every_pool_swim_again_and_the_merge_does_not_move(
         athlete: Athlete) -> None:
     """As after the update: every row is of the engine before (0.1.1), the pool swims without a distance. One
     plain recompute (the update's ``recompute --defer`` and its jobs) ends with no job left, the merge's check
     all 0, the same workouts with the same files and primaries, and the pool swims worked out from their
-    lengths."""
+    lengths. All that ``merge_audit`` prints is the same before and after, line for line: also the "counted,
+    not joined" line of two pool files of two exports that are one swim by their times alone (two recordings:
+    other bytes, another file_id). Neither had a distance before and both have the lengths' now, so the pair
+    is counted as before."""
     same = pool(T0)  # the same bytes in both exports
     twin_garmin = pool(T0 + days(1), serial_number=3_400_000_077)  # one recording in two files (one file_id)
     twin_strava = pool(T0 + days(1), serial_number=3_400_000_077, product_name="another copy")
-    keep(athlete, GARMIN, same, twin_garmin, pool(T0 + days(2), count=64))
-    keep(athlete, STRAVA, same, twin_strava, run(T0 + days(3)), lake(T0 + days(4)))
+    # One swim on two watches: 100 m, the same times, nothing else in common. Counted, never joined.
+    near_garmin = pool(T0 + days(5), count=4, serial_number=3_400_000_101)
+    near_strava = pool(T0 + days(5), count=4, serial_number=3_400_000_202)
+    keep(athlete, GARMIN, same, twin_garmin, pool(T0 + days(2), count=64), near_garmin)
+    keep(athlete, STRAVA, same, twin_strava, run(T0 + days(3)), lake(T0 + days(4)), near_strava)
     run_jobs()
     assert merge_entered.audit(athlete.pk) == CLEAN
-    assert Activity.objects.of(athlete).count() == 5
+    assert Activity.objects.of(athlete).count() == 7
     # The state the update finds: rows of the engine before, pool swims with no distance and no efforts.
     pools = Activity.objects.of(athlete).filter(sub_sport="lap_swimming")
-    assert pools.count() == 3
+    assert pools.count() == 5
     pools.update(distance_m=None, distance_source="none", avg_speed_mps=None)
     pool_files = RawFile.objects.of(athlete).filter(source__activity__in=pools)
-    assert pool_files.count() == 4  # the twin's workout has two
+    assert pool_files.count() == 6  # the twin's workout has two
     pool_files.update(read_distance_m=None)
     for model in (Activity, ActivityCurves, ActivityLoad, BestEffort, ActivityRoute, RawFile, Achievement):
         model.objects.of(athlete).update(engine_version=OLD)  # type: ignore[attr-defined]
@@ -249,6 +268,8 @@ def test_the_updates_recompute_reads_every_pool_swim_again_and_the_merge_does_no
     samples = dict(RawFile.objects.of(athlete).values_list("sha256", "read_samples"))
     starts = dict(RawFile.objects.of(athlete).values_list("sha256", "read_start"))
     stored_rule = merge_entered.stored_decision(athlete.pk).summary()
+    assert dict(stored_rule)[f"counted, not joined: {merge.FUZZY_FILES}"] == 1
+    printed_before = merge_printout(athlete)
     assert records_read.freshness(athlete).outdated
 
     assert recompute("--defer") == f"athlete {athlete.pk}: job saved\n"
@@ -259,6 +280,12 @@ def test_the_updates_recompute_reads_every_pool_swim_again_and_the_merge_does_no
     assert dict(RawFile.objects.of(athlete).values_list("sha256", "read_samples")) == samples
     assert dict(RawFile.objects.of(athlete).values_list("sha256", "read_start")) == starts
     assert merge_entered.stored_decision(athlete.pk).summary() == stored_rule
+    printed_after = merge_printout(athlete)
+    if AUDIT_DUMP:
+        Path(AUDIT_DUMP).write_text(f"===== before the recompute =====\n{printed_before}"
+                                    f"===== after the recompute and its jobs =====\n{printed_after}")
+    assert printed_after == printed_before  # every line: the totals, the tiers, the primaries, the counted
+    assert printed_after.rstrip("\n").endswith(import_both.FINAL)
     assert records_read.freshness(athlete).up_to_date
     for model in (Activity, ActivityCurves, ActivityLoad, BestEffort, ActivityRoute, RawFile):
         versions = set(model.objects.of(athlete).values_list("engine_version", flat=True))  # type: ignore[attr-defined]
@@ -267,8 +294,9 @@ def test_the_updates_recompute_reads_every_pool_swim_again_and_the_merge_does_no
     assert set(current.values_list("engine_version", flat=True)) == {ENGINE_VERSION}
     # The pool swims are worked out from their lengths now; all three files of them have the distance.
     assert sorted(pools.values_list("distance_m", "distance_source")) == [
-        (200.0, "lengths"), (200.0, "lengths"), (1600.0, "lengths")]
-    assert sorted(pool_files.values_list("read_distance_m", flat=True)) == [200.0, 200.0, 200.0, 1600.0]
+        (100.0, "lengths"), (100.0, "lengths"), (200.0, "lengths"), (200.0, "lengths"), (1600.0, "lengths")]
+    assert sorted(pool_files.values_list("read_distance_m", flat=True)) == [
+        100.0, 100.0, 200.0, 200.0, 200.0, 1600.0]
     long_swim = pools.get(distance_m=1600.0)
     assert clocks(athlete, long_swim)["distance:1500m"] == (1200.0, 1200.0 + 14 * 30)
     assert entries(athlete, "distance:1500m") == [(long_swim.pk, 1200.0, 1620.0, 1)]
@@ -317,6 +345,47 @@ def test_the_merges_joins_and_primaries_do_not_read_a_files_distance() -> None:
     assert merge.decide(tied).groups[0].primary.ref == "2"
     after = [member("1", STRAVA, "bb", distance=200.0), member("2", STRAVA, "aa", distance=200.0)]
     assert merge.decide(after).groups[0].primary.ref == "2"
+
+
+def counted(decision: merge.Decision) -> dict[str, int]:
+    """The "counted, not joined" lines above 0."""
+    return {label.removeprefix("counted, not joined: "): value for label, value in decision.summary()
+            if label.startswith("counted, not joined: ") and value}
+
+
+def test_the_counted_lines_a_pool_files_distance_can_move() -> None:
+    """The one thing of the merge's printout that reads a file's distance: whether two workouts of two exports
+    that are near each other in time are counted as "fuzzy" (the distances agree within 5 %, or neither has
+    one) or as an "overlap" (they don't). A pool file had no distance before and has the lengths' now, so a
+    pair with one such file can change its line. Nothing is joined either way: the workouts, the tiers and the
+    primaries are the same."""
+    def pair(distance: float | None, other: Member) -> merge.Decision:
+        # A pool file of Garmin's and something of Strava's at the same time, with nothing else in common.
+        return merge.decide([member("1", GARMIN, "aa", distance=distance, serial=101), other])
+
+    def unjoined(decision: merge.Decision) -> list[tuple[tuple[str, ...], str, str]]:
+        return [(group.refs, group.primary.ref, group.tier) for group in decision.groups]
+
+    cases = (
+        # Strava's copy is a file with a distance of its own (no lengths in it: a TCX, say): the two did not
+        # agree (none against 200 m), and agree now.
+        (member("2", STRAVA, "bb", distance=200.0, serial=None), {merge.OVERLAP_OTHER_SOURCE: 1},
+         {merge.FUZZY_FILES: 1}),
+        # Strava's copy is a file with no distance at all: they agreed (none, none), and don't now.
+        (member("2", STRAVA, "bb", distance=None, serial=None), {merge.FUZZY_FILES: 1},
+         {merge.OVERLAP_OTHER_SOURCE: 1}),
+        # Strava has the swim only as a row of its list, with a distance.
+        (Member(ref="2", source=STRAVA.value, entered=True, start=1000.0, elapsed_s=190.0, family="swim",
+                distance_m=200.0), {merge.OVERLAP_OTHER_SOURCE: 1}, {merge.FUZZY_FILE_AND_ENTERED: 1}),
+        # Two pool files with lengths (two watches): neither had a distance, both have the same now.
+        (member("2", STRAVA, "bb", distance=None, serial=202), {merge.FUZZY_FILES: 1}, None),
+    )
+    for other, before, after in cases:
+        was = pair(None, other)
+        now = pair(200.0, replace(other, distance_m=200.0) if after is None else other)
+        assert (counted(was), counted(now)) == (before, before if after is None else after)
+        assert unjoined(was) == unjoined(now)
+        assert len(was.groups) == 2  # never joined
 
 
 @pytest.mark.django_db
