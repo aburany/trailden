@@ -1,23 +1,25 @@
 """The swim check (``trailden-web swim_check``): every count it prints, with a known answer; that it changes
 nothing; its limit and progress lines; its refusals; and the counting of one FIT file (``fit_facts``).
 
-The made-up season (``season``), stored through the real paths and read by the real jobs; every value made up:
+The made-up season (``season``), stored through the real paths and read by the real jobs; every value made up.
+Since engine 0.1.2 a pool swim with lengths is worked out from them, so it has its efforts whatever its
+records carry:
 
 =====  ==================  ======================  ====  =======  ===========  ======  ==================
 swim   file                source                  year  records  lengths      pool    stored efforts
 =====  ==================  ======================  ====  =======  ===========  ======  ==================
 A      pool FIT            garmin_export           2026  dist.    64 / 3 rest  25 m    100, 400, 1500
-B      pool FIT            garmin_export           2025  none     66 / 2 rest  25 yd   none
+B      pool FIT            garmin_export           2025  none     66 / 2 rest  25 yd   100, 400, 1500
 C      pool FIT            strava_archive          2026  dist.    12 / 0       50 m    100, 400
-D      pool FIT (no lens)  strava_archive          2024  dist.    none         none    100, 400
-E      pool FIT            both exports (same)     2024  none     48 / 1 rest  33.33   none
-F      open water FIT      garmin_export           2019  dist.    none         none    100, 400
-G      open water GPX      strava_archive          2018  -        -            -       100, 400
-H      TCX "Other", swim   strava_archive          2018  -        -            -       100, 400
+D      pool FIT (no lens)  strava_archive          2024  dist.    none         none    100, 400 (no race)
+E      pool FIT            both exports (same)     2024  none     48 / 1 rest  33.33   100, 400, 1500
+F      open water FIT      garmin_export           2019  dist.    none         none    100, 400 (no race)
+G      open water GPX      strava_archive          2018  -        -            -       100, 400 (no race)
+H      TCX "Other", swim   strava_archive          2018  -        -            -       100, 400 (no race)
        by his own change
 I      pool FIT, its       garmin_export           2023  dist.    20 / 0       25 m    100, 400
        stored file gone
-J      pool FIT, its       garmin_export           2023  none     20 / 0       25 m    none
+J      pool FIT, its       garmin_export           2023  none     20 / 0       25 m    100, 400
        stored file changed
 K      by hand, no file    strava_archive          2024  -        -            -       none
 =====  ==================  ======================  ====  =======  ===========  ======  ==================
@@ -26,22 +28,25 @@ Not swims: a run, and an open-water FIT he changed to a run (counted as left out
 (``test_a_swim_file_that_is_neither_lap_swimming_nor_with_gps_is_other``): a "generic" swim without positions.
 
 The times from the lengths (whole lengths: 4, 16 and 60 of 25 m; 5, 18 and 66 of 25 yd; 2 and 8 of 50 m; 3, 12
-and 45 of 33.33 m), swim time / race clock in seconds, against the stored efforts:
+and 45 of 33.33 m), swim time / race clock in seconds, and the stored ones (the effort's value is swim time,
+its race clock is stored next to it), which are the same:
 
-=====  ===================  ===================  ====================  ==========================
-swim   100 m                400 m                1500 m                stored 100 / 400 / 1500
-=====  ===================  ===================  ====================  ==========================
-A      80 / 80              320 / 320            1200 / 1245 (3 rests)  80 / 320 / 1245
-B      100 / 100            360 / 360            1320 / 1350 (2 rests)  none
-C      80 / 80              320 / 320            (600 m only)           80 / 320 / none
-E      75 / 75              300 / 300            1125 / 1140 (1 rest)   none
-=====  ===================  ===================  ====================  ==========================
+=====  ===================  ===================  ====================
+swim   100 m                400 m                1500 m
+=====  ===================  ===================  ====================
+A      80 / 80              320 / 320            1200 / 1245 (3 rests)
+B      100 / 100            360 / 360            1320 / 1350 (2 rests)
+C      80 / 80              320 / 320            (600 m only)
+E      75 / 75              300 / 300            1125 / 1140 (1 rest)
+I, J   80 / 80              320 / 320            (500 m only; not read by the check)
+=====  ===================  ===================  ====================
 
-So against the stored efforts: A and C the same (within 1 s) at 100 and 400 m, A faster at 1500 m on swim
-time and the same on the race clock; B and E make all three with no stored effort. The stored records: I
-holds 100 and 400 m (80 and 320 s, tied with A, C and D in whole seconds: the earliest stays ahead), A holds
-1500 m; all pool. The best times from the lengths (E's) beat all three on both clocks. I and J have lengths
-but are not read: 2 pool files left out of the times from the lengths.
+So against the stored ones every pool swim with lengths that is read (A, B, C, E) reads the same on both
+clocks, and none makes a distance without a stored effort. The stored records: E holds all three (75, 300
+and 1125 s of swim time); all pool; the swims with GPS (F, G, H) set none. The best times from the lengths
+are E's own, so they beat nothing (equalling is not beating), on swim time against the record and on the race
+clock against the best stored race clock. I and J have lengths but are not read: 2 pool files left out of the
+times from the lengths.
 """
 
 from __future__ import annotations
@@ -148,18 +153,28 @@ def season(athlete: Athlete) -> dict[str, Activity]:
 
 Clocks = tuple[tuple[int, int, int], tuple[int, int, int]]  # (faster, same, slower) on swim time, race clock
 NOTHING: tuple[Clocks, Clocks, Clocks] = (((0, 0, 0), (0, 0, 0)),) * 3
-SEASON_AGAINST: tuple[Clocks, Clocks, Clocks] = (
-    ((0, 2, 0), (0, 2, 0)), ((0, 2, 0), (0, 2, 0)), ((1, 0, 0), (0, 1, 0)))  # A and C; A alone at 1500 m
+
+
+def same(hundred: int, four_hundred: int, fifteen_hundred: int) -> tuple[Clocks, Clocks, Clocks]:
+    """That many pool swims read the same on both clocks, per distance."""
+    return (((0, hundred, 0), (0, hundred, 0)), ((0, four_hundred, 0), (0, four_hundred, 0)),
+            ((0, fifteen_hundred, 0), (0, fifteen_hundred, 0)))
 
 
 def block(name: str, workouts: int, read: int = 0, fit: int = 0, not_read: str = "0",
           distance: tuple[int, int] = (0, 0), lengths: tuple[int, int, int] = (0, 0, 0),
           pools: tuple[int, int, int, int] = (0, 0, 0, 0), efforts: tuple[int, int, int] = (0, 0, 0), *,
-          missing: tuple[int, int, int] = (0, 0, 0),
-          against: tuple[Clocks, Clocks, Clocks] = NOTHING) -> list[str]:
-    """One group's lines, as the module text's tables say they must read: ``missing``, the pool swims whose
-    lengths make 100, 400, 1500 m with no stored effort; ``against``, per distance, the pool swims whose time
-    from the lengths is faster, the same or slower than their stored effort, on each clock."""
+          races: tuple[int, int, int] = (0, 0, 0), missing: tuple[int, int, int] = (0, 0, 0),
+          against: tuple[Clocks, Clocks, Clocks] = NOTHING, fields: tuple[int, int, int] | None = None,
+          laid: tuple[int, int] | None = None) -> list[str]:
+    """One group's lines, as the module text's tables say they must read: ``races``, the workouts with a
+    stored race clock; ``missing``, the pool swims whose lengths make 100, 400, 1500 m with no stored effort;
+    ``against``, per distance, the pool swims whose time from the lengths is faster, the same or slower than
+    their stored one, on each clock; ``fields``, the active lengths with a start, an elapsed and a timer time
+    (all of them when left out); ``laid``, the files whose lengths can and can't be laid on the clock (all
+    can when left out)."""
+    fields = (lengths[1],) * 3 if fields is None else fields
+    laid = (lengths[0], 0) if laid is None else laid
     compared = [f"    {words}: swim time (rests out) {sum(swim)} = {swim[0]} / {swim[1]} / {swim[2]}; "
                 f"race clock (rests in) {sum(race)} = {race[0]} / {race[1]} / {race[2]}"
                 for words, (swim, race) in zip(("100 m", "400 m", "1500 m"), against, strict=True)]
@@ -170,13 +185,19 @@ def block(name: str, workouts: int, read: int = 0, fit: int = 0, not_read: str =
         f"  FIT files whose records carry a distance: {distance[0]}; carry none: {distance[1]}",
         f"  FIT files with length messages: {lengths[0]}; their lengths: active {lengths[1]}, idle (rest) "
         f"{lengths[2]}",
+        f"  of the active lengths, with a start time: {fields[0]}; with an elapsed time: {fields[1]}; with a "
+        f"timer time: {fields[2]}",
+        f"  FIT files whose lengths can be laid on the clock (start and elapsed time, in order): {laid[0]}; "
+        f"can't: {laid[1]}",
         f"  FIT files whose session names a pool length: {sum(pools)} (25 m {pools[0]}, 50 m {pools[1]}, "
         f"25 yd {pools[2]}, other {pools[3]})",
         f"  workouts with a stored best effort: 100 m {efforts[0]}, 400 m {efforts[1]}, 1500 m {efforts[2]}",
+        f"  of them, with a stored race clock next to it: 100 m {races[0]}, 400 m {races[1]}, 1500 m "
+        f"{races[2]}",
         f"  pool swims whose active lengths make it, with no stored effort: 100 m {missing[0]}, 400 m "
         f"{missing[1]}, 1500 m {missing[2]}",
-        "  pool swims with a stored effort and a time from the lengths; that time faster / same (within 1 s) "
-        "/ slower:",
+        "  pool swims with a stored time and a time from the lengths; that time faster / same (within 1 s) / "
+        "slower (swim time against the stored effort, race clock against the stored race clock):",
         *compared,
     ]
 
@@ -189,6 +210,8 @@ def all_time(holders: tuple[str, str, str], beats: tuple[tuple[str, str], ...], 
     return ["ALL-TIME BEST (the stored swim records, as the records page shows them)",
             f"  the stored records are up to date: {fresh}",
             *(f"  {w}: held by: {holder}" for w, holder in zip(words, holders, strict=True)),
+            "  the best time from the pool swims' lengths: swim time against the stored record, race clock "
+            "against the best stored race clock of the pool swims",
             *(f"  {w}: the best time from the pool swims' lengths beats it: swim time (rests out) {swim}; "
               f"race clock (rests in) {race}" for w, (swim, race) in zip(words, beats, strict=True)),
             f"  pool swims whose files were not read (left out of the times from the lengths): {unread}"]
@@ -205,41 +228,46 @@ SEASON_REPORT = [
     "files to read (each workout's primary, newest first, at most 500): 10",
     f"files read: 8; not read: {TAMPERED}",
     "",
-    *all_time(("pool", "pool", "pool"), (("yes", "yes"),) * 3, unread=2),
+    *all_time(("pool", "pool", "pool"), (("no", "no"),) * 3, unread=2),
     "",
     "BY KIND",
-    *block("pool", 7, 5, 5, TAMPERED, (3, 2), (4, 190, 6), (1, 1, 1, 1), (4, 4, 1), missing=(2, 2, 2),
-           against=SEASON_AGAINST),
+    *block("pool", 7, 5, 5, TAMPERED, (3, 2), (4, 190, 6), (1, 1, 1, 1), (7, 7, 3), races=(6, 6, 3),
+           against=same(4, 4, 3)),
     *block("with GPS", 3, 3, 1, distance=(1, 0), efforts=(3, 3, 0)),
     *block("other", 1),
     "",
     "BY YEAR (of the workout's local day)",
     *block("2018", 2, 2, 0, efforts=(2, 2, 0)),
     *block("2019", 1, 1, 1, distance=(1, 0), efforts=(1, 1, 0)),
-    *block("2023", 2, not_read=TAMPERED, efforts=(1, 1, 0)),
-    *block("2024", 3, 2, 2, distance=(1, 1), lengths=(1, 48, 1), pools=(0, 0, 0, 1), efforts=(1, 1, 0),
-           missing=(1, 1, 1)),
-    *block("2025", 1, 1, 1, distance=(0, 1), lengths=(1, 66, 2), pools=(0, 0, 1, 0), missing=(1, 1, 1)),
+    *block("2023", 2, not_read=TAMPERED, efforts=(2, 2, 0), races=(2, 2, 0)),
+    *block("2024", 3, 2, 2, distance=(1, 1), lengths=(1, 48, 1), pools=(0, 0, 0, 1), efforts=(2, 2, 1),
+           races=(1, 1, 1), against=same(1, 1, 1)),
+    *block("2025", 1, 1, 1, distance=(0, 1), lengths=(1, 66, 2), pools=(0, 0, 1, 0), efforts=(1, 1, 1),
+           races=(1, 1, 1), against=same(1, 1, 1)),
     *block("2026", 2, 2, 2, distance=(2, 0), lengths=(2, 76, 3), pools=(1, 1, 0, 0), efforts=(2, 2, 1),
-           against=SEASON_AGAINST),
+           races=(2, 2, 1), against=same(2, 2, 1)),
     "",
     "BY SOURCE AND FORMAT (of the workout's primary file)",
-    *block("garmin_export fit", 5, 3, 3, TAMPERED, (2, 1), (2, 130, 5), (1, 0, 1, 0), (3, 3, 1),
-           missing=(1, 1, 1),
-           against=(((0, 1, 0), (0, 1, 0)), ((0, 1, 0), (0, 1, 0)), ((1, 0, 0), (0, 1, 0)))),
+    *block("garmin_export fit", 5, 3, 3, TAMPERED, (2, 1), (2, 130, 5), (1, 0, 1, 0), (5, 5, 2),
+           races=(4, 4, 2), against=same(2, 2, 2)),
     *block("garmin_export+strava_archive fit", 1, 1, 1, distance=(0, 1), lengths=(1, 48, 1),
-           pools=(0, 0, 0, 1), missing=(1, 1, 1)),
+           pools=(0, 0, 0, 1), efforts=(1, 1, 1), races=(1, 1, 1), against=same(1, 1, 1)),
     *block("strava_archive fit", 2, 2, 2, distance=(2, 0), lengths=(1, 12, 0), pools=(0, 1, 0, 0),
-           efforts=(2, 2, 0), against=(((0, 1, 0), (0, 1, 0)), ((0, 1, 0), (0, 1, 0)), NOTHING[2])),
+           efforts=(2, 2, 0), races=(1, 1, 0), against=same(1, 1, 0)),
     *block("strava_archive gpx", 1, 1, 0, efforts=(1, 1, 0)),
     *block("strava_archive tcx", 1, 1, 0, efforts=(1, 1, 0)),
     *block("no file", 1),
 ]
 
 # The stored best efforts of the season, by letter (the table): what the counts above read.
-SEASON_EFFORTS = {"A": {"100m", "400m", "1500m"}, "B": set(), "C": {"100m", "400m"}, "D": {"100m", "400m"},
-                  "E": set(), "F": {"100m", "400m"}, "G": {"100m", "400m"}, "H": {"100m", "400m"},
-                  "I": {"100m", "400m"}, "J": set(), "K": set()}
+EVERY = {"100m", "400m", "1500m"}
+SHORT = {"100m", "400m"}
+SEASON_EFFORTS = {"A": EVERY, "B": EVERY, "C": SHORT, "D": SHORT, "E": EVERY, "F": SHORT, "G": SHORT,
+                  "H": SHORT, "I": SHORT, "J": SHORT, "K": set()}
+# Each pool swim's stored times: (swim time, race clock) for 100, 400 and 1500 m (the module text's table).
+SEASON_CLOCKS = {"A": ((80, 80), (320, 320), (1200, 1245)), "B": ((100, 100), (360, 360), (1320, 1350)),
+                 "C": ((80, 80), (320, 320), None), "E": ((75, 75), (300, 300), (1125, 1140)),
+                 "I": ((80, 80), (320, 320), None), "J": ((80, 80), (320, 320), None)}
 
 
 def checked(*args: str) -> list[str]:
@@ -259,19 +287,22 @@ def test_every_count_of_the_season_has_its_known_answer(athlete: Athlete) -> Non
     assert BestEffort.objects.of(athlete).get(activity=found["H"]).family == "swim"
     assert BestEffort.objects.of(athlete).get(activity=found["away"]).family == "run"
     assert [found[letter].indoor for letter in "ABCDEFGH"] == [True] * 5 + [False] * 3
-    # The stored times the comparisons read (the table), and the stored records: the best stored effort of
-    # each distance, in whole seconds, held by the earliest of those that tie.
-    assert stored_seconds(athlete, found["A"]) == pytest.approx((80, 320, 1245), abs=0.01)
-    assert stored_seconds(athlete, found["C"])[:2] == pytest.approx((80, 320), abs=0.01)
-    assert stored_seconds(athlete, found["C"])[2] is None
-    for name, holder in (("100m", "I"), ("400m", "I"), ("1500m", "A")):
+    # The stored times the comparisons read (the table): swim time is the effort's value, the race clock is
+    # next to it; the pool swim without lengths and the swims with GPS have no race clock.
+    for letter, clocks in SEASON_CLOCKS.items():
+        assert stored_clocks(athlete, found[letter]) == tuple(
+            None if pair is None else pytest.approx(pair, abs=0.01) for pair in clocks), letter
+    for letter in "DFGH":
+        assert all(pair is None or pair[1] is None for pair in stored_clocks(athlete, found[letter])), letter
+    # The stored records: E's swim times, with its race clock next to each; no swim with GPS is in a list.
+    for name, clocks in zip(("100m", "400m", "1500m"), SEASON_CLOCKS["E"], strict=True):
         record = Achievement.objects.of(athlete).get(retired_at__isnull=True, family="swim", period="all",
                                                      effort=f"distance:{name}", rank_now=1)
-        assert record.activity_id == found[holder].pk, name
-        best = min(round(effort["value"]) for data in BestEffort.objects.of(athlete).filter(family="swim")
-                   .values_list("data", flat=True) for effort in data["efforts"]
-                   if effort["code"] == f"distance:{name}")
-        assert round(record.value) == best, name
+        assert record.activity_id == found["E"].pk, name
+        assert (record.value, record.race_s) == pytest.approx(clocks, abs=0.01), name
+    with_gps = [found[letter].pk for letter in "FGH"]
+    assert not Achievement.objects.of(athlete).filter(retired_at__isnull=True, activity_id__in=with_gps,
+                                                      effort__startswith="distance:").exists()
     printed = checked()
     assert printed == SEASON_REPORT
     assert checked("--athlete-id", str(athlete.pk)) == SEASON_REPORT
@@ -286,13 +317,24 @@ def stored_seconds(athlete: Athlete, activity: Activity) -> tuple[float | None, 
     return tuple(found.get(f"distance:{name}") for name in ("100m", "400m", "1500m"))
 
 
-def set_stored(athlete: Athlete, activity: Activity, name: str, seconds: float) -> None:
-    """Write a known time into a workout's stored best effort (the made-up watch writes its record distance
-    from the same legs as its lengths, so the two never differ by themselves)."""
+def stored_clocks(athlete: Athlete, activity: Activity) -> tuple[tuple[float, float | None] | None, ...]:
+    """The stored (swim time, race clock) of a workout for 100, 400 and 1500 m (None: no effort)."""
+    data = BestEffort.objects.of(athlete).get(activity=activity).data
+    found = {effort["code"]: (effort["value"], effort.get("race_s")) for effort in data["efforts"]}
+    return tuple(found.get(f"distance:{name}") for name in ("100m", "400m", "1500m"))
+
+
+def set_stored(athlete: Athlete, activity: Activity, name: str, seconds: float,
+               race: float | None = None) -> None:
+    """Write a known time into a workout's stored best effort, and (when given) a known race clock next to
+    it: the stored times are worked out from the same lengths the check reads, so the two never differ by
+    themselves."""
     row = BestEffort.objects.of(athlete).get(activity=activity)
     data = row.data
     (effort,) = (effort for effort in data["efforts"] if effort["code"] == f"distance:{name}")
     effort["value"] = seconds
+    if race is not None:
+        effort["race_s"] = race
     BestEffort.objects.of(athlete).filter(pk=row.pk).update(data=data)
 
 
@@ -300,16 +342,21 @@ def set_stored(athlete: Athlete, activity: Activity, name: str, seconds: float) 
 def test_the_lengths_against_the_stored_efforts_and_the_stored_records(athlete: Athlete) -> None:
     """Six pool swims, a fast GPS swim and a fast "generic" one, with stored times set by known amounts:
 
-    - P1 to P4: 8 lengths of 25 m in 20 s (100 m from the lengths: 80 s on both clocks), stored 100 m set to
-      80.99 (the same: 0.99 s), 81.0 (the same: 1 s), 81.01 (faster: 1.01 s) and 78.99 (slower: 1.01 s);
-    - P5: the same with a 30 s rest after every 2 lengths: 80 s on swim time, 110 s on the race clock, stored
-      110 (faster on swim time, the same on the race clock);
-    - P6: 60 lengths, its records without a distance: no stored effort; 80, 320 and 1200 s from its lengths;
-    - G1: open water with GPS, 1.8 m/s for 100 s: 100 m in 55.6 s, the stored 100 m record (with GPS);
-    - O1: a "generic" swim without positions, 1.6 m/s for 300 s: the 400 m record (250 s; other).
+    - P1 to P4: 8 lengths of 25 m in 20 s (100 m from the lengths: 80 s on both clocks), the stored 100 m
+      (swim time) set to 80.99 (the same: 0.99 s), 81.0 (the same: 1 s), 81.01 (faster: 1.01 s) and 78.99
+      (slower: 1.01 s); the stored race clock of P2 set to 81.01 (faster) and of P4 to 78.99 (slower);
+    - P5: the same with a 30 s rest after every 2 lengths: 80 s on swim time, 110 s on the race clock; its
+      stored 100 m set to 110, as an engine before 0.1.2 would have stored it (the rests in): faster on swim
+      time; the same on the race clock (its stored race clock, 110, is not touched);
+    - P6: 60 lengths, its stored efforts taken away, as before the lengths were read: it makes 100, 400 and
+      1500 m (80, 320 and 1200 s) with no stored effort;
+    - G1: open water with GPS, 1.8 m/s for 100 s: 100 m in 55.6 s, and in no list (a swim with GPS);
+    - O1: a "generic" swim without positions, 1.6 m/s for 300 s: the 100 and 400 m records (62.5 and 250 s;
+      other).
 
-    No time from the lengths beats the 100 or 400 m record (80 against 56, 320 against 250); there is no
-    1500 m record, so P6's 1500 m beats nothing: no stored best."""
+    No time from the lengths beats the 100 or 400 m record (80 against 63, 320 against 250); there is no
+    1500 m record, so P6's 1500 m beats nothing: no stored best. On the race clock the lengths' best 100 m (80
+    s) does not beat the best stored race clock (78.99); for 400 and 1500 m no pool swim has a stored one."""
     pools = [pool(at(2026, 5, day), 8, 25.0, 20) for day in (4, 5, 6, 7)]
     resting = to_fit(Scenario(pool_lengths(8, 25.0, 20, rest_every=2, rest_s=30), "swimming", "lap_swimming",
                               start=at(2026, 5, 8), origin=None, start_altitude_m=None, lengths=True,
@@ -321,20 +368,27 @@ def test_the_lengths_against_the_stored_efforts_and_the_stored_records(athlete: 
     _, stored = store_all(athlete, *pools, resting, long_swim, gps, generic, kind=GARMIN)
     run_jobs()
     swims = [activity_of(athlete, outcome.raw_file_id) for outcome in stored]
-    assert stored_seconds(athlete, swims[4])[0] == pytest.approx(110, abs=0.01)  # the rests in: 1 rest
-    for activity, seconds in zip(swims[:5], (80.99, 81.0, 81.01, 78.99, 110.0), strict=True):
-        set_stored(athlete, activity, "100m", seconds)
+    assert stored_clocks(athlete, swims[4])[0] == pytest.approx((80, 110), abs=0.01)  # 1 rest in the 110
+    assert stored_clocks(athlete, swims[5]) == tuple(pytest.approx(pair) for pair in (
+        (80, 80), (320, 320), (1200, 1200)))
+    for activity, seconds, race in zip(swims[:5], (80.99, 81.0, 81.01, 78.99, 110.0),
+                                       (None, 81.01, None, 78.99, None), strict=True):
+        set_stored(athlete, activity, "100m", seconds, race)
+    row = BestEffort.objects.of(athlete).get(activity=swims[5])
+    BestEffort.objects.of(athlete).filter(pk=row.pk).update(data={**row.data, "efforts": []})
     with transaction.atomic():
         locks.lock_athlete(athlete.pk)
         records.recompute(athlete.pk)
     printed = checked()
     section = printed.index("ALL-TIME BEST (the stored swim records, as the records page shows them)")
-    assert printed[section:section + 9] == all_time(
-        ("with GPS", "other", "none"), (("no", "no"), ("no", "no"), ("no stored best", "no stored best")))
+    assert printed[section:section + 10] == all_time(
+        ("other", "other", "none"), (("no", "no"), ("no", "no stored best"),
+                                     ("no stored best", "no stored best")))
     kinds = printed[printed.index("BY KIND") + 1:printed.index("BY YEAR (of the workout's local day)") - 1]
     assert kinds == [
         *block("pool", 6, 6, 6, distance=(5, 1), lengths=(6, 100, 3), pools=(6, 0, 0, 0), efforts=(5, 0, 0),
-               missing=(1, 1, 1), against=(((2, 2, 1), (1, 3, 1)), NOTHING[1], NOTHING[2])),
+               races=(5, 0, 0), missing=(1, 1, 1),
+               against=(((2, 2, 1), (1, 3, 1)), NOTHING[1], NOTHING[2])),
         *block("with GPS", 1, 1, 1, distance=(1, 0), efforts=(1, 0, 0)),
         *block("other", 1, 1, 1, distance=(1, 0), efforts=(1, 1, 0))]
 
@@ -365,8 +419,8 @@ def test_a_swim_file_that_is_neither_lap_swimming_nor_with_gps_is_other(athlete:
     printed = checked()
     # It holds the 100 and 400 m records, and no pool swim has lengths to compare.
     section = printed.index("ALL-TIME BEST (the stored swim records, as the records page shows them)")
-    assert printed[section:section + 9] == all_time(("other", "other", "none"),
-                                                    (("no time from lengths",) * 2,) * 3)
+    assert printed[section:section + 10] == all_time(("other", "other", "none"),
+                                                     (("no time from lengths",) * 2,) * 3)
     kinds = printed[printed.index("BY KIND") + 1:printed.index("BY YEAR (of the workout's local day)") - 1]
     assert kinds == [*block("pool", 0), *block("with GPS", 0),
                      *block("other", 1, 1, 1, distance=(1, 0), efforts=(1, 1, 0))]
@@ -437,16 +491,21 @@ def test_no_athlete_is_refused() -> None:
 # ------------------------------------------------------------------ one FIT file (fit_facts)
 
 
-def length(kind: str, start_s: float | None, seconds: float | None, *, end: bool = True) -> dict[str, Any]:
-    """A decoded ``length`` message: its type, its start, its timer time (None: the field is missing)."""
+def length(kind: str, start_s: float | None, seconds: float | None, *, end: bool = True,
+           late_s: float = 11.0) -> dict[str, Any]:
+    """A decoded ``length`` message: its type, its start, its timer time (None: the field is missing) and,
+    with ``end``, its elapsed time (what says when it ended). Its ``timestamp`` is ``late_s`` after its end,
+    as a real watch writes it: the check must not read it."""
     t0 = datetime(2026, 1, 1, tzinfo=UTC)
     message: dict[str, Any] = {"length_type": kind}
     if start_s is not None:
         message["start_time"] = t0 + timedelta(seconds=start_s)
-        if end and seconds is not None:
-            message["timestamp"] = t0 + timedelta(seconds=start_s + seconds)
+        if seconds is not None:
+            message["timestamp"] = t0 + timedelta(seconds=start_s + seconds + late_s)
     if seconds is not None:
         message["total_timer_time"] = seconds
+        if end:
+            message["total_elapsed_time"] = seconds
     return message
 
 
@@ -535,10 +594,21 @@ def test_the_fastest_run_of_lengths_counts() -> None:
 
 
 def test_each_clock_needs_its_own_fields() -> None:
-    # No end of a length: the race clock can't tell how long a run took; swim time still can.
+    # No elapsed time of a length: the race clock can't tell when it ended (its timestamp is not its end);
+    # swim time still can.
     no_ends = swim_check.fit_facts(swim(30, end=False))
     assert (no_ends.race_clock, no_ends.swim_time) == ((None, None, None), (120.0, 480.0, 1800.0))
     assert no_ends.makes == (True, True, True)  # made, whatever the times say
+    assert (no_ends.with_start, no_ends.with_elapsed, no_ends.with_timer, no_ends.laid) == (30, 0, 30, False)
+    whole = swim_check.fit_facts(swim(30))
+    assert (whole.with_start, whole.with_elapsed, whole.with_timer, whole.laid) == (30, 30, 30, True)
+    # No start time: no race clock either.
+    no_starts = swim(30)
+    for message in no_starts["length_mesgs"]:
+        del message["start_time"]
+    facts = swim_check.fit_facts(no_starts)
+    assert (facts.race_clock, facts.swim_time) == ((None, None, None), (120.0, 480.0, 1800.0))
+    assert (facts.with_start, facts.with_elapsed, facts.laid) == (0, 30, False)
     # No timer time of a length: swim time can't add the run up; the race clock still can.
     messages = swim(30)
     for message in messages["length_mesgs"]:
@@ -555,9 +625,35 @@ def test_each_clock_needs_its_own_fields() -> None:
     t0 = still["length_mesgs"][0]["start_time"]
     for message in still["length_mesgs"]:
         message["start_time"] = message["timestamp"] = t0
-        message["total_timer_time"] = 0.0
+        message["total_timer_time"] = message["total_elapsed_time"] = 0.0
     facts = swim_check.fit_facts(still)
     assert facts.swim_time == facts.race_clock == (None, None, None)
+
+
+def test_a_length_ends_when_its_elapsed_time_is_over_not_at_its_timestamp() -> None:
+    """As a real watch writes them: starts in whole seconds, times in milliseconds, the message written late
+    (after the next length has started). The lengths are laid end to end on their own times."""
+    times = (19.563, 20.437, 20.2, 19.8)  # they really start at 0, 19.563, 40.0 and 60.2
+    lengths = [length("active", start, seconds, late_s=30.0)
+               for start, seconds in zip((0, 20, 40, 60), times, strict=True)]
+    assert lengths[0]["timestamp"] > lengths[2]["start_time"]  # read as an end, they would be out of order
+    facts = swim_check.fit_facts({"session_mesgs": [{"pool_length": 25.0}], "length_mesgs": lengths})
+    assert facts.laid
+    assert facts.swim_time[0] == pytest.approx(80.0)
+    assert facts.race_clock[0] == pytest.approx(80.0)  # not 79.8 (60 + 19.8): no second lost to rounding
+    # A real gap (the timer paused) is kept: the next length starts on its own start.
+    paused = [length("active", start, 20.0) for start in (0, 20, 40, 60 + 2.5)]
+    facts = swim_check.fit_facts({"session_mesgs": [{"pool_length": 25.0}], "length_mesgs": paused})
+    assert facts.race_clock[0] == pytest.approx(82.5)
+    # A length that starts well before the one before ended: out of order, no race clock; swim time stays.
+    crossed = [length("active", start, 20.0) for start in (0, 20, 37.5, 60)]
+    facts = swim_check.fit_facts({"session_mesgs": [{"pool_length": 25.0}], "length_mesgs": crossed})
+    assert (facts.laid, facts.race_clock[0], facts.swim_time[0]) == (False, None, 80.0)
+    # A rest without its times is skipped: the length after it starts on its own start.
+    rest = [length("active", 0, 20.0), length("active", 20, 20.0), {"length_type": "idle"},
+            length("active", 70, 20.0), length("active", 90, 20.0)]
+    facts = swim_check.fit_facts({"session_mesgs": [{"pool_length": 25.0}], "length_mesgs": rest})
+    assert (facts.laid, facts.race_clock[0]) == (True, 110.0)
 
 
 @pytest.mark.parametrize(("lengths_s", "stored_s", "word"), [

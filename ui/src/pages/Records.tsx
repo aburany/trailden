@@ -23,7 +23,7 @@ import { Select } from '../catalyst/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../catalyst/table'
 import { Text } from '../catalyst/text'
 import { duration, formatDay, formatMonth, km, metres, points } from '../format/units'
-import { badgeValue, effortName, placeText } from '../records'
+import { clocksValue, effortName, placeText } from '../records'
 import { SPORTS, type Sport } from '../sport'
 import { Problem } from './Problem'
 
@@ -112,7 +112,7 @@ function NewSection({ sport }: { sport: Sport | null }) {
               <li key={`${record.workout_id} ${record.effort} ${record.year}`} data-new-record="" className="flex flex-wrap gap-x-2">
                 <Badge color="amber">New</Badge>
                 <span className="text-zinc-950 dark:text-white">{placeText(record.effort, record.rank_now, record.year)}:</span>
-                <span className="tabular-nums text-zinc-700 dark:text-zinc-300">{badgeValue(record)}</span>
+                <span className="tabular-nums text-zinc-700 dark:text-zinc-300">{clocksValue(record)}</span>
                 <WorkoutLink id={record.workout_id} sport={record.sport} day={record.day} />
               </li>
             ))}
@@ -129,9 +129,17 @@ function SportRecordsList({ records, sport, year, titled }: {
   year: number | null
   titled: boolean
 }) {
+  const twoClocks = records.efforts.some((effort) => effort.entries.some((entry) => entry.race_clock_s !== null))
   return (
     <section className="mt-6" aria-label={`${SPORTS[sport].label} records`} data-record-sport={sport}>
       {titled && <h3 className="text-sm/6 font-semibold text-zinc-950 dark:text-white">{SPORTS[sport].label}</h3>}
+      {twoClocks && (
+        <Text className="mt-1" data-two-clocks="">
+          Some pool swims show two times. The first is swim time: the time you were swimming, without the rests at
+          the wall. These swims are ranked by it. The second is the race clock: it counts the rests too, and may come
+          from another part of the same swim.
+        </Text>
+      )}
       <dl className="mt-2 divide-y divide-zinc-950/5 dark:divide-white/5">
         {records.efforts.map((effort) => (
           <div key={effort.effort} className="grid gap-x-6 gap-y-1 py-3 sm:grid-cols-[11rem_1fr]" data-record-effort={effort.effort}>
@@ -142,8 +150,9 @@ function SportRecordsList({ records, sport, year, titled }: {
                   <li key={entry.workout_id} className="flex flex-wrap items-baseline gap-x-2" data-record-entry={entry.rank_now}
                     aria-label={placeText(effort.effort, entry.rank_now, year)}>
                     <span className="w-5 text-zinc-500 tabular-nums dark:text-zinc-400">{entry.rank_now}.</span>
-                    <span className="min-w-16 font-semibold text-zinc-950 tabular-nums dark:text-white">
-                      {badgeValue({ effort: effort.effort, value: entry.value, unit: entry.unit })}
+                    <span className="min-w-16 font-semibold text-zinc-950 tabular-nums dark:text-white"
+                      data-record-clocks={entry.race_clock_s === null ? undefined : 'both'}>
+                      {clocksValue({ effort: effort.effort, value: entry.value, unit: entry.unit, race_clock_s: entry.race_clock_s })}
                     </span>
                     <WorkoutLink id={entry.workout_id} sport={sport} day={entry.day} />
                     {entry.new && <Badge color="amber">New</Badge>}

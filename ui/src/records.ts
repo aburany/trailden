@@ -80,6 +80,15 @@ export function placeText(effort: string, rank: number, year: number | null): st
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
+/** An entry's value, with both clocks when it has them. A pool swim's distance record is on swim time (the
+ * rests at the wall left out), and the server sends its race clock (the rests in) next to it: "swim time 20:00;
+ * race clock 21:00". Every other entry, and a pool swim whose file doesn't say when its lengths were swum, has no
+ * race clock: only the value. */
+export function clocksValue(entry: Pick<RecordBadge, 'effort' | 'value' | 'unit' | 'race_clock_s'>): string {
+  if (entry.unit !== 's' || entry.race_clock_s === null) return badgeValue(entry)
+  return `swim time ${duration(entry.value)}; race clock ${duration(entry.race_clock_s)}`
+}
+
 /** The badge's value, in its unit: a time, watts, a pace, a distance or climbing. */
 export function badgeValue(badge: Pick<RecordBadge, 'effort' | 'value' | 'unit'>): string {
   switch (badge.unit) {

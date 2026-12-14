@@ -1204,23 +1204,39 @@ next backup can delete the oldest one, so keep its name and the nightly dump fro
 
 ## Checking the swims
 
-Your swim records look wrong: 100, 200 and 400 m tops nobody swims, and your recent pool 1500 m swims missing.
-Before the code is changed, one command tells which of the suspected causes holds, from your own files:
+One command counts what your swims' files hold:
 
     ops/manage.sh swim_check
+
+It was made when your swim records looked wrong (12 Dec). What it showed: almost every pool swim keeps its
+distance only in its `length` messages, and the app took the distance from the records alone, so those swims
+had no distance and no best efforts. **Since v0.3.8 (engine 0.1.2) a pool swim is worked out from its
+lengths.** Run the check again once the update's recompute is through (the status page, or the notice at the
+top of the pages, says when): the times from the lengths should then read "same" against the stored ones, and
+no pool swim should make a distance "with no stored effort".
 
 It **changes nothing**: it reads the database (in a read-only transaction) and each swim's stored file, one at
 a time (at most 500, newest first, a progress line every 50), and queues no job. It prints **counts and fixed
 words only** (never a time, a pace, a distance, a date finer than the year, a name or an id), so paste all of
 it into the chat. For your swims, by kind (pool: lap swimming; with GPS; other: no file, or neither), by year
-and by the file's source and format, it counts the files whose records carry a distance, the files with
-`length` messages (a pool watch's lengths, active and rests), the pool length a file names (25 m, 50 m, 25 yd,
-other) and the stored best efforts for 100, 400 and 1500 m. It then compares, still in counts and fixed words:
-the pool swims whose lengths make a distance with no stored effort for it; of those with both, how many have
-the time from the lengths faster, the same (within 1 s) or slower than the stored one, on swim time (rests
-out) and on the race clock (rests in); which kind of swim holds each stored record (pool, with GPS, other,
+and by the file's source and format, it counts:
+
+- the files whose records carry a distance, and the files with `length` messages (a pool watch's lengths,
+  active and rests);
+- of the active lengths, how many carry a start time, an elapsed time and a timer time, and for how many files
+  the lengths can be laid on the clock (a length runs from its start for its elapsed time; its own timestamp
+  is written seconds late and is not read). **A file whose lengths can't be laid has swim times and no race
+  clock**: if that count is above 0, paste the report;
+- the pool length a file names (25 m, 50 m, 25 yd, other);
+- the stored best efforts for 100, 400 and 1500 m, and how many of them have a race clock stored next to them.
+
+It then compares, still in counts and fixed words: the pool swims whose lengths make a distance with no stored
+effort for it; of the pool swims with a stored time and a time from the lengths, how many have that time
+faster, the same (within 1 s) or slower: swim time (rests out) against the stored effort, the race clock
+(rests in) against the stored race clock; which kind of swim holds each stored record (pool, with GPS, other,
 none); and whether the best time from all the pool swims' lengths would beat it (yes, no, or why it can't
-say). A file it can't read is counted by its code. With more than one athlete, add `--athlete-id N`.
+say): swim time against the record, the race clock against the best stored race clock of the pool swims. A
+file it can't read is counted by its code. With more than one athlete, add `--athlete-id N`.
 
 ## After a disaster
 
@@ -1295,6 +1311,12 @@ still works. Repair by hand, then clear the record with `ops/update.sh vN.N.N` (
    `ops/update.sh vN.N.N`, the release you are now on (`git -C /opt/training/app describe --tags`). It answers
    `update (vN.N.N is already running): ok` and writes `current`, and the problem leaves the status report. Until you do,
    the page's "Update to vN.N.N" stays refused; a button can't clear the record.
+
+**Back from v0.3.8 to an older release** (a `rolled_back` update to v0.3.8, or going back by hand with a pre-update
+dump): v0.3.8 keeps a pool swim's lengths in its streams file, and an older release can't read such a file. Its swims
+then show no chart, and an edit of one is refused with `streams_unreadable`. Once the older release runs, repair it
+with `ops/manage.sh recompute --all`: it reads every file again and writes the streams its own way. Nothing else is
+lost (the raw files are kept).
 
 ### If an update was cut off
 

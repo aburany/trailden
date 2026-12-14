@@ -6,7 +6,8 @@ Missing values are NaN. Positions are in degrees, distances in metres, speeds in
 ``Activity``, ``RawTrack`` and ``Streams1Hz`` print as counts (``repr``): their arrays hold positions, and a
 log line, an f-string or a failed test that names one must not show a place. What they print: the family,
 the length of the grid, the number of samples and timer intervals, the names of the channels and how many
-samples were dropped, never a value, a time, an offset or anything that identifies the device.
+samples were dropped, never a value, a time, an offset or anything that identifies the device. A pool swim's
+lengths (``PoolSwim``, ``PoolLength``) print the same way: how many, never a time.
 """
 
 from __future__ import annotations
@@ -143,20 +144,65 @@ class RawTrack:
                 f"dropped={_total(self.dropped)})")
 
 
+# The words of a pool length's unit (the FIT profile's ``display_measure``). It only says how the watch shows
+# the pool: the length itself is always in metres (25 yd is 22.86).
+POOL_UNITS: tuple[str, ...] = ("metric", "statute", "nautical")
+
+
+@dataclass(frozen=True, repr=False)
+class PoolLength:
+    """One ``length`` message of a pool swim: a length swum (``active``) or a rest at the wall (idle).
+
+    The times are the file's own, each None when the file has none: ``start`` is the length's ``start_time``
+    (epoch seconds, whole seconds in a real file), ``elapsed_s`` its ``total_elapsed_time`` and ``timer_s``
+    its ``total_timer_time`` (milliseconds in a real file). The message's own ``timestamp`` is not kept: a
+    watch writes it some seconds after the length ended (``pool.py``). Prints no time."""
+
+    active: bool
+    start: float | None = None
+    elapsed_s: float | None = None
+    timer_s: float | None = None
+
+    def __repr__(self) -> str:
+        return f"PoolLength(active={self.active is True})"
+
+
+@dataclass(frozen=True, repr=False)
+class PoolSwim:
+    """What a pool watch counted: the pool's length in metres and every length in file order. Only made for a
+    swim whose file names a pool length and has an active length at least (``pipeline``); the maths is in
+    ``pool.py``. Prints as counts."""
+
+    pool_m: float  # metres, whatever the unit
+    unit: str | None  # a ``POOL_UNITS`` word; None: the file names none
+    lengths: tuple[PoolLength, ...]
+
+    def __repr__(self) -> str:
+        lengths = self.lengths if isinstance(self.lengths, tuple) else ()
+        active = sum(1 for length in lengths if getattr(length, "active", None) is True)
+        return f"PoolSwim(lengths={_count(self.lengths)}, active={active})"
+
+
 @dataclass(frozen=True, repr=False)
 class Streams1Hz:
     """Second-by-second data. Index i is ``start_epoch + i``. Paused seconds are inactive and NaN. Prints as
-    counts (the module's text)."""
+    counts (the module's text).
+
+    ``pool``: a pool swim's lengths as the watch counted them (None: not a pool swim with lengths). They are
+    kept with the streams because every derived number is worked out from the streams alone, also later (an
+    edit, a recompute), and the best efforts of a pool swim are whole lengths, which the grid can't give."""
 
     start_epoch: int
     active: BoolArray
     channels: dict[str, FloatArray]
+    pool: PoolSwim | None = None
 
     def __len__(self) -> int:
         return int(self.active.shape[0])
 
     def __repr__(self) -> str:  # never the values: the positions are among them
-        return f"Streams1Hz(seconds={_count(self.active)}, channels={_channel_names(self.channels)!r})"
+        pool = "" if self.pool is None else f", pool_lengths={_count(getattr(self.pool, 'lengths', None))}"
+        return f"Streams1Hz(seconds={_count(self.active)}, channels={_channel_names(self.channels)!r}{pool})"
 
 
 @dataclass(frozen=True)
@@ -167,7 +213,7 @@ class Summary:
     elapsed_s: float
     timer_s: float
     distance_m: float | None
-    distance_source: str  # "device", "gps" or "none"
+    distance_source: str  # "device", "gps", "lengths" (a pool swim's counted lengths) or "none"
     ascent_m: float | None
     descent_m: float | None
     avg_speed_mps: float | None

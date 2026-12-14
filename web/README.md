@@ -625,6 +625,16 @@ world.
 - The `sport` parameter is for other callers: the page filters the year's lines by sport itself (a sport is a
   change of filter, not a call).
 
+**A pool swim's two clocks** (the swim records fix, part 1; `engine/README.md`, "Best efforts by distance").
+A pool swim with lengths has its distance efforts on swim time (the effort's value: the rests at the wall left
+out) with the race clock next to it (`race_s` in the stored jsonb: the rests in). The records carry it:
+`Achievement.race_s` (migration `0013_pool_race_clock`; null for every other entry, and it ranks nothing), kept
+by the records pass like any other value of an entry (a change of it alone updates the row). The API sends it
+as `race_clock_s` on a records entry, on what is new and on a workout's badges; the pages say "swim time 20:00;
+race clock 21:00" (`ui/src/records.ts`, `clocksValue`), or only the time when there is none. **A swim recorded
+with GPS is in no list by distance** (the engine's rule): after the update's recompute its old entries are
+retired by the records pass, as any entry no longer made.
+
 **The records page** (step 7c, phase B, `api/records.py`; tests in `tests/training/test_api_records.py`, on a
 season planted by `training_helpers.plant_workouts`: best-efforts and load rows, the records worked out by the
 real pass). Through `records_read` only; "now" and "today" from the one clock. Four calls, each with
@@ -926,6 +936,21 @@ zone uses the home time zone**, at that instant: so a GPX file follows summer an
   instead of Parquet is Ákos' decision of 6 Dec: no new package). Streams are always rebuilt from the kept raw
   file, so switching to Parquet later is a recompute. The file holds `start_epoch`, `active`, one float64
   array per channel, a format number and the engine version, and is read with `allow_pickle=False`.
+- **A pool swim's lengths are in it too** (the swim records fix; `engine/README.md`, "Pool swims: the
+  lengths"): `pool_m`, `pool_unit` and `pool_lengths` (a row per length: active or idle, its start, its
+  elapsed and its timer time), all three or none. Its best efforts are whole lengths, and every derived row is
+  worked out from the stored row and this file alone (an edit of the sport or the RPE, a recompute), so the
+  lengths have to be here: an RPE edit must give the same efforts as the first reading (tested). A workout
+  without lengths is laid out exactly as before. **A release before this one does not read a file that has
+  them** (`streams_unreadable`). They are only written when the new engine reads a file, which the update's
+  recompute does; that job is queued by the setup's `recompute` step, after `health`. So a rollback meets such
+  a file only when the update fails or is cut off **after** that step (the tunnel steps hanging until the
+  setup's time is up, or the last step failing) while the worker has already read some swims again. The
+  database is then put back from the dump (a migration was added), the old release finds those swims' streams
+  unreadable (no chart, an edit refused with `streams_unreadable`), and its plain recompute does not see
+  them: **`ops/manage.sh recompute --all` on the old release writes them again**, and so does the next update
+  that goes through. (Keeping the lengths in a database column instead would be restored with the dump; not
+  done: Ákos to say.)
 - Written to a temporary name in the same folder, flushed and renamed; files 0600, folders 0700; never read or
   written through a link (our choice).
 - The data folder itself is never created by the app: if it is missing (a dataset not mounted), storing stops
@@ -1028,6 +1053,19 @@ read again, so the first update with that step fills in the routes of the workou
 load or stage-A row is missing or of another engine version, or its own row is, both are worked out again from
 its stored values and its engine version is brought up (`recompute.stale_entered`); a threshold recompute works
 its load out again too (no threshold counts there, so it comes out the same).
+
+**Engine 0.1.2 (the swim records fix, part 1)** changes results (a pool swim is worked out from its lengths),
+so its release works every workout out again by this same path: every activity's row is of another engine
+version, so `stale_raw_files` names every file, the update's `recompute --defer` reads them all again, and the
+fitness rows and the records follow by their own jobs. Tested on made-up exports that share workouts
+(`test_training_pool_lengths.py`): one plain recompute and its jobs end with no job left, the merge's check all
+0, the same workouts with the same files and primaries, the same sample counts and starts, and a second run
+finds nothing to do. **What the merge reads of a pool file changes in one value only**: its distance
+(`RawFile.read_distance_m`: none before, the lengths' now). No join reads a file's distance, and the primary
+is picked by source, format and sample count first; the distance is the last tie break but one, between two
+files of one source and format with the same sample count, start and elapsed time (and both get the lengths'
+distance from the same engine). The fuzzy rule reads it too, but only to count (`fuzzy_files_of_two_sources`
+and its neighbours: never a join), so those counted words can move.
 
 **A TCX file stored as failed before the reader was tolerant** (part 2, `engine/README.md`) is read again by this
 same path: a failed file of **another** engine version is tried again, so the release that ships the tolerant

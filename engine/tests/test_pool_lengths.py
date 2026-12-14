@@ -1,0 +1,570 @@
+"""A pool swim's lengths: the distance they give, the streams, the best efforts on two clocks, the records.
+
+Every file is made up (``testing.synth``): pool swims with rests, a 50 m pool, a pool in yards, idle lengths,
+a pause, missing times, a late ``timestamp`` and whole-second starts as a real watch writes them, and one
+whose records also carry a (wrong) distance. Every expected number is worked out by hand from the lengths'
+seconds, never by calling the code under test.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import numpy as np
+import pytest
+from records_helpers import item, made, on_day, stored
+
+from trailden_engine import pipeline
+from trailden_engine.display import chart_of
+from trailden_engine.errors import EngineError
+from trailden_engine.load import (
+    CHANNEL_SWIM,
+    LoadSettings,
+    ThresholdEntry,
+    build_history,
+    compute_load,
+    curves_of,
+    prepare_activity,
+    thresholds_at,
+)
+from trailden_engine.load.codes import Method
+from trailden_engine.model import Activity, PoolLength, PoolSwim
+from trailden_engine.pipeline import read_activity
+from trailden_engine.pool import (
+    LAY_SLACK_S,
+    distance_m,
+    is_laid,
+    layout,
+    length_effort,
+    lengths_needed,
+    spread,
+)
+from trailden_engine.readers.fit import decode_fit, pool_length_m, pool_lengths
+from trailden_engine.records import (
+    ActivityEfforts,
+    Effort,
+    RecordEntry,
+    distance_code,
+    effort_kind,
+    efforts_of,
+    records_of,
+)
+from trailden_engine.records.history import ranked_efforts
+from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit
+from trailden_engine.testing.synth import pool_lengths as legs_of
+
+START = datetime(2026, 2, 3, 7, 0, tzinfo=UTC)
+T0 = START.timestamp()
+
+
+def pool(parts: tuple[Leg | Pause, ...], pool_m: float | None = 25.0, **extra: Any) -> Scenario:
+    """A pool swim as most real files are: lengths, a pool length, and records with no distance and no
+    speed."""
+    values: dict[str, Any] = {"lengths": True, "pool_length_m": pool_m, "device_distance": False,
+                              "device_speed": False, **extra}
+    return Scenario(parts, "swimming", "lap_swimming", start=START, origin=None, start_altitude_m=None,
+                    **values)
+
+
+def read(scenario: Scenario) -> Activity:
+    return read_activity(to_fit(scenario))
+
+
+def best(activity: Activity) -> dict[str, Effort]:
+    found = efforts_of(activity)
+    return {e.code.split(":")[1]: e for e in found.efforts if effort_kind(e.code) == "distance"}
+
+
+# Eight lengths of 25 m in 20 s each, 30 s at the wall after the fourth: 80 s, 30 s, 80 s.
+TWO_HUNDRED = pool(legs_of(8, 25.0, 20, rest_every=4, rest_s=30))
+
+
+# ================================================================ the reader
+
+
+def test_the_reader_takes_the_lengths_and_the_pool_length() -> None:
+    messages = decode_fit(to_fit(pool(legs_of(3, 22.86, 20, rest_every=2, rest_s=15), 22.86,
+                                      pool_length_unit="statute", length_stamp_late_s=12)))
+    found = pool_lengths(messages["length_mesgs"])
+    # Two lengths, a rest, a length: each one's start and its own two times. The late timestamp is not read.
+    assert found == (PoolLength(True, T0, 20.0, 20.0), PoolLength(True, T0 + 20, 20.0, 20.0),
+                     PoolLength(False, T0 + 40, 15.0, 15.0), PoolLength(True, T0 + 55, 20.0, 20.0))
+    assert pool_length_m(messages["session_mesgs"]) == pytest.approx(22.86)
+    activity = read(pool(legs_of(3, 22.86, 20, rest_every=2, rest_s=15), 22.86, pool_length_unit="statute"))
+    assert activity.streams.pool == PoolSwim(pytest.approx(22.86), "statute", found)
+
+
+def test_the_reader_never_trips_on_odd_length_values() -> None:
+    odd = [{"length_type": "active", "start_time": "soon", "total_elapsed_time": float("nan"),
+            "total_timer_time": -3.0},
+           {"length_type": "active", "start_time": START, "total_elapsed_time": True,
+            "total_timer_time": "20"},
+           {"length_type": 7}, {}, {"length_type": "idle"}]
+    assert pool_lengths(odd) == (PoolLength(True), PoolLength(True, T0), PoolLength(False))
+    assert pool_length_m([{"pool_length": "25"}, {"pool_length": 0.0}, {"pool_length": -5}]) is None
+    assert pool_length_m([{}, {"pool_length": 50.0}, {"pool_length": 25.0}]) == 50.0
+
+
+@pytest.mark.parametrize("changed", [
+    {"lengths": False},  # no length messages: the pool length alone changes nothing
+    {"pool_length_m": None},  # lengths and no pool length
+])
+def test_without_lengths_or_without_a_pool_length_nothing_changes(changed: dict[str, Any]) -> None:
+    # The records carry a distance and a speed here, so there is something that could change.
+    parts = legs_of(8, 25.0, 20, rest_every=4, rest_s=30)
+    plain = Scenario(parts, "swimming", "lap_swimming", start=START, origin=None, start_altitude_m=None)
+    with_some = replace(plain, **{"lengths": True, "pool_length_m": 25.0, **changed})
+    one, two = read(plain), read(with_some)
+    assert two.streams.pool is None
+    assert two.summary == one.summary
+    assert two.summary.distance_source == "device"
+    assert set(two.streams.channels) == set(one.streams.channels)
+    for name, values in one.streams.channels.items():
+        np.testing.assert_array_equal(two.streams.channels[name], values)
+    assert efforts_of(two) == efforts_of(one)
+    assert prepare_activity(two).speed_source == "device"
+
+
+def test_only_a_swim_takes_its_distance_from_lengths() -> None:
+    # A run whose file (oddly) has length messages and a pool length keeps its own distance.
+    run = replace(TWO_HUNDRED, sport="running", sub_sport="generic", device_distance=True, device_speed=True)
+    activity = read(run)
+    assert activity.streams.pool is None
+    assert activity.summary.distance_source == "device"
+    # Only rests (no active length): nothing to count.
+    resting = read(pool((Leg(30, 0.0), Leg(30, 0.0))))
+    assert resting.streams.pool is None
+    assert resting.summary.distance_m is None
+
+
+def test_more_lengths_than_a_swim_has_are_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Files are untrusted: the work that grows with the number of lengths is bounded."""
+    assert pipeline.MAX_POOL_LENGTHS == 20_000
+    monkeypatch.setattr(pipeline, "MAX_POOL_LENGTHS", 8)
+    assert read(TWO_HUNDRED).streams.pool is None  # nine length messages: as a file without them
+    assert read(TWO_HUNDRED).summary.distance_m is None
+    monkeypatch.setattr(pipeline, "MAX_POOL_LENGTHS", 9)
+    assert read(TWO_HUNDRED).summary.distance_m == pytest.approx(200.0)
+
+
+# ================================================================ the distance, second by second
+
+
+def test_a_pool_swim_gets_its_distance_from_its_active_lengths() -> None:
+    activity = read(TWO_HUNDRED)
+    s = activity.summary
+    assert s.distance_m == pytest.approx(200.0)
+    assert s.distance_source == "lengths"
+    assert s.timer_s == 190.0
+    assert s.avg_speed_mps == pytest.approx(200.0 / 190.0)
+    distance, speed = activity.streams.channels["distance"], activity.streams.channels["speed"]
+    assert len(activity.streams) == 191
+    # 1.25 m in each second of a length, nothing at the wall, the distance carried through the rest.
+    assert distance[0] == 0.0
+    assert distance[20] == pytest.approx(25.0)
+    assert distance[80] == pytest.approx(100.0)
+    assert distance[110] == pytest.approx(100.0)
+    assert distance[111] == pytest.approx(101.25)
+    assert distance[190] == pytest.approx(200.0)
+    np.testing.assert_allclose(speed[:80], 1.25)
+    np.testing.assert_array_equal(speed[80:110], 0.0)  # a rest is 0, never "unknown"
+    np.testing.assert_allclose(speed[110:190], 1.25)
+    assert np.isnan(speed[190])  # the timer has stopped
+    found = efforts_of(activity)
+    assert found.distance_m == pytest.approx(200.0)
+    assert found.distance_source == "lengths"
+    assert found.indoor
+    assert found.moving_s == 190
+
+
+def test_the_sample_count_and_the_times_stay_the_records_own() -> None:
+    """What the merge reads of a file must not move: the lengths add no sample and change no time."""
+    with_lengths = read(TWO_HUNDRED)
+    without = read(replace(TWO_HUNDRED, lengths=False, pool_length_m=None))
+    for name in ("start_time", "elapsed_s", "timer_s", "sample_count", "has_gps", "avg_heart_rate"):
+        assert getattr(with_lengths.summary, name) == getattr(without.summary, name), name
+    assert with_lengths.summary.sample_count == 191
+    assert without.summary.distance_m is None  # no record carries a distance
+    np.testing.assert_array_equal(with_lengths.track.t, without.track.t)
+    assert set(with_lengths.track.channels) == set(without.track.channels)
+    assert with_lengths.sport_family == without.sport_family == "swim"
+    assert with_lengths.indoor
+    assert without.indoor
+
+
+def test_lengths_win_over_a_wrong_distance_in_the_records() -> None:
+    # The watch's pool setting was 25 m; its records wrote the distance of a 50 m pool (2.5 m/s for 20 s).
+    wrong = pool(legs_of(8, 50.0, 20), 25.0, device_distance=True, device_speed=True)
+    assert max(decode_fit(to_fit(wrong))["record_mesgs"][-1]["distance"], 0) == pytest.approx(400.0)
+    activity = read(wrong)
+    assert activity.summary.distance_m == pytest.approx(200.0)
+    assert activity.summary.distance_source == "lengths"
+    assert activity.streams.channels["distance"][160] == pytest.approx(200.0)
+    np.testing.assert_allclose(activity.streams.channels["speed"][:160], 1.25)
+    found = best(activity)
+    assert found["100m"].value == pytest.approx(80.0)  # four lengths, not the two the records would give
+    assert found["200m"].value == pytest.approx(160.0)
+    assert "400m" not in found
+
+
+def test_a_pool_in_yards_is_metres_already() -> None:
+    # 25 yd is 22.86 m in the file (the FIT profile: pool_length in metres); "statute" is how it is shown.
+    yards = read(pool(legs_of(20, 22.86, 20), 22.86, pool_length_unit="statute"))
+    assert yards.summary.distance_m == pytest.approx(457.2)
+    assert yards.streams.pool is not None
+    assert yards.streams.pool.unit == "statute"
+    found = best(yards)
+    assert found["100m"].value == pytest.approx(100.0)  # 5 lengths (114.3 m): reads slow
+    assert found["200m"].value == pytest.approx(180.0)  # 9 lengths
+    assert found["400m"].value == pytest.approx(360.0)  # 18 lengths
+    assert set(found) == {"100m", "200m", "400m"}
+
+
+def test_lengths_needed_is_whole_lengths_with_the_files_rounding() -> None:
+    assert [lengths_needed(m, 25.0) for m in (100, 200, 400, 800, 1500)] == [4, 8, 16, 32, 60]
+    assert [lengths_needed(m, 50.0) for m in (100, 400, 1500)] == [2, 8, 30]
+    assert [lengths_needed(m, 22.86) for m in (100, 400, 1500)] == [5, 18, 66]
+    assert lengths_needed(100, 33.33) == 3  # 33 1/3 m, kept as 33.33
+    assert lengths_needed(100, 33.32) == 4
+    assert lengths_needed(1500, 33.33) == 45
+
+
+# ================================================================ best efforts on two clocks
+
+
+def test_swim_time_leaves_the_rests_out_and_the_race_clock_keeps_them() -> None:
+    found = best(read(TWO_HUNDRED))
+    assert set(found) == {"100m", "200m"}
+    assert (found["100m"].value, found["100m"].race_s, found["100m"].start_s) == (80.0, 80.0, 0.0)
+    assert (found["200m"].value, found["200m"].race_s, found["200m"].start_s) == (160.0, 190.0, 0.0)
+
+
+def test_the_fastest_run_of_lengths_is_found_on_each_clock() -> None:
+    # 25 m lengths with 10 s at the wall after each: 30, 20, 20, 20, 20 and 30 s.
+    parts: list[Leg] = []
+    for seconds in (30, 20, 20, 20, 20, 30):
+        parts += [Leg(seconds, 25.0 / seconds), Leg(10, 0.0)]
+    found = best(read(pool(tuple(parts[:-1]))))
+    # The four 20 s lengths: 80 s swum, three rests between them on the race clock; they start after 40 s.
+    assert (found["100m"].value, found["100m"].race_s, found["100m"].start_s) == (80.0, 110.0, 40.0)
+
+
+def test_the_race_clocks_best_run_may_be_another_one() -> None:
+    # Four fast lengths (20 s) with a minute at the wall after each, then four slower ones (25 s) in a row.
+    fast = [part for _ in range(4) for part in (Leg(20, 1.25), Leg(60, 0.0))]
+    found = best(read(pool((*fast, *legs_of(4, 25.0, 25)))))
+    assert found["100m"].value == 80.0  # the fast four, the rests left out
+    assert found["100m"].start_s == 0.0
+    assert found["100m"].race_s == 100.0  # the slower four, swum without a rest
+    assert (found["200m"].value, found["200m"].race_s) == (180.0, 420.0)
+
+
+def test_a_fifty_metre_pool_with_rests() -> None:
+    # 30 lengths of 50 m in 40 s, 30 s at the wall after every tenth.
+    found = best(read(pool(legs_of(30, 50.0, 40, rest_every=10, rest_s=30), 50.0)))
+    assert {name: (e.value, e.race_s) for name, e in found.items()} == {
+        "100m": (80.0, 80.0), "200m": (160.0, 160.0), "400m": (320.0, 320.0),
+        "800m": (640.0, 670.0),  # 16 lengths: one rest inside
+        "1500m": (1200.0, 1260.0)}  # all 30: two rests
+
+
+def test_the_race_clock_runs_through_a_pause_and_swim_time_does_not() -> None:
+    paused = read(pool((*legs_of(4, 25.0, 20), Pause(60), *legs_of(4, 25.0, 20))))
+    assert paused.summary.timer_s == 160.0
+    found = best(paused)
+    assert (found["100m"].value, found["100m"].race_s) == (80.0, 80.0)
+    assert (found["200m"].value, found["200m"].race_s) == (160.0, 220.0)
+    speed, distance = paused.streams.channels["speed"], paused.streams.channels["distance"]
+    assert np.isnan(speed[80:140]).all()  # the timer was stopped
+    assert distance[100] == pytest.approx(100.0)
+    assert distance[220] == pytest.approx(200.0)
+
+
+def test_lengths_as_a_real_watch_writes_them() -> None:
+    """Whole-second starts, times in milliseconds, the message written 12 s late (``pool.py``)."""
+    times = (19.563, 20.437, 20.2, 19.8, 30.25, 20.9, 19.1, 20.6, 19.4)  # the fifth is a rest
+    parts = (*legs_of(4, 25.0, 20), Leg(30, 0.0), *legs_of(4, 25.0, 20))
+    scenario = pool(parts, length_times_s=times, length_stamp_late_s=12)
+    lengths = decode_fit(to_fit(scenario))["length_mesgs"]
+    # As written: each start a whole second, each timestamp 12 s after the end (so after the next start).
+    assert [(m["start_time"] - START).total_seconds() for m in lengths] == [0, 20, 40, 60, 80, 110, 131, 150,
+                                                                           171]
+    assert lengths[0]["timestamp"] == START + timedelta(seconds=32)
+    assert lengths[0]["timestamp"] > lengths[1]["start_time"]
+    activity = read(scenario)
+    assert activity.streams.pool is not None
+    spans = layout(activity.streams.pool)
+    assert spans is not None
+    # Laid end to end on their own times: 0, 19.563, 40, 60.2, 80 (the rest), 110.25, 131.15, 150.25, 170.85.
+    assert [round(span[0] - T0, 3) for span in spans if span is not None] == [
+        0.0, 19.563, 40.0, 60.2, 80.0, 110.25, 131.15, 150.25, 170.85]
+    found = best(activity)
+    assert found["100m"].value == pytest.approx(80.0)  # the first four; the last four take the same 80 s
+    assert found["100m"].race_s == pytest.approx(80.0)
+    assert found["100m"].start_s == 0.0
+    assert found["200m"].value == pytest.approx(160.0)
+    assert found["200m"].race_s == pytest.approx(190.25)  # 80 + 30.25 + 80
+    distance = activity.streams.channels["distance"]
+    assert distance[80] == pytest.approx(100.0)
+    assert distance[110] == pytest.approx(100.0)
+    assert distance[190] == pytest.approx(200.0, abs=0.5)  # the last length ends a quarter second later
+    assert efforts_of(activity).distance_m == pytest.approx(200.0)
+    assert float(np.nanmax(activity.streams.channels["speed"])) < 1.4  # no second counted twice
+
+
+@pytest.mark.parametrize(("missing", "laid", "swim", "race"), [
+    (("timestamp",), True, 80.0, 80.0),  # never read
+    (("total_timer_time",), True, None, None),  # no swim time: no effort at all
+    (("start_time",), False, 80.0, None),  # swim time, and no race clock
+    (("total_elapsed_time",), False, 80.0, None),
+    (("start_time", "total_elapsed_time", "total_timer_time"), False, None, None),
+])
+def test_a_file_that_lacks_a_time_gets_what_its_lengths_can_say_and_no_guess(
+        missing: tuple[str, ...], laid: bool, swim: float | None, race: float | None) -> None:
+    activity = read(replace(TWO_HUNDRED, lengths_without=missing))
+    assert activity.streams.pool is not None
+    assert is_laid(activity.streams.pool) is laid
+    # The count needs no time: the distance is the lengths' either way.
+    assert activity.summary.distance_m == pytest.approx(200.0)
+    assert activity.summary.distance_source == "lengths"
+    assert efforts_of(activity).distance_m == pytest.approx(200.0)
+    # Second by second only when the lengths are laid on the clock; else as the records gave it (nothing).
+    assert ("distance" in activity.streams.channels) is laid
+    assert ("speed" in activity.streams.channels) is laid
+    assert prepare_activity(activity).speed_source == ("lengths" if laid else "none")
+    found = best(activity)
+    if swim is None:
+        assert found == {}
+    else:
+        assert (found["100m"].value, found["100m"].race_s, found["100m"].start_s) == (swim, race, 0.0)
+
+
+Length = tuple[bool, float | None, float | None, float | None]  # active, start, elapsed, timer
+
+
+def by_hand(*lengths: Length, pool_m: float = 25.0) -> PoolSwim:
+    return PoolSwim(pool_m, "metric", tuple(PoolLength(*length) for length in lengths))
+
+
+def test_how_lengths_are_laid_on_the_clock() -> None:
+    assert LAY_SLACK_S == 2.0
+    # Within the slack either way: the next one starts where the one before ended.
+    close = by_hand((True, 100.0, 20.4, 20.4), (True, 122.4, 20.0, 20.0), (True, 138.4, 20.0, 20.0))
+    assert layout(close) == ((100.0, 120.4), (120.4, 140.4), (140.4, 160.4))
+    # Later than that: a real gap (the timer was paused), it starts on its own start.
+    gap = by_hand((True, 100.0, 20.0, 20.0), (True, 122.001, 20.0, 20.0))
+    assert layout(gap) == ((100.0, 120.0), (122.001, 142.001))
+    # Earlier than that: out of order, nothing is laid.
+    assert layout(by_hand((True, 100.0, 20.0, 20.0), (True, 117.999, 20.0, 20.0))) is None
+    assert layout(by_hand((True, 100.0, 20.0, 20.0), (True, 118.0, 20.0, 20.0))) is not None
+    # A rest without times is skipped; an active length without them lays nothing.
+    rest = by_hand((True, 100.0, 20.0, 20.0), (False, None, None, 30.0), (True, 150.0, 20.0, 20.0))
+    assert layout(rest) == ((100.0, 120.0), None, (150.0, 170.0))
+    assert layout(by_hand((True, 100.0, 20.0, 20.0), (True, None, 20.0, 20.0))) is None
+    assert layout(by_hand((True, 100.0, None, 20.0))) is None
+    assert layout(by_hand((True, float("nan"), 20.0, 20.0))) is None
+    assert layout(by_hand((True, 100.0, -1.0, 20.0))) is None
+
+
+def test_length_efforts_by_hand() -> None:
+    swim = by_hand((True, 0.0, 21.5, 21.5), (True, 21.5, 20.25, 20.25), (False, 41.75, 45.0, 45.0),
+                   (True, 86.75, 19.75, 19.75), (True, 106.5, 20.5, 20.5), (True, 127.0, 19.5, 19.5),
+                   pool_m=50.0)
+    assert distance_m(swim) == 250.0
+    hundred = length_effort(swim, 100.0)  # two lengths in a row: 41.75, 40.0 (over the rest), 40.25, 40.0
+    assert hundred is not None
+    assert hundred.swim_s == pytest.approx(40.0)
+    assert hundred.starts_at == pytest.approx(21.5)  # the earlier of the two 40.0 s runs
+    assert hundred.race_s == pytest.approx(40.0)  # the last two, swum without a rest
+    two_hundred = length_effort(swim, 200.0)  # four in a row: 82.0 from the first, 80.0 from the second
+    assert two_hundred is not None
+    assert (two_hundred.swim_s, two_hundred.starts_at) == (pytest.approx(80.0), pytest.approx(21.5))
+    assert two_hundred.race_s == pytest.approx(125.0)  # 21.5 to 146.5: the rest is in it
+    assert length_effort(swim, 400.0) is None  # eight lengths: there are five
+    # A swim whose every length took no time has no effort.
+    assert length_effort(by_hand((True, 0.0, 0.0, 0.0), (True, 0.0, 0.0, 0.0), pool_m=50.0), 100.0) is None
+
+
+def test_spread_puts_each_lengths_metres_on_its_own_timer_seconds() -> None:
+    swim = by_hand((True, 1000.5, 20.0, 20.0), (False, 1020.5, 9.5, 9.5), (True, 1030.0, 10.0, 10.0))
+    active = np.ones(50, dtype=bool)
+    active[35:] = False  # the timer stops halfway through the second length
+    found = spread(swim, 1000, active)
+    assert found is not None
+    distance, speed = found
+    assert speed[0] == pytest.approx(0.625)  # half a second of the first length
+    assert speed[1] == pytest.approx(1.25)
+    assert speed[20] == pytest.approx(0.625)
+    assert distance[21] == pytest.approx(25.0)
+    np.testing.assert_array_equal(speed[21:30], 0.0)
+    # The second length has five timer seconds on the grid: its 25 m go there, 5 m a second.
+    np.testing.assert_allclose(speed[30:35], 5.0)
+    assert np.isnan(speed[35:]).all()
+    assert distance[-1] == pytest.approx(50.0)
+    # A length that lies outside the grid adds nothing to it.
+    assert spread(by_hand((True, 5000.0, 20.0, 20.0)), 1000, active)[0][-1] == 0.0  # type: ignore[index]
+    assert spread(by_hand((True, None, 20.0, 20.0)), 1000, active) is None
+
+
+# ================================================================ speed, curves, load
+
+
+def test_the_lengths_speed_is_a_real_swim_speed_for_the_curves() -> None:
+    activity = read(TWO_HUNDRED)
+    ready = prepare_activity(activity)
+    assert ready.speed_source == "lengths"
+    assert ready.jump_metres == 0.0
+    curve = curves_of(ready).curve(CHANNEL_SWIM)
+    assert curve is not None
+    assert curve.value_at(5) == pytest.approx(1.25)
+    assert curve.value_at(60) == pytest.approx(1.25)
+    assert curve.value_at(180) == pytest.approx(150 * 1.25 / 180)  # the 30 s at the wall are in the window
+    # The same file without its lengths: no distance, no speed, no swim curve (as before the fix).
+    bare = prepare_activity(read(replace(TWO_HUNDRED, lengths=False)))
+    assert (bare.speed, bare.speed_source) == (None, "none")
+    assert curves_of(bare).curve(CHANNEL_SWIM) is None
+    # The duration efforts are the curve's points.
+    efforts = {e.code: e.value for e in efforts_of(activity).efforts}
+    assert efforts["duration:swim_speed:60"] == pytest.approx(1.25)
+    # And the charts: a speed to draw (so a pace line), on a distance axis that ends at the lengths' total.
+    chart = chart_of(activity, prepared=ready)
+    assert "speed" in chart.channels
+    assert chart.distance_total_m == pytest.approx(200.0)
+    assert "speed" not in chart_of(read(replace(TWO_HUNDRED, lengths=False))).channels
+
+
+def test_the_swim_load_from_lengths() -> None:
+    ready = prepare_activity(read(TWO_HUNDRED))
+    # No threshold set: the fallback, the time alone (190 s at 50 points an hour), as before the lengths.
+    no_thresholds = compute_load(ready, thresholds_at(build_history(), ready.start), LoadSettings())
+    assert no_thresholds.picked_method is Method.FALLBACK
+    assert no_thresholds.picked_points == pytest.approx(190 / 3600 * 50)
+    bare = prepare_activity(read(replace(TWO_HUNDRED, lengths=False)))
+    before = compute_load(bare, thresholds_at(build_history(), bare.start), LoadSettings())
+    assert before.picked_points == pytest.approx(no_thresholds.picked_points)
+    # With a critical swim speed of 1.25 m/s: 160 s swum at exactly that, the 30 s at the wall left out.
+    history = build_history((ThresholdEntry("swim.css", 1.25, START - timedelta(days=1)),))
+    with_css = compute_load(ready, thresholds_at(history, ready.start), LoadSettings())
+    assert with_css.picked_method is Method.SWIM_PACE
+    assert with_css.picked_points == pytest.approx(160 / 3600 * 100)
+    swim = next(m for m in with_css.methods if m.method is Method.SWIM_PACE)
+    assert swim.detail == {"mean": pytest.approx(1.25), "moving_seconds": 160.0}
+    assert "swim_rests_unknown" not in swim.reasons
+    # Without the lengths the same threshold can't be used: the file shows no speed.
+    old = compute_load(bare, thresholds_at(history, bare.start), LoadSettings())
+    assert old.picked_method is Method.FALLBACK
+
+
+# ================================================================ stored, and the records
+
+
+def test_the_race_clock_is_stored_with_the_effort_and_old_rows_still_read() -> None:
+    found = efforts_of(read(TWO_HUNDRED))
+    data = json.loads(json.dumps(found.to_dict(), allow_nan=False))
+    by_code = {raw["code"]: raw for raw in data["efforts"]}
+    assert by_code["distance:200m"] == {"code": "distance:200m", "value": 160.0, "start_s": 0.0,
+                                        "race_s": 190.0}
+    assert "race_s" not in by_code["duration:swim_speed:60"]  # only a pool swim's distance efforts
+    assert stored(found) == found
+    # A row stored before the race clock has no such key: it reads, with none.
+    for raw in data["efforts"]:
+        raw.pop("race_s", None)
+    old = ActivityEfforts.from_dict(data)
+    assert old.effort("distance:200m") == Effort("distance:200m", 160.0, 0.0)
+    # Only a distance effort may carry one.
+    with pytest.raises(EngineError):
+        Effort("duration:swim_speed:60", 1.2, 0.0, 61.0)
+    with pytest.raises(EngineError):
+        Effort("distance:100m", 80.0, 0.0, 0.0)
+
+
+def test_a_swim_with_gps_sets_no_distance_record_and_keeps_its_longest() -> None:
+    efforts = {distance_code("100m"): 70.0, "duration:swim_speed:60": 1.4}
+    lake = made(on_day(0), "swim", efforts, indoor=False, distance_m=1900.0, moving_s=2400)
+    in_pool = made(on_day(1), "swim", {distance_code("100m"): 95.0}, indoor=True, distance_m=1500.0,
+                   moving_s=2000)
+    assert [code for code, _, _ in ranked_efforts(lake)] == [
+        "duration:swim_speed:60", "longest:distance", "longest:moving_time", "most:climb"]
+    assert [code for code, _, _ in ranked_efforts(in_pool)] == [
+        "distance:100m", "longest:distance", "longest:moving_time"]
+    # A run with GPS still sets its distance records: the rule is the swim's.
+    run = made(on_day(2), "run", {"distance:1k": 240.0}, indoor=False)
+    assert "distance:1k" in [code for code, _, _ in ranked_efforts(run)]
+    entries = records_of([item(1, lake), item(2, in_pool)], UTC)
+    hundred = [e for e in entries if e.effort == "distance:100m" and e.period == "all"]
+    assert [(e.ref, e.value, e.rank_now) for e in hundred] == [(2, 95.0, 1)]  # the faster GPS one is not in
+    longest = [e for e in entries if e.effort == "longest:distance" and e.period == "all"]
+    assert [(e.ref, e.rank_now) for e in longest] == [(1, 1), (2, 2)]
+
+
+def test_a_lap_swim_that_carries_positions_is_still_a_pool_swim() -> None:
+    """The rule's "with GPS" is a swim that is not indoor: positions, and no lap swimming said. A file that
+    says lap swimming is a pool swim whatever else it carries (the swim check's kinds)."""
+    odd = read(replace(TWO_HUNDRED, origin=(47.5, 19.05)))
+    assert odd.summary.has_gps
+    assert odd.indoor
+    found = efforts_of(odd)
+    assert found.effort("distance:100m") == Effort("distance:100m", 80.0, 0.0, 80.0)  # from its lengths
+    assert "distance:100m" in [code for code, _, _ in ranked_efforts(found)]
+    # The same seconds as open water with positions: efforts by today's rule, and no place in a distance list.
+    lake = read(replace(TWO_HUNDRED, sub_sport="open_water", origin=(47.5, 19.05), device_distance=True,
+                        device_speed=True))
+    assert not lake.indoor
+    lake_found = efforts_of(lake)
+    assert lake_found.effort("distance:100m") is not None
+    ranked = [code for code, _, _ in ranked_efforts(lake_found)]
+    assert not [code for code in ranked if code.startswith("distance:")]
+    assert "longest:distance" in ranked
+    assert "longest:moving_time" in ranked
+
+
+def test_a_record_carries_the_race_clock_and_ranks_on_swim_time() -> None:
+    def swim(day: int, value: float, race: float | None) -> ActivityEfforts:
+        base = made(on_day(day), "swim", {}, indoor=True, distance_m=400.0)
+        return replace(base, efforts=(Effort("distance:100m", value, 0.0, race),))
+
+    # The second swim is slower on the race clock and faster on swim time: it holds the record.
+    entries = [e for e in records_of([item(1, swim(0, 90.0, 92.0)), item(2, swim(1, 85.0, 140.0)),
+                                      item(3, swim(2, 88.0, None))], UTC)
+               if e.effort == "distance:100m" and e.period == "all"]
+    assert [(e.ref, e.value, e.race_s, e.rank_now) for e in entries] == [
+        (1, 90.0, 92.0, 3), (2, 85.0, 140.0, 1), (3, 88.0, None, 2)]
+    again = [RecordEntry.from_dict(json.loads(json.dumps(e.to_dict(), allow_nan=False))) for e in entries]
+    assert again == entries
+    # An entry stored before the race clock reads, with none; the whole-workout entries never have one.
+    old = entries[0].to_dict()
+    del old["race_s"]
+    assert RecordEntry.from_dict(old) == replace(entries[0], race_s=None)
+    others = [e for e in records_of([item(1, swim(0, 90.0, 92.0))], UTC) if e.effort != "distance:100m"]
+    assert others
+    assert all(e.race_s is None for e in others)
+
+
+def test_a_sport_change_away_from_swimming_keeps_todays_rule() -> None:
+    """His own sport change counts: a pool file worked out as another sport is not measured in lengths."""
+    activity = replace(read(TWO_HUNDRED), sport_family="other")
+    found = efforts_of(activity)
+    assert found.family == "other"
+    assert all(e.race_s is None for e in found.efforts)
+    assert found.distance_m == pytest.approx(200.0)  # the streams' distance, as for any workout
+
+
+# ================================================================ nothing prints a time
+
+
+def test_a_pool_swim_prints_as_counts() -> None:
+    activity = read(pool(legs_of(3, 22.86, 20, rest_every=2, rest_s=15), 22.86, pool_length_unit="statute"))
+    swim = activity.streams.pool
+    assert swim is not None
+    assert repr(swim) == "PoolSwim(lengths=4, active=3)"
+    assert repr(swim.lengths[0]) == "PoolLength(active=True)"
+    assert "pool_lengths=4" in repr(activity.streams)
+    texts = " ".join((repr(swim), repr(swim.lengths), f"{swim}", repr(activity), repr(activity.streams),
+                      str(activity.streams)))
+    for marker in (str(int(T0)), "20.0", "15.0", "22.86", "2026", "statute"):
+        assert marker not in texts
+    # Not even with broken parts.
+    assert repr(PoolSwim(25.0, None, 7)) == "PoolSwim(lengths=-1, active=0)"  # type: ignore[arg-type]

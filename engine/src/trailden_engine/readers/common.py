@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
-from trailden_engine.model import CHANNELS, DeviceTotals, PauseSource
+from trailden_engine.model import CHANNELS, DeviceTotals, PauseSource, PoolLength
 
 TimerEventKind = Literal["start", "stop"]
 
@@ -53,6 +53,11 @@ class ReaderOutput:
     time_created: datetime | None = None
     # FIT only: the offset from UTC the device recorded, in minutes (``days.py``). None: the file has none.
     utc_offset_min: int | None = None
+    # FIT only, a pool swim: its ``length`` messages in file order, and the pool length the session names, in
+    # metres, with its unit (a ``model.POOL_UNITS`` word). Empty and None: the file has none.
+    lengths: tuple[PoolLength, ...] = ()
+    pool_length_m: float | None = None
+    pool_unit: str | None = None
 
 
 def number(value: object) -> float | None:

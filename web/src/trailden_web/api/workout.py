@@ -110,7 +110,8 @@ def _badge(record: records_read.Record) -> RecordBadge:
     entry = record.entry
     year = None if entry.period == PERIOD_ALL else int(entry.period.removeprefix(YEAR_PREFIX))
     return RecordBadge(effort=entry.effort, year=year, rank_at_time=entry.rank_at_time,
-                       rank_now=entry.rank_now, value=entry.value, unit=unit_of(entry.effort))
+                       rank_now=entry.rank_now, value=entry.value, unit=unit_of(entry.effort),
+                       race_clock_s=entry.race_s)
 
 
 @router.get("/workouts/{int:workout_id}", operation_id="workout", response=responses(WorkoutDetail, 404, 422))

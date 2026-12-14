@@ -563,6 +563,8 @@ export interface components {
             /** Value */
             value: number;
             unit: components["schemas"]["RecordUnit"];
+            /** Race Clock S */
+            race_clock_s: number | null;
         };
         /**
          * RecordUnit
@@ -982,6 +984,8 @@ export interface components {
             /** Value */
             value: number;
             unit: components["schemas"]["RecordUnit"];
+            /** Race Clock S */
+            race_clock_s: number | null;
             /**
              * Day
              * Format: date
@@ -1035,6 +1039,8 @@ export interface components {
             /** Value */
             value: number;
             unit: components["schemas"]["RecordUnit"];
+            /** Race Clock S */
+            race_clock_s: number | null;
             /**
              * Day
              * Format: date

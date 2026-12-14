@@ -168,7 +168,12 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   period's links (`blocks/button-group.tsx`) for the totals. The address holds all three
   (`/records?sport=run&year=2026&period=week`, absolute links; anything the page doesn't know reads as the
   default: `api/records.ts`, `viewOf`, tested). The words for an effort and a place are `src/records.ts`'s
-  (`effortName`, `placeText`; the workout page's badges unchanged). The headings name the answer shown, never
+  (`effortName`, `placeText`; the workout page's badges unchanged). **A pool swim's distance record has two
+  clocks** (the swim records fix): the server sends its race clock next to the value (`race_clock_s`), and
+  the page says "swim time 20:00; race clock 21:00" (`clocksValue`, tested; only the time when there is no
+  race clock), in a sport's list, under "New" and on the workout page's badges, with a few words above a
+  sport's list that say what the two are (shown only when an entry there has both; they speak of those entries
+  only, as the same list can hold swims with one time). The headings name the answer shown, never
   the new choice over the previous answer while it loads ("Loading..." beside them; review of 7c, C6). The
   page says when the records may change
   (`pending`) and when some aren't up to date (`outdated`: older maths, or a workout without its best efforts

@@ -55,7 +55,8 @@ def planted(owner: Athlete, clock_at: Callable[[datetime], None]) -> dict[int, t
 def rows_of(listed: records_read.FamilyRecords) -> list[dict[str, Any]]:
     return [{"effort": effort.effort, "entries": [
         {"rank_now": r.entry.rank_now, "rank_at_time": r.entry.rank_at_time, "value": r.entry.value,
-         "unit": unit_of(r.entry.effort).value, "day": r.entry.day.isoformat(), "workout_id": r.activity_id,
+         "unit": unit_of(r.entry.effort).value, "race_clock_s": r.entry.race_s,
+         "day": r.entry.day.isoformat(), "workout_id": r.activity_id,
          "new": records_read.is_new(r, NOW)} for r in effort.records]} for effort in listed.efforts]
 
 

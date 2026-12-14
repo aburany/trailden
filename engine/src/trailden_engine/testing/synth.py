@@ -23,7 +23,19 @@ stopped) writes none; each length's start, end and times are its leg's, and the 
 lengths and of active ones. So each leg is one length (``pool_lengths`` makes such legs). ``pool_length_m``
 writes the pool's length into the session, in metres, with ``pool_length_unit`` (``metric``, or ``statute``
 for a pool in yards: 25 yd is 22.86 m). ``device_distance`` False gives a pool swim whose records carry no
-distance.
+distance, ``device_speed`` False one whose records carry no speed either (as most real pool files).
+
+**As a real watch writes them**, on request (each off by default, and then the bytes are as before). Seen in
+a real Garmin file (``trailden_engine.pool``): a length's ``start_time`` is in whole seconds, its times in
+milliseconds, and its ``timestamp`` some seconds after its end.
+
+- ``length_times_s``: the real time of each length, one per leg that writes one, with fractions (19.563). The
+  lengths then follow each other on those times, each ``start_time`` is the nearest whole second, and its
+  elapsed and timer time are the real time. After a pause the next length starts on the leg's own second. The
+  records still follow the legs' whole seconds.
+- ``length_stamp_late_s``: every length's ``timestamp`` is that many seconds after its end.
+- ``lengths_without``: fields left out of every length message (``start_time``, ``total_elapsed_time``,
+  ``total_timer_time``, ``timestamp``): a file that lacks a time.
 """
 
 from __future__ import annotations
@@ -127,6 +139,7 @@ class Scenario:
     start_altitude_m: float | None = 100.0
     record_every_s: int = 1  # >1 imitates "smart recording"
     device_distance: bool = True  # write the cumulative distance the watch measured
+    device_speed: bool = True  # FIT only: write the speed into every record (a pool watch often writes none)
     timer_events: bool = True  # FIT only
     serial_number: int = 3_000_000_001
     product_name: str | None = None
@@ -145,6 +158,11 @@ class Scenario:
     pool_length_m: float | None = None
     pool_length_unit: str = "metric"
     lengths: bool = False
+    # FIT only, with ``lengths``: the module's **as a real watch writes them** text. The defaults write the
+    # lengths as before.
+    length_times_s: tuple[float, ...] | None = None
+    length_stamp_late_s: int = 0
+    lengths_without: tuple[str, ...] = ()
 
 
 def pool_lengths(count: int, pool_m: float, seconds: int, *, rest_every: int = 0, rest_s: int = 0,
@@ -308,8 +326,9 @@ def to_fit(scenario: Scenario) -> bytes:
     for point in built.points:
         while pending and pending[0][0] <= point.t:
             _write_event(encoder, scenario, *pending.pop(0))
-        record: dict[str, object] = {"mesg_num": mesg["RECORD"], "timestamp": _when(scenario, point.t),
-                                     "speed": point.speed}
+        record: dict[str, object] = {"mesg_num": mesg["RECORD"], "timestamp": _when(scenario, point.t)}
+        if scenario.device_speed:
+            record["speed"] = point.speed
         if point.lat is not None and point.lon is not None:
             record["position_lat"] = round(point.lat * _DEG_TO_SEMICIRCLE)
             record["position_long"] = round(point.lon * _DEG_TO_SEMICIRCLE)
@@ -351,20 +370,33 @@ def to_fit(scenario: Scenario) -> bytes:
 def _write_lengths(encoder: Encoder, scenario: Scenario) -> tuple[int, int]:
     """A ``length`` message per leg (the module's pool swim text). Returns how many, and how many active."""
     t, written, active = 0, 0, 0
+    times = scenario.length_times_s
+    clock: float | None = None  # with ``length_times_s``: where the next length really starts
     for part in scenario.parts:
         if isinstance(part, Leg):
             moving = part.speed_mps > 0
+            start_s, end_s, seconds = t, t + part.duration_s, float(part.duration_s)
+            if times is not None:
+                begins = float(t) if clock is None else clock
+                seconds = float(times[written])
+                clock = begins + seconds
+                start_s, end_s = math.floor(begins + 0.5), math.ceil(clock)
             length: dict[str, object] = {
                 "mesg_num": Profile["mesg_num"]["LENGTH"], "message_index": written,
-                "timestamp": _when(scenario, t + part.duration_s), "start_time": _when(scenario, t),
-                "total_elapsed_time": float(part.duration_s), "total_timer_time": float(part.duration_s),
+                "timestamp": _when(scenario, end_s + scenario.length_stamp_late_s),
+                "start_time": _when(scenario, start_s),
+                "total_elapsed_time": seconds, "total_timer_time": seconds,
                 "length_type": "active" if moving else "idle", "event": "length", "event_type": "stop",
             }
+            for name in scenario.lengths_without:
+                del length[name]
             if moving:
                 length["avg_speed"] = part.speed_mps
                 active += 1
             encoder.write_mesg(length)
             written += 1
+        else:
+            clock = None  # the timer stopped: the next length starts on its leg's own second
         t += part.duration_s
     return written, active
 

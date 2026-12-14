@@ -21,7 +21,15 @@ one continuous stretch.
   seconds the stretch's time changes in a straight line, so its minimum is at an end). Both cases are tried
   for every second, and the other end is found inside its second by a straight line. A tie goes to the
   earliest stretch.
-- **A pool swim** (an indoor swim) is the one place the uncleaned distance is used: a pool watch often writes
+- **A pool swim with lengths** (an indoor swim whose file has ``length`` messages and names a pool length:
+  ``trailden_engine.pool``) is measured in whole lengths, on two clocks. A distance takes whole active lengths
+  in a row. The effort's **value is swim time**: the fastest such run, its lengths' own timer times added up,
+  the rests at the wall left out (Ákos, 14 Dec: pool records use swim time). Next to it, ``race_s``, the
+  **race clock**: the fastest such run from the start of its first length to the end of its last, the rests
+  in (it may be another run); None when the file doesn't say when its lengths were swum. Its distance is the
+  active lengths times the pool's length. No other effort has a race clock of its own: its value is one.
+- **A pool swim without lengths** (an indoor swim of a file that has none, or names no pool length) is the
+  one place the uncleaned distance is used: a pool watch often writes
   the distance once per length, so it stands still and then gains 25 m in one second, which the cleaning
   drops as too fast. Such a jump is **spread evenly over the seconds since the distance last moved** (the
   length, and the rest at the wall before it, which the file doesn't show). That can only read slow: taken
@@ -81,7 +89,9 @@ from trailden_engine.load.serial import (
     req_int,
     req_str,
 )
-from trailden_engine.model import Activity, BoolArray, FloatArray
+from trailden_engine.model import Activity, BoolArray, FloatArray, PoolSwim
+from trailden_engine.pool import distance_m as pool_distance_m
+from trailden_engine.pool import is_laid, length_effort
 from trailden_engine.summary import ASCENT_THRESHOLD_M
 from trailden_engine.version import ENGINE_VERSION
 
@@ -184,16 +194,24 @@ class Effort:
     ``value`` is the **time in seconds** of a distance effort (lower is better), and the best average of a
     duration effort in its curve's unit (W or m/s; higher is better). ``start_s`` is where its stretch
     starts, in seconds after the first second of the activity's grid (a distance effort can start inside a
-    second)."""
+    second; 0 for a pool swim whose file doesn't say when its lengths were swum).
+
+    ``race_s``: only a distance effort of a pool swim with lengths has one (the module text). Its ``value``
+    is swim time (the rests at the wall left out); ``race_s`` is the race clock's time for the same distance
+    (the rests in), which may come from another run of lengths. None: every other effort, and a pool swim
+    whose file doesn't say when its lengths were swum."""
 
     code: str  # ``distance:<name>`` or ``duration:<channel>:<seconds>``
     value: float
     start_s: float
+    race_s: float | None = None
 
     def __post_init__(self) -> None:
         expect(isinstance(self.code, str) and effort_kind(self.code) is not None
                and is_number(self.value) and self.value > 0
-               and is_number(self.start_s) and self.start_s >= 0, Stage.RECORDS)
+               and is_number(self.start_s) and self.start_s >= 0
+               and (self.race_s is None or (effort_kind(self.code) == KIND_DISTANCE
+                                            and is_number(self.race_s) and self.race_s > 0)), Stage.RECORDS)
 
 
 def effort_kind(code: object) -> str | None:
@@ -227,7 +245,7 @@ class ActivityEfforts:
     indoor: bool
     cut: str | None  # "implausible_speed" / "implausible_climb": a stretch was cut out of the training time
     gpx_altitude: bool  # the grade came from GPS height: grade-adjusted speed reads a little fast
-    distance_source: str  # the summary's: "device", "gps" or "none"
+    distance_source: str  # the summary's: "device", "gps", "lengths" or "none"
     distance_m: float | None  # the cleaned distance; None: the activity has no distance
     moving_s: int  # training seconds: timer running, and not cut
     climb_m: float | None  # None: the activity has no altitude
@@ -267,7 +285,8 @@ class ActivityEfforts:
             "distance_m": finite(self.distance_m),
             "moving_s": int(self.moving_s),
             "climb_m": finite(self.climb_m),
-            "efforts": [{"code": e.code, "value": finite(e.value), "start_s": finite(e.start_s)}
+            "efforts": [{"code": e.code, "value": finite(e.value), "start_s": finite(e.start_s),
+                         **({} if e.race_s is None else {"race_s": finite(e.race_s)})}
                         for e in self.efforts],
             "engine_version": self.engine_version,
             "settings_version": self.settings_version,
@@ -281,7 +300,8 @@ class ActivityEfforts:
         for raw in data["efforts"]:
             value, start_s = opt_float(raw["value"]), opt_float(raw["start_s"])
             if value is not None and start_s is not None:  # a value that was not a number is no effort
-                efforts.append(Effort(req_str(raw["code"]), value, start_s))
+                # Only a pool swim's distance efforts have the key (rows stored before it have none).
+                efforts.append(Effort(req_str(raw["code"]), value, start_s, opt_float(raw.get("race_s"))))
         return ActivityEfforts(
             start=parse_iso(data["start"], Stage.RECORDS),
             utc_offset_min=None if offset is None else req_int(offset),
@@ -411,15 +431,31 @@ def _climb(altitude: FloatArray | None, training: BoolArray, timer: BoolArray) -
     return up
 
 
+def _counted_pool(activity: Activity, ready: PreparedActivity) -> PoolSwim | None:
+    """The lengths of a pool swim that is worked out from them (the module text): an indoor swim whose
+    streams hold them. None: any other activity."""
+    pool = activity.streams.pool
+    return pool if ready.family == "swim" and ready.indoor and isinstance(pool, PoolSwim) else None
+
+
 def _moved(activity: Activity, ready: PreparedActivity) -> FloatArray | None:
-    """The metres moved in each second of the grid, as the efforts count them: step 5a's cleaned steps, and
-    for a pool swim the file's own distance with its jumps spread (the module text). None: no distance."""
+    """The metres moved in each second of the grid, as the efforts count them: step 5a's cleaned steps; for a
+    pool swim with lengths laid on the clock, each length's metres over its own seconds (the streams'
+    distance, as ``pool.spread`` made it); for any other pool swim the file's own distance with its jumps
+    spread (the module text). None: no distance."""
     timer = activity.streams.active
     if ready.family == "swim" and ready.indoor:
         raw_distance = activity.streams.channels.get("distance")
-        if raw_distance is not None and bool(np.isfinite(raw_distance[timer]).any()):
-            return _pool_moved(raw_distance, timer)
-        return None
+        if raw_distance is None or not bool(np.isfinite(raw_distance[timer]).any()):
+            return None
+        pool = _counted_pool(activity, ready)
+        if pool is not None and is_laid(pool):
+            steps = checked_speed(None, raw_distance, timer, math.inf).steps
+            if steps is None:
+                return None
+            with np.errstate(invalid="ignore"):
+                return np.where(np.isfinite(steps) & (steps > 0), steps, 0.0)
+        return _pool_moved(raw_distance, timer)
     if ready.steps is not None and bool(np.isfinite(ready.steps).any()):
         return ready.steps
     return None
@@ -430,7 +466,11 @@ def cleaned_distance(activity: Activity, prepared: PreparedActivity) -> FloatArr
     """The cleaned distance covered by each whole second: n + 1 values for the n seconds of the grid, from 0
     to the activity's cleaned distance (``ActivityEfforts.distance_m``). A paused, cut, dropped or unknown
     second adds nothing. None: the activity has no distance. The one rule the efforts, the totals and a
-    chart's distance axis share."""
+    chart's distance axis share.
+
+    A pool swim with lengths: its ``distance_m`` is the lengths counted (``pool.distance_m``), and this ends
+    there too when every length lies in the recording's timer time. A length the file puts outside it (or
+    lengths that can't be laid on the clock) is in the count and not on the axis."""
     expect(isinstance(activity, Activity) and isinstance(prepared, PreparedActivity)
            and is_bool_array(prepared.active, int(activity.streams.active.shape[0]))
            and prepared.family == activity.sport_family, Stage.RECORDS)
@@ -463,17 +503,29 @@ def efforts_of(
            and found.start_epoch == ready.start_epoch == activity.streams.start_epoch, Stage.RECORDS)
 
     channels = activity.streams.channels
-    moved = _moved(activity, ready)
+    pool = _counted_pool(activity, ready)
 
     efforts: list[Effort] = []
     distance: float | None = None
-    if moved is not None:
-        cum = _cumulative(moved)
-        distance = float(cum[-1])
+    if pool is not None:
+        # Whole lengths on two clocks (the module text): the value is swim time, the race clock next to it.
+        distance = pool_distance_m(pool)
         for name, metres in sorted(s.distances.get(family, ()), key=lambda entry: entry[1]):
-            best = _fastest(cum, float(metres))
-            if best is not None and best[0] > 0:
-                efforts.append(Effort(distance_code(name), best[0], best[1]))
+            found_lengths = length_effort(pool, float(metres))
+            if found_lengths is not None:
+                at = found_lengths.starts_at
+                efforts.append(Effort(
+                    distance_code(name), found_lengths.swim_s,
+                    0.0 if at is None else max(0.0, at - activity.streams.start_epoch), found_lengths.race_s))
+    else:
+        moved = _moved(activity, ready)
+        if moved is not None:
+            cum = _cumulative(moved)
+            distance = float(cum[-1])
+            for name, metres in sorted(s.distances.get(family, ()), key=lambda entry: entry[1]):
+                best = _fastest(cum, float(metres))
+                if best is not None and best[0] > 0:
+                    efforts.append(Effort(distance_code(name), best[0], best[1]))
     channel = s.duration_channels.get(family)
     curve = found.curve(channel) if channel is not None else None
     if channel is not None and curve is not None:

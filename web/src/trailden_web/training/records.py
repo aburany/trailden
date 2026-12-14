@@ -100,8 +100,8 @@ FRESH_WITHIN = timedelta(days=7)
 
 # The fields of an Achievement that a pass may change (``keep``): the engine's entry, and the retirement.
 UPDATED_FIELDS: tuple[str, ...] = (
-    "activity", "family", "effort", "period", "start", "day", "value", "score", "rank_at_time", "rank_now",
-    "engine_version", "settings_version", "retired_at", "updated_at")
+    "activity", "family", "effort", "period", "start", "day", "value", "race_s", "score", "rank_at_time",
+    "rank_now", "engine_version", "settings_version", "retired_at", "updated_at")
 
 
 def clock() -> datetime:
@@ -284,8 +284,8 @@ def recompute(athlete_id: int, *, now: datetime | None = None) -> RecordsRecompu
 
 def _columns(entry: RecordEntry) -> dict[str, Any]:
     return {"activity_id": entry.ref, "family": entry.family, "effort": entry.effort, "period": entry.period,
-            "start": entry.start, "day": entry.day, "value": entry.value, "score": entry.score,
-            "rank_at_time": entry.rank_at_time, "rank_now": entry.rank_now,
+            "start": entry.start, "day": entry.day, "value": entry.value, "race_s": entry.race_s,
+            "score": entry.score, "rank_at_time": entry.rank_at_time, "rank_now": entry.rank_now,
             "engine_version": entry.engine_version, "settings_version": entry.settings_version}
 
 

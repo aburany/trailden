@@ -7,6 +7,7 @@ The checks are about behaviour, never about the values inside the files.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 from pathlib import Path
@@ -29,7 +30,9 @@ from trailden_engine.load import prepare_activity
 from trailden_engine.load.grade import top_speed_for
 from trailden_engine.loading import load_bytes
 from trailden_engine.pipeline import read_activity
+from trailden_engine.pool import LAY_SLACK_S, layout
 from trailden_engine.readers.fit import decode_fit, utc_offset_min
+from trailden_engine.records import effort_kind, efforts_of
 from trailden_engine.structure import describe
 
 HERE = Path(__file__).parent
@@ -123,6 +126,52 @@ def test_real_watches_record_their_offset() -> None:
                for name in _cases("activity")]
     assert any(offset is not None for offset in offsets)
     assert all(offset is None or plausible_offset_min(offset) for offset in offsets)
+
+
+def test_a_real_pool_swim_is_read_from_its_lengths() -> None:
+    """The one real lap swim among the samples (a Garmin watch's): its shape is what ``trailden_engine.pool``
+    is built on. Behaviour only: counts, yes/no and how values relate, never a value of the recording."""
+    data = _load("event_timestamp.fit")
+    messages = decode_fit(data)
+    lengths = messages["length_mesgs"]
+    # A length's own timestamp is written after it ended, and after the next one started: it is not its end.
+    ends = [m["start_time"].timestamp() + m["total_elapsed_time"] for m in lengths]
+    assert all(m["timestamp"].timestamp() >= end for m, end in zip(lengths, ends, strict=True))
+    late = sum(m["timestamp"] > after["start_time"] for m, after in itertools.pairwise(lengths))
+    assert late > len(lengths) // 2
+    # The next length starts where the one before ended, within the slack, but for one real pause.
+    gaps = [after["start_time"].timestamp() - end for after, end in zip(lengths[1:], ends, strict=False)]
+    assert sum(abs(gap) > LAY_SLACK_S for gap in gaps) == 1
+    assert all(m["start_time"].microsecond == 0 for m in lengths)
+    assert messages["session_mesgs"][0]["pool_length_unit"] == "statute"  # a pool in yards, kept in metres
+
+    activity = read_activity(data)
+    pool = activity.streams.pool
+    assert pool is not None
+    assert len(pool.lengths) == len(lengths)
+    assert activity.summary.distance_source == "lengths"
+    active = sum(1 for length in pool.lengths if length.active)
+    assert activity.summary.distance_m == pytest.approx(active * pool.pool_m)
+    assert activity.summary.distance_m == pytest.approx(activity.device_totals.distance_m, rel=1e-6)
+    assert activity.summary.sample_count == len(activity.track.t)  # the records' own count
+    spans = layout(pool)
+    assert spans is not None  # laid on the clock
+    # The laid clock stays within the slack of the watch's own start stamps: it does not drift.
+    assert all(abs(span[0] - length.start) <= LAY_SLACK_S
+               for span, length in zip(spans, pool.lengths, strict=True) if span is not None)
+    speed = activity.streams.channels["speed"]
+    assert float(np.nanmax(speed)) < top_speed_for("swim")  # no second counted twice
+    assert float(np.nanmin(speed)) == 0.0  # the rests at the wall
+    prepared = prepare_activity(activity)
+    assert prepared.speed_source == "lengths"
+    assert prepared.jump_metres == 0.0
+    found = efforts_of(activity, prepared=prepared)
+    assert found.distance_m == pytest.approx(activity.summary.distance_m)
+    by_distance = [e for e in found.efforts if effort_kind(e.code) == "distance"]
+    assert len(by_distance) == 5  # every swim distance: it is long enough
+    # On each distance the race clock is there, and never shorter than swim time.
+    assert all(e.race_s is not None and e.race_s >= e.value - 1e-6 for e in by_distance)
+    assert any(e.race_s > e.value + 1.0 for e in by_distance)  # the rests show somewhere
 
 
 @pytest.mark.parametrize("name", _cases("not_an_activity"))

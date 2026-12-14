@@ -5,7 +5,16 @@ rebuilt from the kept raw file, so a later switch is a recompute. What is in the
 
 - ``start_epoch`` (int64), ``active`` (bool, one per second);
 - ``channel_<name>`` (float64, one per second, NaN when there is no value) for each channel the file had;
-- ``format_version`` (1) and ``engine_version`` (text).
+- ``format_version`` (1) and ``engine_version`` (text);
+- **only for a pool swim with lengths** (the engine's ``Streams1Hz.pool``): ``pool_m`` (float64: the pool's
+  length in metres), ``pool_unit`` (text: the unit the watch shows it in, "" for none) and ``pool_lengths``
+  (float64, one row per length in file order: 1 or 0 for active or idle, its start in epoch seconds, its
+  elapsed and its timer time; NaN where the file has none). The best efforts of a pool swim are whole
+  lengths, and every derived row is worked out from this file alone (an edit, a recompute), so the lengths
+  are kept here. All three or none. A file without them is laid out exactly as before. A release older than
+  the one that added them does not read a file that has them (``streams_unreadable``). That only matters
+  when the update to this release is rolled back after its recompute has started rewriting files (web README,
+  "Where files go"): the old release's ``recompute --all`` writes them again its own way.
 
 Read with ``allow_pickle=False``: nothing in the file can run code.
 """
@@ -17,7 +26,7 @@ from typing import BinaryIO
 
 import numpy as np
 
-from trailden_engine.model import CHANNELS, Streams1Hz
+from trailden_engine.model import CHANNELS, POOL_UNITS, PoolLength, PoolSwim, Streams1Hz
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.training import files
 
@@ -25,6 +34,37 @@ FORMAT_VERSION = 1
 # A day at 1 Hz with every channel, compressed, is far under this; a file over it is not ours.
 MAX_STREAMS_BYTES = 256 * 1024 * 1024
 _PREFIX = "channel_"
+_POOL_KEYS = frozenset({"pool_m", "pool_unit", "pool_lengths"})
+_LENGTH_COLUMNS = 4  # active (1 or 0), start, elapsed, timer
+
+
+def _or_nan(value: float | None) -> float:
+    return np.nan if value is None else float(value)
+
+
+def _or_none(value: float) -> float | None:
+    return float(value) if np.isfinite(value) else None
+
+
+def _pool_arrays(pool: PoolSwim) -> dict[str, np.ndarray]:
+    rows = [[1.0 if length.active else 0.0, _or_nan(length.start), _or_nan(length.elapsed_s),
+             _or_nan(length.timer_s)] for length in pool.lengths]
+    return {"pool_m": np.array(float(pool.pool_m), dtype=np.float64),
+            "pool_unit": np.array(pool.unit or ""),
+            "pool_lengths": np.asarray(rows, dtype=np.float64).reshape(len(rows), _LENGTH_COLUMNS)}
+
+
+def _pool(pool_m: np.ndarray, unit: np.ndarray, lengths: np.ndarray) -> PoolSwim:
+    """The stored lengths back as the engine's ``PoolSwim``; anything that isn't our layout is refused."""
+    text = str(unit[()]) if unit.shape == () and unit.dtype.kind == "U" else None
+    if (pool_m.shape != () or pool_m.dtype != np.float64 or not np.isfinite(pool_m) or float(pool_m) <= 0
+            or text is None or text not in ("", *POOL_UNITS)
+            or lengths.dtype != np.float64 or lengths.ndim != 2 or lengths.shape[1] != _LENGTH_COLUMNS
+            or not bool(np.isin(lengths[:, 0], (0.0, 1.0)).all()) or not bool((lengths[:, 0] == 1.0).any())):
+        raise files.StorageError("streams_unreadable")
+    return PoolSwim(pool_m=float(pool_m), unit=text or None, lengths=tuple(
+        PoolLength(active=bool(row[0] == 1.0), start=_or_none(row[1]), elapsed_s=_or_none(row[2]),
+                   timer_s=_or_none(row[3])) for row in lengths))
 
 
 def write(relative: str, streams: Streams1Hz) -> bool:
@@ -37,6 +77,8 @@ def write(relative: str, streams: Streams1Hz) -> bool:
     }
     for name, values in sorted(streams.channels.items()):
         arrays[_PREFIX + name] = np.asarray(values, dtype=np.float64)
+    if streams.pool is not None:
+        arrays.update(_pool_arrays(streams.pool))
 
     def save(handle: BinaryIO) -> None:
         # An open file: given a name, numpy would add ".npz" to the temporary name.
@@ -56,11 +98,16 @@ def read(relative: str) -> Streams1Hz:
             active = npz["active"]
             start = npz["start_epoch"]
             channels: dict[str, np.ndarray] = {}
-            for key in sorted(names - {"format_version", "engine_version", "start_epoch", "active"}):
+            fixed = {"format_version", "engine_version", "start_epoch", "active"}
+            for key in sorted(names - fixed - _POOL_KEYS):
                 name = key.removeprefix(_PREFIX)
                 if not key.startswith(_PREFIX) or name not in CHANNELS:
                     raise files.StorageError("streams_unreadable")
                 channels[name] = npz[key]
+            stored_pool = names & _POOL_KEYS
+            if stored_pool and stored_pool != _POOL_KEYS:
+                raise files.StorageError("streams_unreadable")
+            pool = _pool(npz["pool_m"], npz["pool_unit"], npz["pool_lengths"]) if stored_pool else None
     except files.StorageError:
         raise
     except Exception as exc:  # noqa: BLE001 (a broken file: numpy's text is of no use and is not kept)
@@ -69,4 +116,4 @@ def read(relative: str) -> Streams1Hz:
     if (active.dtype != np.bool_ or n < 0 or start.shape != () or start.dtype != np.int64
             or any(v.dtype != np.float64 or v.shape != (n,) for v in channels.values())):
         raise files.StorageError("streams_unreadable")
-    return Streams1Hz(start_epoch=int(start), active=active, channels=channels)
+    return Streams1Hz(start_epoch=int(start), active=active, channels=channels, pool=pool)

@@ -229,7 +229,7 @@ class AsRecorded(Schema):
     elapsed_s: float | None  # None: a workout without a file whose list gave none
     timer_s: float | None  # the timer's time; without a file, the list's moving time (None: none)
     distance_m: float | None
-    distance_source: str  # "device", "gps" or "none"
+    distance_source: str  # "device", "gps", "lengths" (a pool swim's counted lengths) or "none"
     ascent_m: float | None
     descent_m: float | None
     avg_speed_mps: float | None
@@ -257,6 +257,9 @@ class RecordBadge(Schema):
     rank_now: int  # among everything today
     value: float  # as measured, in ``unit``
     unit: RecordUnit
+    # A pool swim's distance entry only: ``value`` is its swim time (the rests at the wall left out), and this
+    # is the race clock's time for the same distance, in seconds (the rests in). None: every other entry.
+    race_clock_s: float | None
 
 
 class WorkoutDetail(Schema):
@@ -529,6 +532,7 @@ class RecordRow(Schema):
     rank_at_time: int  # its place when it was done
     value: float  # as measured, in ``unit``
     unit: RecordUnit
+    race_clock_s: float | None  # a pool swim's distance entry only (``RecordBadge.race_clock_s``)
     day: date  # the workout's local day
     workout_id: int  # its page: /workouts/<id>
     new: bool  # announced as new, and found within the last 7 days
@@ -568,6 +572,7 @@ class NewRecord(Schema):
     rank_now: int
     value: float
     unit: RecordUnit
+    race_clock_s: float | None  # a pool swim's distance entry only (``RecordBadge.race_clock_s``)
     day: date
     workout_id: int
     found_at: datetime  # when it was found (UTC)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { badgeText, badgeValue, distanceName, durationName, effortName, effortWords, placeText } from './records'
+import { badgeText, badgeValue, clocksValue, distanceName, durationName, effortName, effortWords, placeText } from './records'
 
 describe('a record entry in words', () => {
   it('names the engine\'s distances', () => {
@@ -30,6 +30,24 @@ describe('a record entry in words', () => {
     expect(badgeValue({ effort: 'duration:swim_speed:60', value: 1, unit: 'm/s' })).toBe('1:40 /100 m')
     expect(badgeValue({ effort: 'longest:distance', value: 42195, unit: 'm' })).toBe('42.20 km')
     expect(badgeValue({ effort: 'most:climb', value: 1234.4, unit: 'm' })).toBe('1,234 m')
+  })
+})
+
+describe('a pool swim\'s two clocks (swim records fix)', () => {
+  it('shows swim time and the race clock when the entry has both', () => {
+    expect(clocksValue({ effort: 'distance:1500m', value: 1200, unit: 's', race_clock_s: 1260 })).toBe(
+      'swim time 20:00; race clock 21:00')
+    expect(clocksValue({ effort: 'distance:100m', value: 79.6, unit: 's', race_clock_s: 79.6 })).toBe(
+      'swim time 1:20; race clock 1:20')
+  })
+  it('shows only the time when there is no race clock', () => {
+    expect(clocksValue({ effort: 'distance:1500m', value: 1200, unit: 's', race_clock_s: null })).toBe('20:00')
+    expect(clocksValue({ effort: 'distance:5k', value: 1351, unit: 's', race_clock_s: null })).toBe('22:31')
+    expect(clocksValue({ effort: 'longest:distance', value: 42195, unit: 'm', race_clock_s: null })).toBe('42.20 km')
+    expect(clocksValue({ effort: 'duration:swim_speed:60', value: 1, unit: 'm/s', race_clock_s: null })).toBe('1:40 /100 m')
+  })
+  it('never reads a race clock into a value that is not a time', () => {
+    expect(clocksValue({ effort: 'longest:distance', value: 1500, unit: 'm', race_clock_s: 1260 })).toBe('1.50 km')
   })
 })
 

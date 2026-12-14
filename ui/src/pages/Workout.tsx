@@ -22,7 +22,7 @@ import { Link } from '../catalyst/link'
 import { Text } from '../catalyst/text'
 import { NONE, duration, formatDay, km, metres, points, speed, wallClock } from '../format/units'
 import { lazyPage } from '../lazyPage'
-import { badgeText, badgeValue } from '../records'
+import { badgeText, clocksValue } from '../records'
 import { ENTERED_BY_HAND, SPORTS, rateLabel, rateText, workoutName } from '../sport'
 import { Problem } from './Problem'
 import { WorkoutEdit } from './WorkoutEdit'
@@ -114,7 +114,7 @@ function Records({ found }: { found: WorkoutDetail }) {
             <li key={`${badge.effort} ${badge.year}`} data-record={badge.effort}>
               <Badge color={badge.rank_at_time === 1 ? 'amber' : 'zinc'}>
                 {badgeText(badge)}
-                <span className="font-normal text-zinc-500 dark:text-zinc-400">{badgeValue(badge)}</span>
+                <span className="font-normal text-zinc-500 dark:text-zinc-400">{clocksValue(badge)}</span>
               </Badge>
             </li>
           ))}
@@ -198,7 +198,7 @@ function AsRecorded({ found }: { found: WorkoutDetail }) {
     ['Sport in the file', sport || NONE],
     ['Elapsed time', duration(r.elapsed_s)],
     ['Timer time', duration(r.timer_s)],
-    ['Distance', r.distance_m === null ? NONE : `${km(r.distance_m)}${r.distance_source === 'device' ? ', the device\'s' : r.distance_source === 'gps' ? ', from GPS' : ''}`],
+    ['Distance', r.distance_m === null ? NONE : `${km(r.distance_m)}${r.distance_source === 'device' ? ', the device\'s' : r.distance_source === 'gps' ? ', from GPS' : r.distance_source === 'lengths' ? ', the lengths counted' : ''}`],
     ['Ascent', metres(r.ascent_m)],
     ['Descent', metres(r.descent_m)],
     ['Average speed', speed(r.avg_speed_mps)],

@@ -14,6 +14,11 @@ Traps found while building it (Garmin SDK 21.221):
 - The encoder's mirror trap: a datetime written into a ``local_date_time`` field goes through
   ``.timestamp()``, so an aware one comes out as UTC (offset 0) and a naive one in the computer's own zone.
   Write the integer.
+- A pool swim (``lap_swimming``) keeps its distance in ``length`` messages, one per length swum (``active``)
+  and per rest at the wall (``idle``), and the pool's length in the session (``pool_length``, in metres
+  whatever ``pool_length_unit`` says: the profile's scale 100, units m). The ``record`` messages of most such
+  files carry no distance. A length's ``timestamp`` is when the watch wrote the message, seconds after the
+  length ended; its ``start_time`` and ``total_elapsed_time`` say when it was swum (``pool.py``).
 """
 
 from __future__ import annotations
@@ -27,13 +32,16 @@ from garmin_fit_sdk import CrcCalculator, Decoder, Stream
 
 from trailden_engine.days import offset_min_from_seconds
 from trailden_engine.errors import EngineError, ErrorCode, Stage
-from trailden_engine.model import DeviceTotals, PauseSource
+from trailden_engine.model import POOL_UNITS, DeviceTotals, PauseSource, PoolLength
 from trailden_engine.readers.common import ReaderOutput, SampleBuffer, TimerEventKind, epoch, number
 from trailden_engine.sports import family
 
 SEMICIRCLE_TO_DEG = 180.0 / 2**31
 # FIT times count seconds from 1989-12-31 00:00 (UTC for date_time, the local clock for local_date_time).
 FIT_EPOCH_S = 631_065_600
+
+# A ``length`` message's ``length_type`` (the profile's words).
+LENGTH_ACTIVE, LENGTH_IDLE = "active", "idle"
 
 _START_EVENTS = {"start"}
 _STOP_EVENTS = {"stop", "stop_all", "stop_disable", "stop_disable_all"}
@@ -187,7 +195,53 @@ def read_fit_messages(messages: dict[str, list[dict[str, Any]]]) -> ReaderOutput
         serial_number=serial if isinstance(serial, int) and not isinstance(serial, bool) else None,
         time_created=created if isinstance(created, datetime) else None,
         utc_offset_min=utc_offset_min(messages.get("activity_mesgs") or []),
+        lengths=pool_lengths(messages.get("length_mesgs") or []),
+        pool_length_m=pool_length_m(sessions),
+        pool_unit=_pool_unit(sessions),
     )
+
+
+def pool_lengths(lengths: Iterable[Mapping[str, Any]]) -> tuple[PoolLength, ...]:
+    """The ``length`` messages of a pool swim, in file order: each one's type and its own times, a time the
+    message lacks as None. A message that is neither active nor idle is left out. Never raises on odd
+    values."""
+    found: list[PoolLength] = []
+    for length in lengths:
+        kind = length.get("length_type")
+        if kind not in (LENGTH_ACTIVE, LENGTH_IDLE):
+            continue
+        start = length.get("start_time")
+        found.append(PoolLength(
+            active=kind == LENGTH_ACTIVE,
+            start=epoch(start) if isinstance(start, datetime) else None,
+            elapsed_s=_duration(length.get("total_elapsed_time")),
+            timer_s=_duration(length.get("total_timer_time"))))
+    return tuple(found)
+
+
+def pool_length_m(sessions: Iterable[Mapping[str, Any]]) -> float | None:
+    """The pool length the first session that names one gives, in metres. None: none names one."""
+    for session in sessions:
+        value = number(session.get("pool_length"))
+        if value is not None and value > 0:
+            return value
+    return None
+
+
+def _pool_unit(sessions: Iterable[Mapping[str, Any]]) -> str | None:
+    """The unit next to that pool length (how the watch shows it): a ``POOL_UNITS`` word, else None."""
+    for session in sessions:
+        value = number(session.get("pool_length"))
+        if value is not None and value > 0:
+            unit = session.get("pool_length_unit")
+            return unit if isinstance(unit, str) and unit in POOL_UNITS else None
+    return None
+
+
+def _duration(value: object) -> float | None:
+    """A duration of 0 or more seconds, else None."""
+    seconds = number(value)
+    return seconds if seconds is not None and seconds >= 0 else None
 
 
 def utc_offset_min(activities: Iterable[Mapping[str, Any]]) -> int | None:

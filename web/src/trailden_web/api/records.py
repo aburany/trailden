@@ -2,7 +2,9 @@
 
 - ``GET records`` (``records``): each sport's records, all-time or in one year: for every effort today's best
   three, each with its day and its workout's id (a page links to it), and whether it is new; and which sports
-  have records of which years (a page's choices).
+  have records of which years (a page's choices). A pool swim's distance entry has two clocks: ``value`` is
+  its swim time (the rests at the wall left out), ``race_clock_s`` the race clock's time for the same distance
+  (the rests in; null when the file doesn't say when its lengths were swum, and for every other entry).
 - ``GET records/new`` (``records_new``): the entries announced as new in the last 7 days, newest first.
 - ``GET streaks`` (``streaks``): the current and the longest streaks of days and of weeks, for the athlete's
   today.
@@ -64,8 +66,8 @@ def _year(period: str) -> int | None:
 def _row(record: records_read.Record, now: datetime) -> RecordRow:
     entry = record.entry
     return RecordRow(rank_now=entry.rank_now, rank_at_time=entry.rank_at_time, value=entry.value,
-                     unit=unit_of(entry.effort), day=entry.day, workout_id=record.activity_id,
-                     new=records_read.is_new(record, now))
+                     unit=unit_of(entry.effort), race_clock_s=entry.race_s, day=entry.day,
+                     workout_id=record.activity_id, new=records_read.is_new(record, now))
 
 
 @router.get("/records", operation_id="records", response=responses(Records, 422))
@@ -105,8 +107,8 @@ def records_new(request: HttpRequest,
         since=found.since,
         records=[NewRecord(sport=known, effort=r.entry.effort, year=_year(r.entry.period),
                            rank_at_time=r.entry.rank_at_time, rank_now=r.entry.rank_now, value=r.entry.value,
-                           unit=unit_of(r.entry.effort), day=r.entry.day, workout_id=r.activity_id,
-                           found_at=r.found_at) for r, known in named],
+                           unit=unit_of(r.entry.effort), race_clock_s=r.entry.race_s, day=r.entry.day,
+                           workout_id=r.activity_id, found_at=r.found_at) for r, known in named],
         pending=found.freshness.pending, outdated=found.freshness.outdated)
 
 

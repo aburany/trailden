@@ -72,3 +72,31 @@ def test_nothing_new_is_written_unless_asked() -> None:
     only_lengths = decode_fit(to_fit(pool(pool_lengths(4, 50.0, 40), lengths=True)))
     assert len(only_lengths["length_mesgs"]) == 4
     assert "pool_length" not in only_lengths["session_mesgs"][0]
+
+
+def test_lengths_as_a_real_watch_writes_them_only_when_asked() -> None:
+    parts = (*pool_lengths(2, 25.0, 20), Leg(10, 0.0), Pause(30), Leg(20, 1.25))
+    asked = pool(parts, lengths=True, pool_length_m=25.0, length_times_s=(19.6, 20.9, 9.5, 20.25),
+                 length_stamp_late_s=7)
+    lengths = decode_fit(to_fit(asked))["length_mesgs"]
+    # Each length follows the one before on its real time; its start is the nearest whole second. After the
+    # pause (the timer stopped) the next one starts on its leg's own second: 20 + 20 + 10 + 30.
+    assert [(m["start_time"] - START).total_seconds() for m in lengths] == [0, 20, 41, 80]  # 0, 19.6, 40.5
+    assert [m["total_elapsed_time"] for m in lengths] == pytest.approx([19.6, 20.9, 9.5, 20.25], abs=1e-3)
+    assert [m["total_timer_time"] for m in lengths] == pytest.approx([19.6, 20.9, 9.5, 20.25], abs=1e-3)
+    # The message is written 7 s after the length's end (rounded up to a whole second).
+    assert [(m["timestamp"] - START).total_seconds() for m in lengths] == [27, 48, 57, 108]
+    # Fields left out of every length; and records without a speed.
+    bare = decode_fit(to_fit(pool(parts, lengths=True, lengths_without=("start_time", "total_timer_time"),
+                                  device_speed=False)))
+    assert all("start_time" not in m and "total_timer_time" not in m for m in bare["length_mesgs"])
+    assert all("total_elapsed_time" in m and "timestamp" in m for m in bare["length_mesgs"])
+    assert all("speed" not in record and "enhanced_speed" not in record for record in bare["record_mesgs"])
+    # With the defaults nothing of this is written differently: the same bytes as a scenario that names them.
+    plain = pool(parts, lengths=True, pool_length_m=25.0)
+    assert plain.length_times_s is None
+    assert (plain.length_stamp_late_s, plain.lengths_without, plain.device_speed) == (0, (), True)
+    by_default = decode_fit(to_fit(plain))["length_mesgs"]
+    assert [(m["start_time"] - START).total_seconds() for m in by_default] == [0, 20, 40, 80]
+    assert [(m["timestamp"] - START).total_seconds() for m in by_default] == [20, 40, 50, 100]
+    assert all("speed" in record for record in decode_fit(to_fit(plain))["record_mesgs"])

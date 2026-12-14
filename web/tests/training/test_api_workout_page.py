@@ -137,7 +137,8 @@ def test_a_workout_its_numbers_its_file_and_its_records(api: ApiClient, owner: A
     years = [badge["year"] for badge in badges]
     assert years == sorted(years, key=lambda year: year is not None)  # all-time first
     for badge in badges:
-        assert set(badge) == {"effort", "year", "rank_at_time", "rank_now", "value", "unit"}
+        assert set(badge) == {"effort", "year", "rank_at_time", "rank_now", "value", "unit", "race_clock_s"}
+        assert badge["race_clock_s"] is None  # no pool swim with lengths here: no second clock
         assert badge["unit"] == unit_of(badge["effort"]).value
         assert 1 <= badge["rank_at_time"] <= badge["rank_now"]
     power = [b for b in badges if b["effort"] == "duration:power:1200" and b["year"] is None]

@@ -14,6 +14,13 @@ effort by duration (higher is better), and three "longest" marks of a whole acti
 - **Indoor distance is not a record** on a run, ride, walk or anything else measured by a belt, a trainer
   or a guess: no distance effort, no longest distance, no most climbing. A **pool swim** is the exception:
   its distance is counted lengths. Time and power are real indoors: longest moving time and power count.
+- **A swim recorded with GPS** sets no record by distance (Ákos, 14 Dec): a GPS track in water is too rough
+  for a 100 m time. That is a swim that is not indoor (``ActivityEfforts.indoor``): its file has positions and
+  does not say lap swimming (open water; the swim check's kind "with GPS"). A file that says lap swimming is a
+  pool swim whatever else it carries, and a swim without positions is one too (an old watch's "generic"
+  swim). A GPS swim's longest distance and longest time still count, and so does its speed over a duration.
+- **A pool swim's distance records are on swim time** (``efforts``): the rests at the wall are left out. Its
+  race clock time (the rests in) is carried next to the entry (``RecordEntry.race_s``) and ranks nothing.
 - Grade-adjusted speed made from **GPS height** (a GPX file) reads a little fast, so it sets no record.
 
 **Rank at the time.** Activities are taken in the order they started. An effort's rank at the time is 1 plus
@@ -58,6 +65,7 @@ from trailden_engine.load.serial import (
     is_number,
     is_whole,
     iso,
+    opt_float,
     parse_iso,
     req_float,
     req_int,
@@ -169,6 +177,9 @@ class RecordEntry:
     rank_now: int  # among everything in the history today
     engine_version: str
     settings_version: str
+    # A pool swim's distance entry only: its race clock time for that distance, in seconds (the rests at the
+    # wall in), next to ``value``, which is swim time. None: every other entry. It ranks nothing.
+    race_s: float | None = None
 
     def __post_init__(self) -> None:
         expect(
@@ -178,7 +189,8 @@ class RecordEntry:
             and is_number(self.value) and is_whole(self.score)
             and is_whole(self.rank_at_time) and is_whole(self.rank_now)
             and 1 <= self.rank_at_time <= self.rank_now
-            and isinstance(self.engine_version, str) and isinstance(self.settings_version, str),
+            and isinstance(self.engine_version, str) and isinstance(self.settings_version, str)
+            and (self.race_s is None or (is_number(self.race_s) and self.race_s > 0)),
             Stage.RECORDS)
 
     def to_dict(self) -> dict[str, Any]:
@@ -188,6 +200,7 @@ class RecordEntry:
             "value": finite(self.value), "score": int(self.score),
             "rank_at_time": int(self.rank_at_time), "rank_now": int(self.rank_now),
             "engine_version": self.engine_version, "settings_version": self.settings_version,
+            "race_s": finite(self.race_s),
         }
 
     @staticmethod
@@ -200,7 +213,8 @@ class RecordEntry:
             value=req_float(data["value"]), score=req_int(data["score"]),
             rank_at_time=req_int(data["rank_at_time"]), rank_now=req_int(data["rank_now"]),
             engine_version=req_str(data["engine_version"]),
-            settings_version=req_str(data["settings_version"]))
+            settings_version=req_str(data["settings_version"]),
+            race_s=opt_float(data.get("race_s")))
 
 
 def _steps(value: float, step: float) -> int:
@@ -214,9 +228,10 @@ def ranked_efforts(efforts: ActivityEfforts) -> Iterator[tuple[str, float, int]]
     expect(isinstance(efforts, ActivityEfforts), Stage.RECORDS)
     clean = efforts.cut is None
     measured = not efforts.indoor or efforts.family == "swim"  # the distance is not a belt's or a guess
+    timed = not (efforts.family == "swim" and not efforts.indoor)  # a swim with GPS: no time over a distance
     for found in efforts.efforts:
         if effort_kind(found.code) == KIND_DISTANCE:
-            if clean and measured:
+            if clean and measured and timed:
                 yield found.code, found.value, -_steps(found.value, STEP_TIME_S)
             continue
         channel = duration_channel(found.code)
@@ -287,11 +302,13 @@ def records_of(items: Sequence[HistoryItem], home: tzinfo,
                 if at_time > s.max_rank:
                     continue
                 second, place = identity[entry.ref]
+                own = entry.item.efforts.effort(effort) if effort_kind(effort) == KIND_DISTANCE else None
                 found.append(RecordEntry(
                     key=record_key(family, effort, period, second, place), family=family, effort=effort,
                     period=period, ref=entry.ref, start=entry.item.efforts.start, day=entry.day,
                     value=float(value), score=abs(strength), rank_at_time=at_time, rank_now=now,
-                    engine_version=ENGINE_VERSION, settings_version=version))
+                    engine_version=ENGINE_VERSION, settings_version=version,
+                    race_s=None if own is None else own.race_s))
     found.sort(key=lambda r: (FAMILIES.index(r.family), r.effort, r.period, r.start.timestamp(), r.ref))
     return tuple(found)
 

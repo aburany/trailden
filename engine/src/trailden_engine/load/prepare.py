@@ -7,6 +7,10 @@ and smoothed only once.
 implausible speed (a watch left running in a car) or, on a run, walk or hike, for an implausible climb (a
 lift). A cut second is treated everywhere like a paused one: it is in no method's duration and in no curve.
 
+**A pool swim with lengths** (``trailden_engine.pool``): its streams' distance and speed were made from the
+lengths the watch counted, each length's metres over its own seconds and a rest at 0. That speed is a real
+swim speed, as a device's own is, and says so: ``speed_source`` is ``lengths``.
+
 **Indoors nothing is cut.** An indoor activity has no GPS, so a speed stream that reads faster than the sport
 (a wrong wheel size, rollers) says nothing about where the athlete was: the time stays training time, and
 the speed stream is simply not used (``speed_dropped``).
@@ -42,9 +46,16 @@ from trailden_engine.load.serial import (
     is_whole,
 )
 from trailden_engine.model import Activity, BoolArray, FloatArray, SourceFormat
+from trailden_engine.pool import is_laid
 
 POWER_MIN_W = 0.0
 POWER_MAX_W = 3000.0
+# ``PreparedActivity.speed_source``: the file's own speed stream, a pool swim's counted lengths, a speed made
+# from the distance, or none.
+SPEED_DEVICE = "device"
+SPEED_LENGTHS = "lengths"
+SPEED_DISTANCE = "distance"
+SPEED_NONE = "none"
 
 
 @dataclass(frozen=True)
@@ -62,7 +73,7 @@ class PreparedActivity:
     hr: FloatArray | None
     hr_report: HeartRateReport | None
     speed: FloatArray | None  # m/s
-    speed_source: str  # "device", "distance" or "none"
+    speed_source: str  # "device", "lengths" (a pool swim's counted lengths), "distance" or "none"
     gas: FloatArray | None  # grade-adjusted speed, runs only
     grade_source: str | None  # runs only: "altitude", "flat_indoor" or "flat_no_altitude"
     altitude_from_gpx: bool
@@ -127,6 +138,8 @@ def prepare_activity(activity: Activity) -> PreparedActivity:
     cut = checked.cut
     seconds_cut = int(cut.sum())
     speed, steps, speed_source = checked.speed, checked.steps, checked.source
+    if speed_source == SPEED_DEVICE and streams.pool is not None and is_laid(streams.pool):
+        speed_source = SPEED_LENGTHS  # the pipeline made this stream from the lengths (``pool.spread``)
     speed_dropped = False
     if seconds_cut and indoor:
         # No GPS: the stream is wrong, not the place. The time stays; the speed is not used for anything.

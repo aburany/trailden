@@ -618,6 +618,10 @@ class Achievement(models.Model):
     start = models.DateTimeField()  # the activity's start (UTC)
     day = models.DateField()  # its local day (``days.day_of``'s rule)
     value = models.FloatField()  # as measured: seconds, W, m/s or metres
+    # A pool swim's distance entry only (``value`` is its swim time, the rests at the wall left out): the race
+    # clock's time for the same distance, in seconds, the rests in. None: every other entry. Shown next to the
+    # value; it ranks nothing.
+    race_s = models.FloatField(null=True, blank=True)
     score = models.BigIntegerField()  # the same in the whole steps ranks compare
     rank_at_time = models.IntegerField()
     rank_now = models.IntegerField()
@@ -641,6 +645,9 @@ class Achievement(models.Model):
                                    name="training_achievement_period"),
             models.CheckConstraint(condition=Q(rank_at_time__gte=1) & Q(rank_now__gte=F("rank_at_time")),
                                    name="training_achievement_ranks"),
+            models.CheckConstraint(
+                condition=Q(race_s__isnull=True) | (Q(race_s__gt=0) & Q(race_s__lt=INFINITY)),
+                name="training_achievement_race_clock"),
         ]
         indexes = [  # noqa: RUF012 (Django reads this list; it is never changed)
             models.Index(fields=["athlete", "family", "period"], name="training_achievement_list"),

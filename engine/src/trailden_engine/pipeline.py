@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from trailden_engine.errors import EngineError, ErrorCode, Stage
 from trailden_engine.loading import LoadedFile, load_bytes, load_path
-from trailden_engine.model import Activity, FileIdentity, SourceFormat
+from trailden_engine.model import Activity, FileIdentity, PoolSwim, SourceFormat, Streams1Hz, Summary
+from trailden_engine.pool import distance_m, spread
 from trailden_engine.readers.common import ReaderOutput
 from trailden_engine.readers.fit import read_fit, read_fit_messages
 from trailden_engine.readers.gpx import read_gpx
@@ -52,6 +54,10 @@ def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]
     track = build_track(out)
     streams = to_1hz(track)
     summary = summarize(track, streams)
+    sport_family = family(out.sport, out.sub_sport)
+    pool = _pool(out, sport_family)
+    if pool is not None:
+        streams, summary = _with_lengths(streams, summary, pool)
     identity = FileIdentity(
         sha256=loaded.sha256,
         format=loaded.format,
@@ -66,7 +72,7 @@ def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]
         identity=identity,
         sport=out.sport,
         sub_sport=out.sub_sport,
-        sport_family=family(out.sport, out.sub_sport),
+        sport_family=sport_family,
         indoor=is_indoor(out.sub_sport, summary.has_gps),
         track=track,
         streams=streams,
@@ -75,3 +81,37 @@ def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]
         engine_version=ENGINE_VERSION,
         utc_offset_min=out.utc_offset_min,
     )
+
+
+DISTANCE_FROM_LENGTHS = "lengths"  # ``Summary.distance_source``: a pool swim's lengths give its distance
+# More length messages than a swim has (500 km in a 25 m pool): not a watch's count. Such a file reads as it
+# did before the lengths were read, so the work that grows with the number of lengths is bounded.
+MAX_POOL_LENGTHS = 20_000
+
+
+def _pool(out: ReaderOutput, sport_family: str) -> PoolSwim | None:
+    """A pool swim's lengths, when they give its distance: a swim whose file names a pool length and has an
+    active length at least (and no more lengths than ``MAX_POOL_LENGTHS``). Any other file: None, and nothing
+    about it changes."""
+    if sport_family != "swim" or out.pool_length_m is None or len(out.lengths) > MAX_POOL_LENGTHS:
+        return None
+    if not any(length.active for length in out.lengths):
+        return None
+    return PoolSwim(pool_m=float(out.pool_length_m), unit=out.pool_unit, lengths=out.lengths)
+
+
+def _with_lengths(streams: Streams1Hz, summary: Summary, pool: PoolSwim) -> tuple[Streams1Hz, Summary]:
+    """A pool swim with lengths takes its distance from them (``pool.py``), also when its records carry one:
+    the lengths are what the watch counted. The total is the active lengths times the pool's length. Second
+    by second, each active length adds the pool's length over its own seconds, and that is the speed too;
+    when the lengths can't be laid on the clock, the streams stay as the records gave them. The samples are
+    not touched: the sample count is the records' own."""
+    total = distance_m(pool)
+    channels = dict(streams.channels)
+    laid = spread(pool, streams.start_epoch, streams.active)
+    if laid is not None:
+        channels["distance"], channels["speed"] = laid
+    timer = summary.timer_s
+    return (Streams1Hz(start_epoch=streams.start_epoch, active=streams.active, channels=channels, pool=pool),
+            replace(summary, distance_m=total, distance_source=DISTANCE_FROM_LENGTHS,
+                    avg_speed_mps=total / timer if timer > 0 else None))

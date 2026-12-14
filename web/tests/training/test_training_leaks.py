@@ -17,6 +17,10 @@ position. The leaks of a position are counted into a local, so not even this tes
 The swim check (``swim_check``) reads the stored files of the swims again: planted times, distances, names,
 a serial, positions and the day, in made-up pool and GPS swims, and the failures a file can have, must not
 show in its output or its log; and the same swims of a second athlete print the same text (no id in it).
+
+A pool swim's lengths (swim records fix): the times of its lengths, its swim times and its race clocks (the
+stored efforts' ``race_s``, the records' ``race_s``) are looked for in the same test, in the check's output
+and log and in what the import of those swims logged.
 """
 
 from __future__ import annotations
@@ -366,15 +370,21 @@ SWIM_MARKERS = ("PLANTEDSWIMPRODUCTq7", "PLANTEDSWIMTITLEq7", "PLANTEDSWIMNAMEq7
 SWIM_WHEN = ("2031-07-", "06:07", "6:07", "datetime", "date(",
              *(form for day in range(15, 22) for form in (f"07-{day}", f"{day}.07", f"07/{day}", f"Jul {day}",
                                                          f"{day} Jul")))
-# The pool swim's times from its active lengths, worked out here as the check works them out (whole lengths of
-# 31.17 m in 23 s, a rest of 17 s after every 7): 100 m, 4 lengths, 92 s on both clocks; 400 m, 13 lengths,
-# 299 s on swim time and 316 s on the race clock (one rest); 1500 m, 49 lengths, 1127 s and 1229 s (six
-# rests); the whole swim 1315 s. Its stored efforts are set to differ from those by known amounts
-# (``SWIM_PLANTED``): 113.7 s slower at 100 and 1500 m, 113.7 s faster at 400 m than the race clock (96.7 s
-# than swim time). Every one of them is looked for, as a decimal and as a whole number.
-SWIM_PLANTED = {"100m": 92.0 + 113.7, "400m": 316.0 - 113.7, "1500m": 1229.0 + 113.7}
-SWIM_TIMES = ("20:29", "18:47", "21:55", "1:32", "4:59", "5:16", "205.7", "202.3", "1342.7", "113.7", "96.7")
-SWIM_WHOLE = (92, 299, 316, 1127, 1229, 1315, 206, 202, 1343, 114, 97, 113)
+# The pool swim's times from its active lengths, worked out here by hand (whole lengths of 31.17 m in 23 s, a
+# rest of 17 s after every 7): 100 m, 4 lengths, 92 s on both clocks; 400 m, 13 lengths, 299 s on swim time
+# and 316 s on the race clock (one rest); 1500 m, 49 lengths, 1127 s and 1229 s (six rests); the whole swim
+# 1315 s. The engine stores exactly these (the effort's value is swim time, its race clock next to it). The
+# stored times of the swim that is read are then set to differ by known amounts: its values
+# (``SWIM_PLANTED``) 113.7 s slower than swim time at 100 m, 96.7 s faster at 400 m, 215.7 s slower at 1500 m;
+# its race clocks (``SWIM_PLANTED_RACE``) 61.9 s slower at 100 m, 61.9 s faster at 400 m, and 0.4 s off at
+# 1500 m (the same). The two pool swims that are not read get a 1500 m of 1208.6 s (81.6 s slower than their
+# lengths), so the record is theirs. Every one of these is looked for, as a decimal and as a whole number.
+SWIM_PLANTED = {"100m": 92.0 + 113.7, "400m": 299.0 - 96.7, "1500m": 1127.0 + 215.7}
+SWIM_PLANTED_RACE = {"100m": 92.0 + 61.9, "400m": 316.0 - 61.9, "1500m": 1229.0 + 0.4}
+SWIM_PLANTED_OTHERS = 1127.0 + 81.6
+SWIM_TIMES = ("20:29", "18:47", "21:55", "1:32", "4:59", "5:16", "20:09", "2:34", "4:14", "205.7", "202.3",
+              "1342.7", "113.7", "96.7", "215.7", "153.9", "254.1", "1229.4", "61.9", "1208.6", "81.6")
+SWIM_WHOLE = (92, 299, 316, 1127, 1229, 1315, 206, 202, 1343, 114, 97, 113, 216, 154, 254, 62, 61, 1209, 82)
 
 
 def planted_swims(athlete: Athlete) -> tuple[bytes, bytes]:
@@ -413,13 +423,27 @@ def planted_swims(athlete: Athlete) -> tuple[bytes, bytes]:
         entered.create(hand, f"hand-{SWIM_SERIAL}", SWIM_MARKERS[3], EnteredWorkout(
             start=SWIM_START.replace(day=20), family="swim", sport="Swim", indoor=True, elapsed_s=1987.0,
             moving_s=1876.0, distance_m=1543.0, climb_m=None, rating=None))
-    # The stored efforts of the pool swim that is read, set to known times (``SWIM_PLANTED``), and the records
-    # worked out again from them.
-    row = BestEffort.objects.of(athlete).get(activity=first)
-    for effort in row.data["efforts"]:
-        if effort["code"].removeprefix("distance:") in SWIM_PLANTED:
-            effort["value"] = SWIM_PLANTED[effort["code"].removeprefix("distance:")]
-    BestEffort.objects.of(athlete).filter(pk=row.pk).update(data=row.data)
+    # The engine stored the lengths' own times, on both clocks, for all three pool swims.
+    pools = [Activity.objects.of(athlete).get(sources__raw_file_id=outcome.raw_file_id)
+             for outcome in outcomes[:3]]
+    for activity in pools:
+        stored = {effort["code"]: (effort["value"], effort.get("race_s"))
+                  for effort in BestEffort.objects.of(athlete).get(activity=activity).data["efforts"]}
+        assert stored["distance:100m"] == (92.0, 92.0)
+        assert stored["distance:400m"] == (299.0, 316.0)
+        assert stored["distance:1500m"] == (1127.0, 1229.0)
+    # The stored times of the pool swim that is read, set to known ones (``SWIM_PLANTED``, its race clocks
+    # ``SWIM_PLANTED_RACE``); the 1500 m of the other two (``SWIM_PLANTED_OTHERS``); and the records worked
+    # out again from them.
+    for activity in pools:
+        row = BestEffort.objects.of(athlete).get(activity=activity)
+        for effort in row.data["efforts"]:
+            name = effort["code"].removeprefix("distance:")
+            if activity == first and name in SWIM_PLANTED:
+                effort["value"], effort["race_s"] = SWIM_PLANTED[name], SWIM_PLANTED_RACE[name]
+            elif activity != first and name == "1500m":
+                effort["value"] = SWIM_PLANTED_OTHERS
+        BestEffort.objects.of(athlete).filter(pk=row.pk).update(data=row.data)
     with transaction.atomic():
         locks.lock_athlete(athlete.pk)
         records.recompute(athlete.pk)
@@ -439,8 +463,11 @@ def stored_swim_values(athlete: Athlete) -> list[str]:
     for row in Activity.objects.of(athlete).values_list(*columns):
         values |= {v for v in row if v is not None}
     for data in BestEffort.objects.of(athlete).values_list("data", flat=True):
-        values |= {e[key] for e in data["efforts"] for key in ("value", "start_s") if e[key] is not None}
+        values |= {e[key] for e in data["efforts"] for key in ("value", "start_s", "race_s")
+                   if e.get(key) is not None}
         values |= {v for v in (data["distance_m"], data["moving_s"]) if v}
+    for row in Achievement.objects.of(athlete).filter(family="swim").values_list("value", "race_s"):
+        values |= {v for v in row if v is not None}
     forms = {repr(float(v)) for v in values} | {f"{v:.1f}" for v in values} | {f"{v:.2f}" for v in values}
     return sorted(form for form in forms if len(form) >= 6)
 
@@ -468,6 +495,10 @@ def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete:
             return real_decode(data, *args, **kwargs)
 
         monkeypatch.setattr(swim_check, "decode_fit", decode_or_fail)
+        # What the import of the swims logged (the files read by the real jobs, the records worked out):
+        # looked at below for the lengths' times and the stored values.
+        imported = "\n".join([caplog.text, *(str(r.msg) for r in caplog.records),
+                              *(repr(r.args) for r in caplog.records)])
         caplog.clear()  # what the check itself logs, from here on
         for one in (athlete, other_athlete):
             out = io.StringIO()
@@ -490,6 +521,9 @@ def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete:
     assert ActivityEdit.objects.of(athlete).get().name == SWIM_MARKERS[2]
     assert SourceRecord.objects.of(athlete).get(activity__has_file=False).name == SWIM_MARKERS[3]
     assert len(values) >= 20
+    # The race clocks are among the stored values looked for: the efforts' and the records'.
+    assert Achievement.objects.of(athlete).filter(race_s__isnull=False).count() >= 6
+    assert f"{SWIM_PLANTED_RACE['1500m']:.1f}" in values
     # The check ran, read what it could and counted the rest by code.
     assert outputs[0] == outputs[1]
     printed = outputs[0]
@@ -499,15 +533,20 @@ def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete:
     assert with_gps[1:3] == ["  files read: 2 (FIT 1); not read: 1 (internal_error 1)",
                              "  FIT files whose records carry a distance: 1; carry none: 0"]
     assert "their lengths: active 52, idle (rest) 7" in printed
+    assert "  of the active lengths, with a start time: 52; with an elapsed time: 52; with a timer time: 52" \
+        in printed
+    assert ("  FIT files whose lengths can be laid on the clock (start and elapsed time, in order): 1; "
+            "can't: 0") in printed
     # The comparisons came out as the planted times say: counts and fixed words only.
     compared = [line for line in printed.splitlines()
                 if line.startswith(("    100 m:", "    400 m:", "    1500 m:")) and "(rests out) 1 =" in line]
     assert compared == [  # in the pool block, the year's and the source's
         "    100 m: swim time (rests out) 1 = 1 / 0 / 0; race clock (rests in) 1 = 1 / 0 / 0",
         "    400 m: swim time (rests out) 1 = 0 / 0 / 1; race clock (rests in) 1 = 0 / 0 / 1",
-        "    1500 m: swim time (rests out) 1 = 1 / 0 / 0; race clock (rests in) 1 = 1 / 0 / 0"] * 3
-    # The record of 1500 m is the other pool swim's (its file is gone; its stored effort is not): 1209 s,
-    # which the lengths beat on swim time (1127 s) and not on the race clock (1229 s).
+        "    1500 m: swim time (rests out) 1 = 1 / 0 / 0; race clock (rests in) 1 = 0 / 1 / 0"] * 3
+    # The record of 1500 m is one of the other pool swims' (not read; their stored effort was set to 1209
+    # s), which the lengths beat on swim time (1127 s); on the race clock the lengths' 1229 s only equal the
+    # best stored race clock (theirs, untouched: 1229 s).
     assert ("  1500 m: the best time from the pool swims' lengths beats it: swim time (rests out) yes; race "
             "clock (rests in) no") in printed
     assert "  pool swims whose files were not read (left out of the times from the lengths): 2" in printed
@@ -517,6 +556,11 @@ def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete:
                             *(repr(r.args) for r in caplog.records)])
     for marker in (*SWIM_MARKERS, *SWIM_WHEN, *SWIM_TIMES, *values, athlete.email, other_athlete.email):
         assert marker not in everything, marker
+    # The import of the swims logged none of the lengths' times, the stored values or the planted names
+    # either (ids are in it, so whole numbers are not looked for there).
+    assert "processed" in imported
+    for marker in (*SWIM_MARKERS, *SWIM_TIMES, *values):
+        assert marker not in imported, marker
     for whole in SWIM_WHOLE:
         assert not re.search(rf"(?<![\d.]){whole}(?![\d.])", everything), whole
     assert not re.search(r"\d-\d\d-\d|\d:\d\d", everything)  # no date finer than the year, no time of day

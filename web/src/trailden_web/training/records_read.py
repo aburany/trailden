@@ -158,7 +158,8 @@ def record_of(row: Achievement) -> Record:
     entry = RecordEntry(
         key=row.key, family=row.family, effort=row.effort, period=row.period, ref=row.activity_id,
         start=row.start, day=row.day, value=row.value, score=row.score, rank_at_time=row.rank_at_time,
-        rank_now=row.rank_now, engine_version=row.engine_version, settings_version=row.settings_version)
+        rank_now=row.rank_now, engine_version=row.engine_version, settings_version=row.settings_version,
+        race_s=row.race_s)
     return Record(entry, row.found_at, row.announced)
 
 

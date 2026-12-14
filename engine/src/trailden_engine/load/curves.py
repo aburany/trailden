@@ -32,7 +32,7 @@ from typing import Any
 import numpy as np
 
 from trailden_engine.errors import Stage
-from trailden_engine.load.prepare import PreparedActivity
+from trailden_engine.load.prepare import SPEED_DEVICE, SPEED_LENGTHS, PreparedActivity
 from trailden_engine.load.serial import (
     expect,
     finite,
@@ -293,7 +293,9 @@ def curves_of(prepared: PreparedActivity) -> ActivityCurves:
 
     Power for any activity that has it. Heart rate (cleaned) for any that has it. Grade-adjusted speed for
     outdoor runs only: treadmill and indoor pace is left out of the pace markers (``pace_excluded``). Speed
-    for swims, pool or open water, from a real speed stream only (a speed made from distance is not one).
+    for swims, pool or open water, from a real speed stream only: the device's own, or a pool swim's counted
+    lengths (each length's metres over its own seconds, a rest at 0: ``trailden_engine.pool``). A speed made
+    from a distance the file wrote in jumps is not one.
     An activity that had a stretch cut for an implausible speed or climb (a car, a lift) keeps its curves,
     made from what is left, but its pace is not a threshold marker either (``pace_excluded``)."""
     expect(isinstance(prepared, PreparedActivity), Stage.CURVES)
@@ -322,7 +324,8 @@ def curves_of(prepared: PreparedActivity) -> ActivityCurves:
             pace_excluded = PACE_EXCLUDED_INDOOR
         else:
             add(CHANNEL_GAS, prepared.gas, "m/s", paused_counts_as_zero=True)
-    if prepared.family == "swim" and prepared.speed is not None and prepared.speed_source == "device":
+    if (prepared.family == "swim" and prepared.speed is not None
+            and prepared.speed_source in (SPEED_DEVICE, SPEED_LENGTHS)):
         add(CHANNEL_SWIM, prepared.speed, "m/s", paused_counts_as_zero=True)
     if prepared.implausible_speed and pace_excluded is None:
         pace_excluded = PACE_EXCLUDED_IMPLAUSIBLE
