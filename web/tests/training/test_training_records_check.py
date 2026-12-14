@@ -24,13 +24,13 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from training_helpers import T0, days, run, run_jobs, store_all
 
 from trailden_engine.testing.synth import Leg, Scenario, pool_lengths, to_fit
 from trailden_web.core.models import Athlete
-from trailden_web.training import processing, records_read
+from trailden_web.training import locks, merge_store, processing, records_read
 from trailden_web.training.codes import RECORDS_AS_THEY_ARE, RECORDS_FINE, RECORDS_LEFT_OUT
 from trailden_web.training.models import Achievement, Activity, ActivitySource, BestEffort
 from trailden_web.training.records_read import (
@@ -72,9 +72,11 @@ def by_workout(check: records_read.RecordsCheck) -> dict[int, records_read.Suspe
     return {suspect.activity_id: suspect for suspect in check.suspects}
 
 
-def held(suspect: records_read.SuspectRecords) -> dict[str, tuple[tuple[str, ...], float | None]]:
-    """Each record it holds: its reasons, and the next best's value."""
-    return {found.record.entry.effort: (found.reasons, found.next_value) for found in suspect.records}
+def held(suspect: records_read.SuspectRecords,
+         place: int = 1) -> dict[str, tuple[tuple[str, ...], float | None]]:
+    """Each of its records of one all-time place (1: the record): its reasons, and the next best's value."""
+    return {found.record.entry.effort: (found.reasons, found.next_value) for found in suspect.records
+            if found.place == place}
 
 
 def race_of_next(suspect: records_read.SuspectRecords, effort: str) -> float | None:
@@ -112,6 +114,8 @@ def test_the_holders_that_look_wrong_and_why(athlete: Athlete, season: dict[str,
     assert race_of_next(quick, "distance:100m") == pytest.approx(80.0, abs=0.5)  # its race clock, the same
     assert held(quick)["distance:400m"] == ((WATCH, FAR), pytest.approx(320.0, abs=0.5))
     assert all(reasons == (WATCH, FAR) for reasons, _ in held(quick).values())  # times and paces, far ahead
+    # Its 3rd place on the longest distance (behind D2 and L1) uses the distance: listed, with no next best.
+    assert held(quick, 3)["longest:distance"] == ((WATCH,), None)
     assert long_.reasons == (WATCH,)
     assert held(long_)["distance:1500m"] == ((WATCH,), None)  # no second: not far ahead of anything
     distance, second = held(long_)["longest:distance"]
@@ -119,10 +123,15 @@ def test_the_holders_that_look_wrong_and_why(athlete: Athlete, season: dict[str,
     # Its longest time doesn't use the distance: no reason (the workout is listed for the others).
     moving, second = held(long_)["longest:moving_time"]
     assert (moving, second is not None) == ((), True)
-    # Each holder's records are its all-time entries of rank 1, in the page's order.
+    # D2 is 3rd on the 100 m (its watch's distance): listed for that place too; its 3rd on a pace too.
+    assert held(long_, 3)["distance:100m"] == ((WATCH,), None)
+    # Each one's records: its all-time entries of rank 1 (every one), and of rank 2 and 3 with a reason (the
+    # watch's distance: the places the records page shows), in the page's order.
     for suspect in check.suspects:
         entries = [found.record.entry for found in suspect.records]
-        assert all(entry.rank_now == 1 for entry in entries)
+        assert all(found.place == found.record.entry.rank_now for found in suspect.records)
+        assert all(found.reasons == (WATCH,) and found.next_value is None
+                   for found in suspect.records if found.place > 1)
         assert all(entry.period == "all" and entry.family == "swim" for entry in entries)
         assert [entry.effort for entry in entries] == sorted(
             (entry.effort for entry in entries), key=lambda effort: records_read.effort_order("swim", effort))
@@ -235,13 +244,86 @@ def test_a_lengths_swim_without_a_race_clock_gives_no_verdict_against_a_watch_sw
 @pytest.mark.django_db
 def test_the_watchs_distance_counts_only_for_records_that_use_it(athlete: Athlete) -> None:
     """W2 (the watch's distance, slow and long: 29 min) holds only the longest time; L (80 lengths, 27 min)
-    holds everything else. A longest time doesn't use the distance: W2 is not listed."""
+    holds everything else, W2 second. A longest time doesn't use the distance: no reason there. W2 is listed
+    for its second places, which do."""
     lengths, slow = stored(athlete, lengths_swim(T0, 80), old_swim(T0 + days(1), 0.4, 1500))
     holders = {e.entry.effort for e in records_read.activity_entries(athlete, slow.pk).records
                if e.entry.period == "all" and e.entry.rank_now == 1}
     assert holders == {"longest:moving_time"}
-    assert slow.pk not in by_workout(records_read.records_check(athlete))
-    assert lengths.pk in by_workout(records_read.records_check(athlete))  # far ahead of W2's paces
+    found = by_workout(records_read.records_check(athlete))
+    assert held(found[slow.pk]) == {"longest:moving_time": ((), pytest.approx(1600.0, abs=1.0))}
+    assert held(found[slow.pk], 2)["distance:100m"] == ((WATCH,), None)
+    assert "longest:moving_time" not in held(found[slow.pk], 2)
+    assert lengths.pk in found  # far ahead of W2's paces
+
+
+# --- places 2 and 3 (the records page's best three) --------------------------------------------------------
+
+
+def lengths_at(start: datetime, count: int, seconds: int) -> bytes:
+    """``count`` lengths of 25 m in ``seconds`` each, no rest, worked out from the lengths."""
+    return to_fit(Scenario(pool_lengths(count, 25.0, seconds), "swimming", "lap_swimming", start=start,
+                           origin=None, start_altitude_m=None, lengths=True, pool_length_m=25.0,
+                           device_distance=False, device_speed=False))
+
+
+@pytest.mark.django_db
+def test_a_watch_swim_in_second_place_is_listed_so_the_holder_is_then_checked(
+        athlete: Athlete) -> None:
+    """The review's hidden holder: G, a lengths swim too fast to be real (25 m in 15 s), holds the times; W,
+    an old watch swim just behind it (6.7 %), is second and holds nothing; R is the real field (25 m in 18 s).
+    G against W is not far ahead, so G is not listed; W is, for its second places (the watch's distance). Once
+    W is left out, G is compared with R: 20 % ahead, listed."""
+    g, w, r = stored(athlete, lengths_at(T0, 20, 15), old_swim(T0 + days(1), 1.5625, 320),
+                     lengths_at(T0 + days(2), 80, 18))
+    found = by_workout(records_read.records_check(athlete))
+    assert g.pk not in found
+    assert r.pk not in found
+    assert found[w.pk].reasons == (WATCH,)
+    assert {effort for effort, (reasons, _) in held(found[w.pk], 2).items()} >= {
+        "distance:100m", "distance:200m", "distance:400m"}
+    assert held(found[w.pk]) == {}  # it holds no record
+    processing.set_records_choice(athlete.pk, w.pk, RECORDS_LEFT_OUT)
+    run_jobs()
+    found = by_workout(records_read.records_check(athlete))
+    assert found[g.pk].reasons == (FAR,)
+    assert held(found[g.pk])["distance:100m"] == ((FAR,), pytest.approx(72.0, abs=0.1))  # R's
+    assert held(found[g.pk])["distance:400m"] == ((FAR,), pytest.approx(288.0, abs=0.1))
+
+
+# --- a holder deleted by the merge, while the records wait for their job ------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_check_answers_while_a_deleted_holder_waits_for_the_records_job(athlete: Athlete) -> None:
+    """The merge's ``absorb`` deletes the emptied row; its entries keep their key with no workout until the
+    records job retires them, so a list has its second and no holder. The check answers (pending): the slow
+    swim, second there, is listed for its second places; once worked out, it holds them."""
+    fast, slow = stored(athlete, old_swim(T0, 1.6, 300), old_swim(T0 + days(1), 1.2, 300))
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        merge_store.absorb(athlete.pk, slow.pk, fast.pk)
+    assert Achievement.objects.of(athlete).filter(period="all", rank_now=1, activity__isnull=True).exists()
+    check = records_read.records_check(athlete)
+    assert check.freshness.pending
+    assert held(by_workout(check)[slow.pk], 2)["distance:100m"] == ((WATCH,), None)
+    run_jobs()
+    check = records_read.records_check(athlete)
+    assert check.freshness.up_to_date
+    assert held(by_workout(check)[slow.pk])["distance:100m"] == ((WATCH,), None)  # no second left
+
+
+@pytest.mark.django_db
+def test_the_check_answers_while_a_deleted_second_waits_for_the_records_job(athlete: Athlete) -> None:
+    """The mirror case: the deleted row was the second. The holder has no next best until the job has run."""
+    fast, slow = stored(athlete, old_swim(T0, 1.6, 300), old_swim(T0 + days(1), 1.2, 300))
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        merge_store.absorb(athlete.pk, fast.pk, slow.pk)
+    check = records_read.records_check(athlete)
+    assert check.freshness.pending
+    assert [s.activity_id for s in check.suspects] == [fast.pk]
+    assert held(check.suspects[0])["distance:100m"] == ((WATCH,), None)
 
 
 @pytest.mark.parametrize(("effort", "uses"), [

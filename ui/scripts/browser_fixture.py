@@ -28,7 +28,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   lengths swim against a watch swim, compared like with like: the lengths swim's race clock, rests in) come of
   the planted swims, and are checked here from the stored entries: this swim's 100 m against the lengths swim's
   (57 s against its race clock of 76 s: still far ahead), and the lengths swim's 800 m against the setup's pool
-  swim (608 s of swim time is 12 % ahead of its 680 s, but its race clock of 698 s is behind: not far ahead).
+  swim (608 s of swim time is 12 % ahead of its 680 s, but its race clock of 698 s is behind: not far ahead);
+  that setup swim, a watch swim second there, is listed for its 2nd place.
   Prints its id and day, the workout that holds the 100 m once it is left out (worked out by leaving it out in a
   transaction that is rolled back: the lengths swim, which the check must then not list), the two pairs, and
   the workout with the most records now (never this one nor the lengths swim), as JSON.
@@ -343,6 +344,10 @@ def _mixed_pairs(athlete: Athlete, suspect: int, lengths: int) -> dict[str, obje
     hundred = {one.record.entry.effort: one.reasons for one in check[suspect].records}[HUNDRED]
     if records_read.REASON_FAR_AHEAD not in hundred or lengths in check:
         raise SystemExit("the check does not compare the mixed pairs like with like")
+    # The setup's swim, a watch swim second on the 800 m: listed for that place (the watch's distance).
+    places = {(one.record.entry.effort, one.place): one.reasons for one in check[second].records}
+    if places.get((EIGHT_HUNDRED, 2)) != (records_read.REASON_WATCH_DISTANCE,):
+        raise SystemExit("the watch swim second on the 800 m is not listed for that place")
     return {"pair_far": {"holder": suspect, "effort": HUNDRED},
             "pair_not_far": {"holder": lengths, "second": second, "effort": EIGHT_HUNDRED}}
 

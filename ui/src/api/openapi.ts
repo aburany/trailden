@@ -126,7 +126,8 @@ export interface paths {
          * Set Workout Records Choice
          * @description Stores his word on the workout's records: ``none``, ``fine`` or ``left_out`` ("left out" in or out
          *     marks the records for their job; "fine" changes no record). Nothing stored on a refusal: the athlete's
-         *     lock not free within a few seconds, ``409 busy``; no such workout of his, ``404``.
+         *     lock not free within a few seconds, ``409 busy``; a workout without a file ("fine" or "left out": it has
+         *     no records), ``409 no_records``; no such workout of his, ``404``.
          */
         put: operations["set_workout_records_choice"];
         post?: never;
@@ -1144,11 +1145,14 @@ export interface components {
         CheckReason: "watch_distance" | "far_ahead";
         /**
          * CheckedRecord
-         * @description One all-time record a checked workout holds, and why it looks wrong (none: it doesn't).
+         * @description One all-time place a checked workout holds in a list (the record, or 2nd or 3rd with a reason), and why
+         *     it looks wrong (none: it doesn't).
          */
         CheckedRecord: {
             /** Effort */
             effort: string;
+            /** Place */
+            place: number;
             /** Value */
             value: number;
             unit: components["schemas"]["RecordUnit"];

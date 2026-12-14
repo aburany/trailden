@@ -506,7 +506,7 @@
             }
           }
         },
-        "description": "Stores his word on the workout's records: ``none``, ``fine`` or ``left_out`` (\"left out\" in or out\nmarks the records for their job; \"fine\" changes no record). Nothing stored on a refusal: the athlete's\nlock not free within a few seconds, ``409 busy``; no such workout of his, ``404``.",
+        "description": "Stores his word on the workout's records: ``none``, ``fine`` or ``left_out`` (\"left out\" in or out\nmarks the records for their job; \"fine\" changes no record). Nothing stored on a refusal: the athlete's\nlock not free within a few seconds, ``409 busy``; a workout without a file (\"fine\" or \"left out\": it has\nno records), ``409 no_records``; no such workout of his, ``404``.",
         "tags": [
           "workout"
         ],
@@ -3817,11 +3817,15 @@
         "type": "string"
       },
       "CheckedRecord": {
-        "description": "One all-time record a checked workout holds, and why it looks wrong (none: it doesn't).",
+        "description": "One all-time place a checked workout holds in a list (the record, or 2nd or 3rd with a reason), and why\nit looks wrong (none: it doesn't).",
         "properties": {
           "effort": {
             "title": "Effort",
             "type": "string"
+          },
+          "place": {
+            "title": "Place",
+            "type": "integer"
           },
           "value": {
             "title": "Value",
@@ -3873,6 +3877,7 @@
         },
         "required": [
           "effort",
+          "place",
           "value",
           "unit",
           "race_clock_s",

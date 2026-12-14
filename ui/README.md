@@ -188,10 +188,12 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   **"Check these records"** (swim records fix, part 2; `GET records/check`, `useRecordsCheck`), after "New": the
   all-time swim record holders that look wrong, each with a link to its workout, its reasons as badges in his
   fixed words (`CHECK_REASONS` in `src/records.ts`, typed by the contract's enum), the records it holds with the
-  next best (`checkedRecordText`; both clocks of a pool swim's next best when it has them), each ending with its
-  own reasons in short words (`CHECK_REASONS_SHORT`; a record without one greyed), and two buttons, **Leave out** and **It's fine**; below, **Left out of the
+  next best (`checkedRecordText`, "100 m, record: 1:02; your next best 1:20", or "100 m, 2nd: 1:04" for a place;
+  both clocks of a pool swim's next best when it has them), each ending with its own reasons in short words
+  (`CHECK_REASONS_SHORT`; a record without one greyed), and two buttons, **Leave out** and **It's fine**; below, **Left out of the
   records** with **Put back**. Shown for all sports and for the sports the server checks (swimming), whatever the
-  year; nothing at all when there is nothing to check and nothing left out. The buttons are the switch's call
+  year; nothing at all when there is nothing to check and nothing left out. While the records are being worked
+  out it says so (`checkNotice`), never "Nothing left to check" then. The buttons are the switch's call
   (`api/workout.ts`, `useSetRecordsChoice`): its answer sets the frame's freshness to pending when the records job
   waits (as an edit's save), and the check, the records, what is new and the workout are asked for again; when
   the job is done, the frame asks every page's data again, and the next holder shows.
@@ -474,7 +476,8 @@ time but behind it on its race clock. It fails when:
 - the records page's check doesn't list it with both reasons in his words, its 100 m with the next best, and a
   link to it, or it doesn't hold the 100 m;
 - its 100 m line doesn't say "far ahead" with the next best's two clocks; the lengths swim doesn't hold the 800 m,
-  or is on the list;
+  or is on the list; the watch swim 2nd there isn't listed for it ("800 m, 2nd");
+- after "Leave out", the check doesn't say the records are being worked out, or still says so once they are;
 - "Leave out" doesn't move it to the left-out list at once and say the records are pending; once the worker has
   run (`work`), the 100 m isn't the next holder's, or that one (the lengths swim) is listed;
 - "Put back" doesn't make it the holder and list it again; "It's fine" doesn't take it off the list at once, or

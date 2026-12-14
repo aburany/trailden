@@ -65,7 +65,8 @@
 // and the switch "Leave out of records" says the workout is left out. Two mixed pairs (a lengths swim against a watch
 // swim) are read on the list: the old-style swim's 100 m, still far ahead of the lengths swim's race clock (both its
 // clocks shown as the next best), and the lengths swim's 800 m, ahead of a watch swim on its swim time but not on its
-// race clock: not listed.
+// race clock: not listed; that watch swim, 2nd there, is listed for its place ("800 m, 2nd"). While the records are
+// worked out after "Leave out", the check says so.
 //
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
 //
@@ -1324,7 +1325,7 @@ async function recordsCheck(page, size, screens) {
   const reasons = await attributes(page, `${entry} [data-check-reason]`, 'data-check-reason')
   if (reasons.join(',') !== 'watch_distance,far_ahead') throw new Error(`it is listed for ${reasons.join(', ')}`)
   const words = (await page.locator(entry).innerText()).replace(/\s+/g, ' ')
-  for (const text of ['Pool distance from the watch, not its lengths', 'Far ahead of your next best', '100 m:', 'your next best']) {
+  for (const text of ['Pool distance from the watch, not its lengths', 'Far ahead of your next best', '100 m, record:', 'your next best']) {
     if (!words.includes(text)) throw new Error(`its entry doesn't say "${text}": ${JSON.stringify(words)}`)
   }
   if ((await page.locator(`${entry} a[href="/workouts/${id}"]`).count()) !== 1) throw new Error('its entry has no link to it')
@@ -1343,6 +1344,12 @@ async function recordsCheck(page, size, screens) {
   if ((await page.locator(`[data-records-check] [data-check-workout="${notFar.holder}"]`).count()) !== 0) {
     throw new Error('the lengths swim is on the list (its swim time against a watch swim\'s time?)')
   }
+  // The watch swim second there is listed for that place: "800 m, 2nd" (the watch's distance).
+  const second = page.locator(`[data-records-check] [data-check-workout="${notFar.second}"] [data-check-record="${notFar.effort}"]`)
+  const secondText = (await second.innerText()).replace(/\s+/g, ' ')
+  if ((await second.getAttribute('data-check-record-reasons')) !== 'watch_distance' || !secondText.includes('800 m, 2nd:')) {
+    throw new Error(`the watch swim second on the 800 m reads ${JSON.stringify(secondText)}`)
+  }
   await noSidewaysScroll(page, 'the check of the records')
   await shot(page, screens, size, 'records-check')
   // Leave out: off the list and on the left-out one at once; the records wait for the worker.
@@ -1350,9 +1357,11 @@ async function recordsCheck(page, size, screens) {
   await seen(page, `[data-left-out="${id}"]`, 'it in the left-out list')
   await seen(page, entry, 'it off the list to check', { state: 'detached' })
   await seen(page, '[data-records-state="pending"]', 'the records said to be pending')
+  await seen(page, '[data-records-check] [data-check-pending]', 'the check saying the records are being worked out')
   await shot(page, screens, size, 'records-check-left-out')
   fixture('work')
   await seen(page, '[data-records-state="pending"]', 'the pending notice to go', { state: 'detached' })
+  await seen(page, '[data-check-pending]', 'the check\'s pending line to go', { state: 'detached' })
   await page.waitForFunction(([where, next]) => document.querySelector(where)?.getAttribute('href') === `/workouts/${next}`,
     [best100, extras.suspect_next], { timeout: 30_000 })
   if ((await page.locator(`[data-records-check] [data-check-workout="${extras.suspect_next}"]`).count()) !== 0) {

@@ -219,9 +219,9 @@ def best_effort_removed(sender: type[BestEffort], instance: BestEffort, **kwargs
 
 def mark_if_days_move(athlete_id: int, old: tzinfo, new: tzinfo) -> bool:
     """After a home-zone change: mark the records when the local day of a stored stage-A row moves (an entry
-    stores its day, and a day can cross New Year). True: marked. The caller holds the athlete's lock."""
-    rows = (BestEffort.objects.of(athlete_id).filter(activity__has_file=True)
-            .values_list("start", "utc_offset_min"))
+    stores its day, and a day can cross New Year). Only the rows the records read (``ranked_rows``: not one
+    without a file, not one he left out). True: marked. The caller holds the athlete's lock."""
+    rows = ranked_rows(athlete_id).values_list("start", "utc_offset_min")
     if any(local_day(start, offset, old) != local_day(start, offset, new) for start, offset in rows):
         mark_stale(athlete_id)
         return True

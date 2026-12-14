@@ -117,11 +117,21 @@ export const CHECK_REASONS_SHORT: Record<CheckReason, string> = {
   far_ahead: 'far ahead',
 }
 
-/** One record a checked workout holds, with the next best when there is one: "100 m: 1:02; your next best 1:20"
- * (a pool swim's both clocks, when it has them: "your next best swim time 1:12; race clock 1:15"). */
+/** One all-time place a checked workout holds, with the place and, for the record, the next best when there is
+ * one: "100 m, record: 1:02; your next best 1:20" (a pool swim's both clocks, when it has them: "your next best
+ * swim time 1:12; race clock 1:15"), "100 m, 2nd: 1:04". */
 export function checkedRecordText(record: CheckedRecord): string {
   const next = record.next_value === null ? '' : `; your next best ${clocksValue({
     effort: record.effort, value: record.next_value, unit: record.unit, race_clock_s: record.next_race_clock_s,
   })}`
-  return `${effortName(record.effort)}: ${clocksValue(record)}${next}`
+  const place = record.place === 1 ? 'record' : ordinal(record.place).trim()
+  return `${effortName(record.effort)}, ${place}: ${clocksValue(record)}${next}`
+}
+
+/** What the check's section says besides its list: `pending` while the records are being worked out (a workout
+ * just left out, its next best still to come: never "nothing left to check" then), `nothing` when there is
+ * nothing to check, else nothing. */
+export function checkNotice(found: { suspects: unknown[]; pending: boolean }): 'pending' | 'nothing' | null {
+  if (found.pending) return 'pending'
+  return found.suspects.length === 0 ? 'nothing' : null
 }

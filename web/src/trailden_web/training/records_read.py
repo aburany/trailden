@@ -387,11 +387,13 @@ def compared_values(holder: Clocks, second: Clocks) -> tuple[float, float] | Non
 
 @dataclass(frozen=True)
 class HeldRecord:
-    """One all-time record a checked workout holds (rank now 1), the next best of the same list, and why this
-    record looks wrong (``REASONS``; none: it doesn't)."""
+    """One all-time place a checked workout holds in a list (1: the record, 2 or 3: the places the records
+    page shows), why it looks wrong (``REASONS``; none: it doesn't), and for the record the next best of the
+    same list."""
 
     record: Record
-    next_value: float | None  # the all-time second's value, in the same unit; None: there is none
+    place: int  # its all-time rank now: 1, 2 or 3
+    next_value: float | None  # the record's: the all-time second's value, in the same unit; None: none
     next_race_s: float | None  # the second's race clock (a lengths swim's distance time); None: none
     reasons: tuple[str, ...]
 
@@ -402,8 +404,9 @@ class HeldRecord:
 
 @dataclass(frozen=True)
 class SuspectRecords:
-    """An all-time record holder that looks wrong: why (``REASONS``, those of its records, at least one), and
-    the records it holds, each with its own reasons."""
+    """A workout whose all-time records or places look wrong: why (``REASONS``, those of its records and
+    places, at least one), every record it holds, and its places 2 and 3 that have a reason, each with its own
+    reasons."""
 
     activity_id: int
     family: str
@@ -474,49 +477,62 @@ def records_check(athlete: Athlete | int) -> RecordsCheck:
     follows every change: the all-time record holders of ``CHECKED_FAMILIES`` that look wrong, and the
     workouts he left out of the records.
 
-    A holder is checked unless he said "It's fine" or "Leave out" for it (``ActivityEdit.records_choice``): a
-    left-out holder is off the list at once, while its records wait for their job (``freshness`` says
-    pending); once they are worked out, the next holder is checked the same way. **Each record it holds has
-    its own reasons**, from rows already stored; the workout is listed when one of its records has one:
+    A workout is checked unless he said "It's fine" or "Leave out" for it (``ActivityEdit.records_choice``):
+    a left-out one is off the list at once, while its records wait for their job (``freshness`` says pending);
+    once they are worked out, the next holder is checked the same way. **Each all-time place it holds has its
+    own reasons**, from rows already stored; the workout is listed when one of them has one:
 
-    - ``watch_distance``: a record made from the distance (``uses_distance``: a distance's time, a speed or
-      pace over a duration, the longest distance), held by an indoor swim whose distance did not come from its
-      lengths (its stored best efforts' ``distance_source``): the watch's own distance of an old pool file.
-    - ``far_ahead``: at least 10 % faster than the all-time second of the same list (``far_ahead``), like
-      with like. A distance's time of a lengths swim is its swim time (the rests out), the watch's has the
-      rests in: a lengths swim against a watch swim is compared on the lengths swim's race clock (the rests
-      in), and gives no verdict without one (``compared_values``). A speed or pace over a duration is taken
-      on the wall clock for both (a second at the wall counts 0 m/s, the watch's speed there is 0 too): as
-      stored.
+    - ``watch_distance``, on **every place the records page shows** (1 to ``RecordSettings.max_rank``, 3;
+      Ákos, 15 Dec): a record made from the distance (``uses_distance``: a distance's time, a speed or pace
+      over a duration, the longest distance), held by an indoor swim whose distance did not come from its
+      lengths (its stored best efforts' ``distance_source``): the watch's own distance of an old pool file. So
+      an old watch swim second or third behind a holder is listed too: once he leaves it out, the holder is
+      compared with a next best he can trust.
+    - ``far_ahead``, on the record only: at least 10 % faster than the all-time second of the same list
+      (``far_ahead``), like with like. A distance's time of a lengths swim is its swim time (the rests out),
+      the watch's has the rests in: a lengths swim against a watch swim is compared on the lengths swim's race
+      clock (the rests in), and gives no verdict without one (``compared_values``). A speed or pace over a
+      duration is taken on the wall clock for both (a second at the wall counts 0 m/s, the watch's speed there
+      is 0 too): as stored.
 
-    A few queries whatever the history: the entries of rank 1 and 2, his words, the best efforts of the
-    holders and their seconds, the left-out workouts, the home zone (their days), the freshness."""
+    **A list may lack its holder** while the records wait for their job: the merge deleted the holder's row,
+    and its entries keep their key with no workout until the job retires them (``_current`` leaves them
+    out). Its other places are still checked; the record's "far ahead" then waits for the job.
+
+    A few queries whatever the history: the entries of rank 1 to 3, his words, their workouts' best efforts,
+    the left-out workouts, the home zone (their days), the freshness."""
     athlete_id = _athlete_id(athlete)
-    rows = (_current(athlete_id).filter(family__in=CHECKED_FAMILIES, period=PERIOD_ALL, rank_now__lte=2)
+    rows = (_current(athlete_id).filter(family__in=CHECKED_FAMILIES, period=PERIOD_ALL,
+                                        rank_now__lte=records.RECORD_SETTINGS.max_rank)
             .order_by("rank_now", "start", "key"))
-    best: dict[tuple[str, str], Record] = {}
-    second: dict[tuple[str, str], Achievement] = {}
+    places: dict[tuple[str, str], dict[int, Achievement]] = {}
     for row in rows:
-        if row.rank_now == 1:
-            best[(row.family, row.effort)] = record_of(row)
-        else:
-            second[(row.family, row.effort)] = row
+        places.setdefault((row.family, row.effort), {})[row.rank_now] = row
     words = dict(ActivityEdit.objects.of(athlete_id).exclude(records_choice=RECORDS_AS_THEY_ARE)
                  .values_list("activity_id", "records_choice"))
-    checked = {record.activity_id for record in best.values()} - set(words)
-    seconds = {row.activity_id for key, row in second.items() if best[key].activity_id in checked}
-    efforts = (BestEffort.objects.of(athlete_id).filter(activity_id__in=sorted(checked | seconds))
+    seen = {row.activity_id for ranked in places.values() for row in ranked.values()}
+    efforts = (BestEffort.objects.of(athlete_id).filter(activity_id__in=sorted(pk for pk in seen if pk))
                .values_list("activity_id", "data"))
     kinds = {activity_id: _kind(data) for activity_id, data in efforts}
     held: dict[int, list[HeldRecord]] = {}
-    for key, record in best.items():
-        if record.activity_id not in checked:
-            continue
-        other = second.get(key)
-        other_kind = None if other is None or other.activity_id is None else kinds.get(other.activity_id)
-        reasons = _reasons(record, kinds.get(record.activity_id), other, other_kind)
-        held.setdefault(record.activity_id, []).append(HeldRecord(
-            record, None if other is None else other.value, None if other is None else other.race_s, reasons))
+    for ranked in places.values():
+        second = ranked.get(2)
+        for place, row in sorted(ranked.items()):
+            if row.activity_id is None or row.activity_id in words:
+                continue  # his word on it: not checked
+            record = record_of(row)
+            kind = kinds.get(row.activity_id)
+            if place == 1:
+                other_kind = None if second is None or second.activity_id is None else kinds.get(
+                    second.activity_id)
+                held.setdefault(row.activity_id, []).append(HeldRecord(
+                    record, place, None if second is None else second.value,
+                    None if second is None else second.race_s, _reasons(record, kind, second, other_kind)))
+                continue
+            # Only the watch's distance here: "far ahead" is the record's.
+            reasons = _reasons(record, kind, None, None)
+            if reasons:
+                held.setdefault(row.activity_id, []).append(HeldRecord(record, place, None, None, reasons))
     suspects = []
     for activity_id, found in held.items():
         reasons = tuple(reason for reason in REASONS if any(reason in one.reasons for one in found))

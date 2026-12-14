@@ -32,7 +32,7 @@ import { Select } from '../catalyst/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../catalyst/table'
 import { Text } from '../catalyst/text'
 import { duration, formatDay, formatMonth, km, metres, points } from '../format/units'
-import { CHECK_REASONS, CHECK_REASONS_SHORT, checkedRecordText, clocksValue, effortName, placeText } from '../records'
+import { CHECK_REASONS, CHECK_REASONS_SHORT, checkNotice, checkedRecordText, clocksValue, effortName, placeText } from '../records'
 import { SPORTS, type Sport } from '../sport'
 import { saveProblemText } from './editFields'
 import { Problem } from './Problem'
@@ -144,6 +144,7 @@ function CheckSection({ sport }: { sport: Sport | null }) {
   if (sport !== null && !found.sports.includes(sport)) return null
   if (found.suspects.length === 0 && found.left_out.length === 0) return null
   const busy = choose.isPending
+  const notice = checkNotice(found)
   return (
     <section className="mt-10" aria-labelledby="check-heading" data-records-check="">
       <Subheading id="check-heading">Check these records</Subheading>
@@ -155,9 +156,13 @@ function CheckSection({ sport }: { sport: Sport | null }) {
       {choose.isError && (
         <div className="mt-3"><Problem error={choose.error} what={saveProblemText(choose.error)} /></div>
       )}
-      {found.suspects.length === 0 ? (
-        <Text className="mt-3" data-check-none="">Nothing left to check.</Text>
-      ) : (
+      {notice === 'pending' && (
+        <Text className="mt-3" data-check-pending="">
+          The records are being worked out: once they are, your next best is checked the same way.
+        </Text>
+      )}
+      {notice === 'nothing' && <Text className="mt-3" data-check-none="">Nothing left to check.</Text>}
+      {found.suspects.length > 0 && (
         <ul className="mt-4 space-y-3" data-check-list={found.suspects.length}>
           {found.suspects.map((suspect) => (
             <li key={suspect.workout_id} data-check-workout={suspect.workout_id}

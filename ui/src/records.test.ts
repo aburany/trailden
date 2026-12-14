@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  CHECK_REASONS, CHECK_REASONS_SHORT, badgeText, badgeValue, checkedRecordText, clocksValue, distanceName, durationName, effortName, effortWords,
+  CHECK_REASONS, CHECK_REASONS_SHORT, badgeText, badgeValue, checkNotice, checkedRecordText, clocksValue, distanceName, durationName, effortName, effortWords,
   placeText,
 } from './records'
 
@@ -76,23 +76,38 @@ describe('the check of the records (swim records fix, part 2)', () => {
     })
   })
 
-  it('names a record it holds, its value and the next best in the same unit', () => {
-    const none = { next_race_clock_s: null, reasons: [] }
+  it('names a record it holds, its place, its value and the next best in the same unit', () => {
+    const none = { place: 1, next_race_clock_s: null, reasons: [] }
     expect(checkedRecordText({ ...none, effort: 'distance:100m', value: 62, unit: 's', race_clock_s: null, next_value: 80 }))
-      .toBe('100 m: 1:02; your next best 1:20')
+      .toBe('100 m, record: 1:02; your next best 1:20')
     expect(checkedRecordText({ ...none, effort: 'distance:100m', value: 72, unit: 's', race_clock_s: 75, next_value: 80 }))
-      .toBe('100 m: swim time 1:12; race clock 1:15; your next best 1:20')
+      .toBe('100 m, record: swim time 1:12; race clock 1:15; your next best 1:20')
     expect(checkedRecordText({ ...none, effort: 'longest:distance', value: 1740, unit: 'm', race_clock_s: null, next_value: null }))
-      .toBe(`Longest distance: ${badgeValue({ effort: 'longest:distance', value: 1740, unit: 'm' })}`)
+      .toBe(`Longest distance, record: ${badgeValue({ effort: 'longest:distance', value: 1740, unit: 'm' })}`)
     expect(checkedRecordText({ ...none, effort: 'duration:swim_speed:60', value: 1.6, unit: 'm/s', race_clock_s: null, next_value: 1.25 }))
-      .toBe(`1 min pace: ${badgeValue({ effort: 'duration:swim_speed:60', value: 1.6, unit: 'm/s' })}; your next best ${badgeValue({ effort: 'duration:swim_speed:60', value: 1.25, unit: 'm/s' })}`)
+      .toBe(`1 min pace, record: ${badgeValue({ effort: 'duration:swim_speed:60', value: 1.6, unit: 'm/s' })}; your next best ${badgeValue({ effort: 'duration:swim_speed:60', value: 1.25, unit: 'm/s' })}`)
+  })
+
+  it('says the 2nd or 3rd place a workout holds, with no next best', () => {
+    const place = { next_value: null, next_race_clock_s: null, reasons: ['watch_distance' as const] }
+    expect(checkedRecordText({ ...place, place: 2, effort: 'distance:100m', value: 64, unit: 's', race_clock_s: null }))
+      .toBe('100 m, 2nd: 1:04')
+    expect(checkedRecordText({ ...place, place: 3, effort: 'distance:400m', value: 256, unit: 's', race_clock_s: null }))
+      .toBe('400 m, 3rd: 4:16')
   })
 
   it('gives the next best both clocks when it is a pool swim with lengths (like with like)', () => {
     expect(checkedRecordText({
-      effort: 'distance:400m', value: 310, unit: 's', race_clock_s: null, next_value: 320, next_race_clock_s: 440,
+      effort: 'distance:400m', place: 1, value: 310, unit: 's', race_clock_s: null, next_value: 320, next_race_clock_s: 440,
       reasons: ['watch_distance', 'far_ahead'],
-    })).toBe('400 m: 5:10; your next best swim time 5:20; race clock 7:20')
+    })).toBe('400 m, record: 5:10; your next best swim time 5:20; race clock 7:20')
+  })
+
+  it('says the records are being worked out while they are, never "nothing left to check" then', () => {
+    expect(checkNotice({ suspects: [], pending: true })).toBe('pending')
+    expect(checkNotice({ suspects: [{}], pending: true })).toBe('pending')
+    expect(checkNotice({ suspects: [], pending: false })).toBe('nothing')
+    expect(checkNotice({ suspects: [{}], pending: false })).toBeNull()
   })
 
   it('says each record\'s own reasons in short words', () => {

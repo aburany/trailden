@@ -1264,7 +1264,9 @@ that look wrong, each with why, the records it holds (with your next best) and a
   lengths has its time without the rests at the wall, an old swim with the watch's distance has them in, so
   between the two it is the lengths swim's race clock (rests in) that counts.
 
-Each record of a listed workout says which of the two it is for, so you see which records look wrong.
+Each record of a listed workout says which of the two it is for, and its place (record, 2nd or 3rd), so you see
+which records look wrong. The first reason also lists an old swim that is 2nd or 3rd (the places the records
+page shows): leave it out, and the swim above it is then compared with a next best you can trust.
 
 Open the workout, then press **Leave out** (it then counts in no record, "longest" included; your totals,
 streaks, load, fitness, the calendar and its own page keep it; the next holder is checked the same way once the

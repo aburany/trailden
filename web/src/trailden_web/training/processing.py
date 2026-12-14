@@ -523,6 +523,7 @@ def _store_edit(activity: Activity, *, name: str, sport_override: str, rpe: floa
 # What his word on a workout's records did (``set_records_choice``).
 CHOICE_UNCHANGED = "unchanged"  # the word as it is stored: nothing written
 CHOICE_SET = "set"  # stored (and the records marked when "left out" came in or went out)
+CHOICE_NO_RECORDS = "no_records"  # refused: a workout without a file has no records (nothing stored)
 
 
 def set_records_choice(athlete_id: int, activity_id: int, choice: str) -> str | None:
@@ -534,17 +535,22 @@ def set_records_choice(athlete_id: int, activity_id: int, choice: str) -> str | 
     looks the workout up once it holds it. **"Left out" coming in or going out marks the records** (their job
     works them out again: ``records.stored_items`` leaves the workout out); "It's fine" changes no record.
     Nothing else: no rederive, no read of the streams file. The same word again writes nothing, and nothing
-    said on a workout without an edit row makes no row. Returns ``CHOICE_SET`` or ``CHOICE_UNCHANGED``; None
-    when the athlete has no such workout (another athlete's too): nothing is stored."""
+    said on a workout without an edit row makes no row. **A workout without a file has no records**: "fine" or
+    "left out" for it is refused (``CHOICE_NO_RECORDS``, nothing stored); "nothing said" is taken. Returns
+    ``CHOICE_SET``, ``CHOICE_UNCHANGED`` or ``CHOICE_NO_RECORDS``; None when the athlete has no such workout
+    (another athlete's too): nothing is stored."""
     if type(athlete_id) is not int or type(activity_id) is not int:
         raise TypeError("the ids of an athlete and an activity")
     if choice not in RECORDS_CHOICES:
         raise ValueError("not a word on the records")
     with transaction.atomic():
         locks.lock_athlete(athlete_id, wait_s=EDIT_LOCK_WAIT_S)
-        activity = Activity.objects.of(athlete_id).filter(pk=activity_id).only("id", "athlete_id").first()
+        activity = (Activity.objects.of(athlete_id).filter(pk=activity_id)
+                    .only("id", "athlete_id", "has_file").first())
         if activity is None:
             return None
+        if not activity.has_file and choice != RECORDS_AS_THEY_ARE:
+            return CHOICE_NO_RECORDS
         stored = edit_of(activity)
         was = stored.records_choice if stored is not None else RECORDS_AS_THEY_ARE
         if was == choice:

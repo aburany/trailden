@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.db import IntegrityError, connection, transaction
@@ -18,7 +19,7 @@ from training_helpers import T0, days, pool_swim, queued, run_jobs, stage_a_item
 from trailden_engine.records import RecordEntry, records_of
 from trailden_engine.testing.synth import Leg, Scenario, to_fit
 from trailden_web.core.models import Athlete
-from trailden_web.training import processing, records, records_read
+from trailden_web.training import locks, processing, records, records_read
 from trailden_web.training.codes import RECORDS_AS_THEY_ARE, RECORDS_FINE, RECORDS_LEFT_OUT
 from trailden_web.training.days import home_zone_of
 from trailden_web.training.models import (
@@ -225,6 +226,36 @@ def test_nothing_said_on_a_workout_without_an_edit_makes_no_row(athlete: Athlete
     nothing = processing.set_records_choice(athlete.pk, activity.pk, RECORDS_AS_THEY_ARE)
     assert nothing == processing.CHOICE_UNCHANGED
     assert not ActivityEdit.objects.of(athlete).exists()
+    assert not marked(athlete)
+
+
+@pytest.mark.django_db
+def test_a_workout_entered_by_hand_takes_no_word(athlete: Athlete) -> None:
+    """It has no records (the records leave it out), so "fine" and "left out" mean nothing for it: refused
+    (``CHOICE_NO_RECORDS``), nothing stored, nothing marked. "Nothing said" is taken (it writes nothing, or
+    clears a word stored before this was refused)."""
+    hand = workout(athlete, has_file=False)
+    for word in (RECORDS_LEFT_OUT, RECORDS_FINE):
+        assert processing.set_records_choice(athlete.pk, hand.pk, word) == processing.CHOICE_NO_RECORDS
+    assert not ActivityEdit.objects.exists()
+    assert not marked(athlete)
+    nothing = processing.set_records_choice(athlete.pk, hand.pk, RECORDS_AS_THEY_ARE)
+    assert nothing == processing.CHOICE_UNCHANGED
+    ActivityEdit.objects.create(athlete=athlete, activity=hand, records_choice=RECORDS_LEFT_OUT)
+    assert processing.set_records_choice(athlete.pk, hand.pk, RECORDS_AS_THEY_ARE) == processing.CHOICE_SET
+    assert word_of(athlete, hand) == RECORDS_AS_THEY_ARE
+
+
+@pytest.mark.django_db
+def test_a_home_zone_change_leaves_a_left_out_workout_out(athlete: Athlete) -> None:
+    """Its day moves, but it is in no record: the records are not marked for it (as ``stored_items``)."""
+    swim = swim_of_bytes(athlete, fast_swim(datetime(2026, 3, 2, 23, 30, tzinfo=UTC)))
+    BestEffort.objects.of(athlete).filter(activity=swim).update(utc_offset_min=None)  # no offset in its file
+    processing.set_records_choice(athlete.pk, swim.pk, RECORDS_LEFT_OUT)
+    run_jobs()
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        assert records.mark_if_days_move(athlete.pk, ZoneInfo("UTC"), ZoneInfo("Europe/Budapest")) is False
     assert not marked(athlete)
 
 

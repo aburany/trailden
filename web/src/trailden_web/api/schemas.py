@@ -602,13 +602,15 @@ class CheckReason(StrEnum):
 
 
 class CheckedRecord(Schema):
-    """One all-time record a checked workout holds, and why it looks wrong (none: it doesn't)."""
+    """One all-time place a checked workout holds in a list (the record, or 2nd or 3rd with a reason), and why
+    it looks wrong (none: it doesn't)."""
 
     effort: str  # the engine's code
+    place: int  # 1: the record; 2 or 3: the places the records page shows
     value: float  # as measured, in ``unit``
     unit: RecordUnit
     race_clock_s: float | None  # a pool swim's distance entry only (``RecordBadge.race_clock_s``)
-    next_value: float | None  # the next best of the same list (all-time 2nd), in ``unit``; None: none
+    next_value: float | None  # the record's: the all-time 2nd of the same list, in ``unit``; None: none
     next_race_clock_s: float | None  # the next best's race clock (a pool swim's distance entry); None: none
     reasons: list[CheckReason]  # this record's own; empty: it looks right
 
@@ -619,8 +621,8 @@ class SuspectWorkout(Schema):
     workout_id: int  # its page: /workouts/<id>
     sport: Sport  # the family of its records (his sport change counts)
     day: date
-    reasons: list[CheckReason]  # its records' reasons, together: at least one
-    records: list[CheckedRecord]  # the all-time records it holds, in the page's order
+    reasons: list[CheckReason]  # its records' and places' reasons, together: at least one
+    records: list[CheckedRecord]  # every record it holds, its 2nd and 3rd places with a reason; page order
 
 
 class LeftOutWorkout(Schema):

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from api_helpers import API, ApiClient
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from test_api_workout_page import holding_the_lock
 from test_training_records_check import lengths_swim, old_swim, stored
@@ -22,7 +22,7 @@ from training_helpers import T0, days, queued, run_jobs
 from trailden_web.api.schemas import CheckReason, RecordsChoice
 from trailden_web.api.workout import unit_of
 from trailden_web.core.models import Athlete
-from trailden_web.training import processing, records, records_read
+from trailden_web.training import locks, merge_store, processing, records, records_read
 from trailden_web.training.models import Activity, ActivityEdit, RecordsRecomputeMark
 
 
@@ -56,7 +56,7 @@ def test_the_check_is_the_readers(api: ApiClient, owner: Athlete, swims: list[Ac
         "reasons": list(s.reasons),
         "records": [{"effort": r.record.entry.effort, "value": r.record.entry.value,
                      "unit": unit_of(r.record.entry.effort).value, "race_clock_s": r.record.entry.race_s,
-                     "next_value": r.next_value, "next_race_clock_s": r.next_race_s,
+                     "place": r.place, "next_value": r.next_value, "next_race_clock_s": r.next_race_s,
                      "reasons": list(r.reasons)} for r in s.records]}
         for s in check.suspects]
     # Each record says its own reasons; the workout's are theirs, together. A longest time has none.
@@ -113,6 +113,32 @@ def test_the_switch_reads_no_streams(api: ApiClient, owner: Athlete, swims: list
     (data_dir / long_.streams_path).unlink()
     assert body(choose(api, long_, "left_out"))["records_choice"] == "left_out"
     assert RecordsRecomputeMark.objects.of(owner).exists()
+
+
+@pytest.mark.django_db
+def test_a_workout_entered_by_hand_takes_no_word(api: ApiClient, owner: Athlete) -> None:
+    """It has no records: 409 ``no_records``, nothing stored, nothing marked."""
+    from test_training_records_choice import workout
+
+    hand = workout(owner, has_file=False)
+    for word in ("left_out", "fine"):
+        assert body(choose(api, hand, word), 409) == {"code": "no_records"}
+    assert not ActivityEdit.objects.exists()
+    assert not RecordsRecomputeMark.objects.of(owner).exists()
+    assert body(choose(api, hand, "none"))["records_choice"] == "none"
+
+
+@pytest.mark.django_db
+def test_the_check_answers_while_a_deleted_holder_waits_for_the_records_job(api: ApiClient,
+                                                                              owner: Athlete) -> None:
+    """The review's crash: the merge deleted a holder's row (its entries wait for the job with no workout)."""
+    fast, slow = stored(owner, old_swim(T0, 1.6, 300), old_swim(T0 + days(1), 1.2, 300))
+    with transaction.atomic():
+        locks.lock_athlete(owner.pk)
+        merge_store.absorb(owner.pk, slow.pk, fast.pk)
+    found = body(api.get("records/check"))
+    assert found["pending"] is True
+    assert [s["workout_id"] for s in found["suspects"]] == [slow.pk]
 
 
 @pytest.mark.django_db

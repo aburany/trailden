@@ -134,7 +134,7 @@ def records_check(request: HttpRequest) -> RecordsCheck:
         sports=[Sport(family) for family in records_read.CHECKED_FAMILIES],
         suspects=[SuspectWorkout(
             workout_id=s.activity_id, sport=known, day=s.day, reasons=[CheckReason(r) for r in s.reasons],
-            records=[CheckedRecord(effort=r.record.entry.effort, value=r.record.entry.value,
+            records=[CheckedRecord(effort=r.record.entry.effort, place=r.place, value=r.record.entry.value,
                                    unit=unit_of(r.record.entry.effort), race_clock_s=r.record.entry.race_s,
                                    next_value=r.next_value, next_race_clock_s=r.next_race_s,
                                    reasons=[CheckReason(reason) for reason in r.reasons]) for r in s.records])

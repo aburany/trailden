@@ -84,6 +84,7 @@ LOGGER = logging.getLogger("trailden_web.api")
 WINDOW_REFUSED = "window_refused"
 EDIT_REFUSED = "edit_refused"
 BUSY = "busy"  # the athlete's lock was not free within the edit's wait: ask again in a moment
+NO_RECORDS = "no_records"  # a word on the records of a workout without a file: it has none
 # The storage's codes that are the workout's own state (its streams gone or broken: a 409 with the code). Any
 # other (no data folder, a failed write, a bad path) is the server's: logged by its code, a 500.
 STREAMS_PROBLEMS = frozenset({"streams_missing", "streams_unreadable"})
@@ -172,7 +173,8 @@ def set_workout_records_choice(request: HttpRequest, workout_id: WorkoutId,
                                body: RecordsChoiceIn) -> RecordsChoiceAnswer:
     """Stores his word on the workout's records: ``none``, ``fine`` or ``left_out`` ("left out" in or out
     marks the records for their job; "fine" changes no record). Nothing stored on a refusal: the athlete's
-    lock not free within a few seconds, ``409 busy``; no such workout of his, ``404``."""
+    lock not free within a few seconds, ``409 busy``; a workout without a file ("fine" or "left out": it has
+    no records), ``409 no_records``; no such workout of his, ``404``."""
     who = athlete(request)
     try:
         done = processing.set_records_choice(who.pk, workout_id, STORED_CHOICE[body.choice])
@@ -180,6 +182,8 @@ def set_workout_records_choice(request: HttpRequest, workout_id: WorkoutId,
         raise ApiError(409, BUSY) from None
     if done is None:
         raise ApiError(404, NOT_FOUND)
+    if done == processing.CHOICE_NO_RECORDS:
+        raise ApiError(409, NO_RECORDS)
     return RecordsChoiceAnswer(workout_id=workout_id, records_choice=body.choice,
                                records_pending=records_read.freshness(who).pending)
 
