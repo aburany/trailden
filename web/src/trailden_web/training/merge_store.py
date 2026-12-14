@@ -40,8 +40,9 @@ answer: the rule's guard looks at all of it):
   another, and Strava's copy of Garmin's file read last), and so can a source noted later (the settle
   step), so without this the end would depend on the order of the jobs. The files of one workout move to
   the other (the keeper) and **the emptied row is deleted**: the one place a workout's row is ever deleted
-  by the merge. **A row that carries the athlete's edit is never deleted**: when one of the two has an edit
-  it is the keeper; when both have one, both are left as they are and counted (``merge.NEEDS_MERGE``). The
+  by the merge. **A row that carries the athlete's edit is never deleted** (``edited``: a name, a sport, a
+  rating, or his word on its records): when one of the two has an edit it is the keeper; when both have one,
+  both are left as they are and counted (``merge.NEEDS_MERGE``). The
   keeper's values are never written here: when its primary by the rule is another file now, that file is
   read again by a job. The fitness rows are marked from the deleted row's day and the records are marked.
 
@@ -224,11 +225,13 @@ def best_file(members: dict[int, list[Member]], ids: Iterable[int]) -> int | Non
 
 
 def edited(athlete_id: int, activity_ids: Iterable[int]) -> set[int]:
-    """Of these workouts, the ones that carry the athlete's own edit (a name, a sport or a rating of his): a
-    row the merge never deletes."""
+    """Of these workouts, the ones that carry the athlete's own edit (a name, a sport or a rating of his, or
+    his word on its records: "It's fine" or "Leave out", swim records fix part 2): a row the merge never
+    deletes."""
     rows = (ActivityEdit.objects.of(athlete_id).filter(activity_id__in=list(activity_ids))
-            .values_list("activity_id", "name", "sport_override", "rpe"))
-    return {activity_id for activity_id, name, sport, rpe in rows if name or sport or rpe is not None}
+            .values_list("activity_id", "name", "sport_override", "rpe", "records_choice"))
+    return {activity_id for activity_id, name, sport, rpe, choice in rows
+            if name or sport or rpe is not None or choice}
 
 
 def keeper_of(athlete_id: int, workouts: Iterable[int], preferred: int | None) -> int | None:

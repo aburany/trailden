@@ -1,7 +1,8 @@
 // One workout's page (step 7b): `GET /api/v1/workouts/<id>` (the workout, its edit, what its file said, its
 // records at the time, whether its rows are out of date), `.../route` (the line for its map), `.../chart` (its
-// thinned streams, for its charts; a zoom asks again for its window) and `PUT .../edit` (the edit form). Typed
-// from the contract (openapi.ts).
+// thinned streams, for its charts; a zoom asks again for its window), `PUT .../edit` (the edit form) and `PUT
+// .../records-choice` (the switch, swim records fix part 2: his word on its records, from its page or the records
+// page's check). Typed from the contract (openapi.ts).
 //
 // The route answer holds positions (where the athlete trains): it goes to the map and nowhere else (never a log,
 // never the address). While it is `pending` (no line yet, and a recompute of the athlete waits or runs: after an
@@ -18,6 +19,7 @@ import {
 } from '@tanstack/react-query'
 import { ApiError, request, type RequestOptions } from './client'
 import { FRESHNESS, POLL_STALLED_MS, asPoll, useFreshnessAnswer, type Freshness } from './freshness'
+import { RECORDS, RECORDS_CHECK, RECORDS_NEW } from './records'
 import { CALENDAR, WORKOUTS } from './workouts'
 import type { components } from './openapi'
 
@@ -31,6 +33,8 @@ export type ChartData = components['schemas']['ChartData']
 export type ChartSeries = components['schemas']['ChartSeries']
 export type ChartChannels = components['schemas']['ChartChannels']
 export type WorkoutEditIn = components['schemas']['WorkoutEditIn']
+export type RecordsChoice = components['schemas']['RecordsChoice']
+export type RecordsChoiceAnswer = components['schemas']['RecordsChoiceAnswer']
 
 export const WORKOUT = 'workout'
 export const WORKOUT_ROUTE = 'workout-route'
@@ -151,4 +155,52 @@ export function saveEditOptions(client: QueryClient, id: number) {
 export function useSaveWorkoutEdit(id: number) {
   const client = useQueryClient()
   return useMutation(saveEditOptions(client, id))
+}
+
+export function setRecordsChoice(id: number, choice: RecordsChoice): Promise<RecordsChoiceAnswer> {
+  return request<RecordsChoiceAnswer>('PUT', `/api/v1/workouts/${id}/records-choice`, { choice })
+}
+
+/** After the switch answered: the workout's page, when one is held, shows the new word at once. When the records
+ * job waits ("left out" came in or went out), the frame's freshness answer is set to pending first, as after an
+ * edit (`afterSave`): the frame then sees pending turn into done and asks every page's data again. */
+export function afterChoice(client: QueryClient, answer: RecordsChoiceAnswer): void {
+  client.setQueryData<WorkoutDetail>([WORKOUT, answer.workout_id], (held) => held === undefined ? held : {
+    ...held, records_choice: answer.records_choice, records_pending: held.records_pending || answer.records_pending,
+  })
+  if (answer.records_pending) {
+    client.setQueryData<Freshness>(FRESHNESS, (held) => ({
+      pending: true, stalled: false, why: [], outdated: held?.outdated ?? false,
+    }))
+  }
+}
+
+/** After the switch answered or failed: what it may have changed is asked again (the workout's page, the check and
+ * the records lists, the freshness answer). Nothing when the server said no (a 4xx: nothing was stored). */
+export function afterChoiceSettled(client: QueryClient, id: number, error: unknown): void {
+  if (error instanceof ApiError && error.status < 500) return
+  for (const queryKey of [FRESHNESS, [WORKOUT, id], [RECORDS_CHECK], [RECORDS], [RECORDS_NEW]]) {
+    void client.invalidateQueries({ queryKey })
+  }
+}
+
+/** What the switch sends: the workout and the word. */
+export type ChoiceSent = { id: number; choice: RecordsChoice }
+
+/** The switch (`afterChoice`, `afterChoiceSettled`): one per page, for any of its workouts. */
+export function choiceOptions(client: QueryClient) {
+  return {
+    mutationFn: ({ id, choice }: ChoiceSent) => setRecordsChoice(id, choice),
+    onSuccess: (answer: RecordsChoiceAnswer) => {
+      afterChoice(client, answer)
+    },
+    onSettled: (_answer: RecordsChoiceAnswer | undefined, error: unknown, sent: ChoiceSent) => {
+      afterChoiceSettled(client, sent.id, error)
+    },
+  }
+}
+
+export function useSetRecordsChoice() {
+  const client = useQueryClient()
+  return useMutation(choiceOptions(client))
 }

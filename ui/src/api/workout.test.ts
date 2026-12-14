@@ -2,16 +2,22 @@ import { MutationObserver, QueryClient, QueryObserver, type QueryKey } from '@ta
 import { afterEach, describe, expect, it } from 'vitest'
 import { ApiError, ServerUnreachable } from './client'
 import { FRESHNESS, POLL_STALLED_MS, type Freshness } from './freshness'
+import { RECORDS, RECORDS_CHECK, RECORDS_NEW } from './records'
 import {
   ROUTE_POLL_MS,
   WORKOUT,
   WORKOUT_CHART,
   WORKOUT_ROUTE,
+  afterChoice,
+  afterChoiceSettled,
   afterSave,
   afterSettled,
+  choiceOptions,
   routePollInterval,
   saveEditOptions,
   workoutId,
+  type ChoiceSent,
+  type RecordsChoiceAnswer,
   type WorkoutDetail,
   type WorkoutEditIn,
   type WorkoutRoute,
@@ -109,6 +115,53 @@ describe('the edit form\'s save', () => {
     ])
     expect(answered).toBe('answered')
     expect(client.isFetching()).toBeGreaterThan(0) // they were asked again, and still are
+    for (const stop of stops) stop()
+  })
+})
+
+describe('the switch "Leave out of records" (swim records fix, part 2)', () => {
+  const LEFT_OUT: RecordsChoiceAnswer = { workout_id: ID, records_choice: 'left_out', records_pending: true }
+  const PAGE = { records_choice: 'none', records_pending: false, workout: { id: ID } } as unknown as WorkoutDetail
+
+  it('shows the new word on the workout\'s page at once, and "updating" when the records job waits', () => {
+    const client = newClient()
+    client.setQueryData(FRESHNESS, FRESH)
+    client.setQueryData([WORKOUT, ID], PAGE)
+    afterChoice(client, LEFT_OUT)
+    expect(client.getQueryData<WorkoutDetail>([WORKOUT, ID])).toEqual({ ...PAGE, records_choice: 'left_out', records_pending: true })
+    expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: false })
+    // "It's fine" changes no record: nothing waits, no "updating". A page not held is not made up.
+    client.setQueryData(FRESHNESS, FRESH)
+    afterChoice(client, { workout_id: ID + 1, records_choice: 'fine', records_pending: false })
+    expect(client.getQueryData([WORKOUT, ID + 1])).toBeUndefined()
+    expect(client.getQueryData(FRESHNESS)).toEqual(FRESH)
+  })
+
+  it('asks again for the check, the records and the page, also after a failure that may have stored it', () => {
+    for (const error of [null, new ApiError(500, 'internal_error'), new ServerUnreachable('no answer from the server')]) {
+      const client = newClient()
+      const keys: QueryKey[] = [FRESHNESS, [WORKOUT, ID], [RECORDS_CHECK], [RECORDS, null, null], [RECORDS_NEW]]
+      for (const key of keys) client.setQueryData(key, {})
+      afterChoiceSettled(client, ID, error)
+      expect(keys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual(keys.map(() => true))
+    }
+    const client = newClient()
+    client.setQueryData([RECORDS_CHECK], {})
+    afterChoiceSettled(client, ID, new ApiError(409, 'busy'))
+    expect(client.getQueryState([RECORDS_CHECK])?.isInvalidated).toBe(false)
+  })
+
+  it('answers as soon as the server did, and asks again for the workout it was for', async () => {
+    const client = newClient()
+    const stops = [shown(client, FRESHNESS, FRESH), shown(client, [WORKOUT, ID], PAGE), shown(client, [RECORDS_CHECK], {})]
+    const choose = new MutationObserver(client, { ...choiceOptions(client), mutationFn: async (_sent: ChoiceSent) => LEFT_OUT })
+    const answered = await Promise.race([
+      choose.mutate({ id: ID, choice: 'left_out' }).then(() => 'answered'),
+      new Promise((resolve) => setTimeout(() => resolve('waited'), 500)),
+    ])
+    expect(answered).toBe('answered')
+    expect(client.getQueryState([WORKOUT, ID])?.isInvalidated).toBe(true)
+    expect(client.isFetching()).toBeGreaterThan(0)
     for (const stop of stops) stop()
   })
 })

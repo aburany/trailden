@@ -477,13 +477,15 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/workouts?offset=&limit=` (`workouts`) | one page of the list, newest first: `items` (each a `Workout`, below), `offset`, `limit`, `next_offset` (null on the last page). `activities_read.page` as it is. `offset` 0 to 1,000,000, `limit` 1 to 200 (default 50); anything else is a 422 on that query field |
 | `GET /api/v1/calendar?month=YYYY-MM` (`calendar`) | a month as six weeks, built by the server: `month` (the month answered), `today` (the athlete's), `prev` and `next` (`"2026-10"`; null past 1900 and 9998), `weeks` (six: `start`, its Monday; `days`, Monday to Sunday, each `day`, `in_month` and its `workouts`; `totals`). Without `month`: the month of the athlete's today. A month that isn't one: 422 `string_pattern_mismatch`; a year outside 1900 to 9998: 422 `month_refused` |
 | `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` (below) |
-| `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `as_recorded` (the file's own summary), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
+| `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `records_choice` (his word on its records: `none`, `fine` or `left_out`; swim records fix, part 2), `as_recorded` (the file's own summary), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
 | `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`, `missing`: below), `outdated`, `indoor` (null without a row), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
 | `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does (worked out again when the sport or the RPE changed). `name` at most 300 characters, one line: no control character (Cc), line or paragraph separator (Zl, Zp) or bidi control, anywhere (`string_pattern_mismatch`); stored without white space at its ends, `""` when nothing in it shows; `sport_override` from `Sport`; `rpe` a JSON number (strict: not `true`, not `"7"`, `float_type`) above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; the athlete's lock not free within a few seconds: 409 `busy`; streams gone or broken: 409 `streams_missing` or `streams_unreadable`; its file's row gone: 409 `no_source`; any other storage failure: 500 (logged with its code) |
+| `PUT /api/v1/workouts/{workout_id}/records-choice` (`set_workout_records_choice`) | the switch (swim records fix, part 2, below): takes `{"choice": "none" \| "fine" \| "left_out"}`, nothing else; answers `workout_id`, `records_choice` and `records_pending` (the records job waits), never the workout's page (that reads the streams; the switch never does). Another athlete's workout, or none: 404; the athlete's lock not free within a few seconds: 409 `busy`; anything else: 422 |
 | `GET /api/v1/fitness?first=&last=&scope=` (`fitness_chart`) | the form chart (step 7c, below): one scope's numbers for the local days `first` to `last` (`YYYY-MM-DD`, both included), one value a day: `scope`, `form_unit` (`points` for `all`, `percent` for a sport), `first`, `last`, `today`, `days`, `load`, `fitness`, `fatigue`, `form`, `form_reason`, `settled_from` (`fitness`, `fatigue`, `form`), `usual` and `usual_reason` (a sport's usual level of form; null for `all`), `scopes` (every scope the athlete has numbers of), `form_floor` (the fitness, in points, under which a sport's form has no value: the model's setting, for the page to say), `pending`, `outdated`. `scope` one of `all` and `sport:<family>` (default `all`; anything else a 422 `enum`); a day that isn't one, or outside 1900 to 9998: 422 `day_refused`; `last` before `first`: 422 `range_refused` on `last`; more than 7320 days: 422 `range_refused` on `first` |
 | `GET /api/v1/fitness/day?day=&scope=&limit=` (`fitness_day`) | one day of a scope explained (step 7c, below): `day`, `scope`, `form_unit`, `today`, `stored` (false: a rest day worked out on read; null: no numbers), `load` (`value`, `workouts`, `fitness_input`, `fatigue_input`), `fitness` and `fatigue` (`value`, `settled`, `previous`, `input`, `time_constant_days`, and `by`: `value`, `carried`, `workouts` (each `workout_id`, `day`, `days_ago`, `sport`, `load_points`, `weight`, `share`; largest first, at most `limit`), `others`, `others_share`, `adds_up`: whether they add up to the number shown), `form` (`value`, `settled`, `reason`, `made_from_day`, `fitness`, `fatigue`), `usual` (`value`, `reason`, `fitness`, `slow_fatigue`; null for `all`), each number with the engine's sentence as `explain_en`, `form_floor`, `pending`, `outdated`. `limit` 1 to 200 (default 20); a day that isn't one: 422 `day_refused`; a day without numbers (before the first workout, after today) answers with none |
 | `GET /api/v1/records?sport=&year=` (`records`) | each sport's records (step 7c, below): `sport` (null: every sport with records), `year` (null: all-time), `sports` (each `sport` and its `efforts`: `effort`, the engine's code, and `entries`, today's best three: `rank_now`, `rank_at_time`, `value` with its `unit`, `day`, `workout_id`, `new`), `index` (every sport with records and the `years` it has records of), `pending`, `outdated`. `sport` from `Sport` (422 `enum` otherwise); `year` 1900 to 9998 |
 | `GET /api/v1/records/new?limit=` (`records_new`) | the entries announced as new and found in the last 7 days, newest first: `since`, `records` (each `sport`, `effort`, `year`, `rank_at_time`, `rank_now`, `value`, `unit`, `day`, `workout_id`, `found_at`), `pending`, `outdated`. `limit` 1 to 50 (default 50) |
+| `GET /api/v1/records/check` (`records_check`) | the check of the records (swim records fix, part 2, below): `sports` (the sports checked: `swim`), `suspects` (the all-time record holders that look wrong, newest first: each `workout_id`, `sport`, `day`, `reasons` (codes: `watch_distance`, `far_ahead`: its records' together) and `records`, the all-time records it holds: `effort`, `value`, `unit`, `race_clock_s`, `next_value` and `next_race_clock_s` (the all-time 2nd's), `reasons` (this record's own; empty: it looks right)), `left_out` (the workouts left out of the records, any sport, newest first: `workout_id`, `sport`, `day`), `pending`, `outdated` |
 | `GET /api/v1/streaks` (`streaks`) | the streaks for the athlete's today: `today`, `days_current`, `days_longest`, `weeks_current`, `weeks_longest` (each `length`, `first_day`, `last_day`), `today_counts`, `this_week_counts`, `pending`, `outdated` |
 | `GET /api/v1/totals?period=&count=&scope=` (`totals`) | the last `count` weeks, months or years up to the athlete's today, and the one after it when a workout is dated there already (a trip east), oldest first, **every one listed** (one without a workout as zeros): `period`, `scope`, `today`, `totals` (each `first_day`, `workouts`, `distance_m`, `moving_s`, `climb_m`, `load_points`, `without_points`), `pending`, `outdated`. `period` one of `week`, `month`, `year` (required); `count` 1 to 1000 (default 12); `scope` `all` (default) or `sport:<family>` |
 | `GET /api/v1/heatmap?year=&sport=` (`heatmap`) | one year's light (25 m) lines of the outdoor workouts anywhere in the world (step 7c, below; `display_read.heatmap`), oldest first: `year`, `sport` (null: every sport), `lines` (each `workout_id`, `sport`, `segments`: lists of `[longitude, latitude]` to 5 decimals, the training segments only, never a cut one), `points`, `capped`, and `pending`, `missing`, `outdated` of that year. `year` 1900 to 9998 (required; local days); `sport` a `Sport`. No box: a position never goes into a URL (a box sent anyway is ignored, as every query parameter an operation doesn't name) |
@@ -637,7 +639,7 @@ retired by the records pass, as any entry no longer made.
 
 **The records page** (step 7c, phase B, `api/records.py`; tests in `tests/training/test_api_records.py`, on a
 season planted by `training_helpers.plant_workouts`: best-efforts and load rows, the records worked out by the
-real pass). Through `records_read` only; "now" and "today" from the one clock. Four calls, each with
+real pass). Through `records_read` only; "now" and "today" from the one clock. Five calls, each with
 `pending` and `outdated` (`records_read.Freshness`):
 
 - **The records** (`records`): one sport (`Sport`), or every sport with records at once (`records_by_family`:
@@ -646,6 +648,10 @@ real pass). Through `records_read` only; "now" and "today" from the one clock. F
   `index` says which sports have records of which years (a page's choices). An entry's key never leaves the
   server.
 - **What is new** (`records_new`): `new_entries` for the clock's now (the last 7 days), at most 50.
+- **The check of the records** (`records_check`, swim records fix part 2; tests in
+  `tests/training/test_api_records_check.py`): `records_read.records_check` (below, "His word on a workout's
+  records"). A call of its own, not a part of `records` (our choice): it is all-time and swims only, whatever
+  sport and year `records` is asked for, and the page asks for it again alone after the switch.
 - **The streaks** (`streaks`): `streaks` for the clock's now.
 - **The totals** (`totals`): **the last `count` periods up to today, every one listed**, the empty ones as
   zeros (`last_periods`): the server says which weeks, months or years there are, so the page does no day
@@ -1284,6 +1290,7 @@ Procrastinate's queueing lock `trailden.recompute_records:<athlete id>`, priorit
 | a best-efforts row removed, on its own or with its activity (a deletion) | a `post_delete` receiver on `BestEffort` (`TrainingConfig.ready`; Django sends it for a cascade too, in the deletion's transaction). There is no delete path yet; one added later is covered, and should take the athlete's lock first, as every other writer does |
 | a home-zone change that moves the local day of a stored row (an entry stores its day, and a day can cross New Year) | `days.set_home_zone` (`records.mark_if_days_move`); nothing when no day moves |
 | entries of other record settings or another engine version, best-efforts rows without entries (or entries without rows), `recompute --all` | `records.mark_if_outdated`, run by the version recompute (every update) |
+| his "Leave out" coming in or going out (swim records fix, part 2) | `processing.set_records_choice`; "It's fine" marks nothing |
 
 An import of a year saves one records job, which runs once after the files. **Totals are not stored**, so a
 load row written alone (a threshold recompute, an RPE edit) marks nothing here.
@@ -1332,6 +1339,52 @@ record settings; the next update works them out again):
   have entries, and of which years: one query), `is_new(record, now)` (the rule of `new_entries` for one entry:
   announced, and found within 7 days) and `last_periods(period, last, count)` (the first days of the last
   weeks, months or years up to a day: the server lists them, so a page does no day arithmetic).
+
+**His word on a workout's records** (swim records fix, part 2; tests in
+`tests/training/test_training_records_choice.py`, `test_training_records_check.py`, the merge's in
+`test_training_merge.py`). Some old pool files (2016 to 2018) carry no `length` messages, so their distance is the
+watch's own, and some may hold an all-time record they should not. He decides on each one himself:
+
+- **Stored** in his edit, `ActivityEdit.records_choice` (migration 0014): `""` (nothing said), `fine` ("It's
+  fine": he checked it, its records are real) or `left_out` ("Leave out of records"), with a check constraint.
+  Its database default is `""` too, so the release before this one can still write an edit row on a database
+  that has the column. **A row with only this is his edit**: the merge never deletes it (`merge_store.edited`),
+  and two workouts that each carry an edit are left apart as before. **The edit form leaves it as it is**
+  (`processing._store_edit` never names it), and a row the switch made has no name, sport or rating.
+- **The switch**, `processing.set_records_choice` (and `PUT .../records-choice`): the athlete's lock with the
+  edit form's short wait, the workout looked up once it is held; "left out" coming in or going out marks the
+  records (`records.mark_stale`, which saves the records job); "fine" marks nothing; the same word again writes
+  nothing, and nothing said on a workout without an edit row makes no row. It never works anything out again
+  and never reads a streams file.
+- **Left out** = in no record of that workout, "longest" included: `records.ranked_rows` (what `stored_items`
+  and `mark_if_outdated` read) excludes it with `.exclude(activity__edit__records_choice="left_out")`, a left
+  join, so a workout without an edit row stays (a filter through the reverse one-to-one would drop them all).
+  Its stage-A row stays: totals, streaks, load, fitness, the calendar and its own page keep it; its badges go
+  once the records are worked out again.
+- **The check of the records**, `records_read.records_check`, worked out live from the stored rows (six queries
+  at most, whatever the history): the all-time record holders of `CHECKED_FAMILIES` (swimming only for now)
+  that look wrong, and the workouts he left out (any sport, newest first). A holder he said "fine" or "left out"
+  for is not checked: a left-out one is off the list at once, and the next holder is checked once the records
+  are worked out again (until then `pending`). One entry per workout (the buttons act on a workout), newest
+  first, each with the all-time records it holds and the next best of each. **Each record has its own reasons**
+  (fixed codes; the page has the words), and the workout is listed when one of its records has one:
+  - `watch_distance`, "Pool distance from the watch, not its lengths": a record made from the distance
+    (`records_read.uses_distance`: a distance's time, a speed or pace over a duration, the longest distance;
+    not the longest time, not "most", not power), held by a workout whose stored best efforts say an indoor swim
+    whose `distance_source` is not `lengths`.
+  - `far_ahead`, "Far ahead of your next best": on a distance's time or a speed or pace over a duration (never
+    a longest, a most, or power), at least 10 % faster than the stored all-time rank 2 of the same list
+    (`records_read.far_ahead`), **like with like**. A distance's time of a lengths swim is its swim time (the
+    rests at the wall left out), the watch's distance gives one with every rest in: a lengths swim against a
+    watch swim is compared on the lengths swim's race clock (`Achievement.race_s`, the rests in), and without
+    one (lengths that can't be laid) gives no verdict, nor does a workout whose best efforts don't read
+    (`compared_values`). A speed or pace over a duration is a window of wall-clock seconds for both kinds, a
+    second at the wall at 0 m/s (the engine's curves; a lengths swim's speed stream has its rests at 0, as the
+    watch's): compared as stored.
+  - **Not built: "A stretch was cut as impossible"** (`ActivityEfforts.cut`). The engine's stage B gives an
+    activity with a cut stretch only its power records, and a swim has no power effort, so a swim with a cut
+    stretch never holds a record (and a pool swim's cut is never set: indoors the speed is dropped, not cut).
+    `test_a_swim_with_a_cut_stretch_holds_no_record` holds it; when other sports are checked, it matters there.
 
 **Privacy:** a record key is a hash of things that can be guessed, so like a value, a day or an offset it never
 goes into a log line, a job's arguments or an error text; the leak test plants them (every stored key and
@@ -2033,6 +2086,19 @@ listed (an empty one as zeros, every planted workout counted once), every parame
 or logged, pending and outdated said by every call, another athlete's rows never shown, the queries counted;
 the week after today's listed when a trip east dates a workout there (C2); a sport no longer known left out and
 logged (C3).
+
+His word on a workout's records (swim records fix, part 2: `test_training_records_choice.py`,
+`test_training_records_check.py`, `test_api_records_check.py`, and in `test_training_merge.py`,
+`test_training_swim_check.py`, `test_training_leaks.py`): the three words and the database's default; migration
+0014 down and up; the edit form keeps the word; the switch (what marks the records and what not, no streams
+read, the same word writes nothing, another athlete's workout); a left-out workout in no record, "longest"
+included, and in every total and streak, with workouts without an edit row kept; every workout left out is not
+"outdated" at every update; the merge never deletes a row whose only edit is the word; the check's reasons on a
+made-up season (old pool swims, a lengths swim, runs that are never checked), each record's own, a longest time
+with none; a lengths swim with rests against a watch swim on its race clock, both ways, and with no race clock;
+a watch swim holding only the longest time not listed; "fine" and "left out" taken off at once, the next holder
+checked, its few queries, one athlete's; "far ahead" on each kind of record; the calls, their refusals, the 409
+when busy, the contract; the swim check leaves a left-out swim out of the best times and counts it.
 
 The heatmap (step 7c: `test_api_heatmap.py`, a few seconds, on route rows planted as
 `test_training_display_read.py` plants them): one year equal to the reader's for that year (local days: New

@@ -4,18 +4,27 @@
 // (`/records?sport=run&year=2026&period=week`): the sport counts for the records and the totals, the year for the
 // records, the period for the totals. Every number is the server's (the cleaned ones); the page says when they may
 // change (pending: the records being worked out) and when they come from older maths (outdated).
+//
+// Swim records fix, part 2: "Check these records", the all-time swim record holders that look wrong (the server's
+// `records/check`), each with why and the records it holds, a link to its workout, and two buttons: "Leave out"
+// (out of every record; the next holder comes once the records are worked out again) and "It's fine" (off the
+// list, a record still). Below, the workouts left out of the records, each with "Put back". Shown for all sports
+// and for the sports checked (swimming for now), whatever the year.
 import { TrophyIcon } from '@heroicons/react/20/solid'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useFreshnessAnswer } from '../api/freshness'
 import { useMe } from '../api/me'
 import {
-  PERIODS, periodCount, recordsHref, useNewRecords, useRecords, useStreaks, useTotals, viewOf,
-  type PeriodTotals, type Records as RecordsAnswer, type RecordsView, type StreakDays, type Streaks, type TotalsPeriod,
+  PERIODS, periodCount, recordsHref, useNewRecords, useRecords, useRecordsCheck, useStreaks, useTotals, viewOf,
+  type PeriodTotals, type Records as RecordsAnswer, type RecordsView, type StreakDays, type Streaks,
+  type TotalsPeriod,
 } from '../api/records'
+import { useSetRecordsChoice } from '../api/workout'
 import { ButtonGroup } from '../blocks/button-group'
 import { EmptyState } from '../blocks/empty-state'
 import { Stats } from '../blocks/stats'
 import { Badge } from '../catalyst/badge'
+import { Button } from '../catalyst/button'
 import { Field, Label } from '../catalyst/fieldset'
 import { Heading, Subheading } from '../catalyst/heading'
 import { Link } from '../catalyst/link'
@@ -23,8 +32,9 @@ import { Select } from '../catalyst/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../catalyst/table'
 import { Text } from '../catalyst/text'
 import { duration, formatDay, formatMonth, km, metres, points } from '../format/units'
-import { clocksValue, effortName, placeText } from '../records'
+import { CHECK_REASONS, CHECK_REASONS_SHORT, checkedRecordText, clocksValue, effortName, placeText } from '../records'
 import { SPORTS, type Sport } from '../sport'
+import { saveProblemText } from './editFields'
 import { Problem } from './Problem'
 
 /** The sport of a totals scope (`sport:run`), or null for all sports. */
@@ -118,6 +128,88 @@ function NewSection({ sport }: { sport: Sport | null }) {
             ))}
           </ul>
         )
+      )}
+    </section>
+  )
+}
+
+/** The check of the records (the page's text says what it is for). */
+function CheckSection({ sport }: { sport: Sport | null }) {
+  const check = useRecordsCheck()
+  const choose = useSetRecordsChoice()
+  const found = check.data
+  if (found === undefined) {
+    return check.isError ? <div className="mt-10"><Problem error={check.error} retry={() => void check.refetch()} /></div> : null
+  }
+  if (sport !== null && !found.sports.includes(sport)) return null
+  if (found.suspects.length === 0 && found.left_out.length === 0) return null
+  const busy = choose.isPending
+  return (
+    <section className="mt-10" aria-labelledby="check-heading" data-records-check="">
+      <Subheading id="check-heading">Check these records</Subheading>
+      <Text className="mt-1 max-w-3xl">
+        All-time swim records that may come from a wrong recording. Open the workout to look at it. Leave it out
+        if the recording is wrong: it then counts in no record, and your next best takes its place. Keep it if it
+        is real.
+      </Text>
+      {choose.isError && (
+        <div className="mt-3"><Problem error={choose.error} what={saveProblemText(choose.error)} /></div>
+      )}
+      {found.suspects.length === 0 ? (
+        <Text className="mt-3" data-check-none="">Nothing left to check.</Text>
+      ) : (
+        <ul className="mt-4 space-y-3" data-check-list={found.suspects.length}>
+          {found.suspects.map((suspect) => (
+            <li key={suspect.workout_id} data-check-workout={suspect.workout_id}
+              className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 rounded-lg px-4 py-3 ring-1 ring-zinc-950/10 dark:ring-white/10">
+              <div className="min-w-0">
+                <WorkoutLink id={suspect.workout_id} sport={suspect.sport} day={suspect.day} />
+                <ul className="mt-1 flex flex-wrap gap-2">
+                  {suspect.reasons.map((reason) => (
+                    <li key={reason} data-check-reason={reason}><Badge color="amber">{CHECK_REASONS[reason]}</Badge></li>
+                  ))}
+                </ul>
+                <ul className="mt-2 space-y-0.5 text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">
+                  {suspect.records.map((record) => (
+                    <li key={record.effort} data-check-record={record.effort} data-check-record-reasons={record.reasons.join(' ')}
+                      className={record.reasons.length === 0 ? 'text-zinc-500 dark:text-zinc-400' : undefined}>
+                      {checkedRecordText(record)}
+                      {record.reasons.length > 0 && (
+                        <span className="text-amber-700 dark:text-amber-400"> ({record.reasons.map((reason) => CHECK_REASONS_SHORT[reason]).join(', ')})</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="flex shrink-0 gap-2">
+                <Button disabled={busy} data-check-leave-out=""
+                  onClick={() => choose.mutate({ id: suspect.workout_id, choice: 'left_out' })}>
+                  Leave out
+                </Button>
+                <Button outline disabled={busy} data-check-fine=""
+                  onClick={() => choose.mutate({ id: suspect.workout_id, choice: 'fine' })}>
+                  It&apos;s fine
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {found.left_out.length > 0 && (
+        <>
+          <h3 className="mt-6 text-sm/6 font-semibold text-zinc-950 dark:text-white">Left out of the records</h3>
+          <ul className="mt-2 space-y-2" data-left-out-list={found.left_out.length}>
+            {found.left_out.map((workout) => (
+              <li key={workout.workout_id} data-left-out={workout.workout_id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm/6">
+                <WorkoutLink id={workout.workout_id} sport={workout.sport} day={workout.day} />
+                <Button outline disabled={busy} data-put-back=""
+                  onClick={() => choose.mutate({ id: workout.workout_id, choice: 'none' })}>
+                  Put back
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </section>
   )
@@ -272,6 +364,8 @@ export default function Records() {
       {streaks.data !== undefined && <StreaksSection found={streaks.data} />}
 
       <NewSection sport={view.sport} />
+
+      <CheckSection sport={view.sport} />
 
       <section className="mt-10" aria-labelledby="records-heading"
         data-records-of={shownRecords === undefined ? '' : `${shownRecords.sport ?? 'all'}:${shownRecords.year ?? 'all'}`}>

@@ -20,6 +20,18 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   streams file, efforts and records are real. The made-up athlete's own pool swims are left as they are (no
   lengths). Run once, after ``setup``. Prints its id, what the pages must show of it (made-up known answers)
   and the workout with the most records now (never this one), as JSON.
+- ``suspect-swim EMAIL START DAYS``: swim records fix, part 2: one more pool swim **of the old kind** (no
+  ``length`` messages: its distance is the watch's own, as in his 18 old files of 2016 to 2018), twelve days
+  before today at the lengths swim's hour, fast enough to hold the all-time 100 m by far: the check of the
+  records lists it ("Pool distance from the watch, not its lengths", "Far ahead of your next best"). Stored and
+  processed through the real store path and jobs. Run once, after ``lengths-swim``. **Two mixed pairs** (a
+  lengths swim against a watch swim, compared like with like: the lengths swim's race clock, rests in) come of
+  the planted swims, and are checked here from the stored entries: this swim's 100 m against the lengths swim's
+  (57 s against its race clock of 76 s: still far ahead), and the lengths swim's 800 m against the setup's pool
+  swim (608 s of swim time is 12 % ahead of its 680 s, but its race clock of 698 s is behind: not far ahead).
+  Prints its id and day, the workout that holds the 100 m once it is left out (worked out by leaving it out in a
+  transaction that is rolled back: the lengths swim, which the check must then not list), the two pairs, and
+  the workout with the most records now (never this one nor the lengths swim), as JSON.
 - ``pending EMAIL``: a records mark with its job waiting, and a worker that answers: the pages say "updating".
 - ``stalled EMAIL``: a records mark and no job: the pages say "stuck".
 - ``clear EMAIL``: no mark, no waiting job of the athlete, a worker that answers: nothing to say.
@@ -78,8 +90,10 @@ from trailden_web.training import (
     madeup,
     processing,
     records,
+    records_read,
     store,
 )
+from trailden_web.training.codes import RECORDS_LEFT_OUT
 from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.madeup import ORIGIN
@@ -222,10 +236,10 @@ def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
             "strength": by_sport["strength"].id, "records": _most_records(athlete), **by_hand}
 
 
-def _most_records(athlete: Athlete, but: int | None = None) -> int:
-    """The workout with the most record entries (its badges at the time); never ``but``."""
+def _most_records(athlete: Athlete, *but: int) -> int:
+    """The workout with the most record entries (its badges at the time); never one of ``but``."""
     found = (Achievement.objects.of(athlete).filter(retired_at__isnull=True, activity__isnull=False)
-             .exclude(activity_id=but)
+             .exclude(activity_id__in=but)
              .values("activity_id").annotate(entries=Count("id")).order_by("-entries", "activity_id").first())
     if found is None:
         raise SystemExit("the made-up athlete has no records")
@@ -286,7 +300,94 @@ def lengths_swim(athlete: Athlete, start: date, span: int) -> dict[str, object]:
         raise SystemExit("the pool swim was not worked out from its lengths")
     return {"lengths": activity.pk, "lengths_day": day.isoformat(), "lengths_elapsed_s": LENGTHS_ELAPSED_S,
             "lengths_rests_s": LENGTHS_RESTS_S, "lengths_answers": LENGTHS_ANSWERS,
-            "records": _most_records(athlete, but=activity.pk)}
+            "records": _most_records(athlete, activity.pk)}
+
+
+# The old-style pool swim of part 2 (made up): 2 minutes easy, 70 s at 1.75 m/s (its 100 m in 57 s, against the
+# lengths swim's 76 s: far ahead), 3 minutes easy; no lengths, the watch's own distance in every record.
+SUSPECT_DAYS_BACK = 12
+HUNDRED = "distance:100m"
+EIGHT_HUNDRED = "distance:800m"
+
+
+class _RolledBack(Exception):
+    """Ends the transaction that left the suspect swim out only to see what follows."""
+
+
+def _holder_of_100m(athlete: Athlete) -> int | None:
+    return (Achievement.objects.of(athlete).filter(retired_at__isnull=True, family="swim", period="all",
+                                                  effort=HUNDRED, rank_now=1)
+            .values_list("activity_id", flat=True).first())
+
+
+def _first_two(athlete: Athlete, effort: str) -> list[tuple[int, float, float | None]]:
+    """The all-time swim entries of rank 1 and 2 of an effort: (workout, value, race clock)."""
+    return [(pk, value, race) for pk, value, race in Achievement.objects.of(athlete).filter(
+        retired_at__isnull=True, family="swim", period="all", effort=effort, rank_now__lte=2)
+        .order_by("rank_now").values_list("activity_id", "value", "race_s")]
+
+
+def _mixed_pairs(athlete: Athlete, suspect: int, lengths: int) -> dict[str, object]:
+    """The two mixed pairs of the module text, checked from the stored entries and the check's own answer."""
+    (holder, value, _), (second, _, second_race) = _first_two(athlete, HUNDRED)
+    if ((holder, second) != (suspect, lengths) or second_race is None
+            or not records_read.far_ahead(HUNDRED, value, second_race)):
+        raise SystemExit("the old-style swim's 100 m is not far ahead of the lengths swim's race clock")
+    (holder, value, race), (second, second_value, _) = _first_two(athlete, EIGHT_HUNDRED)
+    watch = Activity.objects.of(athlete).filter(pk=second, distance_source="device").exists()
+    if (holder != lengths or race is None or not watch
+            or not records_read.far_ahead(EIGHT_HUNDRED, value, second_value)
+            or records_read.far_ahead(EIGHT_HUNDRED, race, second_value)):
+        raise SystemExit("the lengths swim's 800 m is not ahead on swim time and behind on its race clock")
+    check = {s.activity_id: s for s in records_read.records_check(athlete).suspects}
+    hundred = {one.record.entry.effort: one.reasons for one in check[suspect].records}[HUNDRED]
+    if records_read.REASON_FAR_AHEAD not in hundred or lengths in check:
+        raise SystemExit("the check does not compare the mixed pairs like with like")
+    return {"pair_far": {"holder": suspect, "effort": HUNDRED},
+            "pair_not_far": {"holder": lengths, "second": second, "effort": EIGHT_HUNDRED}}
+
+
+def suspect_swim(athlete: Athlete, start: date, span: int) -> dict[str, object]:
+    home = days.home_zone_of(athlete)
+    day = timezone.now().astimezone(home).date() - timedelta(days=SUSPECT_DAYS_BACK)
+    when = datetime.combine(day, time(LENGTHS_HOUR, 0, MARK_SECOND), tzinfo=UTC)
+    planned = [*(p.scenario.start for p in madeup.plan(start=start, days=span)),
+               *(p.start for p in madeup.plan_entered(start=start, days=span))]
+    if any(abs((other - when).total_seconds()) < LENGTHS_CLEAR_S for other in planned):
+        raise SystemExit("a made-up workout starts near the old-style pool swim")
+    parts = (Leg(120, 1.0, heart_rate=125), Leg(70, 1.75, heart_rate=165), Leg(180, 1.0, heart_rate=130))
+    batch = batches.open_batch(athlete, ConnectionKind.MADE_UP)
+    store.store_file(athlete, to_fit(Scenario(parts, "swimming", "lap_swimming", start=when, origin=None,
+                                              start_altitude_m=None, serial_number=3_100_007_006)),
+                     batch, source_id="browser-check-suspect")
+    batches.close_batch(athlete, batch)
+    call_command("procrastinate", "worker", "--one-shot")
+    clear(athlete)
+    activity = Activity.objects.of(athlete).get(start_time=when)
+    if activity.distance_source != "device" or _holder_of_100m(athlete) != activity.pk:
+        raise SystemExit("the old-style pool swim does not hold the 100 m with the watch's distance")
+    listed = {s.activity_id: s.reasons for s in records_read.records_check(athlete).suspects}
+    if listed.get(activity.pk) != (records_read.REASON_WATCH_DISTANCE, records_read.REASON_FAR_AHEAD):
+        raise SystemExit("the check of the records does not list the old-style pool swim with both reasons")
+    # What follows once he leaves it out, seen in a transaction that is rolled back.
+    after: dict[str, object] = {}
+    try:
+        with transaction.atomic():
+            processing.set_records_choice(athlete.pk, activity.pk, RECORDS_LEFT_OUT)
+            records.recompute_marked(athlete.pk)
+            after["next"] = _holder_of_100m(athlete)
+            after["listed"] = after["next"] in {s.activity_id for s in records_read.records_check(athlete).suspects}
+            raise _RolledBack
+    except _RolledBack:
+        pass
+    lengths = list(Activity.objects.of(athlete).filter(distance_source="lengths").values_list("pk", flat=True))
+    if after.get("next") not in lengths or _holder_of_100m(athlete) != activity.pk:
+        raise SystemExit("leaving the old-style pool swim out does not hand the 100 m to the lengths swim")
+    if after["listed"]:
+        raise SystemExit("the next holder, a lengths swim, is listed: by the rests difference?")
+    return {"suspect": activity.pk, "suspect_day": day.isoformat(), "suspect_next": after["next"],
+            **_mixed_pairs(athlete, activity.pk, int(str(after["next"]))),
+            "records": _most_records(athlete, activity.pk, *lengths)}
 
 
 def noroute(athlete: Athlete, activity_id: int) -> None:
@@ -409,6 +510,8 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(setup(athlete, date.fromisoformat(rest[0]), int(rest[1]))))
     elif mode == "lengths-swim":
         print(json.dumps(lengths_swim(athlete, date.fromisoformat(rest[0]), int(rest[1]))))
+    elif mode == "suspect-swim":
+        print(json.dumps(suspect_swim(athlete, date.fromisoformat(rest[0]), int(rest[1]))))
     elif mode == "noroute":
         noroute(athlete, int(rest[0]))
     elif mode == "unroute":

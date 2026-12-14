@@ -1250,6 +1250,30 @@ used, a timer time of 0, faster than a swimmer, a timer time above the elapsed t
 recording) are most likely 0, as in the one real lap swim we have; a number above 0 is not an error, but it
 says how many of your swims those rules touch.
 
+### The swim records to check (v0.3.9)
+
+Since v0.3.8 your pool swims read right, but an all-time swim record may still be held by a wrong recording:
+your old pool files of 2016 to 2018 have no `length` messages, so their distance is the watch's own, and some
+name a 50 m pool. **The records page now has a list, "Check these records"**: the all-time swim record holders
+that look wrong, each with why, the records it holds (with your next best) and a link to its workout:
+
+- **"Pool distance from the watch, not its lengths"**: a record made from the distance (a time, a pace, the
+  longest distance; not the longest time) of a pool swim whose distance did not come from its lengths.
+- **"Far ahead of your next best"**: at least 10 % faster than your best other swim for the same record (a time
+  or a pace; never "longest": one long swim is no error). Like with like: a pool swim worked out from its
+  lengths has its time without the rests at the wall, an old swim with the watch's distance has them in, so
+  between the two it is the lengths swim's race clock (rests in) that counts.
+
+Each record of a listed workout says which of the two it is for, so you see which records look wrong.
+
+Open the workout, then press **Leave out** (it then counts in no record, "longest" included; your totals,
+streaks, load, fitness, the calendar and its own page keep it; the next holder is checked the same way once the
+records are worked out again, which takes a moment) or **It's fine** (it leaves the list and stays a record).
+What you left out is listed below with **Put back**. On every workout page a switch **"Leave out of records"**
+does the same for any workout (a wrong record the list misses), and "It's fine" shows there with **Take back**.
+Your choices stay on the workout through every recompute, and the merge never deletes a workout that carries
+one. Nothing to run after the update: the list reads what is stored.
+
 ### What `swim_check` reads and prints
 
 It **changes nothing**: it reads the database (in a read-only transaction) and each swim's stored file, one at
@@ -1281,7 +1305,8 @@ faster, the same (within 1 s) or slower: swim time (rests out) against the store
 (rests in) against the stored race clock; which kind of swim holds each stored record (pool, with GPS, other,
 none); and whether the best time from all the pool swims' lengths would beat it (yes, no, or why it can't
 say): swim time against the record, the race clock against the best stored race clock of the pool swims. A
-file it can't read is counted by its code. With more than one athlete, add `--athlete-id N`.
+swim you left out of the records (above) is in neither of those best times, and one line counts them. A file it
+can't read is counted by its code. With more than one athlete, add `--athlete-id N`.
 
 ## After a disaster
 
@@ -1364,6 +1389,21 @@ with `ops/manage.sh recompute --all`: it reads every file again and writes the s
 away, before you change any threshold.** A threshold change works every load out again from the streams, and a
 workout whose streams the older release can't read then loses its load, so your fitness misses those swims until a
 recompute has read them again. Nothing is lost for good (the raw files are kept).
+
+**Back from v0.3.9 to an older release** (a `rolled_back` update to v0.3.9, or going back by hand): v0.3.9
+stores your word on a workout's records ("Leave out", "It's fine") in a new column, and going back drops it.
+
+- A `rolled_back` update, or going back by hand with the pre-update dump: the database is as it was before the
+  update, so there are no choices to lose. Anything you chose after the update is gone with the rest of what
+  changed since the dump.
+- Going back by hand without that dump: first, still on v0.3.9, run
+  `ops/manage.sh migrate training 0013 --noinput`. That migrates 0014 down: **it drops the column and every
+  choice you made** (the edit rows keep your names, sports and ratings). Then check out the older release and
+  run `ops/bootstrap.sh`. Your left-out workouts are still out of the stored records until the records are
+  worked out again: the next new workout does that, or `ops/manage.sh recompute --all` at once (it reads every
+  file again: it takes a while). Don't skip the migration: the older release would still run (the column's
+  default lets it write its edits), but it knows nothing of your choices, so its records count every workout
+  again and its merge treats a workout that carries only a choice as unedited.
 
 ### If an update was cut off
 

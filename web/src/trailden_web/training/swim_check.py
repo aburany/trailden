@@ -83,7 +83,9 @@ shows: rank 1, period ``all``, not retired; ``none`` without one), whether the r
 whether the best time from the lengths of all the pool swims read beats it (``beats``: as the records compare
 times, fewer whole seconds, rounded half up; equalling is not beating): swim time against the stored record,
 the race clock against the best stored race clock of the pool swims (the records rank on swim time, so there
-is no record on the race clock); with the pool swims whose files were not read (left out of those times).
+is no record on the race clock); with the pool swims whose files were not read (left out of those times). **A
+swim he left out of the records** ("Leave out", swim records fix part 2: ``ActivityEdit.records_choice``) is
+in no record, so it is left out of those best times too, and of the best stored race clock, and counted.
 
 Nothing it prints or logs holds a time, a pace, a distance, a date finer than the year, a name or an id: fixed
 words and counts only, safe to paste. The times live in memory only, for the comparisons.
@@ -114,7 +116,7 @@ from trailden_engine.records.history import STEP_TIME_S
 from trailden_engine.sports import is_indoor
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.training import days, files, merge_store, records_read
-from trailden_web.training.codes import FORMATS, ConnectionKind, StoreError
+from trailden_web.training.codes import FORMATS, RECORDS_LEFT_OUT, ConnectionKind, StoreError
 from trailden_web.training.models import Achievement, Activity, ActivityEdit, ActivitySource, BestEffort
 
 LOGGER = logging.getLogger("trailden_web.training")
@@ -418,6 +420,7 @@ class Swim:
     primary: Primary | None  # None: no file, or (``has_file``) no primary found
     stored: tuple[float | None, ...]  # per ``EFFORTS``: its stored best effort, in seconds; None: none
     stored_race: tuple[float | None, ...]  # per ``EFFORTS``: the race clock stored next to it; None: none
+    left_out: bool = False  # he left it out of the records ("Leave out"): in none of the all-time times
 
 
 @dataclass(frozen=True)
@@ -466,6 +469,8 @@ def find_swims(athlete_id: int) -> Found:
 def _find_swims(athlete_id: int) -> Found:
     overrides = dict(ActivityEdit.objects.of(athlete_id).exclude(sport_override="")
                      .values_list("activity_id", "sport_override"))
+    left_out = set(ActivityEdit.objects.of(athlete_id).filter(records_choice=RECORDS_LEFT_OUT)
+                   .values_list("activity_id", flat=True))
     to_swim = [pk for pk, family in overrides.items() if family == SWIM]
     rows = (Activity.objects.of(athlete_id).filter(Q(family=SWIM) | Q(pk__in=to_swim))
             .only("id", "athlete_id", "start_time", "utc_offset_min", "family", "sub_sport", "has_gps",
@@ -515,7 +520,8 @@ def _find_swims(athlete_id: int) -> Found:
                           year=days.day_of(activity, home).year, source=source,
                           has_file=activity.has_file, primary=primary[1] if primary is not None else None,
                           stored=efforts.get(activity.pk, (None,) * len(EFFORTS)),
-                          stored_race=races.get(activity.pk, (None,) * len(EFFORTS))))
+                          stored_race=races.get(activity.pk, (None,) * len(EFFORTS)),
+                          left_out=activity.pk in left_out))
     kinds = {activity.pk: kind_of(activity) for activity in chosen}
     holders, values = zip(*(_record(athlete_id, name, kinds) for _, name, _ in EFFORTS), strict=True)
     return Found(tuple(swims), by_edit, edited_away, unreadable, tuple(holders), tuple(values),
@@ -805,7 +811,7 @@ def all_time_lines(found: Found, swims: Sequence[Swim], reads: Sequence[Read | N
     stored_race: list[float | None] = [None] * len(EFFORTS)  # the best stored race clock of the pool swims
     unread = 0
     for swim, read in zip(swims, reads, strict=True):
-        if swim.kind != KIND_POOL:
+        if swim.kind != KIND_POOL or swim.left_out:
             continue
         for i, race in enumerate(swim.stored_race):
             held = stored_race[i]
@@ -833,6 +839,8 @@ def all_time_lines(found: Found, swims: Sequence[Swim], reads: Sequence[Read | N
               f"{beats(best[SWIM_TIME][i], found.records[i])}; race clock (rests in) "
               f"{beats(best[RACE_CLOCK][i], stored_race[i])}" for i, (words, _, _) in enumerate(EFFORTS)]
     lines.append(f"  pool swims whose files were not read (left out of the times from the lengths): {unread}")
+    lines.append("  swims he left out of the records (left out of these times and of the best stored race "
+                 f"clock): {sum(1 for swim in swims if swim.left_out)}")
     return lines
 
 

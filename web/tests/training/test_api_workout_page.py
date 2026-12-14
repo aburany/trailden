@@ -105,8 +105,9 @@ def stored(owner: Athlete, *files_: bytes) -> list[Activity]:
 def test_a_workout_its_numbers_its_file_and_its_records(api: ApiClient, owner: Athlete) -> None:
     first, second = stored(owner, ride(T0, watts=180), ride(T0 + days(1), minutes=40, watts=230))
     found = body(api.get(f"workouts/{second.pk}"))
-    assert set(found) == {"workout", "edit", "as_recorded", "avg_heart_rate", "avg_power", "load_method",
-                          "load_confidence", "outdated", "records", "records_pending", "records_outdated"}
+    assert set(found) == {"workout", "edit", "records_choice", "as_recorded", "avg_heart_rate", "avg_power",
+                          "load_method", "load_confidence", "outdated", "records", "records_pending",
+                          "records_outdated"}
     # The workout as the list shows it (the 7a shape, the cleaned numbers).
     listed = activities_read.detail(owner, second.pk)
     assert listed is not None
@@ -116,6 +117,7 @@ def test_a_workout_its_numbers_its_file_and_its_records(api: ApiClient, owner: A
     assert found["workout"]["distance_m"] == listed.workout.distance_m
     assert found["workout"]["moving_s"] == listed.workout.moving_s
     assert found["edit"] == {"name": "", "sport_override": None, "rpe": None}
+    assert found["records_choice"] == "none"  # his word on its records: nothing said (no edit row)
     # What the file said, apart: not the cleaned numbers.
     assert found["as_recorded"]["sport"] == "cycling"
     assert found["as_recorded"]["sub_sport"] == "road"

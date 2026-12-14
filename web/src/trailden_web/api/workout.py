@@ -1,7 +1,9 @@
-"""One workout's page (step 7b): ``GET workouts/{workout_id}`` (the workout, its edit, what its file said, its
-records at the time, whether its rows are out of date), ``GET workouts/{workout_id}/route`` (the line for its
-map), ``GET workouts/{workout_id}/chart`` (its thinned streams, for its charts) and ``PUT
-workouts/{workout_id}/edit`` (the edit form: name, sport, RPE, through ``processing.save_edit``).
+"""One workout's page (step 7b): ``GET workouts/{workout_id}`` (the workout, its edit, his word on its
+records, what its file said, its records at the time, whether its rows are out of date), ``GET
+workouts/{workout_id}/route`` (the line for its map), ``GET workouts/{workout_id}/chart`` (its thinned
+streams, for its charts), ``PUT workouts/{workout_id}/edit`` (the edit form: name, sport, RPE, through
+``processing.save_edit``) and ``PUT workouts/{workout_id}/records-choice`` (the switch, swim records fix
+part 2).
 
 **The edit is a PUT of the whole edit**, on a path of its own: ``save_edit`` stores all three values at once,
 as a form sends them, so the call replaces the edit (and asking twice changes nothing more). It answers the
@@ -9,6 +11,12 @@ workout's page as ``GET`` does: when the sport or the RPE changed, the rows are 
 request (the new sport, the new load), and the records and the fitness rows wait for the worker (the
 freshness answer says "pending"); a new name alone is written and nothing else (``processing.save_edit``).
 It waits a few seconds at most for the athlete's lock (a recompute may hold it for minutes): ``409 busy``.
+
+**The switch** (``PUT .../records-choice``, ``processing.set_records_choice``): his word on the workout's
+records, alone: ``none``, ``fine`` ("It's fine") or ``left_out`` ("Leave out of records"). The records page's
+list and the workout page both set it. It answers a small answer (the word stored, and whether the records job
+waits), never the page: the page reads the streams for its averages, and the switch never reads them. The same
+wait for the lock (``409 busy``); another athlete's workout is a 404.
 
 A workout without a file (entered by hand, importer part 2) answers the same: its numbers are its list's, its
 route is ``none`` and its chart is ``null`` with no problem (it has no streams: never an error), and the edit
@@ -50,6 +58,9 @@ from trailden_web.api.schemas import (
     ChartData,
     ChartSeries,
     RecordBadge,
+    RecordsChoice,
+    RecordsChoiceAnswer,
+    RecordsChoiceIn,
     RecordUnit,
     RouteBox,
     RouteSegment,
@@ -66,6 +77,7 @@ from trailden_web.api.schemas import (
 from trailden_web.api.workouts import workout_of
 from trailden_web.core.models import Athlete
 from trailden_web.training import activities_read, display_read, files, locks, processing, records_read
+from trailden_web.training.codes import RECORDS_AS_THEY_ARE, RECORDS_FINE, RECORDS_LEFT_OUT
 
 LOGGER = logging.getLogger("trailden_web.api")
 
@@ -86,6 +98,11 @@ GRID_MAX_S = int(MAX_DURATION_S) + 1
 YEAR_PREFIX = "year:"
 
 WorkoutId = Annotated[int, Path(ge=1, le=ID_MAX)]
+# His word on a workout's records: the API's word and the stored one ("" is nothing said).
+STORED_CHOICE: dict[RecordsChoice, str] = {RecordsChoice.NONE: RECORDS_AS_THEY_ARE,
+                                           RecordsChoice.FINE: RECORDS_FINE,
+                                           RecordsChoice.LEFT_OUT: RECORDS_LEFT_OUT}
+CHOICE_OF: dict[str, RecordsChoice] = {stored: choice for choice, stored in STORED_CHOICE.items()}
 
 router = Router(tags=["workout"])
 
@@ -149,6 +166,24 @@ def set_workout_edit(request: HttpRequest, workout_id: WorkoutId, body: WorkoutE
     return _page(who, workout_id)
 
 
+@router.put("/workouts/{int:workout_id}/records-choice", operation_id="set_workout_records_choice",
+            response=responses(RecordsChoiceAnswer, 404, 409, 422))
+def set_workout_records_choice(request: HttpRequest, workout_id: WorkoutId,
+                               body: RecordsChoiceIn) -> RecordsChoiceAnswer:
+    """Stores his word on the workout's records: ``none``, ``fine`` or ``left_out`` ("left out" in or out
+    marks the records for their job; "fine" changes no record). Nothing stored on a refusal: the athlete's
+    lock not free within a few seconds, ``409 busy``; no such workout of his, ``404``."""
+    who = athlete(request)
+    try:
+        done = processing.set_records_choice(who.pk, workout_id, STORED_CHOICE[body.choice])
+    except locks.AthleteBusy:
+        raise ApiError(409, BUSY) from None
+    if done is None:
+        raise ApiError(404, NOT_FOUND)
+    return RecordsChoiceAnswer(workout_id=workout_id, records_choice=body.choice,
+                               records_pending=records_read.freshness(who).pending)
+
+
 def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
     found = _found(activities_read.detail(who, workout_id))
     entries = records_read.activity_entries(who, workout_id)
@@ -170,6 +205,7 @@ def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
         edit=WorkoutEdit(name=found.own_name,  # his own only: the source's name is never an edit
                          sport_override=Sport(found.sport_override) if found.sport_override else None,
                          rpe=found.rpe),
+        records_choice=CHOICE_OF[found.records_choice],
         as_recorded=AsRecorded(
             sport=found.file_sport, sub_sport=found.file_sub_sport, has_gps=found.has_gps,
             elapsed_s=recorded.elapsed_s, timer_s=recorded.timer_s, distance_m=recorded.distance_m,

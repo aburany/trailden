@@ -47,7 +47,7 @@ from trailden_web.training import (
     recompute,
     store,
 )
-from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.codes import RECORDS_AS_THEY_ARE, RECORDS_FINE, RECORDS_LEFT_OUT, ConnectionKind
 from trailden_web.training.days import day_of, home_zone_of
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.management.commands import sweep_files
@@ -1050,6 +1050,42 @@ def test_a_row_that_carries_his_edit_is_never_deleted_when_two_workouts_are_made
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("choice", [RECORDS_LEFT_OUT, RECORDS_FINE])
+def test_a_row_whose_only_edit_is_his_word_on_its_records_is_never_deleted(athlete: Athlete,
+                                                                           choice: str) -> None:
+    """Swim records fix, part 2: "Leave out" or "It's fine" alone (no name, sport or rating) is his edit: the
+    row that carries it stays when two workouts are made one, and keeps it. One with that word and one with a
+    name: both are left and counted."""
+    strava_row, _ = _two_workouts_of_one_recording(athlete)
+    ActivityEdit.objects.create(athlete=athlete, activity=strava_row, records_choice=choice)
+    assert merge_store.edited(athlete.pk, [strava_row.pk]) == {strava_row.pk}
+    recompute.recompute_stale(athlete.pk)
+    run_jobs()
+    after = Activity.objects.of(athlete).get()
+    assert after.pk == strava_row.pk  # Garmin's file is the primary, and Strava's row stays
+    assert after.streams_path == files.streams_path(athlete.pk, sha_of(twin(watts=210)))
+    edit = ActivityEdit.objects.of(athlete).get()
+    assert (edit.activity_id, edit.name, edit.sport_override, edit.rpe, edit.records_choice) == (
+        strava_row.pk, "", "", None, choice)
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+    other = Athlete.objects.create(email="wordandname@example.invalid")
+    strava_row, garmin_row = _two_workouts_of_one_recording(other)
+    ActivityEdit.objects.create(athlete=other, activity=strava_row, records_choice=choice)
+    processing.save_edit(garmin_row, name="Two", sport_override="", rpe=None)
+    recompute.recompute_stale(other.pk, everything=True)
+    run_jobs()
+    assert Activity.objects.of(other).count() == 2
+    assert merge_entered.audit(other.pk) == {**CLEAN, merge.NEEDS_MERGE: 1}
+    # His word taken back ("" again): no edit any more, the two are made one.
+    ActivityEdit.objects.of(other).filter(activity=strava_row).update(records_choice=RECORDS_AS_THEY_ARE)
+    recompute.recompute_stale(other.pk)
+    run_jobs()
+    assert Activity.objects.of(other).get().pk == garmin_row.pk
+    assert merge_entered.audit(other.pk) == CLEAN
+
+
+@pytest.mark.django_db
 def test_the_database_keeps_one_primary_per_workout_and_knows_the_tiers(athlete: Athlete) -> None:
     keep(athlete, STRAVA, twin(watts=200))
     keep(athlete, GARMIN, twin(watts=210))
@@ -1648,7 +1684,10 @@ def test_the_part_4b_migrations_on_rows_as_part_4a_left_them() -> None:
         assert not RawFile.objects.of(alone.pk).exists()
         assert merge_entered.audit(alone.pk) == CLEAN
     finally:
-        MigrationExecutor(connection).migrate([after])
+        # Back to the newest migration, not ``after``: the transactional tests that run later need every
+        # column (swim records fix, part 2: 0013 and 0014 were missing after this test).
+        latest = MigrationExecutor(connection)
+        latest.migrate(latest.loader.graph.leaf_nodes("training"))
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1712,4 +1751,7 @@ def test_the_migration_fills_in_what_was_stored_before_the_merge() -> None:
         assert SourceRecord.objects.of(who).filter(raw_file__isnull=False, entered__isnull=True).count() == 2
         assert merge_entered.audit(who.pk) == CLEAN
     finally:
-        MigrationExecutor(connection).migrate([after])
+        # Back to the newest migration, not ``after``: the transactional tests that run later need every
+        # column (swim records fix, part 2: 0013 and 0014 were missing after this test).
+        latest = MigrationExecutor(connection)
+        latest.migrate(latest.loader.graph.leaf_nodes("training"))

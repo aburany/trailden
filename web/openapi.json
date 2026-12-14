@@ -427,6 +427,101 @@
         }
       }
     },
+    "/api/v1/workouts/{workout_id}/records-choice": {
+      "put": {
+        "operationId": "set_workout_records_choice",
+        "summary": "Set Workout Records Choice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workout_id",
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Workout Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordsChoiceAnswer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Stores his word on the workout's records: ``none``, ``fine`` or ``left_out`` (\"left out\" in or out\nmarks the records for their job; \"fine\" changes no record). Nothing stored on a refusal: the athlete's\nlock not free within a few seconds, ``409 busy``; no such workout of his, ``404``.",
+        "tags": [
+          "workout"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordsChoiceIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/v1/workouts/{workout_id}/route": {
       "get": {
         "operationId": "workout_route",
@@ -1012,6 +1107,49 @@
           }
         },
         "description": "The entries announced as new, found in the last 7 days, newest first (at most ``limit``).",
+        "tags": [
+          "records"
+        ]
+      }
+    },
+    "/api/v1/records/check": {
+      "get": {
+        "operationId": "records_check",
+        "summary": "Records Check",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordsCheck"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The check of the records: the holders that look wrong, newest first, and the workouts left out.",
         "tags": [
           "records"
         ]
@@ -2008,6 +2146,16 @@
         "title": "RecordUnit",
         "type": "string"
       },
+      "RecordsChoice": {
+        "description": "His word on a workout's records (swim records fix, part 2: ``ActivityEdit.records_choice``).",
+        "enum": [
+          "none",
+          "fine",
+          "left_out"
+        ],
+        "title": "RecordsChoice",
+        "type": "string"
+      },
       "WorkoutDetail": {
         "description": "One workout's page. The numbers are the cleaned ones (``workout``); a pending workout has none. The\naverages of heart rate and power are the chart reader's whole-workout mean of the cleaned streams, on the\ntraining seconds (no other formula); None without the stream, or while pending.",
         "properties": {
@@ -2016,6 +2164,9 @@
           },
           "edit": {
             "$ref": "#/components/schemas/WorkoutEdit"
+          },
+          "records_choice": {
+            "$ref": "#/components/schemas/RecordsChoice"
           },
           "as_recorded": {
             "$ref": "#/components/schemas/AsRecorded"
@@ -2087,6 +2238,7 @@
         "required": [
           "workout",
           "edit",
+          "records_choice",
           "as_recorded",
           "avg_heart_rate",
           "avg_power",
@@ -2177,6 +2329,43 @@
           "rpe"
         ],
         "title": "WorkoutEditIn",
+        "type": "object"
+      },
+      "RecordsChoiceAnswer": {
+        "description": "What the switch stored. Not the workout's page (that reads the streams for its averages; the switch\nnever does): a page asks for what it shows again.",
+        "properties": {
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "records_choice": {
+            "$ref": "#/components/schemas/RecordsChoice"
+          },
+          "records_pending": {
+            "title": "Records Pending",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "workout_id",
+          "records_choice",
+          "records_pending"
+        ],
+        "title": "RecordsChoiceAnswer",
+        "type": "object"
+      },
+      "RecordsChoiceIn": {
+        "additionalProperties": false,
+        "description": "The switch: the word, alone (the edit form's three values are left as they are).",
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/RecordsChoice"
+          }
+        },
+        "required": [
+          "choice"
+        ],
+        "title": "RecordsChoiceIn",
         "type": "object"
       },
       "RouteBox": {
@@ -3616,6 +3805,188 @@
           "outdated"
         ],
         "title": "NewRecords",
+        "type": "object"
+      },
+      "CheckReason": {
+        "description": "Why an all-time record looks wrong (``records_read.REASONS``, in that order).",
+        "enum": [
+          "watch_distance",
+          "far_ahead"
+        ],
+        "title": "CheckReason",
+        "type": "string"
+      },
+      "CheckedRecord": {
+        "description": "One all-time record a checked workout holds, and why it looks wrong (none: it doesn't).",
+        "properties": {
+          "effort": {
+            "title": "Effort",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/RecordUnit"
+          },
+          "race_clock_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Race Clock S"
+          },
+          "next_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Value"
+          },
+          "next_race_clock_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Race Clock S"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/CheckReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "effort",
+          "value",
+          "unit",
+          "race_clock_s",
+          "next_value",
+          "next_race_clock_s",
+          "reasons"
+        ],
+        "title": "CheckedRecord",
+        "type": "object"
+      },
+      "LeftOutWorkout": {
+        "properties": {
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workout_id",
+          "sport",
+          "day"
+        ],
+        "title": "LeftOutWorkout",
+        "type": "object"
+      },
+      "RecordsCheck": {
+        "description": "The check of the records (swim records fix, part 2), worked out live: the holders to check and the\nworkouts he left out. A holder he said \"It's fine\" or \"Leave out\" for is not checked.",
+        "properties": {
+          "sports": {
+            "items": {
+              "$ref": "#/components/schemas/Sport"
+            },
+            "title": "Sports",
+            "type": "array"
+          },
+          "suspects": {
+            "items": {
+              "$ref": "#/components/schemas/SuspectWorkout"
+            },
+            "title": "Suspects",
+            "type": "array"
+          },
+          "left_out": {
+            "items": {
+              "$ref": "#/components/schemas/LeftOutWorkout"
+            },
+            "title": "Left Out",
+            "type": "array"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sports",
+          "suspects",
+          "left_out",
+          "pending",
+          "outdated"
+        ],
+        "title": "RecordsCheck",
+        "type": "object"
+      },
+      "SuspectWorkout": {
+        "description": "An all-time record holder that looks wrong (``records_read.records_check``).",
+        "properties": {
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/CheckReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/CheckedRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "workout_id",
+          "sport",
+          "day",
+          "reasons",
+          "records"
+        ],
+        "title": "SuspectWorkout",
         "type": "object"
       },
       "StreakDays": {

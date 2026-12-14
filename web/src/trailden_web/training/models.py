@@ -32,6 +32,8 @@ from trailden_web.training.codes import (
     FORMAT_UNKNOWN,
     FORMATS,
     RECORD_TIERS,
+    RECORDS_AS_THEY_ARE,
+    RECORDS_CHOICES,
     SPORT_FAMILIES,
     THRESHOLD_BASES,
     THRESHOLD_KEYS,
@@ -348,13 +350,22 @@ class ActivityEdit(models.Model):
 
     ``sport_override`` names a sport family (the engine's: ``run``, ``ride``, ``strength`` ...): the load is
     worked out per family, so that is what an override has to say. ``rpe`` is the CR-10 rating of the session
-    (strength is scored by it)."""
+    (strength is scored by it).
+
+    ``records_choice`` (swim records fix, part 2): what he said about the workout's records, apart from the
+    form's three (``processing.set_records_choice``): ``""`` nothing, ``fine`` (he checked it: its records
+    are real) or ``left_out`` (in no record, "longest" included: ``records.stored_items``). A row may hold
+    this alone, and it is still his edit: the merge never deletes it (``merge_store.edited``). The database's
+    default is ``""`` too, so a release before this one can still write an edit row on a database that has the
+    column."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     activity = models.OneToOneField(Activity, on_delete=models.CASCADE, related_name="edit")
     name = models.TextField(blank=True)
     sport_override = models.CharField(max_length=16, blank=True, choices=choices(SPORT_FAMILIES))
     rpe = models.FloatField(null=True, blank=True)
+    records_choice = models.CharField(max_length=16, blank=True, default=RECORDS_AS_THEY_ARE,
+                                      db_default=RECORDS_AS_THEY_ARE, choices=choices(RECORDS_CHOICES))
     updated_at = models.DateTimeField(default=timezone.now)
 
     objects = ScopedQuerySet.as_manager()
@@ -366,6 +377,8 @@ class ActivityEdit(models.Model):
                 name="training_edit_sport_known"),
             models.CheckConstraint(condition=Q(rpe__isnull=True) | (Q(rpe__gt=0) & Q(rpe__lte=10)),
                                    name="training_edit_rpe_range"),
+            models.CheckConstraint(condition=Q(records_choice__in=list(RECORDS_CHOICES)),
+                                   name="training_edit_records_choice_known"),
         ]
 
     def __str__(self) -> str:

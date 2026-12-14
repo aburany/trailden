@@ -8,22 +8,30 @@
 // second under a chart's pointer is marked on the map (`hover`). A workout without a file (entered by hand: a row
 // of Strava's list) is marked so: its numbers are its list's, it has no map, no charts and no records, and in place
 // of "as recorded" its page says what the list gave ("as entered").
+//
+// Swim records fix, part 2: under its records, a switch "Leave out of records" (any workout from a file, any
+// sport); while it is on, the page says the workout is left out. "It's fine" (set on the records page's check)
+// shows here too, with "Take back".
 import { ChevronLeftIcon, MapIcon } from '@heroicons/react/20/solid'
 import { Suspense, useState } from 'react'
 import { useParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useFreshnessAnswer } from '../api/freshness'
-import { useWorkout, useWorkoutRoute, workoutId, type WorkoutDetail, type WorkoutRoute } from '../api/workout'
+import { useSetRecordsChoice, useWorkout, useWorkoutRoute, workoutId, type WorkoutDetail, type WorkoutRoute } from '../api/workout'
 import { EmptyState } from '../blocks/empty-state'
 import { Stats, type Stat } from '../blocks/stats'
 import { Badge } from '../catalyst/badge'
+import { Button } from '../catalyst/button'
+import { Description, Label } from '../catalyst/fieldset'
 import { Heading, Subheading } from '../catalyst/heading'
 import { Link } from '../catalyst/link'
+import { Switch, SwitchField } from '../catalyst/switch'
 import { Text } from '../catalyst/text'
 import { NONE, duration, formatDay, km, metres, points, speed, wallClock } from '../format/units'
 import { lazyPage } from '../lazyPage'
 import { badgeText, clocksValue } from '../records'
 import { ENTERED_BY_HAND, SPORTS, rateLabel, rateText, workoutName } from '../sport'
+import { saveProblemText } from './editFields'
 import { Problem } from './Problem'
 import { WorkoutEdit } from './WorkoutEdit'
 
@@ -120,6 +128,41 @@ function Records({ found }: { found: WorkoutDetail }) {
           ))}
         </ul>
       )}
+    </section>
+  )
+}
+
+/** His word on the workout's records: the switch "Leave out of records", and "It's fine" with "Take back". A
+ * workout entered by hand has no records: no switch. */
+function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
+  const choose = useSetRecordsChoice()
+  if (!found.workout.has_file) return null
+  const id = found.workout.id
+  const choice = found.records_choice
+  const box = 'mt-3 rounded-lg bg-zinc-50 px-4 py-3 text-sm/6 text-zinc-700 ring-1 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10'
+  return (
+    <section className="mt-10 max-w-xl" aria-label="In the records" data-records-choice={choice}>
+      <SwitchField>
+        <Label>Leave out of records</Label>
+        <Description>
+          For a wrong recording: it then counts in no record, the longest ones too. Its totals, streaks, load and
+          fitness stay.
+        </Description>
+        <Switch checked={choice === 'left_out'} disabled={choose.isPending} data-left-out-switch=""
+          onChange={(on: boolean) => choose.mutate({ id, choice: on ? 'left_out' : 'none' })} />
+      </SwitchField>
+      {choice === 'left_out' && (
+        <p className={box} data-left-out-note="">This workout is left out of the records.</p>
+      )}
+      {choice === 'fine' && (
+        <div className={`${box} flex flex-wrap items-center justify-between gap-x-4 gap-y-2`} data-fine-note="">
+          <span>You checked its records: they&apos;re fine. It stays off the list to check.</span>
+          <Button plain disabled={choose.isPending} data-take-back="" onClick={() => choose.mutate({ id, choice: 'none' })}>
+            Take back
+          </Button>
+        </div>
+      )}
+      {choose.isError && <div className="mt-3"><Problem error={choose.error} what={saveProblemText(choose.error)} /></div>}
     </section>
   )
 }
@@ -276,6 +319,7 @@ export default function Workout() {
         </>
       )}
       <Records found={found} />
+      <RecordsChoiceSection found={found} />
       <MapSection route={route.data} hover={hover} />
       {!w.pending && w.has_file && (
         <section className="mt-10" aria-labelledby="charts-heading">

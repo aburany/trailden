@@ -6,6 +6,11 @@
   its swim time (the rests at the wall left out), ``race_clock_s`` the race clock's time for the same distance
   (the rests in; null when the file doesn't say when its lengths were swum, and for every other entry).
 - ``GET records/new`` (``records_new``): the entries announced as new in the last 7 days, newest first.
+- ``GET records/check`` (``records_check``, swim records fix part 2): the all-time swim record holders that
+  look wrong (``records_read.records_check``: why, and the records each holds with the next best), and the
+  workouts he left out of the records, any sport. A call of its own, not a part of ``records``: it is
+  all-time and swims only whatever the sport and year asked for there, and the page asks for it again alone
+  after the switch.
 - ``GET streaks`` (``streaks``): the current and the longest streaks of days and of weeks, for the athlete's
   today.
 - ``GET totals`` (``totals``): the last weeks, months or years up to the athlete's today (and the next one
@@ -30,18 +35,23 @@ from trailden_engine.records.history import YEAR_PREFIX
 from trailden_web import clock
 from trailden_web.api.core import as_known, athlete, log_unknown
 from trailden_web.api.schemas import (
+    CheckedRecord,
+    CheckReason,
     EffortRecords,
     FitnessScope,
+    LeftOutWorkout,
     NewRecord,
     NewRecords,
     PeriodTotals,
     RecordRow,
     Records,
+    RecordsCheck,
     Sport,
     SportRecords,
     SportYears,
     StreakDays,
     Streaks,
+    SuspectWorkout,
     Totals,
     TotalsPeriod,
     responses,
@@ -109,6 +119,27 @@ def records_new(request: HttpRequest,
                            rank_at_time=r.entry.rank_at_time, rank_now=r.entry.rank_now, value=r.entry.value,
                            unit=unit_of(r.entry.effort), race_clock_s=r.entry.race_s, day=r.entry.day,
                            workout_id=r.activity_id, found_at=r.found_at) for r, known in named],
+        pending=found.freshness.pending, outdated=found.freshness.outdated)
+
+
+@router.get("/records/check", operation_id="records_check", response=responses(RecordsCheck))
+def records_check(request: HttpRequest) -> RecordsCheck:
+    """The check of the records: the holders that look wrong, newest first, and the workouts left out."""
+    found = records_read.records_check(athlete(request))
+    suspects = [(s, known) for s in found.suspects if (known := as_known(Sport, s.family)) is not None]
+    left_out = [(w, known) for w in found.left_out if (known := as_known(Sport, w.family)) is not None]
+    log_unknown("records_check", "sport", len(found.suspects) + len(found.left_out) - len(suspects)
+                - len(left_out))
+    return RecordsCheck(
+        sports=[Sport(family) for family in records_read.CHECKED_FAMILIES],
+        suspects=[SuspectWorkout(
+            workout_id=s.activity_id, sport=known, day=s.day, reasons=[CheckReason(r) for r in s.reasons],
+            records=[CheckedRecord(effort=r.record.entry.effort, value=r.record.entry.value,
+                                   unit=unit_of(r.record.entry.effort), race_clock_s=r.record.entry.race_s,
+                                   next_value=r.next_value, next_race_clock_s=r.next_race_s,
+                                   reasons=[CheckReason(reason) for reason in r.reasons]) for r in s.records])
+            for s, known in suspects],
+        left_out=[LeftOutWorkout(workout_id=w.activity_id, sport=known, day=w.day) for w, known in left_out],
         pending=found.freshness.pending, outdated=found.freshness.outdated)
 
 

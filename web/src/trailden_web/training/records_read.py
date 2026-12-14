@@ -43,9 +43,11 @@ from typing import Any
 from django.db.models import Exists, QuerySet
 from django.utils import timezone
 
+from trailden_engine.days import local_day
 from trailden_engine.errors import EngineError
 from trailden_engine.fitness import SCOPE_ALL, family_of
 from trailden_engine.load.codes import FAMILIES
+from trailden_engine.load.curves import CHANNEL_POWER
 from trailden_engine.records import (
     EFFORT_LONGEST_DISTANCE,
     EFFORT_LONGEST_TIME,
@@ -62,6 +64,7 @@ from trailden_engine.records import (
     RecordEntry,
     Streaks,
     distance_code,
+    duration_channel,
     effort_kind,
     streaks_of,
     totals_of,
@@ -72,10 +75,11 @@ from trailden_engine.records.items import month_of, week_of, year_of
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, records
-from trailden_web.training.codes import RawFileStatus
+from trailden_web.training.codes import RECORDS_AS_THEY_ARE, RECORDS_LEFT_OUT, RawFileStatus
 from trailden_web.training.models import (
     Achievement,
     Activity,
+    ActivityEdit,
     BestEffort,
     LoadRecomputeMark,
     RawFile,
@@ -315,6 +319,230 @@ def new_entries(athlete: Athlete | int, since: datetime | None = None, *, limit:
                               r.entry.period != PERIOD_ALL, r.entry.period,
                               effort_order(r.entry.family, r.entry.effort)))
     return NewRecords(since, tuple(found), freshness(athlete_id))
+
+
+# ------------------------------------------------------------------ the check of the records
+
+
+# Only swims are checked for now (Ákos, 14 Dec: other sports later).
+CHECKED_FAMILIES: tuple[str, ...] = ("swim",)
+# Why a holder looks wrong: fixed codes, in this order; the page says them in words.
+REASON_WATCH_DISTANCE = "watch_distance"  # an indoor swim whose distance did not come from its lengths
+REASON_FAR_AHEAD = "far_ahead"  # far ahead of the next best on a speed-like record (``far_ahead``)
+REASONS: tuple[str, ...] = (REASON_WATCH_DISTANCE, REASON_FAR_AHEAD)
+FAR_AHEAD = 1.10  # at least 10 % faster than the next best (Ákos, 14 Dec)
+_RATIO_SLACK = 1e-9  # a ratio a float puts a hair under 1.10 is 1.10
+# ``ActivityEfforts.distance_source`` of a pool swim worked out from its lengths.
+DISTANCE_FROM_LENGTHS = "lengths"
+
+
+def far_ahead(effort: str, value: float, second: float | None) -> bool:
+    """Whether an all-time best ``value`` is at least ``FAR_AHEAD`` faster than ``second`` (the next best of
+    the same list): a distance's time (lower is better) or a speed or pace over a duration (higher is
+    better). Never a longest or a most (one long workout is no error) or power. False without a second."""
+    if second is None or not value > 0 or not second > 0:
+        return False
+    kind = effort_kind(effort)
+    if kind == KIND_DISTANCE:
+        ratio = second / value
+    elif kind == KIND_DURATION and duration_channel(effort) != CHANNEL_POWER:
+        ratio = value / second
+    else:
+        return False
+    return ratio + _RATIO_SLACK >= FAR_AHEAD
+
+
+def uses_distance(effort: str) -> bool:
+    """Whether a record is made from the workout's distance: a distance's time, a speed or pace over a
+    duration, the longest distance. Not the longest time, not the most climbing, not power."""
+    kind = effort_kind(effort)
+    if kind == KIND_DISTANCE:
+        return True
+    if kind == KIND_DURATION:
+        return duration_channel(effort) != CHANNEL_POWER
+    return effort == EFFORT_LONGEST_DISTANCE
+
+
+# A holder's or a second's entry of a distance's record: (whether it is a pool swim worked out from its
+# lengths, None: not known; its value; its race clock, None: none).
+Clocks = tuple[bool | None, float, float | None]
+
+
+def compared_values(holder: Clocks, second: Clocks) -> tuple[float, float] | None:
+    """The two times a distance's record is compared on, like with like. A lengths swim's value is its swim
+    time (the rests at the wall left out); the watch's distance gives a time with every rest in it. Two of one
+    kind: their values. A lengths swim against the watch's: the lengths swim's race clock (the rests in) for
+    it; without one (a file whose lengths can't be laid) no verdict. A kind not known (a row of best efforts
+    that doesn't read, or none): no verdict. None: no verdict."""
+    holder_lengths, holder_value, holder_race = holder
+    second_lengths, second_value, second_race = second
+    if holder_lengths is None or second_lengths is None:
+        return None
+    if holder_lengths == second_lengths:
+        return holder_value, second_value
+    if holder_lengths:
+        return None if holder_race is None else (holder_race, second_value)
+    return None if second_race is None else (holder_value, second_race)
+
+
+@dataclass(frozen=True)
+class HeldRecord:
+    """One all-time record a checked workout holds (rank now 1), the next best of the same list, and why this
+    record looks wrong (``REASONS``; none: it doesn't)."""
+
+    record: Record
+    next_value: float | None  # the all-time second's value, in the same unit; None: there is none
+    next_race_s: float | None  # the second's race clock (a lengths swim's distance time); None: none
+    reasons: tuple[str, ...]
+
+    @property
+    def far_ahead(self) -> bool:
+        return REASON_FAR_AHEAD in self.reasons
+
+
+@dataclass(frozen=True)
+class SuspectRecords:
+    """An all-time record holder that looks wrong: why (``REASONS``, those of its records, at least one), and
+    the records it holds, each with its own reasons."""
+
+    activity_id: int
+    family: str
+    start: datetime
+    day: date
+    reasons: tuple[str, ...]
+    records: tuple[HeldRecord, ...]  # in ``effort_order``
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """A workout he left out of the records ("Leave out"), any sport."""
+
+    activity_id: int
+    family: str  # the family its records would be in (his sport change counts)
+    start: datetime
+    day: date
+
+
+@dataclass(frozen=True)
+class RecordsCheck:
+    suspects: tuple[SuspectRecords, ...]  # newest first
+    left_out: tuple[LeftOut, ...]  # newest first
+    freshness: Freshness
+
+
+@dataclass(frozen=True)
+class _Kind:
+    """What a workout's stored best efforts say of its distance."""
+
+    lengths: bool  # a pool swim worked out from its lengths
+    watch_distance: bool  # an indoor swim whose distance did not come from its lengths (reason 1)
+
+
+def _kind(data: Any) -> _Kind | None:
+    """From a stored row of best efforts. None: the row doesn't read (the version recompute reads its file
+    again): no reason from it, and its kind not known."""
+    try:
+        found = ActivityEfforts.from_dict(data)
+    except EngineError:
+        return None
+    lengths = found.distance_source == DISTANCE_FROM_LENGTHS
+    return _Kind(lengths, found.family == "swim" and found.indoor and not lengths)
+
+
+def _reasons(record: Record, kind: _Kind | None, second: Achievement | None,
+             second_kind: _Kind | None) -> tuple[str, ...]:
+    """Why one held record looks wrong (the module text of ``records_check``)."""
+    entry = record.entry
+    found: list[str] = []
+    if kind is not None and kind.watch_distance and uses_distance(entry.effort):
+        found.append(REASON_WATCH_DISTANCE)
+    if second is not None:
+        if effort_kind(entry.effort) == KIND_DISTANCE:
+            values = compared_values(
+                (None if kind is None else kind.lengths, entry.value, entry.race_s),
+                (None if second_kind is None else second_kind.lengths, second.value, second.race_s))
+            ahead = values is not None and far_ahead(entry.effort, *values)
+        else:
+            ahead = far_ahead(entry.effort, entry.value, second.value)
+        if ahead:
+            found.append(REASON_FAR_AHEAD)
+    return tuple(found)
+
+
+def records_check(athlete: Athlete | int) -> RecordsCheck:
+    """The check of the records (swim records fix, part 2), worked out live from the stored rows, so it
+    follows every change: the all-time record holders of ``CHECKED_FAMILIES`` that look wrong, and the
+    workouts he left out of the records.
+
+    A holder is checked unless he said "It's fine" or "Leave out" for it (``ActivityEdit.records_choice``): a
+    left-out holder is off the list at once, while its records wait for their job (``freshness`` says
+    pending); once they are worked out, the next holder is checked the same way. **Each record it holds has
+    its own reasons**, from rows already stored; the workout is listed when one of its records has one:
+
+    - ``watch_distance``: a record made from the distance (``uses_distance``: a distance's time, a speed or
+      pace over a duration, the longest distance), held by an indoor swim whose distance did not come from its
+      lengths (its stored best efforts' ``distance_source``): the watch's own distance of an old pool file.
+    - ``far_ahead``: at least 10 % faster than the all-time second of the same list (``far_ahead``), like
+      with like. A distance's time of a lengths swim is its swim time (the rests out), the watch's has the
+      rests in: a lengths swim against a watch swim is compared on the lengths swim's race clock (the rests
+      in), and gives no verdict without one (``compared_values``). A speed or pace over a duration is taken
+      on the wall clock for both (a second at the wall counts 0 m/s, the watch's speed there is 0 too): as
+      stored.
+
+    A few queries whatever the history: the entries of rank 1 and 2, his words, the best efforts of the
+    holders and their seconds, the left-out workouts, the home zone (their days), the freshness."""
+    athlete_id = _athlete_id(athlete)
+    rows = (_current(athlete_id).filter(family__in=CHECKED_FAMILIES, period=PERIOD_ALL, rank_now__lte=2)
+            .order_by("rank_now", "start", "key"))
+    best: dict[tuple[str, str], Record] = {}
+    second: dict[tuple[str, str], Achievement] = {}
+    for row in rows:
+        if row.rank_now == 1:
+            best[(row.family, row.effort)] = record_of(row)
+        else:
+            second[(row.family, row.effort)] = row
+    words = dict(ActivityEdit.objects.of(athlete_id).exclude(records_choice=RECORDS_AS_THEY_ARE)
+                 .values_list("activity_id", "records_choice"))
+    checked = {record.activity_id for record in best.values()} - set(words)
+    seconds = {row.activity_id for key, row in second.items() if best[key].activity_id in checked}
+    efforts = (BestEffort.objects.of(athlete_id).filter(activity_id__in=sorted(checked | seconds))
+               .values_list("activity_id", "data"))
+    kinds = {activity_id: _kind(data) for activity_id, data in efforts}
+    held: dict[int, list[HeldRecord]] = {}
+    for key, record in best.items():
+        if record.activity_id not in checked:
+            continue
+        other = second.get(key)
+        other_kind = None if other is None or other.activity_id is None else kinds.get(other.activity_id)
+        reasons = _reasons(record, kinds.get(record.activity_id), other, other_kind)
+        held.setdefault(record.activity_id, []).append(HeldRecord(
+            record, None if other is None else other.value, None if other is None else other.race_s, reasons))
+    suspects = []
+    for activity_id, found in held.items():
+        reasons = tuple(reason for reason in REASONS if any(reason in one.reasons for one in found))
+        if not reasons:
+            continue
+        found.sort(key=lambda one: effort_order(one.record.entry.family, one.record.entry.effort))
+        first = found[0].record.entry
+        suspects.append(SuspectRecords(activity_id, first.family, first.start, first.day, reasons,
+                                       tuple(found)))
+    suspects.sort(key=lambda suspect: (suspect.start, suspect.activity_id), reverse=True)
+    return RecordsCheck(tuple(suspects), _left_out(athlete_id, words), freshness(athlete_id))
+
+
+def _left_out(athlete_id: int, words: dict[int, str]) -> tuple[LeftOut, ...]:
+    """The workouts he left out, newest first, with the family their records would be in: their best efforts'
+    (his sport change counts there), else his sport change, else their own."""
+    ids = sorted(activity_id for activity_id, word in words.items() if word == RECORDS_LEFT_OUT)
+    if not ids:
+        return ()
+    home = days.home_zone_of(athlete_id)
+    found = (Activity.objects.of(athlete_id).filter(pk__in=ids)
+             .values_list("id", "start_time", "utc_offset_min", "family", "best_efforts__family",
+                          "edit__sport_override"))
+    out = [LeftOut(pk, efforts_family or override or family, start, local_day(start, offset, home))
+           for pk, start, offset, family, efforts_family, override in found]
+    return tuple(sorted(out, key=lambda one: (one.start, one.activity_id), reverse=True))
 
 
 # ------------------------------------------------------------------ streaks and totals, worked out on read

@@ -56,7 +56,21 @@
 // pace chart whose line is counted on the canvas, in buckets wider than a second; the pointer on a rest at the wall
 // and distance on the x axis are in the screenshots.
 //
+// The swim records fix, part 2: one more pool swim, of the old kind (no lengths: the watch's own distance), that
+// holds the all-time 100 m by far (planted by the fixture). The records page's "Check these records" lists it with
+// both reasons; "Leave out" moves it to the left-out list at once and, once the worker has worked the records out
+// again, the next holder holds the 100 m: the lengths swim, which is not listed (compared like with like, on its
+// race clock, it is not far ahead of the watch's swims); "Put back" brings it back as the holder; "It's fine" takes
+// it off the list while it stays the record. On its page "It's fine" shows with "Take back" (it returns to the list),
+// and the switch "Leave out of records" says the workout is left out. Two mixed pairs (a lengths swim against a watch
+// swim) are read on the list: the old-style swim's 100 m, still far ahead of the lengths swim's race clock (both its
+// clocks shown as the next best), and the lengths swim's 800 m, ahead of a watch swim on its swim time but not on its
+// race clock: not listed.
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
+//
+// TRAILDEN_PYTHON, when set, is the Python every process it starts runs with (default: the repo's .venv); it must
+// have the repo's packages.
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
 // run that confirms which hosts and paths the map really asks for.
@@ -77,7 +91,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url))
-const PYTHON = join(REPO, '.venv/bin/python')
+const PYTHON = process.env.TRAILDEN_PYTHON || join(REPO, '.venv/bin/python')
 const PG_BIN = '/usr/lib/postgresql/16/bin'
 const BROWSER = join(homedir(), '.cache/ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell')
 const TILE_HOST = 'tiles.openfreemap.org'
@@ -1296,6 +1310,96 @@ async function recordsPage(page, size, screens) {
   }
 }
 
+/** Swim records fix, part 2: the check of the records, with the old-style pool swim the fixture planted
+ * (scripts/browser_fixture.py, suspect-swim). Leave out, the next holder, put back, it's fine; on its page, "It's
+ * fine" taken back and the switch. Ends as it began (nothing said, the records worked out), for the next size. */
+async function recordsCheck(page, size, screens) {
+  const id = extras.suspect
+  const entry = `[data-records-check] [data-check-workout="${id}"]`
+  const best100 = '[data-record-sport="swim"] [data-record-effort="distance:100m"] [data-record-entry="1"] a'
+  const holder = async () => (await page.locator(best100).getAttribute('href')).split('/').at(-1)
+  fixture('clear')
+  await go(page, '/records')
+  await seen(page, entry, 'the old-style pool swim on the list to check')
+  const reasons = await attributes(page, `${entry} [data-check-reason]`, 'data-check-reason')
+  if (reasons.join(',') !== 'watch_distance,far_ahead') throw new Error(`it is listed for ${reasons.join(', ')}`)
+  const words = (await page.locator(entry).innerText()).replace(/\s+/g, ' ')
+  for (const text of ['Pool distance from the watch, not its lengths', 'Far ahead of your next best', '100 m:', 'your next best']) {
+    if (!words.includes(text)) throw new Error(`its entry doesn't say "${text}": ${JSON.stringify(words)}`)
+  }
+  if ((await page.locator(`${entry} a[href="/workouts/${id}"]`).count()) !== 1) throw new Error('its entry has no link to it')
+  if ((await holder()) !== String(id)) throw new Error('it doesn\'t hold the 100 m')
+  // The mixed pairs, like with like: its 100 m far ahead of the lengths swim's race clock (both clocks shown)...
+  const far = page.locator(`${entry} [data-check-record="${extras.pair_far.effort}"]`)
+  const farReasons = (await far.getAttribute('data-check-record-reasons')) ?? ''
+  const farText = (await far.innerText()).replace(/\s+/g, ' ')
+  if (!farReasons.split(' ').includes('far_ahead') || !/your next best swim time .*; race clock /.test(farText) || !farText.includes('far ahead')) {
+    throw new Error(`its 100 m reads ${JSON.stringify(farText)} (${farReasons})`)
+  }
+  // ... and the lengths swim's 800 m, ahead on its swim time but not on its race clock: the lengths swim isn't listed.
+  const notFar = extras.pair_not_far
+  const best800 = `[data-record-sport="swim"] [data-record-effort="${notFar.effort}"] [data-record-entry="1"] a`
+  if ((await page.locator(best800).getAttribute('href')) !== `/workouts/${notFar.holder}`) throw new Error('the lengths swim doesn\'t hold the 800 m')
+  if ((await page.locator(`[data-records-check] [data-check-workout="${notFar.holder}"]`).count()) !== 0) {
+    throw new Error('the lengths swim is on the list (its swim time against a watch swim\'s time?)')
+  }
+  await noSidewaysScroll(page, 'the check of the records')
+  await shot(page, screens, size, 'records-check')
+  // Leave out: off the list and on the left-out one at once; the records wait for the worker.
+  await page.locator(`${entry} [data-check-leave-out]`).click()
+  await seen(page, `[data-left-out="${id}"]`, 'it in the left-out list')
+  await seen(page, entry, 'it off the list to check', { state: 'detached' })
+  await seen(page, '[data-records-state="pending"]', 'the records said to be pending')
+  await shot(page, screens, size, 'records-check-left-out')
+  fixture('work')
+  await seen(page, '[data-records-state="pending"]', 'the pending notice to go', { state: 'detached' })
+  await page.waitForFunction(([where, next]) => document.querySelector(where)?.getAttribute('href') === `/workouts/${next}`,
+    [best100, extras.suspect_next], { timeout: 30_000 })
+  if ((await page.locator(`[data-records-check] [data-check-workout="${extras.suspect_next}"]`).count()) !== 0) {
+    throw new Error(`the next holder ${extras.suspect_next}, a lengths swim, is on the list to check`)
+  }
+  notes.push(`${size}: left out, the 100 m went to ${extras.suspect_next} (not listed)`)
+  await shot(page, screens, size, 'records-check-next-holder')
+  // Put back: the holder again, and on the list again.
+  await page.locator(`[data-left-out="${id}"] [data-put-back]`).click()
+  await seen(page, '[data-records-state="pending"]', 'the records said to be pending again')
+  fixture('work')
+  await seen(page, entry, 'it on the list to check again')
+  await page.waitForFunction(([where, back]) => document.querySelector(where)?.getAttribute('href') === `/workouts/${back}`,
+    [best100, id], { timeout: 30_000 })
+  if ((await page.locator(`[data-left-out="${id}"]`).count()) !== 0) throw new Error('it is still in the left-out list')
+  // It's fine: off the list, the record still, nothing to work out.
+  await page.locator(`${entry} [data-check-fine]`).click()
+  await seen(page, entry, 'it off the list to check (fine)', { state: 'detached' })
+  if ((await page.locator('[data-records-state="pending"]').count()) !== 0) throw new Error('"It\'s fine" made the records pending')
+  if ((await holder()) !== String(id)) throw new Error('"It\'s fine" took the 100 m away from it')
+  // Its page: "It's fine", taken back there.
+  await openWorkout(page, id)
+  await seen(page, `[data-workout-page="${id}"] [data-records-choice="fine"] [data-fine-note]`, '"It\'s fine" on its page')
+  await shot(page, screens, size, 'workout-records-fine')
+  await page.locator('[data-take-back]').click()
+  await seen(page, `[data-workout-page="${id}"] [data-records-choice="none"]`, '"It\'s fine" taken back')
+  // The switch: left out, said so; then off again, the records worked out each time.
+  const toggle = page.locator('[data-left-out-switch]')
+  if ((await toggle.getAttribute('aria-checked')) !== 'false') throw new Error('the switch is on for a workout in the records')
+  await toggle.click()
+  await seen(page, '[data-records-choice="left_out"] [data-left-out-note]', 'the page saying it is left out')
+  if ((await toggle.getAttribute('aria-checked')) !== 'true') throw new Error('the switch is off for a left-out workout')
+  await noSidewaysScroll(page, 'a left-out workout')
+  await shot(page, screens, size, 'workout-records-left-out')
+  fixture('work')
+  await toggle.click()
+  await seen(page, '[data-records-choice="none"]', 'the switch off again')
+  fixture('work')
+  await workoutSettled(page, id)
+  await chartReady(page)
+  // Back on the list: taken back from "fine", it is checked again.
+  await go(page, '/records')
+  await seen(page, entry, 'it on the list to check after "It\'s fine" was taken back')
+  await page.waitForFunction(([where, back]) => document.querySelector(where)?.getAttribute('href') === `/workouts/${back}`,
+    [best100, id], { timeout: 30_000 })
+}
+
 // --- step 7c: the heatmap ---------------------------------------------------------------------------------------
 
 /** The pixels of a PNG (8 bits a channel, RGB or RGBA, not interlaced: Chromium's screenshots): a buffer of rows. */
@@ -1688,6 +1792,7 @@ async function walk(browser, base, size, screens) {
   await step('workout route pending', () => pendingRoute(page, size, screens))
   await step('fitness', () => fitnessPage(page, size, screens))
   await step('records', () => recordsPage(page, size, screens))
+  await step('records check', () => recordsCheck(page, size, screens))
   await step('heatmap', () => heatmapPage(page, size, screens))
   await step('calendar', async () => {
     const today = todayInBudapest()
@@ -2040,6 +2145,12 @@ async function main() {
     extras = { ...extras, ...JSON.parse(fixture('lengths-swim', start, DAYS).trim().split('\n').at(-1)) }
     notes.push(`swim records fix: a pool swim with lengths ${extras.lengths} on ${extras.lengths_day}; the most `
       + `records after it ${extras.records} (before it ${before})`)
+    // Swim records fix, part 2: an old-style pool swim (the watch's distance) holding the 100 m by far.
+    extras = { ...extras, ...JSON.parse(fixture('suspect-swim', start, DAYS).trim().split('\n').at(-1)) }
+    notes.push(`swim records fix, part 2: an old-style pool swim ${extras.suspect} on ${extras.suspect_day} holds the `
+      + `100 m; left out, it goes to ${extras.suspect_next}; mixed pairs: ${extras.pair_far.effort} of ${extras.pair_far.holder} `
+      + `far ahead, ${extras.pair_not_far.effort} of ${extras.pair_not_far.holder} against ${extras.pair_not_far.second} not; `
+      + `the most records now ${extras.records}`)
 
     const { base, log } = await startServer(env, ATHLETE)
 
@@ -2087,5 +2198,5 @@ if (crashed) {
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call')
 }

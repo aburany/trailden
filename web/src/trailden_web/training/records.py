@@ -44,7 +44,9 @@ effort, which the streaks and the totals read; stage B leaves it out (no records
   deletion's transaction);
 - a home-zone change that moves the day of a stored row (``days.set_home_zone``: an entry stores its day);
 - entries of other ``RecordSettings`` or another engine version, or rows of a step before this one, found by
-  ``mark_if_outdated``, which the version recompute (every update) runs.
+  ``mark_if_outdated``, which the version recompute (every update) runs;
+- his "Leave out" coming in or going out (``processing.set_records_choice``, swim records fix part 2): a
+  workout he left out is in no record (``ranked_rows``).
 
 The job's priority is under every other job's (as the fitness job's), so an import of a year ends with one
 pass. It takes the athlete's lock, reads and deletes the mark, and runs the pass, in one transaction. Only
@@ -61,6 +63,7 @@ from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 from django.db import connection, transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 from procrastinate.contrib.django import app
 from procrastinate.exceptions import AlreadyEnqueued
@@ -81,6 +84,7 @@ from trailden_engine.records import (
 )
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.training import days, locks
+from trailden_web.training.codes import RECORDS_LEFT_OUT
 from trailden_web.training.models import Achievement, Activity, BestEffort, RecordsRecomputeMark
 
 LOGGER = logging.getLogger("trailden_web.training")
@@ -232,8 +236,9 @@ def mark_if_outdated(athlete_id: int, *, everything: bool = False) -> bool:
     with transaction.atomic():
         locks.lock_athlete(athlete_id)
         current = Achievement.objects.of(athlete_id).filter(retired_at__isnull=True)
-        # Only the rows the records read: a workout without a file has a row, and never an entry.
-        has_rows = BestEffort.objects.of(athlete_id).filter(activity__has_file=True).exists()
+        # Only the rows the records read: a workout without a file has a row, and never an entry; nor has a
+        # workout he left out of the records.
+        has_rows = ranked_rows(athlete_id).exists()
         outdated = (everything
                     or (has_rows and not Achievement.objects.of(athlete_id).exists())
                     or (not has_rows and current.exists())
@@ -265,13 +270,24 @@ def recompute_marked(athlete_id: int) -> RecordsRecompute:
 # ------------------------------------------------------------------ stage B
 
 
+def ranked_rows(athlete_id: int) -> QuerySet[BestEffort]:
+    """The stored stage-A rows the records are worked out from (``stored_items``): **a workout without a file
+    is left out** (Ákos, 8 Dec: no records): its row holds its totals only, for the streaks and the totals
+    (``store_entered``); and **so is a workout he left out of the records** ("Leave out", swim records fix
+    part 2: ``ActivityEdit.records_choice``), from every record, "longest" included. Its row stays for the
+    totals, the streaks and its own page.
+
+    ``exclude``, never a filter on the word: most workouts have no edit row, and a filter through the reverse
+    one-to-one would drop them all."""
+    return (BestEffort.objects.of(athlete_id).filter(activity__has_file=True)
+            .exclude(activity__edit__records_choice=RECORDS_LEFT_OUT))
+
+
 def stored_items(athlete_id: int) -> list[HistoryItem]:
-    """Every stored stage-A row of a workout from a file as the engine's ``HistoryItem`` (the activity's id as
-    ``ref``), whatever its version (see the module's text). No points: the records don't read them. **A
-    workout without a file is left out** (Ákos, 8 Dec: no records): its row holds its totals only, for the
-    streaks and the totals (``store_entered``)."""
-    rows = (BestEffort.objects.of(athlete_id).filter(activity__has_file=True).order_by("activity_id")
-            .values_list("activity_id", "data"))
+    """Every stored stage-A row the records are worked out from (``ranked_rows``) as the engine's
+    ``HistoryItem`` (the activity's id as ``ref``), whatever its version (see the module's text). No points:
+    the records don't read them."""
+    rows = ranked_rows(athlete_id).order_by("activity_id").values_list("activity_id", "data")
     return [HistoryItem(ref, ActivityEfforts.from_dict(data)) for ref, data in rows]
 
 

@@ -27,6 +27,10 @@ own facts, never the workout, and no streams file. The same workout twice in one
 the same way. No workout is deleted here; ``merge_store`` deletes one row when two workouts that exist are
 one by the rule (never one that carries the athlete's edit).
 
+**His word on a workout's records** (swim records fix, part 2: ``set_records_choice``) is his edit too, apart
+from the form's three: "It's fine" or "Leave out". Setting it works nothing out again: "Leave out" coming in
+or going out only marks the records (``records``), and the form's edit leaves it as it is.
+
 **A workout without a file** (importer part 2, ``training.entered``) has no streams to read: its rows are its
 stage-A row (its totals only, which the records leave out) and its load, from its duration and a rating
 (``derive_entered``, the engine's ``load_from_duration``). ``rederive``, and so an edit and a threshold
@@ -80,7 +84,16 @@ from trailden_web.training import (
     routes,
     streams,
 )
-from trailden_web.training.codes import SOURCE_FIELDS, TIER_ALONE, ConnectionKind, RawFileStatus, StoreError
+from trailden_web.training.codes import (
+    RECORDS_AS_THEY_ARE,
+    RECORDS_CHOICES,
+    RECORDS_LEFT_OUT,
+    SOURCE_FIELDS,
+    TIER_ALONE,
+    ConnectionKind,
+    RawFileStatus,
+    StoreError,
+)
 from trailden_web.training.models import (
     Activity,
     ActivityCurves,
@@ -505,6 +518,43 @@ def _store_edit(activity: Activity, *, name: str, sport_override: str, rpe: floa
         defaults={"name": name, "sport_override": sport_override, "rpe": rpe, "updated_at": now})
     rederive(activity, history.history_for(activity.athlete_id), curves=True)
     return EDIT_WORKED_OUT
+
+
+# What his word on a workout's records did (``set_records_choice``).
+CHOICE_UNCHANGED = "unchanged"  # the word as it is stored: nothing written
+CHOICE_SET = "set"  # stored (and the records marked when "left out" came in or went out)
+
+
+def set_records_choice(athlete_id: int, activity_id: int, choice: str) -> str | None:
+    """Store the athlete's word on his workout ``activity_id``'s records (swim records fix, part 2):
+    ``codes.RECORDS_AS_THEY_ARE`` (nothing said), ``RECORDS_FINE`` ("It's fine") or ``RECORDS_LEFT_OUT``
+    ("Leave out"). Its own call, apart from the edit form: the form's three values are left as they are.
+
+    It waits at most ``EDIT_LOCK_WAIT_S`` for the athlete's lock (``locks.AthleteBusy``: nothing stored) and
+    looks the workout up once it holds it. **"Left out" coming in or going out marks the records** (their job
+    works them out again: ``records.stored_items`` leaves the workout out); "It's fine" changes no record.
+    Nothing else: no rederive, no read of the streams file. The same word again writes nothing, and nothing
+    said on a workout without an edit row makes no row. Returns ``CHOICE_SET`` or ``CHOICE_UNCHANGED``; None
+    when the athlete has no such workout (another athlete's too): nothing is stored."""
+    if type(athlete_id) is not int or type(activity_id) is not int:
+        raise TypeError("the ids of an athlete and an activity")
+    if choice not in RECORDS_CHOICES:
+        raise ValueError("not a word on the records")
+    with transaction.atomic():
+        locks.lock_athlete(athlete_id, wait_s=EDIT_LOCK_WAIT_S)
+        activity = Activity.objects.of(athlete_id).filter(pk=activity_id).only("id", "athlete_id").first()
+        if activity is None:
+            return None
+        stored = edit_of(activity)
+        was = stored.records_choice if stored is not None else RECORDS_AS_THEY_ARE
+        if was == choice:
+            return CHOICE_UNCHANGED
+        ActivityEdit.objects.update_or_create(
+            athlete_id=athlete_id, activity=activity,
+            defaults={"records_choice": choice, "updated_at": timezone.now()})
+        if RECORDS_LEFT_OUT in (was, choice):
+            records.mark_stale(athlete_id)
+    return CHOICE_SET
 
 
 def edit_workout(athlete_id: int, activity_id: int, *, name: str, sport_override: str,

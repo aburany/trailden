@@ -71,6 +71,12 @@ RECORD_TIERS: tuple[str, ...] = (TIER_ALONE, TIER_ENTERED_PAIR, TIER_SAME_SOURCE
 # The report of an import batch: counts under these keys, and the error codes of its failed files.
 REPORT_COUNTS: tuple[str, ...] = ("received", "new", "duplicate", "processed", "failed", "waiting")
 
+# What the athlete said about a workout's records (``ActivityEdit.records_choice``, swim records fix part 2).
+RECORDS_AS_THEY_ARE = ""  # nothing said: the workout's records count, and the check may list it
+RECORDS_FINE = "fine"  # "It's fine": he checked it, its records are real (they count; no longer checked)
+RECORDS_LEFT_OUT = "left_out"  # "Leave out": in no record (totals, streaks, load and its own page keep it)
+RECORDS_CHOICES: tuple[str, ...] = (RECORDS_AS_THEY_ARE, RECORDS_FINE, RECORDS_LEFT_OUT)
+
 THRESHOLD_KEYS: tuple[str, ...] = ALL_KEYS
 THRESHOLD_BASES: tuple[str, ...] = ENTRY_BASES
 CONFIDENCES: tuple[str, ...] = tuple(c.value for c in Confidence)

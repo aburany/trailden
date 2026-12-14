@@ -2,6 +2,7 @@
 // time", "Longest distance at the time"; and on the records page (step 7c): an effort's name ("5 km", "20 min
 // power", "Longest distance") and an entry's place ("2nd best 5 km of 2026"). The server sends codes and numbers
 // (the engine's effort code, the year, the ranks, the value with its unit); the words are made here, once.
+import type { CheckReason, CheckedRecord } from './api/records'
 import type { RecordBadge } from './api/workout'
 import { duration, km, metres, pace } from './format/units'
 
@@ -101,4 +102,26 @@ export function badgeValue(badge: Pick<RecordBadge, 'effort' | 'value' | 'unit'>
     case 'm':
       return badge.effort === 'most:climb' ? metres(badge.value) : km(badge.value)
   }
+}
+
+/** Why a record holder is on the check's list (swim records fix, part 2): the words for the server's codes,
+ * fixed (Ákos, 14 Dec). Typed by the contract's enum: a code without words is a compile error. */
+export const CHECK_REASONS: Record<CheckReason, string> = {
+  watch_distance: 'Pool distance from the watch, not its lengths',
+  far_ahead: 'Far ahead of your next best',
+}
+
+/** The same, short, after one of its records: which of a workout's records look wrong, and why. */
+export const CHECK_REASONS_SHORT: Record<CheckReason, string> = {
+  watch_distance: 'the watch\'s distance',
+  far_ahead: 'far ahead',
+}
+
+/** One record a checked workout holds, with the next best when there is one: "100 m: 1:02; your next best 1:20"
+ * (a pool swim's both clocks, when it has them: "your next best swim time 1:12; race clock 1:15"). */
+export function checkedRecordText(record: CheckedRecord): string {
+  const next = record.next_value === null ? '' : `; your next best ${clocksValue({
+    effort: record.effort, value: record.next_value, unit: record.unit, race_clock_s: record.next_race_clock_s,
+  })}`
+  return `${effortName(record.effort)}: ${clocksValue(record)}${next}`
 }

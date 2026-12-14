@@ -60,7 +60,7 @@ from trailden_web.training import (
     swim_check,
     thresholds,
 )
-from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.codes import RECORDS_FINE, RECORDS_LEFT_OUT, ConnectionKind
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.jobs import (
     PROCESS_TASK,
@@ -416,6 +416,11 @@ def planted_swims(athlete: Athlete) -> tuple[bytes, bytes]:
            for outcome in outcomes}
     first = Activity.objects.of(athlete).get(sources__raw_file_id=outcomes[0].raw_file_id)
     processing.save_edit(first, name=SWIM_MARKERS[2], sport_override="", rpe=None)
+    # His word on two swims' records (swim records fix, part 2): the last GPS swim left out, the GPX one fine.
+    for outcome, word in ((outcomes[5], RECORDS_LEFT_OUT), (outcomes[4], RECORDS_FINE)):
+        swim = Activity.objects.of(athlete).get(sources__raw_file_id=outcome.raw_file_id)
+        assert processing.set_records_choice(athlete.pk, swim.pk, word) == processing.CHOICE_SET
+    run_jobs()  # the records job "left out" saved
     with transaction.atomic():
         locks.lock_athlete(athlete.pk)
         hand, _ = SourceConnection.objects.of(athlete).get_or_create(
@@ -518,7 +523,9 @@ def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete:
     assert len(messages["length_mesgs"]) == 52 + 7
     gps = real_decode(broken_gps)["record_mesgs"][0]
     assert round(gps["position_lat"] * 180 / 2**31, 4) == round(LAT, 4)
-    assert ActivityEdit.objects.of(athlete).get().name == SWIM_MARKERS[2]
+    assert ActivityEdit.objects.of(athlete).exclude(name="").get().name == SWIM_MARKERS[2]
+    assert sorted(ActivityEdit.objects.of(athlete).values_list("records_choice", flat=True)) == [
+        "", RECORDS_FINE, RECORDS_LEFT_OUT]
     assert SourceRecord.objects.of(athlete).get(activity__has_file=False).name == SWIM_MARKERS[3]
     assert len(values) >= 20
     # The race clocks are among the stored values looked for: the efforts' and the records'.
@@ -564,6 +571,8 @@ def test_the_swim_check_prints_no_planted_value(athlete: Athlete, other_athlete:
     assert ("  1500 m: the best time from the pool swims' lengths beats it: swim time (rests out) yes; race "
             "clock (rests in) no") in printed
     assert "  pool swims whose files were not read (left out of the times from the lengths): 2" in printed
+    assert ("  swims he left out of the records (left out of these times and of the best stored race "
+            "clock): 1") in printed
     assert caplog.text.count("swim_check: a file was not read: internal_error (cause RuntimeError)") == 2
     shown = capsys.readouterr()
     everything = "\n".join([caplog.text, printed, shown.out, shown.err, *(str(r.msg) for r in caplog.records),

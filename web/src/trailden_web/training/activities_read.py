@@ -172,6 +172,8 @@ class WorkoutDetail:
     # recompute's rule): the next recompute works them out again. A missing row is ``workout.pending`` (the 7a
     # meaning), not this. Worked out for another sport: ``workout`` names its own sport now, with no numbers.
     outdated: bool = False
+    # His word on its records (``ActivityEdit.records_choice``, swim records fix part 2): "" nothing said.
+    records_choice: str = ""
 
 
 @dataclass(frozen=True)
@@ -324,7 +326,8 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
         rpe=edit.rpe if edit is not None else None, own_name=edit.name if edit is not None else "",
         load_method=load.picked_method if load is not None else None,
         load_confidence=load.picked_confidence if load is not None else None, as_recorded=recorded,
-        outdated=bool(getattr(activity, "stale", False)) or worked_out_for != own)
+        outdated=bool(getattr(activity, "stale", False)) or worked_out_for != own,
+        records_choice=edit.records_choice if edit is not None else "")
 
 
 def overview(athlete: Athlete | int) -> Overview:

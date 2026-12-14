@@ -262,6 +262,31 @@ class RecordBadge(Schema):
     race_clock_s: float | None
 
 
+class RecordsChoice(StrEnum):
+    """His word on a workout's records (swim records fix, part 2: ``ActivityEdit.records_choice``)."""
+
+    NONE = "none"  # nothing said: its records count, and the check may list it
+    FINE = "fine"  # "It's fine": he checked it, its records are real (they count; the check lists it no more)
+    LEFT_OUT = "left_out"  # "Leave out": in no record ("longest" included); totals, streaks, load keep it
+
+
+class RecordsChoiceIn(Schema):
+    """The switch: the word, alone (the edit form's three values are left as they are)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    choice: RecordsChoice
+
+
+class RecordsChoiceAnswer(Schema):
+    """What the switch stored. Not the workout's page (that reads the streams for its averages; the switch
+    never does): a page asks for what it shows again."""
+
+    workout_id: int
+    records_choice: RecordsChoice
+    records_pending: bool  # the records job waits ("left out" came in or went out): the records may change
+
+
 class WorkoutDetail(Schema):
     """One workout's page. The numbers are the cleaned ones (``workout``); a pending workout has none. The
     averages of heart rate and power are the chart reader's whole-workout mean of the cleaned streams, on the
@@ -269,6 +294,7 @@ class WorkoutDetail(Schema):
 
     workout: Workout
     edit: WorkoutEdit
+    records_choice: RecordsChoice  # his word on its records (the switch, apart from the edit form)
     as_recorded: AsRecorded
     avg_heart_rate: float | None
     avg_power: float | None
@@ -562,6 +588,56 @@ class Records(Schema):
     index: list[SportYears]  # every sport with records, and of which years (a page's choices)
     pending: bool  # the records job (or files, or a load recompute) waits: these may change
     outdated: bool  # rows of another engine version or other settings: the next update works them out again
+
+
+class CheckReason(StrEnum):
+    """Why an all-time record looks wrong (``records_read.REASONS``, in that order)."""
+
+    # A record made from the distance (a distance's time, a pace, the longest distance) of a pool swim whose
+    # distance came from the watch, not its lengths.
+    WATCH_DISTANCE = "watch_distance"
+    # At least 10 % faster than the next best, like with like (a lengths swim against the watch's: on its race
+    # clock), on a time or a speed or pace.
+    FAR_AHEAD = "far_ahead"
+
+
+class CheckedRecord(Schema):
+    """One all-time record a checked workout holds, and why it looks wrong (none: it doesn't)."""
+
+    effort: str  # the engine's code
+    value: float  # as measured, in ``unit``
+    unit: RecordUnit
+    race_clock_s: float | None  # a pool swim's distance entry only (``RecordBadge.race_clock_s``)
+    next_value: float | None  # the next best of the same list (all-time 2nd), in ``unit``; None: none
+    next_race_clock_s: float | None  # the next best's race clock (a pool swim's distance entry); None: none
+    reasons: list[CheckReason]  # this record's own; empty: it looks right
+
+
+class SuspectWorkout(Schema):
+    """An all-time record holder that looks wrong (``records_read.records_check``)."""
+
+    workout_id: int  # its page: /workouts/<id>
+    sport: Sport  # the family of its records (his sport change counts)
+    day: date
+    reasons: list[CheckReason]  # its records' reasons, together: at least one
+    records: list[CheckedRecord]  # the all-time records it holds, in the page's order
+
+
+class LeftOutWorkout(Schema):
+    workout_id: int
+    sport: Sport  # the family its records would be in
+    day: date
+
+
+class RecordsCheck(Schema):
+    """The check of the records (swim records fix, part 2), worked out live: the holders to check and the
+    workouts he left out. A holder he said "It's fine" or "Leave out" for is not checked."""
+
+    sports: list[Sport]  # the sports checked: swimming for now
+    suspects: list[SuspectWorkout]  # newest first
+    left_out: list[LeftOutWorkout]  # newest first, any sport
+    pending: bool  # the records job waits: a holder left out is off the list, and the next one comes then
+    outdated: bool
 
 
 class NewRecord(Schema):

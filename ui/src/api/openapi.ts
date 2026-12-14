@@ -114,6 +114,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workouts/{workout_id}/records-choice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Workout Records Choice
+         * @description Stores his word on the workout's records: ``none``, ``fine`` or ``left_out`` ("left out" in or out
+         *     marks the records for their job; "fine" changes no record). Nothing stored on a refusal: the athlete's
+         *     lock not free within a few seconds, ``409 busy``; no such workout of his, ``404``.
+         */
+        put: operations["set_workout_records_choice"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workouts/{workout_id}/route": {
         parameters: {
             query?: never;
@@ -248,6 +270,26 @@ export interface paths {
          * @description The entries announced as new, found in the last 7 days, newest first (at most ``limit``).
          */
         get: operations["records_new"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/records/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Records Check
+         * @description The check of the records: the holders that look wrong, newest first, and the workouts left out.
+         */
+        get: operations["records_check"];
         put?: never;
         post?: never;
         delete?: never;
@@ -572,6 +614,12 @@ export interface components {
          */
         RecordUnit: "s" | "W" | "m/s" | "m";
         /**
+         * RecordsChoice
+         * @description His word on a workout's records (swim records fix, part 2: ``ActivityEdit.records_choice``).
+         * @enum {string}
+         */
+        RecordsChoice: "none" | "fine" | "left_out";
+        /**
          * WorkoutDetail
          * @description One workout's page. The numbers are the cleaned ones (``workout``); a pending workout has none. The
          *     averages of heart rate and power are the chart reader's whole-workout mean of the cleaned streams, on the
@@ -580,6 +628,7 @@ export interface components {
         WorkoutDetail: {
             workout: components["schemas"]["Workout"];
             edit: components["schemas"]["WorkoutEdit"];
+            records_choice: components["schemas"]["RecordsChoice"];
             as_recorded: components["schemas"]["AsRecorded"];
             /** Avg Heart Rate */
             avg_heart_rate: number | null;
@@ -622,6 +671,25 @@ export interface components {
             sport_override: components["schemas"]["Sport"] | null;
             /** Rpe */
             rpe: number | null;
+        };
+        /**
+         * RecordsChoiceAnswer
+         * @description What the switch stored. Not the workout's page (that reads the streams for its averages; the switch
+         *     never does): a page asks for what it shows again.
+         */
+        RecordsChoiceAnswer: {
+            /** Workout Id */
+            workout_id: number;
+            records_choice: components["schemas"]["RecordsChoice"];
+            /** Records Pending */
+            records_pending: boolean;
+        };
+        /**
+         * RecordsChoiceIn
+         * @description The switch: the word, alone (the edit form's three values are left as they are).
+         */
+        RecordsChoiceIn: {
+            choice: components["schemas"]["RecordsChoice"];
         };
         /**
          * RouteBox
@@ -1069,6 +1137,77 @@ export interface components {
             outdated: boolean;
         };
         /**
+         * CheckReason
+         * @description Why an all-time record looks wrong (``records_read.REASONS``, in that order).
+         * @enum {string}
+         */
+        CheckReason: "watch_distance" | "far_ahead";
+        /**
+         * CheckedRecord
+         * @description One all-time record a checked workout holds, and why it looks wrong (none: it doesn't).
+         */
+        CheckedRecord: {
+            /** Effort */
+            effort: string;
+            /** Value */
+            value: number;
+            unit: components["schemas"]["RecordUnit"];
+            /** Race Clock S */
+            race_clock_s: number | null;
+            /** Next Value */
+            next_value: number | null;
+            /** Next Race Clock S */
+            next_race_clock_s: number | null;
+            /** Reasons */
+            reasons: components["schemas"]["CheckReason"][];
+        };
+        /** LeftOutWorkout */
+        LeftOutWorkout: {
+            /** Workout Id */
+            workout_id: number;
+            sport: components["schemas"]["Sport"];
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+        };
+        /**
+         * RecordsCheck
+         * @description The check of the records (swim records fix, part 2), worked out live: the holders to check and the
+         *     workouts he left out. A holder he said "It's fine" or "Leave out" for is not checked.
+         */
+        RecordsCheck: {
+            /** Sports */
+            sports: components["schemas"]["Sport"][];
+            /** Suspects */
+            suspects: components["schemas"]["SuspectWorkout"][];
+            /** Left Out */
+            left_out: components["schemas"]["LeftOutWorkout"][];
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /**
+         * SuspectWorkout
+         * @description An all-time record holder that looks wrong (``records_read.records_check``).
+         */
+        SuspectWorkout: {
+            /** Workout Id */
+            workout_id: number;
+            sport: components["schemas"]["Sport"];
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Reasons */
+            reasons: components["schemas"]["CheckReason"][];
+            /** Records */
+            records: components["schemas"]["CheckedRecord"][];
+        };
+        /**
          * StreakDays
          * @description Days (or weeks) in a row; an empty one has length 0 and no days. Of weeks: from the Monday of its first
          *     week to the Sunday of its last.
@@ -1511,6 +1650,77 @@ export interface operations {
             };
         };
     };
+    set_workout_records_choice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workout_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordsChoiceIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordsChoiceAnswer"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     workout_route: {
         parameters: {
             query?: never;
@@ -1852,6 +2062,44 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    records_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordsCheck"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

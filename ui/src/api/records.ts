@@ -1,7 +1,9 @@
 // The records page (step 7c, phase B): `GET /api/v1/records` (each sport's records, all-time or in one year, and
 // which sports have records of which years), `records/new` (what is new: the last 7 days), `streaks` and `totals`
 // (the last weeks, months or years up to the athlete's today, every one listed: the server says which periods
-// there are). Typed from the contract (openapi.ts).
+// there are), and `records/check` (swim records fix, part 2: the all-time record holders that look wrong, and the
+// workouts left out of the records; the switch that changes it is `api/workout.ts`). Typed from the contract
+// (openapi.ts).
 //
 // The page's address says the sport, the year and the period (`/records?sport=run&year=2026&period=week`):
 // absolute links, so a view can be bookmarked and the back button works.
@@ -20,11 +22,17 @@ export type StreakDays = components['schemas']['StreakDays']
 export type Totals = components['schemas']['Totals']
 export type PeriodTotals = components['schemas']['PeriodTotals']
 export type TotalsPeriod = components['schemas']['TotalsPeriod']
+export type RecordsCheck = components['schemas']['RecordsCheck']
+export type SuspectWorkout = components['schemas']['SuspectWorkout']
+export type CheckedRecord = components['schemas']['CheckedRecord']
+export type CheckReason = components['schemas']['CheckReason']
+export type LeftOutWorkout = components['schemas']['LeftOutWorkout']
 
 export const RECORDS = 'records'
 export const RECORDS_NEW = 'records-new'
 export const STREAKS = 'streaks'
 export const TOTALS = 'totals'
+export const RECORDS_CHECK = 'records-check'
 export const TOTALS_MAX = 1000 // the server's cap (api/records.py)
 export const YEAR_MIN = 1900 // the years the server takes (api/records.py)
 export const YEAR_MAX = 9998
@@ -95,6 +103,12 @@ export function useRecords(sport: Sport | null, year: number | null) {
 
 export function useNewRecords() {
   return useQuery({ queryKey: [RECORDS_NEW], queryFn: () => request<NewRecords>('GET', '/api/v1/records/new') })
+}
+
+/** The check of the records: asked for again after the switch (`api/workout.ts`, `afterChoiceSettled`), and by
+ * the frame when the records job it waited for is done (as every page's data). */
+export function useRecordsCheck() {
+  return useQuery({ queryKey: [RECORDS_CHECK], queryFn: () => request<RecordsCheck>('GET', '/api/v1/records/check') })
 }
 
 export function useStreaks() {

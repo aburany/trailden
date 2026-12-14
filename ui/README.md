@@ -72,6 +72,11 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   the map; the charts; the edit form; and, apart and named as such, **as recorded**: what the file itself said
   (a car drive is in it). An address that isn't a workout's id asks nothing (`api/workout.ts`, `workoutId`); a
   404 says "No such workout".
+- **"Leave out of records"** (swim records fix, part 2), on a workout's page under its records: a Catalyst
+  `Switch` for any workout from a file, any sport (none on one entered by hand: it has no records). On, the page
+  says the workout is left out; "It's fine" (set on the records page) shows as a note with **Take back**. The
+  answer is small (the word, and whether the records job waits), never the page: `afterChoice` sets the held
+  page's word at once.
 - **A workout entered by hand** (no file, `has_file` false in the API: importer part 2): one short phrase marks it,
   `ENTERED_BY_HAND` in `src/sport.ts` ("Entered by hand"), as a badge in the list, in the calendar's day list and
   on its page, and as a hollow dot (its sport's colour as a ring, `SportInfo.ring`) in the calendar's cells and
@@ -180,6 +185,16 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   yet, `records_read`'s rule), from any of its four answers; both can show at once (the made-up athlete's
   pending workout keeps the records outdated, so the check's "pending" step shows both). No chart: the totals are a
   table, so the page loads no ECharts (a Python test reads the build).
+  **"Check these records"** (swim records fix, part 2; `GET records/check`, `useRecordsCheck`), after "New": the
+  all-time swim record holders that look wrong, each with a link to its workout, its reasons as badges in his
+  fixed words (`CHECK_REASONS` in `src/records.ts`, typed by the contract's enum), the records it holds with the
+  next best (`checkedRecordText`; both clocks of a pool swim's next best when it has them), each ending with its
+  own reasons in short words (`CHECK_REASONS_SHORT`; a record without one greyed), and two buttons, **Leave out** and **It's fine**; below, **Left out of the
+  records** with **Put back**. Shown for all sports and for the sports the server checks (swimming), whatever the
+  year; nothing at all when there is nothing to check and nothing left out. The buttons are the switch's call
+  (`api/workout.ts`, `useSetRecordsChoice`): its answer sets the frame's freshness to pending when the records job
+  waits (as an edit's save), and the check, the records, what is new and the workout are asked for again; when
+  the job is done, the frame asks every page's data again, and the next holder shows.
 - **The heatmap** (step 7c, phase C; a lazy route), `src/pages/Heatmap.tsx` (`/heatmap`): one year's light lines
   of the outdoor workouts drawn see-through on a map (`src/map/HeatmapMap.tsx`, lazy too: MapLibre's chunk), so
   where the athlete goes often shows darker. Only training segments of outdoor workouts are drawn: never a car
@@ -446,6 +461,32 @@ through the real store path and jobs. It fails when:
 
 The pointer on a rest at the wall is in a screenshot, for the eye: the speed is 0 there, and the chart shows no
 pace ("–"), not a number.
+
+The swim records fix, part 2, at both sizes (screenshots `records-check`, `records-check-left-out`,
+`records-check-next-holder`, `workout-records-fine`, `workout-records-left-out`). The fixture's `suspect-swim`
+plants one pool swim of the old kind (no lengths: the watch's own distance), twelve days before today, that holds
+the all-time 100 m by far; it also works out, in a transaction it rolls back, which workout holds the 100 m once
+it is left out (the lengths swim of part 1, which must then not be listed), and checks two mixed pairs from the
+stored entries (a lengths swim against a watch swim, compared like with like): the old-style swim's 100 m, far
+ahead of the lengths swim's race clock; the lengths swim's 800 m, 12 % ahead of the setup's pool swim on its swim
+time but behind it on its race clock. It fails when:
+
+- the records page's check doesn't list it with both reasons in his words, its 100 m with the next best, and a
+  link to it, or it doesn't hold the 100 m;
+- its 100 m line doesn't say "far ahead" with the next best's two clocks; the lengths swim doesn't hold the 800 m,
+  or is on the list;
+- "Leave out" doesn't move it to the left-out list at once and say the records are pending; once the worker has
+  run (`work`), the 100 m isn't the next holder's, or that one (the lengths swim) is listed;
+- "Put back" doesn't make it the holder and list it again; "It's fine" doesn't take it off the list at once, or
+  makes the records pending, or takes the 100 m away;
+- on its page, "It's fine" doesn't show with "Take back", or taking it back doesn't; the switch "Leave out of
+  records" is not off for it, doesn't say the workout is left out when on, or isn't off again after;
+- back on the records page, it isn't listed again (taken back from "fine").
+
+It ends as it began (nothing said, the records worked out), so the phone's walk does the same.
+
+`TRAILDEN_PYTHON`, when set, is the Python the check starts every process with (default the repo's `.venv`):
+on a box whose own Python is slowed by something outside it, a copy of the same Python over the same packages.
 
 A second Django server on the same database signs in an athlete without workouts (another made-up email) for the
 empty states (the list, the calendar, the form chart, the records). A page is loaded only once the current page's calls are done (`go`): a load cancels the calls

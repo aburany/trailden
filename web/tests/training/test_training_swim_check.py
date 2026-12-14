@@ -69,7 +69,7 @@ from trailden_engine.testing.synth import Leg, Scenario, pool_lengths, to_fit, t
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import entered, files, locks, processing, records, swim_check
-from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.codes import RECORDS_LEFT_OUT, ConnectionKind
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.models import Achievement, Activity, ActivitySource, BestEffort, SourceConnection
 
@@ -218,9 +218,10 @@ def block(name: str, workouts: int, read: int = 0, fit: int = 0, not_read: str =
 
 
 def all_time(holders: tuple[str, str, str], beats: tuple[tuple[str, str], ...], unread: int = 0,
-             fresh: str = "yes") -> list[str]:
+             fresh: str = "yes", left_out: int = 0) -> list[str]:
     """The all-time section: who holds each stored record, whether the best times from the pool swims'
-    lengths beat it (swim time, race clock), and the pool files not read."""
+    lengths beat it (swim time, race clock), the pool files not read, and the swims he left out of the
+    records."""
     words = ("100 m", "400 m", "1500 m")
     return ["ALL-TIME BEST (the stored swim records, as the records page shows them)",
             f"  the stored records are up to date: {fresh}",
@@ -229,7 +230,9 @@ def all_time(holders: tuple[str, str, str], beats: tuple[tuple[str, str], ...], 
             "against the best stored race clock of the pool swims",
             *(f"  {w}: the best time from the pool swims' lengths beats it: swim time (rests out) {swim}; "
               f"race clock (rests in) {race}" for w, (swim, race) in zip(words, beats, strict=True)),
-            f"  pool swims whose files were not read (left out of the times from the lengths): {unread}"]
+            f"  pool swims whose files were not read (left out of the times from the lengths): {unread}",
+            "  swims he left out of the records (left out of these times and of the best stored race "
+            f"clock): {left_out}"]
 
 
 TAMPERED = "2 (raw_file_changed 1, raw_file_missing 1)"
@@ -396,7 +399,7 @@ def test_the_lengths_against_the_stored_efforts_and_the_stored_records(athlete: 
         records.recompute(athlete.pk)
     printed = checked()
     section = printed.index("ALL-TIME BEST (the stored swim records, as the records page shows them)")
-    assert printed[section:section + 10] == all_time(
+    assert printed[section:section + 11] == all_time(
         ("other", "other", "none"), (("no", "no"), ("no", "no stored best"),
                                      ("no stored best", "no stored best")))
     kinds = printed[printed.index("BY KIND") + 1:printed.index("BY YEAR (of the workout's local day)") - 1]
@@ -423,6 +426,29 @@ def everything_stored(data_dir: Path) -> tuple[dict[str, list[dict[str, Any]]], 
 
 
 @pytest.mark.django_db
+def test_a_swim_he_left_out_of_the_records_is_left_out_of_the_best_times_and_counted(
+        athlete: Athlete) -> None:
+    """Swim records fix, part 2. Two pool swims with lengths: Q, 8 lengths of 25 m in 18 s (100 m in 72 s),
+    and P, 8 in 20 s (80 s), whose stored race clock is set to 85 s. Q held the 100 m record; he left it out,
+    so P holds it now (80 s). The best time from the lengths is then P's own (it equals the record: no);
+    without the left-out Q it would be 72 s and "beat" it. On the race clock P's 80 s beats the best stored
+    race clock of the pool swims (P's 85 s): Q's 72 s, left out, is not that best either. One swim left out,
+    counted."""
+    _, (quick, plain) = store_all(athlete, pool(at(2026, 5, 4), 8, 25.0, 18),
+                                  pool(at(2026, 5, 5), 8, 25.0, 20), kind=GARMIN)
+    run_jobs()
+    quick_swim, plain_swim = activity_of(athlete, quick.raw_file_id), activity_of(athlete, plain.raw_file_id)
+    set_stored(athlete, plain_swim, "100m", 80.0, 85.0)
+    processing.set_records_choice(athlete.pk, quick_swim.pk, RECORDS_LEFT_OUT)
+    run_jobs()
+    printed = checked()
+    section = printed.index("ALL-TIME BEST (the stored swim records, as the records page shows them)")
+    assert printed[section:section + 11] == all_time(
+        ("pool", "none", "none"), (("no", "yes"), ("no time from lengths",) * 2,
+                                   ("no time from lengths",) * 2), left_out=1)
+
+
+@pytest.mark.django_db
 def test_a_swim_file_that_is_neither_lap_swimming_nor_with_gps_is_other(athlete: Athlete) -> None:
     """An old watch's "generic" swim without positions: the efforts treat it as a pool swim (indoor), the
     check counts it apart, as ``other``, so it is never taken for a real lap swim."""
@@ -434,7 +460,7 @@ def test_a_swim_file_that_is_neither_lap_swimming_nor_with_gps_is_other(athlete:
     printed = checked()
     # It holds the 100 and 400 m records, and no pool swim has lengths to compare.
     section = printed.index("ALL-TIME BEST (the stored swim records, as the records page shows them)")
-    assert printed[section:section + 10] == all_time(("other", "other", "none"),
+    assert printed[section:section + 11] == all_time(("other", "other", "none"),
                                                      (("no time from lengths",) * 2,) * 3)
     kinds = printed[printed.index("BY KIND") + 1:printed.index("BY YEAR (of the workout's local day)") - 1]
     assert kinds == [*block("pool", 0), *block("with GPS", 0),
