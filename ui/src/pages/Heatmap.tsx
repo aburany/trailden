@@ -1,15 +1,16 @@
-// The heatmap, `/heatmap` (step 7c, phase C): where the outdoor workouts of one year went, their light lines drawn
-// see-through on a map (map/HeatmapMap.tsx, MapLibre's chunk), one sport or all. The address says the year and the
-// sport (`/heatmap?year=2026&sport=run`) and nothing else: never a place, never a view of the map. Without a year,
-// the last workout's. The map starts where most of the lines are, and says how many are far from there (a trip:
-// a zoom out away); when no place holds most of them, it starts with all of them and says so. Only outdoor
-// workouts' training lines are drawn: never a car drive or a lift cut out of a workout, never an indoor workout.
-// The page says when some lines of the year are still being worked out (pending: it asks again by itself every
-// half minute), when some won't be before the next update (missing), and when some come from older maths.
+// The heatmap, `/heatmap` (step 7c, phase C): where the outdoor workouts of one year went, or of every year (heatmap
+// round 2), their light lines drawn see-through on a map (map/HeatmapMap.tsx, MapLibre's chunk), one sport or all.
+// The address says the year (`all` for every year) and the sport (`/heatmap?year=2026&sport=run`) and nothing else:
+// never a place, never a view of the map. Without a year, the last workout's (the default stays one year: Ákos
+// decides whether "All years" becomes it). The map starts where most of the lines are, and says how many are far
+// from there (a trip: a zoom out away); when no place holds most of them, it starts with all of them and says so.
+// Only outdoor workouts' training lines are drawn: never a car drive or a lift cut out of a workout, never an indoor
+// workout. The page says when some lines are still being worked out (pending: it asks again by itself every half
+// minute), when some won't be before the next update (missing), and when some come from older maths.
 import { MapIcon } from '@heroicons/react/20/solid'
 import { Suspense } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { heatmapHref, useHeatmap, viewOf, yearsOf, type Heatmap as HeatmapAnswer } from '../api/heatmap'
+import { ALL_YEARS, heatmapHref, useHeatmap, viewOf, yearsOf, type Heatmap as HeatmapAnswer } from '../api/heatmap'
 import { useMe } from '../api/me'
 import { EmptyState } from '../blocks/empty-state'
 import { Field, Label } from '../catalyst/fieldset'
@@ -47,7 +48,9 @@ function Notices({ data }: { data: HeatmapAnswer }) {
       )}
       {data.capped && (
         <p className={box} data-heatmap-state="capped">
-          This year holds more lines than one map shows: its earliest workouts are left out.
+          {data.year === null
+            ? 'All the years together hold more lines than one map shows: the earliest workouts are left out.'
+            : 'This year holds more lines than one map shows: its earliest workouts are left out.'}
         </p>
       )}
     </>
@@ -73,7 +76,7 @@ export default function Heatmap() {
       </>
     )
   }
-  const years = [...new Set([...yearsOf(me.data?.first_workout_day ?? null, last), ...(year === null ? [] : [year])])]
+  const years = [...new Set([...yearsOf(me.data?.first_workout_day ?? null, last), ...(typeof year === 'number' ? [year] : [])])]
     .sort((a, b) => b - a)
   const data = heatmap.data
   const sports = [...new Set([...(data === undefined ? [] : sportsOf(data.lines, ORDER)), ...(view.sport === null ? [] : [view.sport])])]
@@ -82,19 +85,23 @@ export default function Heatmap() {
   // there, or every line when no place holds most of them; the words say which.
   const first = data === undefined ? null : firstView(data.lines, view.sport)
   const away = first?.away ?? 0
+  const when = data === undefined || data.year === null ? 'all years' : String(data.year)
   return (
     <div data-heatmap-page={`${year ?? ''}:${view.sport ?? 'all'}`}>
       <Heading>Heatmap</Heading>
       <Text className="mt-2 max-w-3xl">
-        Where the year&apos;s outdoor workouts went, each drawn see-through: where you go often shows darker. Only the
-        training time is drawn, never a stretch by car or lift, and never an indoor workout. Click or tap a line to
-        open its workout.
+        Where the outdoor workouts went, one year or all of them, each drawn see-through: where you go often shows
+        darker. Zoom in and the lines on screen are drawn in detail. Only the training time is drawn, never a stretch
+        by car or lift, and never an indoor workout. Click or tap a line to open its workout.
       </Text>
       <div className="mt-6 flex flex-wrap items-end gap-x-6 gap-y-4">
         <Field className="w-full sm:w-48">
           <Label>Year</Label>
           <Select name="year" value={year === null ? '' : String(year)}
-            onChange={(event) => void navigate(heatmapHref({ year: Number(event.target.value), sport: view.sport }))}>
+            onChange={(event) => void navigate(heatmapHref({
+              year: event.target.value === ALL_YEARS ? ALL_YEARS : Number(event.target.value), sport: view.sport,
+            }))}>
+            <option value={ALL_YEARS}>All years</option>
             {years.map((option) => <option key={option} value={String(option)}>{option}</option>)}
           </Select>
         </Field>
@@ -116,8 +123,8 @@ export default function Heatmap() {
           <Text className="mt-4" data-heatmap-count={shown} data-heatmap-away={away}
             data-heatmap-view={first === null || first.bounds === null ? '' : first.most ? 'most' : 'all'}>
             {shown === 0
-              ? `No outdoor workout with a line in ${data.year}${view.sport === null ? '' : ` for ${SPORTS[view.sport].label.toLowerCase()}`}.`
-              : `${shown} ${shown === 1 ? 'workout' : 'workouts'} in ${data.year}.`}
+              ? `No outdoor workout with a line ${data.year === null ? 'yet' : `in ${data.year}`}${view.sport === null ? '' : ` for ${SPORTS[view.sport].label.toLowerCase()}`}.`
+              : `${shown} ${shown === 1 ? 'workout' : 'workouts'} in ${when}.`}
             {first?.most === true && away > 0 && ` The map starts where most of them are: ${away} ${away === 1 ? 'is' : 'are'} far from there, zoom out to see ${away === 1 ? 'it' : 'them'}.`}
             {first?.most === false && shown > 1 && ' They are in places far apart: the map starts with all of them.'}
           </Text>

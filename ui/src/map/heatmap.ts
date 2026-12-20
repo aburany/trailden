@@ -7,17 +7,22 @@ import type { HeatmapLine } from '../api/heatmap'
 import type { Sport } from '../sport'
 
 export type LineProps = { workout_id: number; sport: Sport; segment: number }
+type Feature = FeatureCollection<LineString, LineProps>['features'][number]
+
+function feature(line: HeatmapLine, segment: number, coordinates: number[][]): Feature {
+  return {
+    type: 'Feature',
+    properties: { workout_id: line.workout_id, sport: line.sport, segment },
+    geometry: { type: 'LineString', coordinates },
+  }
+}
 
 /** Every training segment of `lines` (of `sport` only, when given) as a feature. */
 export function heatmapFeatures(lines: HeatmapLine[], sport: Sport | null = null): FeatureCollection<LineString, LineProps> {
   return {
     type: 'FeatureCollection',
     features: lines.filter((line) => sport === null || line.sport === sport).flatMap((line) =>
-      line.segments.map((coordinates, segment) => ({
-        type: 'Feature' as const,
-        properties: { workout_id: line.workout_id, sport: line.sport, segment },
-        geometry: { type: 'LineString' as const, coordinates },
-      }))),
+      line.segments.map((coordinates, segment) => feature(line, segment, coordinates))),
   }
 }
 
@@ -149,16 +154,177 @@ export function sportsOf(lines: HeatmapLine[], order: Sport[]): Sport[] {
 }
 
 /** What the map says it drew, from its rendered features: each workout's id with how many of its segments are
- * drawn ("12:1,15:2"), sorted by id. Ids and counts only, never a place. */
+ * drawn ("12:1,15:2"), sorted by id. A segment is a number, or a name (the light and the detailed layers together:
+ * "light:0", "detail:0"). Ids and counts only, never a place. */
 export function drawnSummary(features: { properties: Record<string, unknown> | null }[]): string {
-  const segments = new Map<number, Set<number>>()
+  const segments = new Map<number, Set<number | string>>()
   for (const feature of features) {
     const id = feature.properties?.workout_id
     const segment = feature.properties?.segment
-    if (typeof id !== 'number' || typeof segment !== 'number') continue
-    const found = segments.get(id) ?? new Set<number>()
+    if (typeof id !== 'number' || (typeof segment !== 'number' && typeof segment !== 'string')) continue
+    const found = segments.get(id) ?? new Set<number | string>()
     found.add(segment)
     segments.set(id, found)
   }
   return [...segments].sort(([a], [b]) => a - b).map(([id, found]) => `${id}:${found.size}`).join(',')
+}
+
+// --- heatmap round 2: the detailed lines of a zoomed-in view -----------------------------------------------------
+
+/** From this zoom on (MapLibre's), the page asks for the detailed lines of the view's box. The light lines (25 m)
+ * were made for zoom 12, where 25 m is two pixels (engine README, "The route line"); at 13 it is four, and their
+ * corners start to show. */
+export const DETAIL_ZOOM = 13
+/** The most the server takes, each way, in degrees of latitude and of longitude (api/heatmap.py, DETAIL_SPAN_MAX):
+ * twice the frame's widest map at DETAIL_ZOOM. */
+export const DETAIL_SPAN_MAX = 0.2
+// A little under the limit, so a box made from a middle and half of it each way never rounds past it.
+const SPAN_ASKED = DETAIL_SPAN_MAX * 0.98
+
+/** A box in degrees, as MapLibre's bounds give it: east may run past 180 across the date line. */
+export type Box = { south: number; west: number; north: number; east: number }
+/** Where the detailed lines are drawn: the box an answer covers, and the workouts it holds. Only those workouts'
+ * light lines are cut there: one the answer lacks (capped, a line not worked out when it was asked, a sport the
+ * contract no longer names) keeps its light line. */
+export type Cover = { box: Box; ids: Set<number> }
+
+/** `value` modulo 360, from 0 up to (not including) 360. */
+function turned(value: number): number {
+  return ((value % TURN) + TURN) % TURN
+}
+
+/** The box the page asks detailed lines for: the view's box, at most DETAIL_SPAN_MAX each way around its middle (a
+ * tilted map sees to the horizon; a very large screen), its west moved by whole turns into -180 to 180. */
+export function askedBox(view: Box): Box {
+  let { south, west, north, east } = view
+  if (north - south > SPAN_ASKED) {
+    const middle = (north + south) / 2
+    south = Math.max(-90, middle - SPAN_ASKED / 2)
+    north = Math.min(90, middle + SPAN_ASKED / 2)
+  }
+  if (east - west > SPAN_ASKED) {
+    const middle = (west + east) / 2
+    west = middle - SPAN_ASKED / 2
+    east = middle + SPAN_ASKED / 2
+  }
+  const moved = Math.floor((west + 180) / TURN) * TURN
+  return { south, west: west - moved, north, east: east - moved }
+}
+
+/** Whether `lon`, `lat` lies in `box` (its longitudes counted round the circle). */
+function isIn(box: Box, lon: number, lat: number): boolean {
+  return lat >= box.south && lat <= box.north && turned(lon - box.west) <= box.east - box.west
+}
+
+/** Whether `box` (an answer's) covers all of `view` (either may be a turn away from the other). */
+export function covers(box: Box, view: Box): boolean {
+  const width = view.east - view.west
+  if (view.south < box.south || view.north > box.north || width >= TURN) return false
+  return turned(view.west - box.west) + width <= box.east - box.west
+}
+
+/** Which part of the piece from `p` to `q` (longitude, latitude) lies inside `box`: [t0, t1] along it (0 at `p`,
+ * 1 at `q`), or null when none of it does, or only a point (a corner touched). Worked out in the box's frame: `p` moved
+ * by whole turns to within half a turn of the box's west side, `q` by the same (a piece is under half a turn). */
+function insideOf(p: number[], q: number[], box: Box): [number, number] | null {
+  const lon = box.west - TURN / 2 + turned(p[0] - box.west + TURN / 2)
+  const moved = lon - p[0]
+  let t0 = 0
+  let t1 = 1
+  for (const [from, step, low, high] of [[lon, q[0] + moved - lon, box.west, box.east], [p[1], q[1] - p[1], box.south, box.north]]) {
+    if (step === 0) {
+      if (from < low || from > high) return null
+      continue
+    }
+    const a = (low - from) / step
+    const b = (high - from) / step
+    t0 = Math.max(t0, Math.min(a, b))
+    t1 = Math.min(t1, Math.max(a, b))
+    if (t0 >= t1) return null
+  }
+  return [t0, t1]
+}
+
+/** The point at `t` along the piece from `p` to `q`, in their own numbers (as stored: a drawing only). */
+function along(p: number[], q: number[], t: number): number[] {
+  return t === 0 ? p : t === 1 ? q : [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]
+}
+
+/** The parts of a line inside `box` (`keep` "inside") or outside it ("outside"), each piece cut at the box's edge. */
+function parts(coordinates: number[][], box: Box, keep: 'inside' | 'outside'): number[][][] {
+  const found: number[][][] = []
+  let run: number[][] | null = null
+  const close = () => {
+    if (run !== null) found.push(run)
+    run = null
+  }
+  // From the end of the run open (it ends where `from` is) or a new one, to `to`.
+  const reach = (from: number[], to: number[]) => {
+    if (run === null) run = [from, to]
+    else run.push(to)
+  }
+  for (let i = 0; i + 1 < coordinates.length; i += 1) {
+    const p = coordinates[i]
+    const q = coordinates[i + 1]
+    const inside = insideOf(p, q, box)
+    if (keep === 'outside') {
+      if (inside === null) {
+        reach(p, q)
+        continue
+      }
+      if (inside[0] > 0) reach(p, along(p, q, inside[0]))
+      close()
+      if (inside[1] < 1) reach(along(p, q, inside[1]), q)
+    } else {
+      if (inside === null) {
+        close()
+        continue
+      }
+      if (inside[0] > 0) close()
+      reach(along(p, q, inside[0]), along(p, q, inside[1]))
+      if (inside[1] < 1) close()
+    }
+  }
+  close()
+  return found
+}
+
+/** The light lines' features with what the detailed lines replace left out (heatmap round 2): each workout the
+ * cover holds is cut at its box's edge, and only its parts outside the box are drawn (a workout the cover doesn't hold
+ * stays whole). The detailed lines are cut at the same edge (detailFeatures), so the two meet there and nothing is
+ * drawn twice or left blank; each part keeps its segment's number. `replaced`: how many of those workouts' light
+ * points lie inside the box (a count, for the browser check). Without a cover: every light line, as heatmapFeatures. */
+export function lightFeatures(lines: HeatmapLine[], sport: Sport | null = null, cover: Cover | null = null): {
+  features: FeatureCollection<LineString, LineProps>
+  replaced: number
+} {
+  if (cover === null) return { features: heatmapFeatures(lines, sport), replaced: 0 }
+  const features: Feature[] = []
+  let replaced = 0
+  for (const line of lines) {
+    if (sport !== null && line.sport !== sport) continue
+    const cut = cover.ids.has(line.workout_id)
+    line.segments.forEach((coordinates, segment) => {
+      if (!cut) {
+        features.push(feature(line, segment, coordinates))
+        return
+      }
+      replaced += coordinates.filter(([lon, lat]) => isIn(cover.box, lon, lat)).length
+      for (const part of parts(coordinates, cover.box, 'outside')) features.push(feature(line, segment, part))
+    })
+  }
+  return { features: { type: 'FeatureCollection', features }, replaced }
+}
+
+/** The detailed lines' features: each segment's parts inside `box` (the answer's), cut at its edge. The server sends
+ * whole pieces that meet the box, every point a stored one; the map draws what is inside, where the light lines stop. */
+export function detailFeatures(lines: HeatmapLine[], sport: Sport | null, box: Box): FeatureCollection<LineString, LineProps> {
+  const features: Feature[] = []
+  for (const line of lines) {
+    if (sport !== null && line.sport !== sport) continue
+    line.segments.forEach((coordinates, segment) => {
+      for (const part of parts(coordinates, box, 'inside')) features.push(feature(line, segment, part))
+    })
+  }
+  return { type: 'FeatureCollection', features }
 }

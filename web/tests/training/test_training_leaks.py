@@ -155,15 +155,19 @@ def route_markers(athlete: Athlete) -> list[str]:
 
 
 def reader_texts(athlete: Athlete) -> tuple[list[str], int]:
-    """What the page readers print for every workout (the route, the heatmap, the chart), and how many of
-    their points hold the planted place (the readers return it: the test is meaningless otherwise)."""
+    """What the page readers print for every workout (the route, the heatmap and its detailed lines, the
+    chart), and how many of their points hold the planted place (the readers return it: the test is
+    meaningless otherwise)."""
     texts: list[str] = []
     held = 0
     world = display_read.heatmap(athlete, (-90.0, -180.0, 90.0, 180.0))
-    texts += [repr(world), str(world), *(repr(line) for line in world.lines),
-              *(repr(segment) for line in world.lines for segment in line.segments)]
-    held += sum(str(segment.coordinates()).count("11.11")
-                for line in world.lines for segment in line.segments)
+    detail = display_read.heatmap_detail(athlete, (-90.0, -180.0, 90.0, 180.0))
+    found: display_read.Heatmap | display_read.HeatmapDetail
+    for found in (world, detail):
+        texts += [repr(found), str(found), *(repr(line) for line in found.lines),
+                  *(repr(segment) for line in found.lines for segment in line.segments)]
+        held += sum(str(segment.coordinates()).count("11.11")
+                    for line in found.lines for segment in line.segments)
     for activity_id in Activity.objects.of(athlete).values_list("id", flat=True):
         found = display_read.route(athlete, activity_id)
         chart = display_read.chart(athlete, activity_id)

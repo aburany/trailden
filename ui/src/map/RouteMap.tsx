@@ -96,7 +96,9 @@ export default function RouteMap({ route, hover = null }: { route: WorkoutRoute;
     if (container.current === null || route.box === null) return undefined
     const bounds = routeBounds(route.box, route.segments)
     const map = newMap(container.current, { bounds, fitBoundsOptions: { padding: 40, maxZoom: 16 } })
-    map.addControl(new NavigationControl({ showCompass: false }), 'top-right')
+    // The north arrow under the zoom buttons (heatmap round 2): it turns with the map, and a click on it turns the
+    // map back to north.
+    map.addControl(new NavigationControl({ showCompass: true }), 'top-right')
     map.on('load', () => {
       addRoute(map, route)
       map.once('idle', () => {

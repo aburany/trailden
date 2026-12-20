@@ -61,6 +61,11 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``heatmap-lastyear EMAIL``: the two oldest outdoor workouts with a line moved back 52 weeks (into the
   year before; nothing else of them changes), so the year filter has a second year. Prints their ids and
   that year. ``heatmap-restore EMAIL ID ID`` moves them forward again.
+- ``heatmap-years EMAIL`` (heatmap round 2): the outdoor workouts with a line spread over three years, every
+  third moved back 52 weeks and every third 104 (nothing else of them changes): "All years" then holds several
+  years of the made-up routes around home, curvy loops whose detail line has more points than the light one.
+  Prints the ids moved back one and two years, and how many detail and light points the routes have in all
+  (counts). ``heatmap-years-restore EMAIL IDS IDS`` (each a comma-separated list) moves them forward again.
 
 Every value is made up.
 """
@@ -509,6 +514,31 @@ def heatmap_restore(athlete: Athlete, moved: list[int]) -> None:
         activity.save(update_fields=["start_time"])
 
 
+def heatmap_years(athlete: Athlete) -> dict[str, object]:
+    lined = list(ActivityRoute.objects.of(athlete).filter(indoor=False, overview__isnull=False)
+                 .order_by("activity__start_time").values_list("activity_id", "detail", "overview"))
+    back = {1: [activity_id for n, (activity_id, _, _) in enumerate(lined) if n % 3 == 1],
+            2: [activity_id for n, (activity_id, _, _) in enumerate(lined) if n % 3 == 2]}
+    for weeks, ids in ((52, back[1]), (104, back[2])):
+        for activity in Activity.objects.of(athlete).filter(pk__in=ids):
+            activity.start_time -= timedelta(weeks=weeks)
+            activity.save(update_fields=["start_time"])
+
+    def points(line: dict[str, list[dict[str, object]]] | None) -> int:
+        segments = [] if line is None else line["segments"]
+        return sum(len(segment["lat"]) for segment in segments if segment["kind"] == "route")  # type: ignore[arg-type]
+
+    return {"back1": back[1], "back2": back[2], "detail_points": sum(points(d) for _, d, _ in lined),
+            "light_points": sum(points(o) for _, _, o in lined)}
+
+
+def heatmap_years_restore(athlete: Athlete, back1: list[int], back2: list[int]) -> None:
+    for weeks, ids in ((52, back1), (104, back2)):
+        for activity in Activity.objects.of(athlete).filter(pk__in=ids):
+            activity.start_time += timedelta(weeks=weeks)
+            activity.save(update_fields=["start_time"])
+
+
 def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
@@ -548,6 +578,10 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(heatmap_lastyear(athlete)))
     elif mode == "heatmap-restore":
         heatmap_restore(athlete, [int(value) for value in rest])
+    elif mode == "heatmap-years":
+        print(json.dumps(heatmap_years(athlete)))
+    elif mode == "heatmap-years-restore":
+        heatmap_years_restore(athlete, *([int(value) for value in part.split(",") if value] for part in rest))
     else:
         raise SystemExit(f"unknown mode {mode}")
 

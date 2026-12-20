@@ -12,6 +12,12 @@ plain functions, no views. The maths is the engine's (``trailden_engine.display`
   workout whose box meets ``box`` (and of one sport, and from the local day ``first`` to ``last``), without
   their cut segments. **It never loads a detail line**: the query names its columns, and a test runs it
   under a database role that may not read the ``detail`` column. Two queries, three with days.
+- ``heatmap_detail(athlete, box, *, sport=None, first=None, last=None, max_lines, max_points)`` (heatmap round
+  2): the detail lines of the same workouts, each **clipped** to ``box`` (``clipped``: the runs of its pieces
+  that meet the box, every point a stored one), newest first, at most ``max_lines`` lines read and
+  ``max_points`` points kept (``capped`` says one was left out). The box filter runs first, in SQL, so a
+  detail line is loaded only for a workout whose box meets the one asked; its JSON is parsed only as far as
+  the caps go. One query, two with days.
 - ``chart(athlete, activity_id, *, max_points=1000, first_s=0, last_s=None)``: the engine's ``chart_of`` on
   the workout's stored streams, as its rows are worked out (the athlete's sport override counts). No table:
   worked out when asked. One query and the streams file. A workout without a file: no chart, no problem.
@@ -46,13 +52,16 @@ asserts on a local yes/no or count, never on the result itself (pytest prints wh
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
+import numpy as np
+import numpy.typing as npt
 from django.core.exceptions import ObjectDoesNotExist
-from django.db.models import Exists, ExpressionWrapper, F, FloatField, Q, QuerySet, Value
+from django.db.models import Exists, ExpressionWrapper, F, FloatField, Q, QuerySet, TextField, Value
 from django.db.models.functions import Floor
 
 from trailden_engine.days import local_day
@@ -274,14 +283,8 @@ def _segments(overview: Mapping[str, Any] | None) -> tuple[HeatmapSegment, ...]:
                  for segment in overview["segments"] if segment["kind"] == KIND_ROUTE)
 
 
-def heatmap(athlete: Athlete | int, box: Sequence[float], *, sport: str | None = None,
-            first: date | None = None, last: date | None = None) -> Heatmap:
-    """The overview lines of the athlete's outdoor workouts whose box meets ``box`` (``(south, west, north,
-    east)`` in degrees; ``(-90, -180, 90, 180)`` is the whole world), oldest first, without cut segments.
-    ``sport``: one family only (the one the line was made for: an override counts). ``first`` and ``last``:
-    local days, both included (either may be left out)."""
-    athlete_id = _athlete_id(athlete)
-    asked = checked_box(box)
+def _checked_filters(sport: str | None, first: date | None, last: date | None) -> None:
+    """A sport family or None, and two local days (either may be None) in the calendar's range, in order."""
     if sport is not None and sport not in FAMILIES:
         raise ValueError("not a sport family")
     for day in (first, last):
@@ -291,10 +294,28 @@ def heatmap(athlete: Athlete | int, box: Sequence[float], *, sport: str | None =
             raise ValueError(f"a day is from {RANGE_BOUNDS[0]} to {RANGE_BOUNDS[1]}")
     if first is not None and last is not None and first > last:
         raise ValueError("the first day is after the last")
+
+
+def _outdoor_lines(athlete_id: int, asked: Box, sport: str | None, first: date | None,
+                   last: date | None) -> QuerySet[ActivityRoute]:
+    """The route rows of the athlete's outdoor workouts with a line, whose box meets ``asked``, of ``sport``
+    and started in time to be of the days ``first`` to ``last`` (their local day decides after)."""
     rows = meeting(ActivityRoute.objects.of(athlete_id).filter(indoor=False, overview__isnull=False), asked)
     if sport is not None:
         rows = rows.filter(family=sport)
-    rows = rows.filter(**_starts_between("activity__start_time", first, last))
+    return rows.filter(**_starts_between("activity__start_time", first, last))
+
+
+def heatmap(athlete: Athlete | int, box: Sequence[float], *, sport: str | None = None,
+            first: date | None = None, last: date | None = None) -> Heatmap:
+    """The overview lines of the athlete's outdoor workouts whose box meets ``box`` (``(south, west, north,
+    east)`` in degrees; ``(-90, -180, 90, 180)`` is the whole world), oldest first, without cut segments.
+    ``sport``: one family only (the one the line was made for: an override counts). ``first`` and ``last``:
+    local days, both included (either may be left out)."""
+    athlete_id = _athlete_id(athlete)
+    asked = checked_box(box)
+    _checked_filters(sport, first, last)
+    rows = _outdoor_lines(athlete_id, asked, sport, first, last)
     # The columns by name: never ``detail``.
     found = rows.order_by("activity__start_time", "activity_id").values_list(
         "activity_id", "family", "overview", "activity__start_time", "activity__utc_offset_min")
@@ -365,6 +386,119 @@ def _flags_of_days(athlete_id: int, first: date | None, last: date | None,
         elif (engine_version, settings_version) != (ENGINE_VERSION, route_settings):
             outdated = True
     return without_row and recomputing, outdated, without_row and not recomputing
+
+
+# ------------------------------------------------------------------ the heatmap's detailed lines (round 2)
+
+
+@dataclass(frozen=True, repr=False)
+class HeatmapDetail:
+    """The detail lines of the workouts that pass through a box, each clipped to it (``clipped``), oldest
+    first; ``capped``: a line was left out (the lines read, or the points kept, hit their cap: the newest are
+    kept)."""
+
+    lines: tuple[HeatmapLine, ...]
+    capped: bool
+
+    @property
+    def points(self) -> int:
+        return sum(line.points for line in self.lines)
+
+    def __repr__(self) -> str:
+        return f"HeatmapDetail(lines={len(self.lines)}, points={self.points}, capped={self.capped!r})"
+
+    # Written out, not the dataclass's: pytest drills into a generated ``==`` field by field when an
+    # assert fails, and would print the points.
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, HeatmapDetail):
+            return NotImplemented
+        return (self.lines, self.capped) == (other.lines, other.capped)
+
+
+FloatArray = npt.NDArray[np.float64]
+
+
+def _pieces_meeting(lat: FloatArray, lon: FloatArray, box: Box) -> npt.NDArray[np.bool_]:
+    """Which pieces of a line (from each point to the next) meet ``box``: each piece's own box against it, by
+    ``meeting``'s rule (latitudes overlap; longitudes overlap on the circle, a box 360 degrees wide is all of
+    them)."""
+    south, west, north, east = box
+    low_lat, high_lat = np.minimum(lat[:-1], lat[1:]), np.maximum(lat[:-1], lat[1:])
+    low_lon, high_lon = np.minimum(lon[:-1], lon[1:]), np.maximum(lon[:-1], lon[1:])
+    across: npt.NDArray[np.bool_] = (high_lat >= south) & (low_lat <= north)
+    span = east - west
+    if span >= LON_TURN:
+        return across
+    box_west_along = np.mod(west - low_lon, LON_TURN) <= high_lon - low_lon
+    piece_west_along = np.mod(low_lon - west, LON_TURN) <= span
+    found: npt.NDArray[np.bool_] = across & (box_west_along | piece_west_along)
+    return found
+
+
+def clipped(segment: HeatmapSegment, box: Box) -> tuple[HeatmapSegment, ...]:
+    """The parts of ``segment`` in ``box``: each run of its pieces that meet the box, with both ends of every
+    piece. So every point is a stored one (none is made up at the box's edge), a piece that crosses the box
+    with both ends outside is kept, and a line that leaves the box and comes back is two parts. Longitudes
+    stay as stored (continuous along the workout); the box may be a turn away."""
+    lat = np.asarray(segment.lat, dtype=np.float64)
+    lon = np.asarray(segment.lon, dtype=np.float64)
+    meets = _pieces_meeting(lat, lon, box)
+    if not meets.any():
+        return ()
+    # Where runs of meeting pieces start and end: a run of pieces i..j holds the points i..j+1.
+    edges = np.flatnonzero(np.diff(np.concatenate(([False], meets, [False])).astype(np.int8))).tolist()
+    return tuple(HeatmapSegment(tuple(lat[start:end + 1].tolist()), tuple(lon[start:end + 1].tolist()))
+                 for start, end in zip(edges[::2], edges[1::2], strict=True))
+
+
+def _cap(value: object) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("a cap is a whole number, 1 or more")
+    return value
+
+
+def heatmap_detail(athlete: Athlete | int, box: Sequence[float], *, sport: str | None = None,
+                   first: date | None = None, last: date | None = None, max_lines: int = 1000,
+                   max_points: int = 80_000) -> HeatmapDetail:
+    """The detail (3 m) lines of the athlete's outdoor workouts whose box meets ``box``, without cut segments,
+    each clipped to ``box`` (``clipped``), the newest first: at most ``max_lines`` lines are read, and a line
+    whose points would take the answer past ``max_points`` ends it (the older ones left out, as the overview's
+    cap does). Oldest first. ``sport``, ``first`` and ``last`` as ``heatmap``'s.
+
+    One query reads the lines: the box filter on the stored box first, newest first, ``max_lines`` + 1 rows at
+    most (so a detail line is loaded only for a workout whose box meets ``box``, and never more of them than
+    the cap reads). Each line comes as text and is parsed only when it is reached: the caps end the parsing
+    too."""
+    athlete_id = _athlete_id(athlete)
+    asked = checked_box(box)
+    _checked_filters(sport, first, last)
+    most_lines, most_points = _cap(max_lines), _cap(max_points)
+    rows = _outdoor_lines(athlete_id, asked, sport, first, last)
+    # The detail column as it comes (the driver gives jsonb as text), read as text: parsed below one line at a
+    # time, so the rows past a cap cost no parsing. Not a cast in SQL: the database would make the text of
+    # every meeting row before it sorts and limits them (measured: twice the time at home over ten years).
+    found = list(rows.annotate(detail_text=ExpressionWrapper(F("detail"), output_field=TextField()))
+                 .order_by("-activity__start_time", "-activity_id")
+                 .values_list("activity_id", "family", "detail_text", "activity__start_time",
+                              "activity__utc_offset_min")[:most_lines + 1])
+    home = days.home_zone_of(athlete_id) if first is not None or last is not None else None
+    capped = len(found) > most_lines
+    lines: list[HeatmapLine] = []
+    points = 0
+    for activity_id, family, text, start, offset in found[:most_lines]:
+        if home is not None and not _within(local_day(start, offset, home), first, last):
+            continue
+        segments = tuple(part for segment in _segments(json.loads(text)) for part in clipped(segment, asked))
+        if not segments:  # the box meets the workout's box, not its training line
+            continue
+        line = HeatmapLine(activity_id, family, segments)
+        if points + line.points > most_points:
+            capped = True
+            break
+        lines.append(line)
+        points += line.points
+    lines.reverse()
+    return HeatmapDetail(tuple(lines), capped)
 
 
 # ------------------------------------------------------------------ one workout's chart

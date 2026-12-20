@@ -2,7 +2,10 @@
 // it; asked again only while a line is pending.
 import { describe, expect, it } from 'vitest'
 import { POLL_STALLED_MS } from './freshness'
-import { HEATMAP_POLL_MS, heatmapHref, heatmapPollInterval, viewOf, yearsOf, type Heatmap } from './heatmap'
+import {
+  ALL_YEARS, HEATMAP_POLL_MS, detailBody, detailIsFor, heatmapCall, heatmapHref, heatmapPollInterval, viewOf, yearsOf,
+  type Heatmap, type HeatmapDetail,
+} from './heatmap'
 
 const view = (query: string) => viewOf(new URLSearchParams(query))
 const answer = (pending: boolean, missing = false): Heatmap => ({
@@ -24,6 +27,20 @@ describe('the heatmap\'s address', () => {
     expect(view(new URL(heatmapHref({ year: 2025, sport: 'ride' }), 'https://example.invalid').search))
       .toEqual({ year: 2025, sport: 'ride' })
   })
+  it('reads and writes "All years" as year=all (heatmap round 2): no year stays the page\'s default', () => {
+    expect(ALL_YEARS).toBe('all')
+    expect(view('year=all')).toEqual({ year: 'all', sport: null })
+    expect(view('year=all&sport=run')).toEqual({ year: 'all', sport: 'run' })
+    for (const wrong of ['year=All', 'year=alls', 'year=']) expect(view(wrong)).toEqual({ year: null, sport: null })
+    expect(heatmapHref({ year: 'all', sport: null })).toBe('/heatmap?year=all')
+    expect(heatmapHref({ year: 'all', sport: 'ride' })).toBe('/heatmap?year=all&sport=ride')
+    expect(view(new URL(heatmapHref({ year: 'all', sport: 'ride' }), 'https://example.invalid').search))
+      .toEqual({ year: 'all', sport: 'ride' })
+  })
+  it('asks the server for a year, or for every year with no year at all', () => {
+    expect(heatmapCall(2026)).toBe('/api/v1/heatmap?year=2026')
+    expect(heatmapCall('all')).toBe('/api/v1/heatmap')
+  })
   it('lists the years from the first workout\'s to the last one\'s, newest first', () => {
     expect(yearsOf('2024-05-01', '2026-03-02')).toEqual([2026, 2025, 2024])
     expect(yearsOf('2026-01-01', '2026-12-31')).toEqual([2026])
@@ -41,5 +58,25 @@ describe('the heatmap\'s poll', () => {
     expect(heatmapPollInterval(answer(false, true))).toBe(false)
     expect(heatmapPollInterval(answer(false))).toBe(false)
     expect(heatmapPollInterval(undefined)).toBe(false)
+  })
+})
+
+// Heatmap round 2: the detailed lines' call (made-up boxes at sea).
+describe('the detailed lines\' call', () => {
+  const box = { south: 10, west: -30, north: 10.05, east: -29.9 }
+  it('sends the box, the year (null for every year) and the sport in its body, nothing else', () => {
+    expect(detailBody({ year: 2026, sport: 'run', box })).toEqual({ ...box, year: 2026, sport: 'run' })
+    expect(detailBody({ year: ALL_YEARS, sport: null, box })).toEqual({ ...box, year: null, sport: null })
+  })
+  it('draws an answer only for the year and the sport shown', () => {
+    const answer = (year: number | null, sport: 'run' | null): HeatmapDetail => ({
+      year, sport, box: { south: 9.99, west: -30.03, north: 10.06, east: -29.87 }, lines: [], points: 0, capped: false,
+    })
+    expect(detailIsFor(answer(2026, null), 2026, null)).toBe(true)
+    expect(detailIsFor(answer(null, 'run'), ALL_YEARS, 'run')).toBe(true)
+    expect(detailIsFor(answer(2025, null), 2026, null)).toBe(false)
+    expect(detailIsFor(answer(null, null), 2026, null)).toBe(false)
+    expect(detailIsFor(answer(2026, 'run'), 2026, null)).toBe(false)
+    expect(detailIsFor(undefined, 2026, null)).toBe(false)
   })
 })

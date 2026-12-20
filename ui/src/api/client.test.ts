@@ -187,6 +187,35 @@ describe('a background call (a poll, review of 7b M2)', () => {
   })
 })
 
+describe('a call the page no longer needs (heatmap round 2)', () => {
+  it('is cancelled by its signal: the abort comes back as it is, never "unreachable", never a reload', async () => {
+    const { ServerUnreachable, rememberCsrfToken, request } = await client()
+    rememberCsrfToken('made-up-token')
+    const stop = new AbortController()
+    answers.push(() => {
+      stop.abort()
+      return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'))
+    })
+    const error = await request('POST', '/api/v1/heatmap/detail', { year: null }, { signal: stop.signal })
+      .catch((found: unknown) => found)
+    expect(error).not.toBeInstanceOf(ServerUnreachable)
+    expect(error).toMatchObject({ name: 'AbortError' })
+    expect(calls[0].init.signal).toBe(stop.signal)
+    expect(calls).toHaveLength(1)
+    expect(reloads).toBe(0)
+  })
+
+  it('still says "unreachable" for a failure while its signal was not used', async () => {
+    const { ServerUnreachable, request } = await client()
+    const stop = new AbortController()
+    answers.push(networkError)
+    const error = await request('GET', '/api/v1/heatmap', undefined, { signal: stop.signal, background: true })
+      .catch((found: unknown) => found)
+    expect(error).toBeInstanceOf(ServerUnreachable)
+    expect(reloads).toBe(0) // a background call never reloads
+  })
+})
+
 describe('a 204', () => {
   it.each([
     ['with the JSON type Ninja sends', { 'Content-Type': 'application/json; charset=utf-8' }],

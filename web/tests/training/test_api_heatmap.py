@@ -1,7 +1,7 @@
 """``GET heatmap`` (step 7c, phase C): one year's light lines, the reader's (``display_read.heatmap``),
 outdoor training lines only, sent to 5 decimals, every parameter bounded, no box taken (review of 7c, S1),
 ``pending``/``missing``/``outdated`` said of the year asked (S4), capped, and never a position in an error or
-a log.
+a log. Without a year, every year (heatmap round 2: the page's "All years").
 
 **Positions.** The made-up boxes here are open sea (``test_training_display_read``'s ``planted``); every
 assert names a local count or yes/no, never an answer (pytest prints what an assert names).
@@ -103,6 +103,27 @@ def test_a_year_is_the_readers_outdoor_training_lines(api: ApiClient, owner: Ath
 
 
 @pytest.mark.django_db
+def test_no_year_is_every_year(api: ApiClient, owner: Athlete, season: dict[str, int]) -> None:
+    """Heatmap round 2: no year asks for every year (the page's "All years"): the reader's whole history, as a
+    year's answer is made, with the flags of the whole history."""
+    found = body(api.get("heatmap"))
+    reader = display_read.heatmap(owner, WORLD)
+    same = found["lines"] == [
+        {"workout_id": line.activity_id, "sport": line.family,
+         "segments": [rounded(segment) for segment in line.segments]} for line in reader.lines]
+    assert same
+    assert (found["year"], found["sport"], found["capped"]) == (None, None, False)
+    assert found["points"] == reader.points
+    assert ids(found) == [season["run_2025"], season["ride_2025"], season["new_year"], season["run_2026"],
+                          season["car_2026"]]
+    assert ids(body(api.get("heatmap", sport="ride"))) == [season["ride_2025"]]
+    assert (found["pending"], found["missing"], found["outdated"]) == (False, False, False)
+    ActivityRoute.objects.of(owner).filter(activity_id=season["new_year"]).delete()
+    every = body(api.get("heatmap"))
+    assert (every["pending"], every["missing"], every["outdated"]) == (False, True, False)
+
+
+@pytest.mark.django_db
 def test_one_sport(api: ApiClient, owner: Athlete, season: dict[str, int]) -> None:
     assert ids(body(api.get("heatmap", year=2025, sport="ride"))) == [season["ride_2025"]]
     assert body(api.get("heatmap", year=2025, sport="ride"))["sport"] == "ride"
@@ -149,7 +170,6 @@ def test_every_parameter_is_bounded_and_no_value_sent_comes_back(
         if where != [["query", *loc]] or (kind is not None and rule != kind):
             misplaced.append(len(answers) - 1)
 
-    refused({}, ["year"], "missing")
     for year in (1899, 9999, "MARKER", "2025.5"):
         refused({"year": year}, ["year"])
     refused({"year": 2025, "sport": "flying"}, ["sport"], "enum")
@@ -252,6 +272,11 @@ def test_the_queries(api: ApiClient, owner: Athlete, season: dict[str, int],
     count = len(context.captured_queries)
     assert count <= 4, count
     assert not any('"detail"' in query["sql"] for query in context.captured_queries)
+    with CaptureQueriesContext(connection) as context:
+        assert api.get("heatmap").status_code == 200  # every year: no home zone
+    count = len(context.captured_queries)
+    assert count <= 3, count
+    assert not any('"detail"' in query["sql"] for query in context.captured_queries)
 
 
 def test_the_endpoint_is_in_the_contract_with_a_year_and_a_sport_only() -> None:
@@ -260,5 +285,5 @@ def test_the_endpoint_is_in_the_contract_with_a_year_and_a_sport_only() -> None:
     assert operation["operationId"] == "heatmap"
     parameters = {p["name"]: p for p in operation["parameters"]}
     assert sorted(parameters) == ["sport", "year"]  # no box: a position never goes into a URL
-    assert parameters["year"]["required"] is True
+    assert parameters["year"]["required"] is False  # none: every year
     assert parameters["sport"]["required"] is False

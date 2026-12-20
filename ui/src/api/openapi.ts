@@ -347,12 +347,36 @@ export interface paths {
         };
         /**
          * Heatmap
-         * @description The outdoor workouts of ``year`` (local days), one ``sport`` or all, anywhere in the world.
-         *     ``pending``, ``missing`` and ``outdated`` are of that year (every sport).
+         * @description The outdoor workouts of ``year`` (local days; None: every year), one ``sport`` or all, anywhere in the
+         *     world. ``pending``, ``missing`` and ``outdated`` are of that year (every sport), of the whole history
+         *     without one.
          */
         get: operations["heatmap"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/heatmap/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Heatmap Detail
+         * @description The detailed (3 m) lines of the outdoor workouts of ``year`` (local days; None: every year), one
+         *     ``sport`` or all, that pass through the box asked, clipped to it grown by a margin (``box`` in the
+         *     answer), the newest first as far as the caps go (``capped``: some left out). The box comes in the body,
+         *     never a URL; a box refused answers codes only.
+         */
+        post: operations["heatmap_detail"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1296,13 +1320,13 @@ export interface components {
         };
         /**
          * Heatmap
-         * @description The light (25 m) lines of one year's outdoor workouts (``display_read.heatmap``), oldest first.
-         *     Positions: where the athlete trains; this answer is the one door they leave the server through, to the
-         *     heatmap page.
+         * @description The light (25 m) lines of one year's outdoor workouts, or of every year's (``display_read.heatmap``),
+         *     oldest first. Positions: where the athlete trains; this answer and the detailed one (``HeatmapDetail``)
+         *     are the doors they leave the server through, to the heatmap page.
          */
         Heatmap: {
             /** Year */
-            year: number;
+            year: number | null;
             sport: components["schemas"]["Sport"] | null;
             /** Lines */
             lines: components["schemas"]["HeatmapLine"][];
@@ -1327,6 +1351,57 @@ export interface components {
             sport: components["schemas"]["Sport"];
             /** Segments */
             segments: number[][][];
+        };
+        /**
+         * HeatmapBox
+         * @description A box in degrees: south, west, north, east (east may be past 180, across the date line).
+         */
+        HeatmapBox: {
+            /** South */
+            south: number;
+            /** West */
+            west: number;
+            /** North */
+            north: number;
+            /** East */
+            east: number;
+        };
+        /**
+         * HeatmapDetail
+         * @description The detailed (3 m) lines of the outdoor workouts that pass through a zoomed-in map's box, each clipped
+         *     to ``box`` (``display_read.heatmap_detail``: the pieces that meet it, every point a stored one), oldest
+         *     first. Positions: where the athlete trains, to the heatmap page only.
+         */
+        HeatmapDetail: {
+            /** Year */
+            year: number | null;
+            sport: components["schemas"]["Sport"] | null;
+            box: components["schemas"]["HeatmapBox"];
+            /** Lines */
+            lines: components["schemas"]["HeatmapLine"][];
+            /** Points */
+            points: number;
+            /** Capped */
+            capped: boolean;
+        };
+        /**
+         * HeatmapDetailIn
+         * @description A zoomed-in heatmap's view (heatmap round 2): its box in degrees, the year (None: every year) and the
+         *     sport (None: every sport). In the body of a POST, never in a URL: a position never goes into an address.
+         *     Numbers only (strict: ``true`` or ``"10"`` is refused); nothing else (an unknown field is refused).
+         */
+        HeatmapDetailIn: {
+            /** South */
+            south: number;
+            /** West */
+            west: number;
+            /** North */
+            north: number;
+            /** East */
+            east: number;
+            /** Year */
+            year?: number | null;
+            sport?: components["schemas"]["Sport"] | null;
         };
     };
     responses: never;
@@ -2213,8 +2288,8 @@ export interface operations {
     };
     heatmap: {
         parameters: {
-            query: {
-                year: number;
+            query?: {
+                year?: number | null;
                 sport?: components["schemas"]["Sport"] | null;
             };
             header?: never;
@@ -2230,6 +2305,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Heatmap"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    heatmap_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HeatmapDetailIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeatmapDetail"];
                 };
             };
             /** @description Forbidden */

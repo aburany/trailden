@@ -197,7 +197,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   (`api/workout.ts`, `useSetRecordsChoice`): its answer sets the frame's freshness to pending when the records job
   waits (as an edit's save), and the check, the records, what is new and the workout are asked for again; when
   the job is done, the frame asks every page's data again, and the next holder shows.
-- **The heatmap** (step 7c, phase C; a lazy route), `src/pages/Heatmap.tsx` (`/heatmap`): one year's light lines
+- **The heatmap** (step 7c, phase C; a lazy route), `src/pages/Heatmap.tsx` (`/heatmap`): one year's (or every year's) light lines
   of the outdoor workouts drawn see-through on a map (`src/map/HeatmapMap.tsx`, lazy too: MapLibre's chunk), so
   where the athlete goes often shows darker. Only training segments of outdoor workouts are drawn: never a car
   drive or a lift cut out of a workout, never an indoor workout (the server sends no others). A year and a sport
@@ -224,7 +224,26 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   `missing` (nothing will make them before the next update: never asked again), when some are `outdated` (all
   three of the year shown, the server's), and when a year held more than one answer does (`capped`). When the map has drawn it marks its container from what MapLibre
   rendered: `data-map="ready"`, `data-drawn-for` (`<year>:<sport or all>`), `data-drawn` (each workout's id with
-  how many of its segments are drawn: ids and counts, never a place) and `data-lines`.
+  how many of its segments are drawn, light and detailed together: ids and counts, never a place) and `data-lines`.
+  **Heatmap round 2:** the year picker's first choice is **"All years"** (`?year=all`; the server is asked for no
+  year; the default stays the last workout's year). Both maps have a **north arrow** under the zoom buttons
+  (MapLibre's compass): it turns with the map (rotation is on, as before: right-drag, two fingers, Shift and the
+  arrow keys), and a click on it turns the map back to north (a tilt stays). **Zoomed in, the detailed lines:** from
+  zoom 13 on (`map/heatmap.ts`, `DETAIL_ZOOM`: the light line was made for zoom 12, where its 25 m are two pixels),
+  once the map has stood still for a quarter of a second, the map asks for the detailed lines of its view's box
+  (`POST /api/v1/heatmap/detail`, `api/heatmap.ts`: the box in the body, never in an address; the query key holds
+  it in memory only, `gcTime` 0) unless the last answer still covers the view (it covers the box grown by a quarter
+  each side). The view's box is shrunk to the server's limit around its middle when larger (a tilted map, a huge
+  screen: `askedBox`). The answer is drawn in a second layer, in place of the light lines where it covers: both
+  are cut at the answer's box (pieces cut where they cross its edge: a drawing only, the server still sends stored
+  points), the detailed lines drawn inside it and each answered workout's light line outside it (`detailFeatures`,
+  `lightFeatures`, pure, tested), so they meet at the edge, nothing is drawn twice and nothing is blank; a workout
+  the answer lacks keeps its light line. Below zoom 13, and outside the answer, the light lines. A call the map no
+  longer needs (it moved on) is
+  cancelled: TanStack aborts it, and the fetch wrapper passes the abort through (`signal`, never "unreachable",
+  never a reload). A capped answer leaves the older workouts light and the map says so. More attributes on the
+  map, counts only: `data-zoom`, `data-detail` (`off`, `loading`, `ready`, `failed`), `data-detail-drawn`,
+  `data-detail-points`, `data-light-replaced`, `data-detail-answers`.
 - **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
   load, a Python test reads the build). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
@@ -441,8 +460,36 @@ them apart without breaking the step. It fails when:
   polls more often than every 25 s (review of 7c, S4), reloads for a poll answered with an HTML 502, or doesn't
   draw the line by itself once it is made (`reroute`); with a line missing (`noroute`) the page doesn't say so,
   or asks the server again within 35 s;
-- a call for the heatmap asks for more than a year;
+- a call for the heatmap asks for more than a year (or no year: every year), or none asks for every year;
+- "All years" from the picker isn't in the address as `year=all`, the map isn't given every year's lines, or the
+  page doesn't say "N workouts in all years" (heatmap round 2);
 - any policy violation, or any request but the app and the tile host.
+
+Heatmap round 2 adds, at both sizes (screenshots `heatmap-all-years`, `heatmap-detail`, `heatmap-detail-panned`,
+`heatmap-detail-zoomed-out`, `heatmap-detail-street`): the **north arrow** on a workout's map and on the heatmap (`northArrow`: there,
+pointing north; Shift and the left arrow key turn the map 15 degrees and the arrow with it; a click, a tap on the
+phone, turns it back to north; read from the arrow's own turn); and the step `heatmap detail`, with the made-up
+routes spread over three years (`heatmap-years`: every third outdoor workout a year back, every third two; put
+back by `heatmap-years-restore`). It fails when:
+
+- the made-up routes have no more detail points than light ones (nothing finer to show);
+- every year's first view isn't below zoom 13 with no detailed lines; zoomed in near home with the "+" button to
+  13 or more, no detailed line is drawn, the detailed lines hold no more points than the light ones they replaced,
+  nothing was asked, or a call sent anything but the box, the year (null: every year) and the sport;
+- panned with the arrow keys out of what the answer covers, the map isn't asked again and the new answer drawn,
+  or the call held back on the way (3 s) isn't cancelled by the page when the map moves on (a cancelled detail call,
+  `ERR_ABORTED` on that one path, is counted, never a failure);
+- zoomed out below 13, a detailed line is still drawn, or no light one; zoomed in fast to street level (16 or more:
+  Shift and "+" twice) and panned, no answer comes for the small box, or a line clicked (tapped) doesn't open a
+  workout;
+- at 13, after the pan, and at street level before and after its pan, a workout drawn in detail also has a light
+  line rendered (its count in `data-drawn`, both layers, differs from its count in `data-detail-drawn`);
+- the address, the history state or the browser's storage holds a number like a position after zooming and
+  panning, or any request to the app (tile requests are z/x/y by nature and go to the tile host only) has one in its
+  address, or a detail call has a query string.
+
+`--only STEP,STEP` runs only those steps of the walk (same setup, none of the runs after it): for working on a step.
+Such a run exits with 3 and never says "passed".
 
 The swim records fix, part 1, at both sizes (screenshots `records`, `records-swim`, `workout-lengths-swim`,
 `workout-lengths-swim-rest-hover`, `workout-lengths-swim-distance`). The made-up athlete's pool swims have no

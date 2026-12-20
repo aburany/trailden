@@ -726,16 +726,61 @@ class HeatmapLine(Schema):
     segments: list[list[list[float]]]  # each a list of [longitude, latitude] pairs, degrees: GeoJSON's order
 
 
-class Heatmap(Schema):
-    """The light (25 m) lines of one year's outdoor workouts (``display_read.heatmap``), oldest first.
-    Positions: where the athlete trains; this answer is the one door they leave the server through, to the
-    heatmap page."""
+# The years a heatmap answers, as the calendar's (api/workouts.py); api/heatmap.py's query takes the same.
+HEATMAP_YEAR_MIN, HEATMAP_YEAR_MAX = 1900, 9998
+Latitude = Annotated[Finite, Field(ge=-90.0, le=90.0, strict=True)]
+# A map that wraps can say a longitude past 180 (the page moves its box's west within -180 to 180 first).
+Longitude = Annotated[Finite, Field(ge=-360.0, le=360.0, strict=True)]
 
-    year: int
+
+class HeatmapDetailIn(Schema):
+    """A zoomed-in heatmap's view (heatmap round 2): its box in degrees, the year (None: every year) and the
+    sport (None: every sport). In the body of a POST, never in a URL: a position never goes into an address.
+    Numbers only (strict: ``true`` or ``"10"`` is refused); nothing else (an unknown field is refused)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    south: Latitude
+    west: Longitude
+    north: Latitude
+    east: Longitude
+    year: Annotated[int, Field(ge=HEATMAP_YEAR_MIN, le=HEATMAP_YEAR_MAX, strict=True)] | None = None
+    sport: Sport | None = None
+
+
+class HeatmapBox(Schema):
+    """A box in degrees: south, west, north, east (east may be past 180, across the date line)."""
+
+    south: float
+    west: float
+    north: float
+    east: float
+
+
+class HeatmapDetail(Schema):
+    """The detailed (3 m) lines of the outdoor workouts that pass through a zoomed-in map's box, each clipped
+    to ``box`` (``display_read.heatmap_detail``: the pieces that meet it, every point a stored one), oldest
+    first. Positions: where the athlete trains, to the heatmap page only."""
+
+    year: int | None  # None: every year
+    sport: Sport | None  # None: every sport
+    box: HeatmapBox  # what the lines are clipped to: the box asked, grown by a margin on every side
+    lines: list[HeatmapLine]
+    points: int  # the points of every line answered
+    # A line was left out (the lines read or the points answered hit their cap): the newest are kept.
+    capped: bool
+
+
+class Heatmap(Schema):
+    """The light (25 m) lines of one year's outdoor workouts, or of every year's (``display_read.heatmap``),
+    oldest first. Positions: where the athlete trains; this answer and the detailed one (``HeatmapDetail``)
+    are the doors they leave the server through, to the heatmap page."""
+
+    year: int | None  # None: every year
     sport: Sport | None  # None: every sport
     lines: list[HeatmapLine]
     points: int  # the points of every line answered
-    capped: bool  # the year held more points than one answer does: its oldest lines are left out
+    capped: bool  # the year (every year) held more points than one answer does: its oldest lines are left out
     pending: bool  # a workout's line isn't worked out yet, and a recompute waits or runs: ask again soon
     missing: bool  # a workout's line isn't worked out, and nothing will make it before the next update
     outdated: bool  # a line of another engine version or other settings: drawn as it is

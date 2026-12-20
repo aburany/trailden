@@ -68,13 +68,24 @@
 // race clock: not listed; that watch swim, 2nd there, is listed for its place ("800 m, 2nd"). While the records are
 // worked out after "Leave out", the check says so.
 //
-//   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles]
+// Heatmap round 2: the north arrow on both maps (there, pointing north, turned with the map, a click turning the map
+// back to north); "All years" from the year picker (every year's lines, `year=all` in the address, the call asking
+// for no year); and the detailed lines: with the made-up routes spread over three years, zoomed in near home the map
+// asks for its view's box (a POST, the box in the body) and draws the detailed lines in place of the light ones;
+// panned out of the answer it asks again (a call held back on the way is cancelled by the page); zoomed out, the light
+// lines only; at street level (16 or more) and panned, no light line drawn under a detailed one; a click on a detailed
+// line opens its workout; no position in the address, the browser or any request's URL.
+//
+//   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles] [--only STEP,STEP]
 //
 // TRAILDEN_PYTHON, when set, is the Python every process it starts runs with (default: the repo's .venv); it must
 // have the repo's packages.
 //
 // --real-tiles lets the tile host's requests go out to the real network (still listed at the end): the one
 // run that confirms which hosts and paths the map really asks for.
+//
+// --only runs the named steps of the walk only (their names as `step` gives them, e.g. "heatmap"), with the same
+// setup, and none of the runs after the walk: for working on a step. A run with it never says "passed".
 //
 // It starts everything itself and stops it again, also on failure: a throwaway PostgreSQL (as the web tests
 // do), the development settings with the dev login, the made-up athlete (its last day is today in Budapest,
@@ -120,6 +131,7 @@ function option(name, fallback) {
 const KEEP = process.argv.includes('--keep')
 const REAL_TILES = process.argv.includes('--real-tiles')
 const DAYS = Number(option('days', '200'))
+const ONLY = option('only', null)?.split(',') ?? null
 
 // --- what the check found -------------------------------------------------------------------------------------
 
@@ -131,6 +143,10 @@ const appRequests = new Map() // "METHOD path" -> count
 let expected = [] // [{ status, path }]: answers the current step asks for on purpose (the 422 of a wrong zone)
 let expectedConsole = [] // [RegExp]: console errors the current step causes on purpose (a page file kept away)
 let expectedAborts = new Set() // paths whose request a reload the step causes may cancel (a missing page's imports)
+// Heatmap round 2: the call for the detailed lines of a view, which the page itself cancels when the map has moved on
+// (a stale request): an abort of it is the page's doing, counted, never a failure.
+const DETAIL_CALL = '/api/v1/heatmap/detail'
+const cancelledDetail = new Map() // where -> how many
 let appPolicy = null // headers.APP_POLICY, read once from the Python code (S6)
 const policyChecks = [] // header checks under way (the response handlers are not async)
 const policySeen = new Map() // "<where>: <what>" -> how many answers' policy was checked
@@ -340,6 +356,10 @@ async function watch(context, base, where) {
       notes.push(`${where}: a call cancelled by the check's own page load: ${url.pathname}`)
       return
     }
+    if (url.pathname === DETAIL_CALL && request.failure()?.errorText === 'net::ERR_ABORTED') {
+      cancelledDetail.set(where, (cancelledDetail.get(where) ?? 0) + 1)
+      return
+    }
     fail(where, `a request to the app failed: ${url.pathname} (${request.failure()?.errorText})`)
   })
   context.on('console', (message) => {
@@ -509,6 +529,41 @@ async function mapDrawn(page) {
     cut: Number(await map.getAttribute('data-cut-drawn')),
     cutOpacity: Number(await map.getAttribute('data-cut-opacity')),
   }
+}
+
+/** How far the north arrow of the map in `scope` is turned, in degrees (0: it points up, to north), read from the
+ * arrow itself (MapLibre turns its icon by the map's bearing). */
+async function arrowTurn(page, scope) {
+  const style = await page.locator(`${scope} .maplibregl-ctrl-compass .maplibregl-ctrl-icon`).evaluate((icon) => icon.style.transform)
+  const found = /rotate\((-?[\d.]+)deg\)/.exec(style)
+  return found === null ? 0 : Number(found[1])
+}
+
+/** Heatmap round 2: the north arrow on the map in `scope` (MapLibre's compass, under the zoom buttons). It is
+ * there and points north; the map turned (Shift and the left arrow key on the focused map: 15 degrees) turns the
+ * arrow with it; a click (on the phone a tap) on the arrow turns the map back to north. The map is left pointing
+ * north. Angles only, never a place. */
+async function northArrow(page, scope, size, what) {
+  const compass = page.locator(`${scope} .maplibregl-ctrl-compass`)
+  if ((await compass.count()) !== 1) throw new Error(`${what}: no north arrow on the map`)
+  if (Math.abs(await arrowTurn(page, scope)) > 0.01) throw new Error(`${what}: the north arrow doesn't point north`)
+  await page.locator(`${scope} canvas.maplibregl-canvas`).focus()
+  await page.keyboard.press('Shift+ArrowLeft')
+  let end = Date.now() + 10_000
+  while (Math.abs(await arrowTurn(page, scope)) < 14.9) {
+    if (Date.now() > end) throw new Error(`${what}: the map was turned, the north arrow not (${await arrowTurn(page, scope)} degrees)`)
+    await page.waitForTimeout(100)
+  }
+  const turned = await arrowTurn(page, scope)
+  if (size === 'phone') await compass.tap()
+  else await compass.click()
+  end = Date.now() + 10_000
+  while (Math.abs(await arrowTurn(page, scope)) > 0.01) {
+    if (Date.now() > end) throw new Error(`${what}: a ${size === 'phone' ? 'tap' : 'click'} on the north arrow didn't turn the map back to north`)
+    await page.waitForTimeout(100)
+  }
+  notes.push(`${size}: ${what}: the north arrow points north, turned ${Math.abs(turned)} degrees with the map, and a `
+    + `${size === 'phone' ? 'tap' : 'click'} on it turned the map back to north`)
 }
 
 /** A workout page shown and settled before the check leaves it: its route answered and, when it has a map, the
@@ -838,6 +893,7 @@ async function workoutPages(page, size, screens) {
   if ((await openWorkout(page, extras.run)) !== 'route') throw new Error('the run has no route')
   let drawn = await mapDrawn(page)
   if (!(drawn.route > 0) || drawn.cut !== 0) throw new Error(`the run's map drew ${JSON.stringify(drawn)}`)
+  await northArrow(page, `[data-workout-page="${extras.run}"]`, size, 'a workout\'s map')
   await page.locator('[data-workout-numbers] [data-stat="distance"]').waitFor()
   await noSidewaysScroll(page, 'a workout')
   await shot(page, screens, size, 'workout-run')
@@ -1579,6 +1635,7 @@ async function heatmapPage(page, size, screens) {
     await Promise.all(policyChecks.splice(0))
     if (!(workerChecks() > workersBefore)) throw new Error('the heatmap\'s map worker was not seen: its policy was not checked')
     await noPositionKept(page, 'the first view')
+    await northArrow(page, '[data-heatmap-page]', size, 'the heatmap')
     await noSidewaysScroll(page, 'the heatmap')
     notes.push(`${size}: the heatmap of ${year} drew ${first.drawn.size} of its ${first.lines} workouts in the first view `
       + `(${away} on the trip are away from it); the car drive's ${facts.car_route_segments} training segments, its cut one not`)
@@ -1631,6 +1688,18 @@ async function heatmapPage(page, size, screens) {
       sameIds(earlier.drawn, moved.moved, 'the earlier year')
       await noPositionKept(page, 'the earlier year')
       await shot(page, screens, size, 'heatmap-year')
+      // Every year, from the picker (heatmap round 2): the address says `all`, and the map is given every year's lines.
+      const every = lineYears.flatMap((y) => of(y))
+      await page.locator('select[name="year"]').selectOption('all')
+      await page.waitForURL(/\/heatmap\?year=all$/)
+      const all = await heatmapDrawn(page, 'all:all', 'every year')
+      if (all.lines !== every.length) throw new Error(`the map was given ${all.lines} workouts for every year, not ${every.length}`)
+      sameIds(all.drawn, home(every), 'every year')
+      const said = await page.locator('[data-heatmap-count]').innerText()
+      if (!said.includes(`${every.length} workouts in all years`)) throw new Error(`every year's count reads ${JSON.stringify(said.slice(0, 80))}`)
+      await noPositionKept(page, 'every year')
+      notes.push(`${size}: every year from the picker: the map was given all ${every.length} workouts, two of them a year back`)
+      await shot(page, screens, size, 'heatmap-all-years')
       await page.locator('select[name="year"]').selectOption(year)
       await page.waitForURL(new RegExp(`/heatmap\\?year=${year}$`))
       const back = await heatmapDrawn(page, `${year}:all`, 'the last year again')
@@ -1640,9 +1709,10 @@ async function heatmapPage(page, size, screens) {
     }
     await heatmapPending(page, size, screens, runYear, atYear(runYear))
     await heatmapMissing(page, size, screens, runYear, atYear(runYear), calls)
-    const wrong = calls.filter((search) => !/^\?year=\d{4}$/.test(search)).length
+    const wrong = calls.filter((search) => !/^(\?year=\d{4})?$/.test(search)).length
     if (calls.length === 0 || wrong > 0) throw new Error(`${wrong} of the ${calls.length} calls for the heatmap asked for more than a year`)
-    notes.push(`${size}: ${calls.length} calls for the heatmap, each asking for a year and nothing else`)
+    if (!calls.includes('')) throw new Error('no call for the heatmap asked for every year')
+    notes.push(`${size}: ${calls.length} calls for the heatmap, each asking for a year (or none: every year) and nothing else`)
   } finally {
     page.off('request', asked)
   }
@@ -1726,6 +1796,181 @@ async function heatmapMissing(page, size, screens, year, path, calls) {
   }
 }
 
+/** The heatmap map's own words (HeatmapMap.tsx): what it drew and where the detailed lines are. Counts only. */
+async function heatmapState(page) {
+  return page.evaluate(() => {
+    const map = document.querySelector('[data-heatmap-page] [data-map]')
+    const names = ['map', 'zoom', 'detail', 'detail-drawn', 'detail-points', 'light-replaced', 'detail-answers', 'drawn']
+    return Object.fromEntries(names.map((name) => [name, map?.getAttribute(`data-${name}`) ?? null]))
+  })
+}
+
+/** Waits (at most `ms`) until the heatmap map's state passes `test`; the last state read. */
+async function heatmapUntil(page, test, ms, what) {
+  const end = Date.now() + ms
+  for (;;) {
+    const found = await heatmapState(page)
+    if (test(found)) return found
+    if (Date.now() > end) throw new Error(`waited ${ms} ms for ${what}: the map says ${JSON.stringify({ ...found, drawn: undefined, 'detail-drawn': undefined })}`)
+    await page.waitForTimeout(150)
+  }
+}
+
+/** How many workouts drawn in detail also have a light line rendered (each one's count in data-drawn, both layers,
+ * against its count in data-detail-drawn): 0 when the light lines are cut where the detailed ones are drawn. */
+function lightUnderDetail(state) {
+  const parse = (text) => new Map((text ?? '') === '' ? [] : text.split(',').map((pair) => pair.split(':').map(Number)))
+  const both = parse(state.drawn)
+  return [...parse(state['detail-drawn'])].filter(([id, count]) => both.get(id) !== count).length
+}
+
+/** A click (on the phone a tap) on one of the map's zoom buttons, and the zoom it then says. */
+async function zoomBy(page, size, button, what) {
+  const before = (await heatmapState(page)).zoom
+  const control = page.locator(`[data-heatmap-page] .maplibregl-ctrl-zoom-${button}`)
+  if (size === 'phone') await control.tap()
+  else await control.click()
+  const found = await heatmapUntil(page, (state) => state.zoom !== before && state.map === 'ready', 15_000, what)
+  return Number(found.zoom)
+}
+
+/** Heatmap round 2: the detailed lines. The made-up routes spread over three years (heatmap-years: every third
+ * workout a year back, every third two), "All years" chosen. Zoomed in near home with the zoom button to DETAIL_ZOOM
+ * (13) or more: the page asks for the view's box with a POST (the box in its body: never its address, never a query
+ * string) and draws the detailed lines in place of the light ones (more points than the light ones they replaced).
+ * Panned with the arrow keys until the view leaves what the answer covers: asked again, and the new answer drawn;
+ * one call is held back on the way and the page cancels it when the map moves on (a stale request). Zoomed out below
+ * 13: the light lines only. Zoomed in again, a click (a tap) on a line opens its workout. No position in the address,
+ * the history state or the browser's storage, and none in the URL of any request to the app. */
+async function heatmapDetail(page, size, screens) {
+  fixture('clear')
+  const years = JSON.parse(fixture('heatmap-years').trim().split('\n').at(-1))
+  if (!(years.detail_points > years.light_points)) {
+    throw new Error(`the made-up routes have ${years.detail_points} detail points and ${years.light_points} light ones: nothing finer to show`)
+  }
+  const urls = []
+  const posted = []
+  const listen = (request) => {
+    const url = new URL(request.url())
+    if (!url.pathname.startsWith('/')) return
+    if (url.hostname === TILE_HOST) return // tiles are z/x/y by nature: the tile host is checked elsewhere
+    urls.push(`${url.pathname}${url.search}`)
+    if (url.pathname === DETAIL_CALL && request.method() === 'POST') posted.push(request)
+  }
+  page.on('request', listen)
+  const cancelledBefore = cancelledDetail.get(size) ?? 0
+  try {
+    await go(page, '/heatmap?year=all')
+    await heatmapDrawn(page, 'all:all', 'every year (three of them)')
+    let state = await heatmapUntil(page, (found) => found.detail !== null, 15_000, 'the map\'s first view')
+    if (state.detail !== 'off' || Number(state.zoom) >= 13) throw new Error(`the first view of every year is at zoom ${state.zoom}, detail ${state.detail}`)
+    // Zoomed in near home: the button zooms in at the middle of the view, where most lines are.
+    let zoom = Number(state.zoom)
+    for (let i = 0; i < 8 && zoom < 13; i += 1) zoom = await zoomBy(page, size, 'in', 'a zoom in')
+    state = await heatmapUntil(page, (found) => found.map === 'ready' && found.detail === 'ready', 30_000, 'the detailed lines')
+    const drawnDetail = state['detail-drawn'] === '' ? 0 : state['detail-drawn'].split(',').length
+    const points = Number(state['detail-points'])
+    const replaced = Number(state['light-replaced'])
+    if (drawnDetail === 0) throw new Error('zoomed in, no detailed line is drawn')
+    if (!(replaced > 0 && points > replaced)) throw new Error(`zoomed in, the detailed lines hold ${points} points for the ${replaced} light ones they replaced`)
+    if (posted.length === 0) throw new Error('zoomed in, nothing asked for the detailed lines')
+    if (lightUnderDetail(state) > 0) throw new Error(`zoomed in, ${lightUnderDetail(state)} workouts drawn in detail have a light line drawn too`)
+    for (const request of posted) {
+      const sent = Object.keys(JSON.parse(request.postData() ?? '{}')).sort().join(',')
+      if (sent !== 'east,north,south,sport,west,year') throw new Error(`a call for the detailed lines sent ${sent}`)
+      if (JSON.parse(request.postData()).year !== null) throw new Error('every year\'s detailed lines asked for one year')
+    }
+    await noPositionKept(page, 'zoomed in')
+    notes.push(`${size}: zoomed in to ${state.zoom}: ${drawnDetail} workouts drawn in detail, ${points} points in place of `
+      + `${replaced} light ones (the made-up routes: ${years.detail_points} detail points, ${years.light_points} light)`)
+    await shot(page, screens, size, 'heatmap-detail')
+    // Panned with the arrow keys until the view leaves the answer: asked again. The first call on the way is held
+    // back, and the map moves on before it is answered: the page cancels it.
+    const box = await page.locator('[data-heatmap-page] [data-map]').boundingBox()
+    const presses = Math.ceil((box.width * 0.4) / 100) + 1 // MapLibre pans 100 pixels a press; the answer covers a quarter more each side
+    const answers = Number(state['detail-answers'])
+    let held = 0
+    const holdFirst = async (route) => {
+      held += 1
+      if (held === 1) await new Promise((resolve) => setTimeout(resolve, 3_000))
+      await route.continue().catch(() => undefined) // a call the page cancelled meanwhile has nothing to continue
+    }
+    const isDetail = (url) => url.pathname === DETAIL_CALL
+    await page.route(isDetail, holdFirst)
+    try {
+      const canvas = page.locator('[data-heatmap-page] canvas.maplibregl-canvas')
+      const pan = async () => {
+        await canvas.focus()
+        for (let i = 0; i < presses; i += 1) {
+          await page.keyboard.press('ArrowRight')
+          await page.waitForTimeout(350) // each press's own glide done before the next
+        }
+      }
+      const before = posted.length
+      await pan()
+      await until(() => posted.length > before, 10_000, 'a call for the panned view')
+      await pan()
+      state = await heatmapUntil(page, (found) => found.map === 'ready' && found.detail === 'ready'
+        && Number(found['detail-answers']) > answers, 30_000, 'the detailed lines of the panned view')
+    } finally {
+      await page.unroute(isDetail, holdFirst)
+    }
+    const cancelled = (cancelledDetail.get(size) ?? 0) - cancelledBefore
+    if (cancelled === 0) throw new Error('the call held back was not cancelled when the map moved on')
+    if (state['detail-drawn'] === '') throw new Error('panned, no detailed line is drawn')
+    if (lightUnderDetail(state) > 0) throw new Error(`panned, ${lightUnderDetail(state)} workouts drawn in detail have a light line drawn too`)
+    await noPositionKept(page, 'panned')
+    notes.push(`${size}: panned: ${posted.length} calls for the detailed lines in all, ${cancelled} cancelled by the page `
+      + `when the map moved on; ${Number(state['detail-answers'])} answers drawn`)
+    await shot(page, screens, size, 'heatmap-detail-panned')
+    // Zoomed out below 13: the light lines only.
+    zoom = Number(state.zoom)
+    for (let i = 0; i < 8 && zoom >= 13; i += 1) zoom = await zoomBy(page, size, 'out', 'a zoom out')
+    state = await heatmapUntil(page, (found) => found.map === 'ready' && found.detail === 'off', 15_000, 'the light lines again')
+    if (state['detail-drawn'] !== '' || Number(state['light-replaced']) !== 0 || state.drawn === '') {
+      throw new Error(`zoomed out, the map still draws detailed lines or no light ones (${state['detail-drawn'] === '' ? 'no' : 'some'} detailed, ${state['light-replaced']} replaced)`)
+    }
+    await noPositionKept(page, 'zoomed out')
+    await shot(page, screens, size, 'heatmap-detail-zoomed-out')
+    // Zoomed in fast to street level (16 or more: Shift and "+" on the focused map, twice, 2 zoom steps a press,
+    // the next press before the map has stood still: one call, for the small box), panned out of it: there too no
+    // light line of a workout drawn in detail (a light piece is longer than the box is wide), and a line clicked
+    // (tapped) opens its workout.
+    const before = Number(state['detail-answers'] ?? 0)
+    const canvas = page.locator('[data-heatmap-page] canvas.maplibregl-canvas')
+    await canvas.focus()
+    await page.keyboard.press('Shift+Equal')
+    await page.waitForTimeout(200)
+    await page.keyboard.press('Shift+Equal')
+    state = await heatmapUntil(page, (found) => found.map === 'ready' && found.detail === 'ready' && Number(found.zoom) >= 15.5
+      && Number(found['detail-answers']) > before, 30_000, 'the detailed lines at street level')
+    if (lightUnderDetail(state) > 0) throw new Error(`at street level, ${lightUnderDetail(state)} workouts drawn in detail have a light line drawn too`)
+    const streetAnswers = Number(state['detail-answers'])
+    for (let i = 0; i < presses; i += 1) {
+      await page.keyboard.press('ArrowLeft')
+      await page.waitForTimeout(350)
+    }
+    state = await heatmapUntil(page, (found) => found.map === 'ready' && found.detail === 'ready'
+      && Number(found['detail-answers']) > streetAnswers, 30_000, 'the detailed lines at street level, panned')
+    if (lightUnderDetail(state) > 0) throw new Error(`at street level panned, ${lightUnderDetail(state)} workouts drawn in detail have a light line drawn too`)
+    notes.push(`${size}: at street level (zoom ${state.zoom}), panned: ${state['detail-drawn'] === '' ? 0 : state['detail-drawn'].split(',').length} `
+      + 'workouts drawn in detail, none of them with a light line drawn too')
+    await noPositionKept(page, 'at street level')
+    await shot(page, screens, size, 'heatmap-detail-street')
+    const opened = await openALine(page, size)
+    await seen(page, `[data-workout-page="${opened}"]`, 'the page of a detailed line\'s workout')
+    await workoutSettled(page, opened)
+    // No request to the app carried a position in its address; the detailed lines' calls none in a query string.
+    const withPlace = urls.filter((url) => /\d\.\d{4,}/.test(url)).length
+    const detailQuery = urls.filter((url) => url.startsWith(DETAIL_CALL) && url !== DETAIL_CALL).length
+    if (withPlace > 0 || detailQuery > 0) throw new Error(`${withPlace} requests to the app had a number like a position in their address, ${detailQuery} detail calls a query string`)
+    notes.push(`${size}: ${urls.length} requests to the app during the step: none with a position in its address`)
+  } finally {
+    page.off('request', listen)
+    fixture('heatmap-years-restore', years.back1.join(','), years.back2.join(','))
+  }
+}
+
 async function walk(browser, base, size, screens) {
   const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
   await watch(context, base, size)
@@ -1733,6 +1978,7 @@ async function walk(browser, base, size, screens) {
   tracked(page)
   await workersListen(page)
   const step = async (name, action) => {
+    if (ONLY !== null && !ONLY.includes(name)) return
     currentStep = name
     try {
       await action()
@@ -1803,6 +2049,7 @@ async function walk(browser, base, size, screens) {
   await step('records', () => recordsPage(page, size, screens))
   await step('records check', () => recordsCheck(page, size, screens))
   await step('heatmap', () => heatmapPage(page, size, screens))
+  await step('heatmap detail', () => heatmapDetail(page, size, screens))
   await step('calendar', async () => {
     const today = todayInBudapest()
     await go(page, '/calendar')
@@ -2170,6 +2417,10 @@ async function main() {
     })
     started.browser = browser
     for (const size of Object.keys(SIZES)) await walk(browser, base, size, screens)
+    if (ONLY !== null) {
+      notes.push(`only these steps ran: ${ONLY.join(', ')}`)
+      return
+    }
     await pageFileGone(browser, base, chunk, { forGood: false }, screens)
     await pageFileGone(browser, base, chunk, { forGood: true }, screens)
     const empty = await startServer(env, EMPTY_ATHLETE)
@@ -2206,6 +2457,9 @@ if (crashed) {
   console.log(`\nFAILED (${failures.length}):`)
   for (const failure of failures) console.log(`  - ${failure}`)
   process.exitCode = 1
+} else if (ONLY !== null) {
+  console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
+  process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL')
 }

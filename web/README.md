@@ -455,8 +455,9 @@ It lives in `web/`, outside the package: the server never needs it, and the NAS'
   reader's `ValueError` (a bad scope, the first day after the last) is mapped per endpoint, not by a global
   handler.
 - A query parameter an operation doesn't name is **ignored**, not refused (Ninja's way, held by a test of the
-  heatmap): so a value that must not be in a URL is never asked for in one. A position (a map's box) would go
-  in a POST body, never a URL; no call takes one so far (review of 7c, S1).
+  heatmap): so a value that must not be in a URL is never asked for in one. A position (a map's box) goes in a
+  POST body, never a URL (review of 7c, S1): the one call that takes one is `POST heatmap/detail` (heatmap round
+  2), with the CSRF token and the origin check as every unsafe call.
 - A stored string that the contract's enum no longer names (a sport family the engine renamed, its scope, a
   form's reason: rows of an older engine, until the update) is left out of the answer, never a 500, and the
   answer logs one line with the fixed code `unknown_value`, what kind of value and how many, never the string
@@ -488,7 +489,8 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/records/check` (`records_check`) | the check of the records (swim records fix, part 2, below): `sports` (the sports checked: `swim`), `suspects` (the workouts whose all-time records or places look wrong, newest first: each `workout_id`, `sport`, `day`, `reasons` (codes: `watch_distance`, `far_ahead`: its records' together) and `records`: every all-time record it holds, and its 2nd and 3rd places that have a reason: `effort`, `place` (1: the record), `value`, `unit`, `race_clock_s`, `next_value` and `next_race_clock_s` (the record's: the all-time 2nd's), `reasons` (its own; empty: it looks right)), `left_out` (the workouts left out of the records, any sport, newest first: `workout_id`, `sport`, `day`), `pending`, `outdated` |
 | `GET /api/v1/streaks` (`streaks`) | the streaks for the athlete's today: `today`, `days_current`, `days_longest`, `weeks_current`, `weeks_longest` (each `length`, `first_day`, `last_day`), `today_counts`, `this_week_counts`, `pending`, `outdated` |
 | `GET /api/v1/totals?period=&count=&scope=` (`totals`) | the last `count` weeks, months or years up to the athlete's today, and the one after it when a workout is dated there already (a trip east), oldest first, **every one listed** (one without a workout as zeros): `period`, `scope`, `today`, `totals` (each `first_day`, `workouts`, `distance_m`, `moving_s`, `climb_m`, `load_points`, `without_points`), `pending`, `outdated`. `period` one of `week`, `month`, `year` (required); `count` 1 to 1000 (default 12); `scope` `all` (default) or `sport:<family>` |
-| `GET /api/v1/heatmap?year=&sport=` (`heatmap`) | one year's light (25 m) lines of the outdoor workouts anywhere in the world (step 7c, below; `display_read.heatmap`), oldest first: `year`, `sport` (null: every sport), `lines` (each `workout_id`, `sport`, `segments`: lists of `[longitude, latitude]` to 5 decimals, the training segments only, never a cut one), `points`, `capped`, and `pending`, `missing`, `outdated` of that year. `year` 1900 to 9998 (required; local days); `sport` a `Sport`. No box: a position never goes into a URL (a box sent anyway is ignored, as every query parameter an operation doesn't name) |
+| `GET /api/v1/heatmap?year=&sport=` (`heatmap`) | one year's light (25 m) lines of the outdoor workouts anywhere in the world, or every year's without a year (step 7c and heatmap round 2, below; `display_read.heatmap`), oldest first: `year` (null: every year), `sport` (null: every sport), `lines` (each `workout_id`, `sport`, `segments`: lists of `[longitude, latitude]` to 5 decimals, the training segments only, never a cut one), `points`, `capped`, and `pending`, `missing`, `outdated` of that year (of the whole history without one). `year` 1900 to 9998 (local days; optional); `sport` a `Sport`. No box: a position never goes into a URL (a box sent anyway is ignored, as every query parameter an operation doesn't name) |
+| `POST /api/v1/heatmap/detail` (`heatmap_detail`) | the detailed (3 m) lines of a zoomed-in map's box (heatmap round 2, below; `display_read.heatmap_detail`): takes `{"south": .., "west": .., "north": .., "east": .., "year": 2026 or null, "sport": "run" or null}` (degrees: latitudes -90 to 90, longitudes -360 to 360, JSON numbers only; `year` 1900 to 9998, null: every year; nothing else); answers `year`, `sport`, `box` (the box asked grown by a quarter of its size on every side: what the lines are clipped to), `lines` (as the GET's, each clipped to `box`: the pieces that meet it, every point a stored one), `points`, `capped` (the newest kept). A box spanning more than 0.2 of a degree either way: 422 `box_too_large`; south above north or west above east: 422 `box_refused` (on `north` or `east`); codes only, never a value sent |
 | `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second of the workout: 422 `window_refused` on the bound at fault (`last_s` not after `first_s` or after the workout's end; `first_s` at or after its end) |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
@@ -589,43 +591,99 @@ the one clock.
 - Both say `pending` and `outdated` (`fitness_read`'s state). A day sent is never in an error or a log (a
   test sends days of every refused shape).
 
-**The heatmap** (step 7c, phase C, `api/heatmap.py`; tests in `tests/training/test_api_heatmap.py`, on route
-rows planted as the reader's own tests plant them). Through `display_read.heatmap` only, asked for the whole
-world.
+**The heatmap** (step 7c, phase C, and heatmap round 2, `api/heatmap.py`; tests in
+`tests/training/test_api_heatmap.py` and `test_api_heatmap_detail.py`, on route rows planted as the readers' own
+tests plant them). Through `display_read.heatmap` (the light lines, asked for the whole world) and
+`display_read.heatmap_detail` (the detailed lines of a zoomed-in map's box) only.
 
-- **A year at a time** (our choice, plan item 58, over a cap on the whole history or paging): every answer is
-  one calendar year of local days, and the page shows a year. Measured on ten made-up years (2,904 workouts,
-  2,112 outdoor lines with 88,000 points: eight weeks of the made-up plan stored through the real path, their
-  rows copied a week at a time; the tests' own PostgreSQL, the dev box): the whole history at once 64 ms in the
-  reader and 2.2 MB as one answer; **one year 24 to 26 ms and 216 to 223 KB** (about 209 lines, 8,600 to 8,900
-  points), one year's runs 16 ms and 92 KB; 4 queries with the login's. A year bounds what one answer costs by
-  what one year holds, not by the length of the history. (Measured with 6 decimals: 5, below, send less.)
-- **A year is capped at 200,000 points** (`POINTS_MAX`, about 5 MB at the measured 25 bytes a point): the
+- **A year at a time, or every year** (our choice, plan item 58, over a cap on the whole history or paging; every
+  year since heatmap round 2): an answer is one calendar year of local days, or the whole history when no year is
+  asked (the page's "All years"; its default stays one year, the last workout's). Measured on ten made-up years
+  (2,904 workouts, 2,112 outdoor lines with 88,000 points: eight weeks of the made-up plan stored through the real
+  path, their rows copied a week at a time; the tests' own PostgreSQL, the dev box): the whole history at once 64
+  ms in the reader and 2.2 MB as one answer; **one year 24 to 26 ms and 216 to 223 KB** (about 209 lines, 8,600 to
+  8,900 points), one year's runs 16 ms and 92 KB; 4 queries with the login's. (Measured with 6 decimals: 5, below,
+  send less.) Every year on the route-store's ten years (below, "Ten years, measured", and the table here): 163,643
+  points, 82 % of the cap.
+- **An answer is capped at 200,000 points** (`POINTS_MAX`, about 5 MB at the measured 25 bytes a point): the
   newest lines are kept and the oldest left out, and the answer says so (`capped`). A size limit, not a promise
   that a year fits: the engine keeps an overview line under 2,000 points, so 100 workouts at that most fill it;
   the public samples average 93 points a line at 25 m (engine README, "The route line"), so a year of 400
-  outdoor workouts like them is about 37,000 points. Real years will show how near it comes.
-- **No box** (review of 7c, S1): the call takes a year and a sport and nothing else; it always reads the whole
-  world. A query string is a URL, and anything between the browser and the app (a tunnel's edge, a proxy, the
+  outdoor workouts like them is about 37,000 points, and **ten such years would be about 370,000: "All years"
+  will likely be capped on a real history** (its oldest lines left out, the page says so). Real years will show how
+  near it comes.
+- **No box in a URL** (review of 7c, S1): the GET takes a year and a sport and nothing else; it always reads the
+  whole world. A query string is a URL, and anything between the browser and the app (a tunnel's edge, a proxy, the
   development server's request lines) may log a whole URL, while Django logs only paths. A box sent anyway is
-  ignored, as every query parameter an operation doesn't name (a test holds it: the answer is the whole
-  world's, and none of the box's numbers is in it or a log). **A box, if a page ever needs one, goes in a POST
-  body, never a URL.** The reader keeps its box (`checked_box`, `meeting`, with their tests) for that day.
-- **Points to 5 decimals** of a degree (about a metre; the line is simplified to 25 m), rounded on the way
-  out: the stored line has the engine's 6 (`display/route.py`'s `DECIMALS`, for a workout's 3 m line), which
-  the heatmap doesn't need. No change to the engine or the stored line (review of 7c, C6).
-- **Positions.** The answer holds where the athlete trains and goes to the heatmap page only: `no-store` (the
-  API's header), nothing logs it, and a refused request answers codes only. The page asks for a year and
-  nothing else (no box: a position never goes into an address, not even a call's).
+  ignored, as every query parameter an operation doesn't name (a test holds it: the answer is the whole world's,
+  and none of the box's numbers is in it or a log). **The box goes in a POST body, never a URL**: the detailed
+  lines' call.
+- **The detailed lines** (heatmap round 2, `POST heatmap/detail`): zoomed in, the light line (25 m, made for zoom
+  12, where it is two pixels) shows its corners. From **zoom 13** on (four pixels there), once the map has stood
+  still a quarter of a second, the page asks for its view's box and draws the answer in place of the light lines
+  where the answer covers (the page cuts both at the answer's box: detailed inside, light outside, meeting at the
+  edge); below 13, and outside the answer, the light lines (`ui/src/map/HeatmapMap.tsx`, `ui/README.md`). The
+  answer is each outdoor workout's stored 3 m `detail` line, training segments only, **clipped** to the box grown
+  by a quarter of its size on every side (so the lines don't end at the screen's edge while it pans): the runs of
+  its pieces (point to next point) whose own box meets the grown box, by `meeting`'s rule (modulo 360), so every
+  point sent is a stored one, a piece that crosses the box with both ends outside is kept, and a line that leaves
+  and comes back is two parts (`display_read.clipped`). Same sport and day rules as the light lines. **One query**
+  (two with a year: the home zone): the filter on the stored box first, newest first, at most 1,001 rows, so a
+  detail line is loaded only for a workout whose box meets the box asked (a test runs the query again and counts
+  its rows); the detail is read as text and parsed one line at a time, so the rows past a cap cost no parsing (a
+  `::text` cast in SQL made the database write the text of every meeting row before sorting: twice the time).
+  **Bounded three ways:** a box over 0.2 of a degree either way is refused (`box_too_large`: twice the frame's
+  widest map at zoom 13; the page shrinks a larger view, a tilted one, to the limit around its middle first); at
+  most **1,000 lines** are read and **80,000 points** answered (about 1.7 MB as the API writes it, 0.4 MB
+  gzipped), the newest first (`capped`; the page leaves the others light and says "the newest are drawn in detail,
+  the others stay light"). No new stored line, no migration, no engine change: the clip happens on the way out.
+- **Measured** (heatmap round 2; the route-store's ten made-up years: 2,347 outdoor lines, 1.1 million detail
+  points and 163,643 light ones, a home area where most workouts start and four trip places; through the real calls,
+  the login check, Ninja and its renderer included, best of 3, of 5 for the GETs (single runs of the slowest detail
+  call ranged from 400 to 570 ms); the asked box is the view at that zoom, 1152 x 576 pixels on a
+  desktop, 390 x 448 on a phone):
+
+  | Call | Time | Lines | Points | JSON | gzipped | Capped |
+  |---|---|---|---|---|---|---|
+  | GET, every year | 531 ms | 2,347 | 163,643 | 3.5 MB | 1.0 MB | no |
+  | GET, one year | 40 ms | 235 | 16,279 | 352 KB | 105 KB | no |
+  | detail, home, zoom 13, desktop, one year | 80 ms | 165 | 16,842 | 359 KB | 86 KB | no |
+  | detail, home, zoom 13, desktop, every year | 423 ms | 781 | 79,958 | 1.7 MB | 405 KB | yes (points) |
+  | detail, home, zoom 13, phone, one year | 52 ms | 104 | 5,582 | 122 KB | 28 KB | no |
+  | detail, home, zoom 13, phone, every year | 401 ms | 756 | 42,128 | 918 KB | 209 KB | yes (lines read) |
+  | detail, home, zoom 16, desktop, every year | 284 ms | 294 | 4,733 | 115 KB | 23 KB | no |
+  | detail, a trip place, zoom 13, desktop, one year | 10 ms | 7 | 488 | 11 KB | 3 KB | no |
+  | detail, a trip place, zoom 13, desktop, every year | 39 ms | 75 | 7,983 | 170 KB | 41 KB | no |
+
+  Every detailed answer is under about half a second and under 2 MB; a year (the page's default) under 0.1 s.
+  Where the time goes at home over every year (a profile of one run, about 490 ms then): the query 69 ms
+  (1,001 rows), parsing 834 lines 129 ms, the clip about 50 ms, rounding and the answer's objects 132 ms,
+  Ninja's check of the answer and its rendering about 110 ms. Near home nearly every line passes through the
+  box, so the cost is parsing whole lines: what sets the 1,000-line cap. A coarser third stored line (10 m:
+  45 % of the 3 m line's points on the public samples) would parse about half as much and let more lines in under
+  the same time; **parked, not built** (it needs a migration and a recompute). The GET of every year spends
+  about 400 of its 531 ms on rounding and rendering 163,643 points, not in the reader; while a line is
+  pending, the page asks for it again every 30 s (3.5 MB each time on these ten years).
+- **Points to 5 decimals** of a degree (about a metre), rounded on the way out: the stored lines have the engine's
+  6 (`display/route.py`'s `DECIMALS`, for a workout's 3 m line), which the heatmap doesn't need. No change to the
+  engine or the stored lines (review of 7c, C6).
+- **Positions.** Both answers hold where the athlete trains and go to the heatmap page only: `no-store` (the API's
+  header), nothing logs them, and a refused request answers codes only, never a value sent (a test sends marked
+  numbers and looks for them in the answers and the log). The page's address holds the year (`all` for every
+  year) and the sport, never a place; the detailed lines' query key holds the box in memory only (TanStack's cache,
+  never storage), dropped when nothing shows it; a call the map no longer needs is cancelled. Neither Django's
+  logging (its root logger is at `WARNING`) nor PostgreSQL's (no `log_min_duration_statement`; ops sets
+  `log_min_error_statement = panic` on the app's role) writes the box of the detail query.
 - `pending` and `missing` are the route's (above): a workout without a line is `pending` while a recompute of
   the athlete waits or runs (the page asks again, every 30 seconds: the frame's freshness answer asks every 5,
   and when its pending state clears every page's data is asked again), `missing` otherwise (the next update
   makes it: the page doesn't ask again); `outdated`: a line of another version, drawn as it is. **All three are
-  of the year asked** (review of 7c, S4: a line missing in 2017 says nothing about 2026), its workouts chosen as
-  the lines are: by their start with two days to spare, then by their local day (every sport: a workout without
-  its line has no sport of the heatmap yet).
-- The `sport` parameter is for other callers: the page filters the year's lines by sport itself (a sport is a
-  change of filter, not a call).
+  of the year asked** (review of 7c, S4: a line missing in 2017 says nothing about 2026), of the whole history
+  without one, its workouts chosen as the lines are: by their start with two days to spare, then by their local day
+  (every sport: a workout without its line has no sport of the heatmap yet). The detailed answer has no flags of its
+  own: the light one's notices stay on the page.
+- The GET's `sport` parameter is for other callers: the page filters the light lines by sport itself (a sport is a
+  change of filter, not a call). The detailed call takes the page's sport, so it answers only what is drawn.
 
 **A pool swim's two clocks** (the swim records fix, part 1; `engine/README.md`, "Best efforts by distance").
 A pool swim with lengths has its distance efforts on swim time (the effort's value: the rests at the wall left
@@ -1488,8 +1546,15 @@ and records jobs run once after.
   workout has no route row, as `route`'s do (a recompute alive or not), `outdated` that a row is of another
   version (drawn as it is): of the workouts of the days asked when `first` or `last` is given (chosen as the
   lines are; review of 7c, S4), of the athlete's whole history otherwise. Two queries, three with days. Its
-  endpoint sends one year at a time, of the whole world (step 7c, "The heatmap" above). **It never loads a detail line**: the query names its columns, and a test runs it under a
+  endpoint sends one year at a time, or every year, of the whole world (step 7c and heatmap round 2, "The
+  heatmap" above). **It never loads a detail line**: the query names its columns, and a test runs it under a
   database role that may not read `detail`.
+- `heatmap_detail(athlete, box, *, sport=None, first=None, last=None, max_lines=1000, max_points=80000)`
+  (heatmap round 2): the detail lines of the same workouts, each clipped to `box` (`clipped`: the runs of its
+  pieces whose own box meets it, every point a stored one), newest first, at most `max_lines` lines read and
+  `max_points` points kept (`capped` says one was left out), oldest first. The filter on the stored box runs
+  first, in SQL, so `detail` is loaded only for workouts whose box meets `box`; each line is parsed only when the
+  caps reach it. One query, two with days. Its endpoint is `POST heatmap/detail` ("The heatmap" above).
 - `chart(athlete, activity_id, *, max_points=1000, first_s=0, last_s=None)`: the engine's `chart_of` on the
   workout's stored streams, worked out as its rows are (`processing.worked_out_as`: the sport override
   counts); a page that zooms in asks again with a window. **No table** (part 1: 2 ms). `problem` is a fixed
@@ -1527,9 +1592,9 @@ PostgreSQL; a scratch run on the dev box):
 | One workout's route (the longest: 847 detail points) | 1.7 ms |
 | A 10-hour ride's chart, end to end | 12 ms (8 ms reading its 2 MB streams file, 1.6 ms `chart_of`); 103 kB of JSON |
 
-**What only real data will show:** how big ten real years of lines are (7c sends a year at a time: "The
-heatmap" above); how many
-segments auto-pause makes; whether the 20 km around home holds nearly everything, as here.
+**What only real data will show:** how big ten real years of lines are (7c sends a year at a time; heatmap round
+2 also every year, capped at 200,000 points, and the detailed lines of a zoomed-in box: "The heatmap" above); how
+many segments auto-pause makes; whether the 20 km around home holds nearly everything, as here.
 
 ### The Strava importer (parts 1 and 2)
 
@@ -2118,7 +2183,20 @@ no box (S1: a box sent is ignored, the answer the whole world's, none of its num
 the contract names `year` and `sport` only); every parameter bounded, no value sent in the answer or the log;
 points to 5 decimals; `pending`, `missing` and `outdated` as the route's, of the year asked (S4: New Year's Eve
 abroad counts in its own year); a line of a sport no longer known left out and logged (C3); the cap keeping
-the newest lines; another athlete's lines never shown; the queries (at most 4, none naming `detail`).
+the newest lines; another athlete's lines never shown; the queries (at most 4, none naming `detail`). Heatmap
+round 2: no year is every year (the whole history's lines and flags, at most 3 queries).
+
+The heatmap's detailed lines (heatmap round 2: `test_training_heatmap_detail.py` and `test_api_heatmap_detail.py`,
+a few seconds, on made-up lines at sea): a line clipped in parts of stored points (in, out, back in; a piece
+across the box with both ends outside kept), the clip against a plain rule of its own on random wandering lines
+past 180 and boxes a turn away; outdoor training lines of the sport and the local days asked only; newest first
+under both caps; the one query that reads `detail` run again and its rows counted (only workouts whose box meets),
+one query or two with days; the overview reader still never naming `detail`. The call: the reader's answer for
+the box grown by the margin (also near the pole), the box never in the URL (a GET is a 405, a query string
+changes nothing), every refusal at its field with its code and no value sent in the answer or the log (marked
+numbers), no position logged, both caps, a sport no longer known left out and logged, another athlete's lines
+never shown, the queries (at most 3, one naming `detail`), the contract (a POST, its box in the body, nothing in
+the URL) and the limits against the page's widest map.
 
 The records (`test_training_records.py`, `test_training_records_read.py`, about 17 s): after every kind of
 change (an import, older history, a deleted activity and its re-import, a best-efforts row removed, a sport
@@ -2285,7 +2363,8 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   step 7.0, with their query counts.
 - `training/test_training_routes.py` and `training/test_training_display_read.py` (the route-line step): the
   route lines stored, kept up to date and read (one workout's route, the heatmap, the chart), with their query
-  counts.
+  counts. `training/test_training_heatmap_detail.py` and `training/test_api_heatmap_detail.py` (heatmap round 2):
+  the heatmap's detailed lines, read and called.
 - Step 7a: `test_api_workouts.py` (the three endpoints: what they hold, the bounds of what they take, each week's
   totals equal to the sum of the workouts the same answer lists, query counts), `training/test_training_calendar_read.py`
   (the grid, the week totals and how they compare with the records' totals), `training/test_training_freshness_read.py`

@@ -1313,12 +1313,19 @@
             "in": "query",
             "name": "year",
             "schema": {
-              "maximum": 9998,
-              "minimum": 1900,
-              "title": "Year",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "maximum": 9998,
+                  "minimum": 1900,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Year"
             },
-            "required": true
+            "required": false
           },
           {
             "in": "query",
@@ -1378,10 +1385,73 @@
             }
           }
         },
-        "description": "The outdoor workouts of ``year`` (local days), one ``sport`` or all, anywhere in the world.\n``pending``, ``missing`` and ``outdated`` are of that year (every sport).",
+        "description": "The outdoor workouts of ``year`` (local days; None: every year), one ``sport`` or all, anywhere in the\nworld. ``pending``, ``missing`` and ``outdated`` are of that year (every sport), of the whole history\nwithout one.",
         "tags": [
           "heatmap"
         ]
+      }
+    },
+    "/api/v1/heatmap/detail": {
+      "post": {
+        "operationId": "heatmap_detail",
+        "summary": "Heatmap Detail",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeatmapDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The detailed (3 m) lines of the outdoor workouts of ``year`` (local days; None: every year), one\n``sport`` or all, that pass through the box asked, clipped to it grown by a margin (``box`` in the\nanswer), the newest first as far as the caps go (``capped``: some left out). The box comes in the body,\nnever a URL; a box refused answers codes only.",
+        "tags": [
+          "heatmap"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeatmapDetailIn"
+              }
+            }
+          },
+          "required": true
+        }
       }
     }
   },
@@ -4181,11 +4251,18 @@
         "type": "object"
       },
       "Heatmap": {
-        "description": "The light (25 m) lines of one year's outdoor workouts (``display_read.heatmap``), oldest first.\nPositions: where the athlete trains; this answer is the one door they leave the server through, to the\nheatmap page.",
+        "description": "The light (25 m) lines of one year's outdoor workouts, or of every year's (``display_read.heatmap``),\noldest first. Positions: where the athlete trains; this answer and the detailed one (``HeatmapDetail``)\nare the doors they leave the server through, to the heatmap page.",
         "properties": {
           "year": {
-            "title": "Year",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
           },
           "sport": {
             "anyOf": [
@@ -4268,6 +4345,150 @@
           "segments"
         ],
         "title": "HeatmapLine",
+        "type": "object"
+      },
+      "HeatmapBox": {
+        "description": "A box in degrees: south, west, north, east (east may be past 180, across the date line).",
+        "properties": {
+          "south": {
+            "title": "South",
+            "type": "number"
+          },
+          "west": {
+            "title": "West",
+            "type": "number"
+          },
+          "north": {
+            "title": "North",
+            "type": "number"
+          },
+          "east": {
+            "title": "East",
+            "type": "number"
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east"
+        ],
+        "title": "HeatmapBox",
+        "type": "object"
+      },
+      "HeatmapDetail": {
+        "description": "The detailed (3 m) lines of the outdoor workouts that pass through a zoomed-in map's box, each clipped\nto ``box`` (``display_read.heatmap_detail``: the pieces that meet it, every point a stored one), oldest\nfirst. Positions: where the athlete trains, to the heatmap page only.",
+        "properties": {
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "box": {
+            "$ref": "#/components/schemas/HeatmapBox"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/HeatmapLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "points": {
+            "title": "Points",
+            "type": "integer"
+          },
+          "capped": {
+            "title": "Capped",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "sport",
+          "box",
+          "lines",
+          "points",
+          "capped"
+        ],
+        "title": "HeatmapDetail",
+        "type": "object"
+      },
+      "HeatmapDetailIn": {
+        "additionalProperties": false,
+        "description": "A zoomed-in heatmap's view (heatmap round 2): its box in degrees, the year (None: every year) and the\nsport (None: every sport). In the body of a POST, never in a URL: a position never goes into an address.\nNumbers only (strict: ``true`` or ``\"10\"`` is refused); nothing else (an unknown field is refused).",
+        "properties": {
+          "south": {
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "South",
+            "type": "number"
+          },
+          "west": {
+            "maximum": 360.0,
+            "minimum": -360.0,
+            "title": "West",
+            "type": "number"
+          },
+          "north": {
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "North",
+            "type": "number"
+          },
+          "east": {
+            "maximum": 360.0,
+            "minimum": -360.0,
+            "title": "East",
+            "type": "number"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "maximum": 9998,
+                "minimum": 1900,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east"
+        ],
+        "title": "HeatmapDetailIn",
         "type": "object"
       }
     }

@@ -14,7 +14,9 @@
 // unreachable server is then a plain ServerUnreachable, the page keeps the answer it has and the next tick
 // asks again; one tunnel error page during a poll must not reload the tab (and lose what is typed in a
 // dialog). The page's own calls (a page load, a save) still reload. Never an empty list. Every other error is
-// an ApiError with the API's fixed `code`.
+// an ApiError with the API's fixed `code`. A call made with a `signal` that the page then aborts (a stale request:
+// heatmap round 2's detailed lines while the map moves on) fails with the browser's own AbortError, never as an
+// unreachable server: nothing is reloaded or shown for it.
 
 const JSON_TYPE = 'application/json'
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -133,8 +135,8 @@ export function installReloadGuards(): void {
 }
 
 /** How a call is made. `background`: a poll (an answer the page already shows asked again): an unreachable
- * server never reloads the page for it. */
-export type RequestOptions = { background?: boolean }
+ * server never reloads the page for it. `signal`: the page may cancel the call (its abort comes back as it is). */
+export type RequestOptions = { background?: boolean; signal?: AbortSignal }
 
 function unreachable(reason: string, options: RequestOptions): never {
   if (leaving) throw new ServerUnreachable(reason)
@@ -154,6 +156,7 @@ async function token(): Promise<string> {
 async function send<T>(method: string, path: string, body: unknown, options: RequestOptions): Promise<T> {
   const headers: Record<string, string> = { Accept: JSON_TYPE, 'X-Requested-With': 'XMLHttpRequest' }
   const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store' }
+  if (options.signal !== undefined) init.signal = options.signal
   if (!SAFE.has(method)) {
     headers['X-CSRFToken'] = await token()
     headers['Content-Type'] = JSON_TYPE
@@ -162,7 +165,8 @@ async function send<T>(method: string, path: string, body: unknown, options: Req
   let response: Response
   try {
     response = await fetch(path, init)
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted === true) throw error // cancelled by the page: not the server's doing
     return unreachable('no answer from the server', options)
   }
   if (response.status === 401) return unreachable('the login ran out', options)
@@ -176,7 +180,8 @@ async function send<T>(method: string, path: string, body: unknown, options: Req
   let data: unknown
   try {
     data = await response.json()
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted === true) throw error
     return unreachable('an answer that isn\'t JSON', options)
   }
   if (!response.ok) {

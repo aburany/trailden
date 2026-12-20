@@ -48,7 +48,6 @@ SAMPLE_QUERY_VALUES = {
     "fitness_chart": {"first": "2026-03-01", "last": "2026-03-31"},
     "fitness_day": {"day": "2026-03-02"},
     "totals": {"period": "week"},
-    "heatmap": {"year": "2026"},
     "probe_finite": {"value_m": "1.5"},  # the probe API's (api_probe_urls.py)
     "probe_day": {"on": "2026-03-02"},
 }
@@ -142,7 +141,7 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "fitness", "get"), (API + "fitness/day", "get"), (API + "records", "get"),
                      (API + "records/new", "get"), (API + "records/check", "get"), (API + "streaks", "get"),
                      (API + "totals", "get"),
-                     (API + "heatmap", "get")}
+                     (API + "heatmap", "get"), (API + "heatmap/detail", "post")}
 
 
 def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> None:
@@ -165,7 +164,7 @@ def test_the_walk_fills_every_required_query_parameter_and_fails_without_a_sampl
     with pytest.raises(LookupError, match=r"\['year'\]"):
         query_of(operation, {"x": {"sport": "run"}})
     real = {op.operation_id: op.url for op in operations()}
-    assert real["heatmap"] == API + "heatmap?year=2026"
+    assert real["heatmap"] == API + "heatmap"  # the year is optional (heatmap round 2: none is every year)
     assert real["fitness_chart"] == API + "fitness?first=2026-03-01&last=2026-03-31"
     probe = {op.operation_id: op.url for op in operations_of(probe_api, PROBE)}
     assert probe["probe_day"] == PROBE + "day?on=2026-03-02"
