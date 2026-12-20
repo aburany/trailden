@@ -598,6 +598,23 @@ lock_failure() {
     return 1
 }
 
+# name_leftovers SCRIPT: the unpacked folders of earlier runs of import.sh and inventory.sh (named by a UTC time stamp, as
+# they name them) that are still there: how many, and the one line that deletes them. SCRIPT ("import" or "inventory") is
+# the first word of the line. The scripts call it at their start, holding the inventory lock with no import or inventory
+# unit running: a stopped or hung-up run may have left files, and nobody may have read what it said. Not deleted here: see
+# the callers.
+name_leftovers() {
+    local LC_ALL=C script=$1 name listing
+    local -a left=()
+    listing=$(as_app find "$UNPACKED_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' </dev/null 2>/dev/null) || return 0
+    while IFS= read -r name; do
+        if [[ $name =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then left+=("$UNPACKED_DIR/$name"); fi
+    done < <(sort <<<"$listing")
+    ((${#left[@]} > 0)) || return 0
+    echo "$script: unpacked folders left from an earlier run (it was stopped or killed, its ssh session dropped, or it had --keep): ${#left[@]}. They hold your exports."
+    echo "Delete them when no import or inventory is running: rm -r ${left[*]}"
+}
+
 # The program read_bounded runs (python3 -I: isolated, it reads no module from the folder it is run in).
 readonly READ_PROGRAM='
 import os, stat, sys

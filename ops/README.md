@@ -51,7 +51,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/run/trailden/trailden-update.lock`, `trailden-db.lock`, `trailden-bootstrap.lock`, `trailden-inventory.lock` | one update or check at a time (a restore takes this one too); one backup, restore or restore test at a time; one bootstrap at a time (an update holds this one too, from before it changes anything until it is done); one inventory at a time. The folder `/run/trailden` is made by the scripts for root alone when it is missing (after every boot): a lock file in a folder the app user can write (`/run/lock`) could be a link it planted. A folder that is there is looked at first and never put right: if it is a link, not root's own, or writable by anybody else, the script says it can't use it (exit 1); "busy" is exit 75. The lock files are root's alone too, and no program that root starts as the app user gets a descriptor on one (see "What root starts as the app user") | root, 700 (files 600) |
 | `/srv/training/inbox` | NAS dataset: your exports. The app can read but never write | NAS ACL |
 | `/srv/training/data` | NAS dataset: the app's files and the nightly database dump | training, 750 |
-| `/srv/training/data/unpacked/<UTC time>/`, `<UTC time>.inventory.txt`, `.inventory.json` | what `inventory.sh` unpacked, and its report, next to it. Yours to delete. `import.sh` unpacks here too and removes its folder when it is done (`--keep` keeps it) | training, 750 |
+| `/srv/training/data/unpacked/<UTC time>/`, `<UTC time>.inventory.txt`, `.inventory.json` | what `inventory.sh` unpacked, and its report, next to it. Yours to delete: `inventory.sh` and `import.sh` both name the folders they find here at their start (`unpacked folders left from an earlier run ...: N`, and the `rm -r` line that deletes them), and never delete one. `import.sh` unpacks here too and removes its folder when it is done (`--keep` keeps it) | training, 750 |
 | `/var/log/training-bootstrap.log` | output of apt, uv and the database tools during setup | root, 600 |
 
 The three logs in `/var/log` (`training-update.log`, `training-backup.log`, `training-bootstrap.log`) are never rotated:
@@ -729,6 +729,13 @@ rules of the unpacking and of the report are in `engine/README.md`, "Archives an
 before you paste it: it shows CSV column names and JSON keys that are generic English words from a fixed list (see "What
 still passes" there).
 
+If your ssh session drops while it runs (a hang-up), the script does what Ctrl-C does: it stops the unit. Then it says so,
+and where the unpacked folder is, if the terminal still takes it, and ends with exit 129. The unpacked folder stays, as after
+Ctrl-C (an inventory keeps its files on purpose). Nobody may read that message, so the next `ops/inventory.sh` or
+`ops/import.sh` names every unpacked folder it finds at its start (`unpacked folders left from an earlier run ...: N`, and
+the `rm -r` line that deletes them) and deletes none: delete them when you are done with the report. The line also names
+the folder of an inventory that ended well, which you are to delete yourself.
+
 What only the NAS can prove: that every sandbox property is accepted inside the Incus container and that Python, numpy and
 the FIT SDK still run under them (the web and worker units already use most of the hardening lines on the NAS;
 `InaccessiblePaths`, `RestrictAddressFamilies`, `MemorySwapMax` and `LimitCORE` are new here, and the tests only check
@@ -1141,7 +1148,7 @@ import.
 - Keep the ssh session up until the end. If it drops, or you press Ctrl-C: in steps 1 and 2 the script stops and
   removes what it unpacked. In step 3 the import goes on without the terminal (it is a unit of its own), but its
   report is lost: when it has ended (`systemctl is-active trailden-import-both` says `inactive`), print it again
-  with `ops/manage.sh merge_audit`. The folders it read stay; the next run of `ops/import.sh` names them
+  with `ops/manage.sh merge_audit`. The folders it read stay; the next run of `ops/import.sh` or `ops/inventory.sh` names them
   (`unpacked folders left from an earlier run ...: N`, and the `rm -r` line that deletes them): delete them once no
   import runs.
 - Type the `ops/manage.sh` arguments exactly as they are written here. `ops/manage.sh` runs the command through

@@ -3,11 +3,14 @@ the engine's inventory command through it (the program is real; systemd-run is a
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -332,3 +335,228 @@ def test_the_engine_gets_the_path_on_standard_input_and_never_on_a_command_line(
     for marker in ("Zorbald", "quixley", f"{box.inbox}/"):  # the inbox folder itself is a sandbox line
         assert marker not in box.calls()[0], marker
         assert marker not in result.stdout + result.stderr, marker
+
+
+# ------------------------------------------------------------------ a dropped ssh session (final check 3, S3)
+
+# A stand-in for systemd-run whose unpacking is slow, as in test_import_script.py: the unit runs in a
+# session of its own, so it goes on when systemd-run itself is ended by the hang-up. Only the script's own
+# "systemctl stop" ends it (the sandbox's systemctl stops a unit by the pid noted here). It makes the folder
+# it was given (--into) and touches "unpacking" in $FAKE_STATE once the unit is running.
+SLOW_UNPACK_UNIT = r"""#!/bin/bash
+echo "systemd-run $*" >>"$FAKE_STATE/calls"
+unit="" into="" previous=""
+for word in "$@"; do
+    [[ $word == --unit=* ]] && unit=${word#--unit=}
+    [[ $previous == --into ]] && into=$word
+    previous=$word
+done
+record=$FAKE_STATE/unit-$unit.service
+setsid --fork bash -c \
+    'echo $$ >"$1.pid"; mkdir -p "$2"; touch "$2/partly-unpacked" "$3/unpacking"; exec sleep 30' \
+    _ "$record" "$into" "$FAKE_STATE"
+until [[ -s $record.pid ]]; do sleep 0.02; done
+while [[ -s $record.pid ]] && kill -0 "$(<"$record.pid")" 2>/dev/null; do sleep 0.05; done
+exit 1
+"""
+
+
+def stop_the_run(box: Box, args: list[str], ready: Path, sig: signal.Signals, *,
+                 terminal_gone: bool = False) -> tuple[int, str]:
+    """inventory.sh ARGS until the file READY is there, then SIG to its whole process group, as the terminal
+    sends it. With ``terminal_gone`` its output is a terminal (a pty) that is hung up before the signal: every
+    print after that fails (EIO), as after a dropped ssh session. Returns the exit code and what it printed.
+    (The same helper as test_import_script.py's, for this script.)"""
+    command = [str(OPS / "inventory.sh"), *args]
+    said = b""
+    if terminal_gone:
+        master, slave = os.openpty()
+        process = subprocess.Popen(command, env=box.sandbox.env(), stdin=subprocess.DEVNULL, stdout=slave,  # noqa: S603
+                                   stderr=slave, start_new_session=True)
+        os.close(slave)
+        os.set_blocking(master, False)
+    else:
+        process = subprocess.Popen(command, env=box.sandbox.env(), stdout=subprocess.PIPE,  # noqa: S603
+                                   stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not ready.exists():
+            assert time.monotonic() < deadline, "the moment never came"
+            assert process.poll() is None, said
+            if terminal_gone:
+                with contextlib.suppress(BlockingIOError):
+                    said += os.read(master, 65536)  # keep the terminal's buffer from filling up
+            time.sleep(0.05)
+        if terminal_gone:
+            os.close(master)  # the terminal goes away first
+            os.killpg(process.pid, sig)
+            process.wait(timeout=30)
+        else:
+            os.killpg(process.pid, sig)
+            out, _ = process.communicate(timeout=30)
+            said = out
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    return process.returncode, said.decode()
+
+
+def stop_left_units(box: Box) -> None:
+    """A unit of the slow stand-in that is still running (an old script would leave it): stopped, so that no
+    test leaves one."""
+    for record in box.sandbox.fake.glob("unit-*.pid"):
+        with contextlib.suppress(ValueError, ProcessLookupError):
+            os.killpg(int(record.read_text()), signal.SIGKILL)
+
+
+def stamps(box: Box) -> list[Path]:
+    if not box.unpacked.exists():
+        return []
+    return sorted(p for p in box.unpacked.iterdir() if re.fullmatch(r"\d{8}T\d{6}Z", p.name))
+
+
+def hang_up_during_the_unpacking(box: Box, *, terminal_gone: bool = False) -> tuple[int, str]:
+    box.put("one.zip")
+    write_script(box.sandbox.bin / "systemd-run", SLOW_UNPACK_UNIT)
+    try:
+        return stop_the_run(box, ["1"], box.sandbox.fake / "unpacking", signal.SIGHUP,
+                            terminal_gone=terminal_gone)
+    finally:
+        stop_left_units(box)
+
+
+def test_a_hang_up_during_the_unpacking_stops_its_unit_and_ends_with_129(box: Box) -> None:
+    """Final check 3, S3: a dropped ssh session (HUP) is a stop like Ctrl-C: the unit (it would go on) is
+    stopped. The unpacked folder stays, as after Ctrl-C, and the script says so. Exit 129."""
+    code, out = hang_up_during_the_unpacking(box)
+    assert code == 129, out
+    assert "systemctl stop trailden-inventory.service" in box.sandbox.calls()
+    assert not list(box.sandbox.fake.glob("unit-*.pid"))  # the unit was stopped
+    [stamp] = stamps(box)
+    assert (stamp / "partly-unpacked").is_file()  # kept: inventory keeps its files on purpose
+    assert "inventory: stopped." in out
+    assert f"still in {stamp}: delete them when you are done: rm -r {stamp}" in out
+    assert "FAILED" not in out  # no report of a failed run: it was stopped
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_ctrl_c_and_terminate_stop_the_unit_too(box: Box, sig: signal.Signals) -> None:
+    """What a hang-up does after it (the unit is stopped) is what these two have always done."""
+    box.put("one.zip")
+    write_script(box.sandbox.bin / "systemd-run", SLOW_UNPACK_UNIT)
+    try:
+        code, out = stop_the_run(box, ["1"], box.sandbox.fake / "unpacking", sig)
+    finally:
+        stop_left_units(box)
+    assert code != 0, out
+    assert "systemctl stop trailden-inventory.service" in box.sandbox.calls()
+    assert not list(box.sandbox.fake.glob("unit-*.pid"))
+    [stamp] = stamps(box)
+    assert f"rm -r {stamp}" in out
+
+
+def test_a_hang_up_on_a_terminal_that_is_gone_still_stops_the_unit(box: Box) -> None:
+    """After a dropped ssh session a print to the terminal fails (EIO). The stop must still stop the unit and
+    must not turn into a failure of its own (exit 129, not 1)."""
+    code, said = hang_up_during_the_unpacking(box, terminal_gone=True)
+    assert code == 129, said
+    assert "systemctl stop trailden-inventory.service" in box.sandbox.calls()
+    assert not list(box.sandbox.fake.glob("unit-*.pid"))
+    assert len(stamps(box)) == 1  # the folder stays
+
+
+def test_a_second_hang_up_does_not_cut_the_stop_short(box: Box) -> None:
+    """The handler ignores further signals: a run that is hung up twice still stops the unit and says where
+    the files are."""
+    box.put("one.zip")
+    write_script(box.sandbox.bin / "systemd-run", SLOW_UNPACK_UNIT)
+    # A systemctl that is slow to stop, so that the second signal arrives while the handler works.
+    real = box.sandbox.bin / "systemctl"
+    slow = box.sandbox.bin / "systemctl-real"
+    real.rename(slow)
+    write_script(real, "#!/bin/bash\n"
+                       '[[ $1 == stop ]] && touch "$FAKE_STATE/stopping" && sleep 1\n'
+                       f'exec {slow} "$@"\n')
+    command = [str(OPS / "inventory.sh"), "1"]
+    process = subprocess.Popen(command, env=box.sandbox.env(), stdout=subprocess.PIPE,  # noqa: S603
+                               stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not (box.sandbox.fake / "unpacking").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGHUP)
+        while not (box.sandbox.fake / "stopping").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        os.killpg(process.pid, signal.SIGHUP)
+        os.killpg(process.pid, signal.SIGTERM)
+        out, _ = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        stop_left_units(box)
+    assert process.returncode == 129, out
+    assert not list(box.sandbox.fake.glob("unit-*.pid"))
+    [stamp] = stamps(box)
+    assert f"rm -r {stamp}" in out.decode()
+
+
+# ------------------------------------------------------------------ what an earlier run left is named
+
+NAMED = ("inventory: unpacked folders left from an earlier run (it was stopped or killed, its ssh session "
+         "dropped, or it had --keep): {count}. They hold your exports.")
+
+
+def test_folders_an_earlier_run_left_are_named_at_the_next_run_and_kept(box: Box) -> None:
+    """Holding the lock, with no inventory or import unit running, the next run names the stamped folders an
+    earlier run left (how many, and one line that deletes them) before it unpacks, and deletes none."""
+    make_archive(box, "export.zip")
+    left = [box.unpacked / "20990101T000000Z", box.unpacked / "20990101T000001Z"]
+    for folder in left:
+        folder.mkdir(parents=True)
+        (folder / "activities.csv").write_text("an earlier run's export")
+    (box.unpacked / "notes").mkdir()  # not a stamp: never named, never touched
+    result = box.run("1")
+    assert result.returncode == 0, result.stdout
+    out = result.stdout
+    assert NAMED.format(count=2) in out
+    assert f"Delete them when no import or inventory is running: rm -r {left[0]} {left[1]}" in out
+    assert out.index("unpacked folders left") < out.index("Unpacking and describing")
+    assert all((folder / "activities.csv").is_file() for folder in left)
+    assert "notes" not in out.split("rm -r", 1)[1].split("Unpacking", 1)[0]
+    assert "inventory:" in out.split("\n", 1)[0]
+    # Not while an inventory unit still runs (exit 75 first), and not when none is left.
+    box.sandbox.switch("active-trailden-inventory.service")
+    busy = box.run("1")
+    assert busy.returncode == 75
+    assert "unpacked folders left" not in busy.stdout
+    box.sandbox.switch("active-trailden-inventory.service", False)
+    shutil.rmtree(box.unpacked)
+    assert "unpacked folders left" not in box.run("1").stdout
+
+
+def test_what_a_hung_up_inventory_left_is_named_by_the_next_inventory_and_the_next_import(box: Box) -> None:
+    """Nobody may read the message after a hang-up: the next run of either script names the folder at its
+    start (and never deletes it)."""
+    code, out = hang_up_during_the_unpacking(box, terminal_gone=True)
+    assert code == 129, out
+    [stamp] = stamps(box)
+    # A next inventory (its unpacking fails at once, so that nothing else changes).
+    write_script(box.sandbox.bin / "systemd-run", SYSTEMD_RUN)
+    box.sandbox.switch("run-fails")
+    again = box.run("1")
+    assert again.returncode == 3
+    assert NAMED.format(count=1) in again.stdout
+    assert f"rm -r {stamp}" in again.stdout
+    assert stamp.is_dir()
+    # A next import.
+    box.sandbox.clear_calls()
+    imported = box.sandbox.run("import.sh", "strava", "1", "--dry-run")
+    assert imported.returncode != 0
+    assert ("import: unpacked folders left from an earlier run (it was stopped or killed, its ssh session "
+            "dropped, or it had --keep): 1. They hold your exports.") in imported.stdout
+    assert f"Delete them when no import or inventory is running: rm -r {stamp}" in imported.stdout
+    assert stamp.is_dir()

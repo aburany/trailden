@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -117,11 +118,20 @@ def test_missing_or_odd_kid(verifier: AccessVerifier, key_a: KeyPair) -> None:
     assert refused(verifier, number_kid) is Reason.MALFORMED
 
 
+@dataclass(frozen=True)
+class FromNow:
+    """A time claim as seconds from the moment the test RUNS. A parameter is built when pytest collects the
+    tests, and a full run can take more than an hour: "an hour from now" taken then is in the past by the time
+    its test runs (14 Dec)."""
+
+    seconds: int
+
+
 @pytest.mark.parametrize(("overrides", "reason"), [
-    ({"exp": int(time.time()) - 3600}, Reason.EXPIRED),
-    ({"exp": int(time.time()) - 120}, Reason.EXPIRED),
-    ({"nbf": int(time.time()) + 3600}, Reason.NOT_YET_VALID),
-    ({"iat": int(time.time()) + 3600}, Reason.NOT_YET_VALID),
+    ({"exp": FromNow(-3600)}, Reason.EXPIRED),
+    ({"exp": FromNow(-120)}, Reason.EXPIRED),
+    ({"nbf": FromNow(3600)}, Reason.NOT_YET_VALID),
+    ({"iat": FromNow(3600)}, Reason.NOT_YET_VALID),
     ({"iss": "https://other.cloudflareaccess.com"}, Reason.WRONG_ISSUER),
     ({"iss": ISSUER + "/"}, Reason.WRONG_ISSUER),
     ({"aud": ["someone-else"]}, Reason.WRONG_AUDIENCE),
@@ -143,7 +153,10 @@ def test_missing_or_odd_kid(verifier: AccessVerifier, key_a: KeyPair) -> None:
 ])
 def test_claims_that_are_refused(verifier: AccessVerifier, key_a: KeyPair, overrides: dict[str, Any],
                                  reason: Reason) -> None:
-    assert refused(verifier, token_for(key_a, claims(**overrides))) is reason
+    now = int(time.time())
+    given = {name: now + value.seconds if isinstance(value, FromNow) else value
+             for name, value in overrides.items()}
+    assert refused(verifier, token_for(key_a, claims(**given))) is reason
 
 
 def test_a_service_token_has_no_email_but_is_named_as_one(verifier: AccessVerifier, key_a: KeyPair) -> None:

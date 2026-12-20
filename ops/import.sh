@@ -236,20 +236,6 @@ stopped_in_the_last_step() {
     exit "$1"
 }
 
-# name_leftovers: the unpacked folders of earlier runs (named by a UTC time stamp, as new_target names them) that are
-# still there: how many, and the one line that deletes them. Not deleted here (see main).
-name_leftovers() {
-    local LC_ALL=C name listing
-    local -a left=()
-    listing=$(as_app find "$UNPACKED_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' </dev/null 2>/dev/null) || return 0
-    while IFS= read -r name; do
-        if [[ $name =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then left+=("$UNPACKED_DIR/$name"); fi
-    done < <(sort <<<"$listing")
-    ((${#left[@]} > 0)) || return 0
-    echo "import: unpacked folders left from an earlier run (it was stopped or killed, its ssh session dropped, or it had --keep): ${#left[@]}. They hold your exports."
-    echo "Delete them when no import or inventory is running: rm -r ${left[*]}"
-}
-
 # way_back DUMP: the end of a real run (whether step 3 worked or not): the way back to before the import. Every real run
 # takes a dump of its own (DUMP), and after a run that failed or was stopped the next one's may hold part of the
 # import. The rotation keeps the oldest pre-import dump (lib.sh), so when that is not DUMP it is named too.
@@ -562,7 +548,7 @@ main() {
     # Holding the lock, with no import or inventory unit active: unpacked folders an earlier run left (it was killed,
     # or stopped in its last step, whose command goes on reading them, or it had --keep) are named, never deleted
     # here: while systemd stops a unit ("deactivating") is-active already says no, and that run may still read them.
-    name_leftovers
+    name_leftovers import
 
     # Step 1, then right away the kind (the inbox numbers shift): a wrong archive is refused before anything
     # more is unpacked or read. With --compare, Strava's ZIP is unpacked the same way, after the first; with

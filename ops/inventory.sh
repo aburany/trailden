@@ -120,6 +120,29 @@ select_archive() {
     exit 2
 }
 
+# A stop is Ctrl-C (INT), TERM, or a hang-up (HUP: the ssh session dropped, final check 3 S3). Each one stops the
+# unit; the unpacked folder stays (an inventory keeps its files on purpose, and says where they are). Ctrl-C and
+# TERM let the script go on to its usual failure lines, with systemd-run's own exit status. A hang-up ends it here,
+# with 129: after it the terminal is gone and a print to it fails (EIO), so the handler stops the unit first, then
+# prints, and a print that fails neither stops it nor turns into a failure of its own (set +e, its error to nowhere).
+# A second signal can't cut it short. Nobody may read what it says: the next inventory or import names the folder at
+# its start (name_leftovers). The unit and target are main's.
+
+# stopped_by_hang_up: the trap of the moments the unit runs, for HUP.
+stopped_by_hang_up() {
+    trap '' INT TERM HUP
+    set +e
+    systemctl stop "$UNIT" >/dev/null 2>&1
+    {
+        echo
+        echo "inventory: stopped."
+        if as_app test -d "$target" </dev/null; then
+            echo "The unpacked files of this run are still in $target: delete them when you are done: rm -r $target"
+        fi
+    } 2>/dev/null
+    exit 129
+}
+
 main() {
     local selection="" target stamp status=0 memory_gb=$DEFAULT_MEMORY_GB
     local -a limits=()
@@ -186,6 +209,11 @@ main() {
     }
     # Holding the lock, any ".partial-*" folder is left over from a run that was killed.
     as_app find "$UNPACKED_DIR" -maxdepth 1 -type d -name '.partial-*' -exec rm -rf -- {} + </dev/null || true
+    # Holding the lock, with no inventory or import unit running: unpacked folders an earlier run left (it was
+    # stopped, killed or hung up, or it was a run that went well: an inventory keeps its files) are named, never
+    # deleted here: they may be the only copy of what the report said, and the run that left them may have been cut
+    # off before it could say so.
+    name_leftovers inventory
 
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     if as_app test -e "$UNPACKED_DIR/$stamp"; then
@@ -195,6 +223,7 @@ main() {
     target=$UNPACKED_DIR/$stamp
 
     trap 'systemctl stop "$UNIT" >/dev/null 2>&1 || true' INT TERM
+    trap stopped_by_hang_up HUP
     echo "Unpacking and describing archive #$NUMBER (this can take a while for a big export)..."
     # The sandbox (man 5 systemd.exec): no network and no socket at all, the inbox read-only, nothing writable
     # but the unpacked folder; the database socket, the app's home (the Garmin token cache) and the backups out
@@ -239,7 +268,7 @@ main() {
         --property=RuntimeMaxSec=14400 \
         "$VENV/bin/trailden-engine" inventory --archive-from-stdin --into "$target" --number "$NUMBER" \
         "${limits[@]}" < <(printf '%s' "$INBOX_DIR/$NAME") || status=$?
-    trap - INT TERM
+    trap - INT TERM HUP
 
     echo
     if ((status == 0)); then

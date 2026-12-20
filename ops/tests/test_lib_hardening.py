@@ -329,6 +329,47 @@ def test_the_scripts_that_take_locks_say_unusable_is_not_busy(box: Sandbox, tmp_
             assert "can't use the lock folder" in reply.stdout, script
 
 
+# --- the unpacked folders an earlier import or inventory left --------------------------------------------
+
+
+def test_name_leftovers_names_the_stamped_folders_with_the_scripts_name_and_deletes_nothing(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    unpacked = tmp_path / "unpacked"
+    stamped = [unpacked / "20990101T000001Z", unpacked / "20990101T000000Z"]
+    for folder in stamped:
+        folder.mkdir(parents=True)
+        (folder / "activities.csv").write_text("an export")
+    (unpacked / ".partial-abc").mkdir()
+    (unpacked / "notes").mkdir()
+    (unpacked / "20990101T000002Z").write_text("a file, not a folder")
+    (unpacked / "20990101T000003Z.inventory.txt").write_text("a report")
+    keep = {"TRAINING_UNPACKED_DIR": str(unpacked)}
+    before = sorted(path.name for path in unpacked.iterdir())
+    for name in ("import", "inventory"):
+        reply = bash(box, f"name_leftovers {name}; echo status=$?", **keep)
+        assert reply.stdout.splitlines() == [
+            f"{name}: unpacked folders left from an earlier run (it was stopped or killed, its ssh session "
+            "dropped, or it had --keep): 2. They hold your exports.",
+            f"Delete them when no import or inventory is running: rm -r {stamped[1]} {stamped[0]}",  # by name
+            "status=0",
+        ], reply.stdout
+    assert sorted(path.name for path in unpacked.iterdir()) == before
+    assert all((folder / "activities.csv").is_file() for folder in stamped)
+
+
+def test_name_leftovers_says_nothing_when_none_are_left_or_the_folder_is_not_there(
+    box: Sandbox, tmp_path: Path
+) -> None:
+    unpacked = tmp_path / "unpacked"
+    keep = {"TRAINING_UNPACKED_DIR": str(unpacked)}
+    assert bash(box, "name_leftovers inventory; echo status=$?", **keep).stdout == "status=0\n"  # no folder
+    unpacked.mkdir()
+    (unpacked / ".partial-abc").mkdir()
+    (unpacked / "20990101T000003Z.inventory.json").write_text("{}")
+    assert bash(box, "name_leftovers inventory; echo status=$?", **keep).stdout == "status=0\n"
+
+
 # --- reading what the app user can write, as root ---------------------------------------------------------
 
 
