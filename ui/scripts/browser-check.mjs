@@ -35,7 +35,7 @@
 // and the page saying when the records may change (pending) or come from older maths (outdated).
 //
 // Step 7c's heatmap (phase C): the last workout's year drawn where most lines are (the trip abroad counted as
-// away), what MapLibre rendered read back by id: never the indoor virtual ride, of the car drive only its training
+// away), what the map says is in view read back by id: never the indoor virtual ride, of the car drive only its training
 // segments; a sport and a year from the pickers (two workouts moved back a year for it) changing what is drawn; a
 // line clicked (tapped) opening its workout; pending (asked again as a poll that a failed answer reloads nothing
 // for, drawn by itself once made) and missing (not asked again) said; the address holding the year and the sport
@@ -76,6 +76,11 @@
 // lines only; at street level (16 or more) and panned, no light line drawn under a detailed one; a click on a detailed
 // line opens its workout; no position in the address, the browser or any request's URL.
 //
+// Heatmap round 3: the colours are the counts: pixels in the middle of lines, read from a screenshot, have the colour of
+// how many workouts pass there on the scale the legend shows; a place passed once and one passed often look very different.
+// In the first view, after a pan, zoomed in, turned and tilted, with one sport, and after the graphics context was lost
+// and given back; and the plain lines when the graphics card can't count.
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles] [--only STEP,STEP]
 //
 // TRAILDEN_PYTHON, when set, is the Python every process it starts runs with (default: the repo's .venv); it must
@@ -101,6 +106,7 @@ import { join } from 'node:path'
 import { inflateSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
+import { colourOf, legendOf, topOf } from '../src/map/heatScale.ts' // no imports of its own: Node reads it as it is
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url))
 const PYTHON = process.env.TRAILDEN_PYTHON || join(REPO, '.venv/bin/python')
@@ -1514,9 +1520,9 @@ function pngPixels(buffer) {
   return { width, height, channels, pixels: out }
 }
 
-/** What the heatmap's map says it drew for `drawnFor` ("<year>:<sport or all>"), read from what MapLibre rendered
- * (HeatmapMap.tsx): each workout's id with how many of its segments are drawn, and how many workouts the map was
- * given. Ids and counts only. */
+/** What the heatmap's map says it drew for `drawnFor` ("<year>:<sport or all>"; HeatmapMap.tsx): each workout's id with
+ * how many of its segments are in view, and how many workouts the map was given. Ids and counts only. That they really
+ * are in the picture: heatmapColours. */
 async function heatmapDrawn(page, drawnFor, what) {
   const selector = `[data-heatmap-page] [data-map="ready"][data-drawn-for="${drawnFor}"]`
   await seen(page, selector, what, { timeout: 60_000 })
@@ -1555,7 +1561,181 @@ async function noPositionKept(page, what) {
   if (kept.positions !== 0) throw new Error(`${what}: ${kept.positions} of the ${kept.count} things the browser keeps hold a number like a position`)
 }
 
-/** A click (on the phone a tap) on a pixel of a drawn line, the reddest one on the map (the lines' rose over the
+/** The middle pixels of the heatmap's lines: redder than green and blue together, and nowhere next to them a pixel that
+ * is further from the map's own colour (so not a line's soft edge). `count` of them, spread over the colours that are
+ * there, with the map's own colour (the plain stand-in tiles). Pixels and colours, never a place. */
+async function linePixels(page, count) {
+  const map = page.locator('[data-heatmap-page] [data-map="ready"]')
+  await map.scrollIntoViewIfNeeded()
+  const box = await map.boundingBox()
+  const image = pngPixels(await map.screenshot())
+  const scale = image.width / box.width
+  const at = (x, y) => {
+    const i = (y * image.width + x) * image.channels
+    return [image.pixels[i], image.pixels[i + 1], image.pixels[i + 2]]
+  }
+  const seenColours = new Map()
+  for (let i = 0; i < image.pixels.length; i += image.channels * 97) {
+    const key = image.pixels.subarray(i, i + 3).join()
+    seenColours.set(key, (seenColours.get(key) ?? 0) + 1)
+  }
+  const ground = [...seenColours].sort((a, b) => b[1] - a[1])[0][0].split(',').map(Number)
+  const away = ([r, g, b]) => Math.abs(r - ground[0]) + Math.abs(g - ground[1]) + Math.abs(b - ground[2])
+  const middles = new Map() // pixel number -> what is there
+  const edge = Math.round(6 * scale)
+  for (let y = edge; y < image.height - edge; y += 1) {
+    for (let x = edge; x < image.width - edge; x += 1) {
+      const colour = at(x, y)
+      if (colour[0] - (colour[1] + colour[2]) / 2 < 25) continue
+      const far = away(colour)
+      let middle = true
+      for (let i = 0; i < 9 && middle; i += 1) middle = away(at(x - 1 + (i % 3), y - 1 + Math.floor(i / 3))) <= far
+      if (middle) middles.set(y * image.width + x, { x: (x + 0.5) / scale, y: (y + 0.5) / scale, colour, far })
+    }
+  }
+  // Only where the line goes on in the same colour: at a crossing the count changes from pixel to pixel.
+  const found = []
+  const near = Math.round(3 * scale)
+  for (const [i, one] of middles) {
+    let alike = 0
+    for (let dy = -near; dy <= near; dy += 1) {
+      for (let dx = -near; dx <= near; dx += 1) {
+        const other = middles.get(i + dy * image.width + dx)
+        if (other !== undefined && other !== one && Math.abs(other.far - one.far) <= 12) alike += 1
+      }
+    }
+    if (alike >= 2) found.push(one)
+  }
+  found.sort((a, b) => a.far - b.far)
+  const picked = Array.from({ length: Math.min(count, found.length) }, (_, i) => {
+    const from = found[0].far
+    const aim = from + ((found.at(-1).far - from) * i) / Math.max(1, count - 1) // spread over the colours, not over the pixels
+    return found.reduce((best, one) => (Math.abs(one.far - aim) < Math.abs(best.far - aim) ? one : best))
+  })
+  return { box, ground, picked: [...new Set(picked)] }
+}
+
+/** Heatmap round 3: the colours are the counts. On pixels in the middle of lines, read from a screenshot: the pointer put
+ * there, the map says how many workouts pass (data-under, worked out apart from the picture: heatLines.ts), and the
+ * pixel has that count's colour on the scale (heatScale.ts), over the map's own. A place passed once or twice and one
+ * passed often are both among them, and look very different. The legend names the same scale. `often`: from how many on. */
+async function heatmapColours(page, size, what, often) {
+  const map = page.locator('[data-heatmap-page] [data-map="ready"]')
+  await map.waitFor({ timeout: 30_000 })
+  const said = await map.evaluate((element) => ({ ...element.dataset }))
+  const top = Number(said.scaleTop)
+  if (said.colour !== 'count') throw new Error(`${what}: the lines are drawn as "${said.colour}", not by count`)
+  if (top !== topOf(Number(said.lines))) throw new Error(`${what}: the scale ends at ${top} for ${said.lines} workouts`)
+  const legend = await page.locator('[data-heatmap-legend]').getAttribute('data-heatmap-legend')
+  if (legend !== legendOf(top).map((tick) => tick.label).join(' ')) throw new Error(`${what}: the legend says "${legend}" for a scale up to ${top}`)
+  const { box, ground, picked } = await linePixels(page, 24)
+  const read = []
+  for (const pixel of picked) {
+    // The browser gives the page whole numbers for the pointer's place, half a pixel off the pixel's middle: read round it.
+    const around = []
+    for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      await page.mouse.move(Math.floor(box.x + pixel.x) + dx, Math.floor(box.y + pixel.y) + dy)
+      around.push(Number((await map.getAttribute('data-under')) || 0))
+    }
+    // A line hardly wider than a pixel may cover its middle one not quite: the count's colour, from 70 % of it on.
+    const off = (count) => {
+      const [r, g, b, a] = colourOf(count, top)
+      return Math.min(...[1, 0.9, 0.8, 0.7].map((covered) => Math.max(...[r, g, b].map((part, i) => (
+        Math.abs(part * a * covered + ground[i] * (1 - a * covered) - pixel.colour[i]))))))
+    }
+    // One more or less is let through: the picture counts at whole pixels, the pointer exactly.
+    const [least, most] = [Math.max(1, Math.min(...around) - 1), Math.max(...around) + 1]
+    const offs = Array.from({ length: most - least + 1 }, (_, i) => off(least + i))
+    read.push({ under: Math.max(...around), off: most === 1 ? 255 : Math.min(...offs), red: pixel.colour[0] })
+  }
+  const wrong = read.filter((one) => one.off > 20)
+  const list = read.map((one) => `${one.under}:${one.red}${one.off > 20 ? `(off by ${Math.round(one.off)})` : ''}`).join(' ')
+  // A pixel in eight may be wrong: near a crossing a place's count changes within a pixel.
+  if (read.length < 8 || wrong.length > read.length / 8) throw new Error(`${what}: ${wrong.length} of ${read.length} pixels don't have their count's colour (count:red ${list})`)
+  const few = top > 5 ? 2 : 1 // on the shortest scale 2 are nearly half way
+  const once = read.filter((one) => one.under > 0 && one.under <= few && one.off <= 20)
+  const usual = read.filter((one) => one.under >= often && one.off <= 20)
+  if (once.length === 0 || usual.length === 0) throw new Error(`${what}: no place passed ${once.length === 0 ? 'once or twice' : `${often} times or more`} among the pixels (${list})`)
+  const apart = Math.min(...once.map((one) => one.red)) - Math.max(...usual.map((one) => one.red))
+  if (!(apart > 40)) throw new Error(`${what}: a place passed often looks like one passed once (count:red ${list})`)
+  notes.push(`${size}: ${what}: ${read.length} pixels of lines have the colour of their count (${Math.min(...read.map((one) => one.under))} to `
+    + `${Math.max(...read.map((one) => one.under))} workouts, darkest from ${top} on; legend "${legend}")`)
+  return top
+}
+
+/** Heatmap round 3: zoomed in on the place most workouts pass (the wheel on the darkest pixel) until the detailed lines are
+ * drawn, then turned and tilted: the colours are the counts there too, on the same scale. */
+async function heatmapNear(page, size, screens) {
+  const ready = (detail) => (found) => found.map === 'ready' && found.detail === detail
+  const scale = await attribute(page, '[data-heatmap-page] [data-map]', 'data-scale-top')
+  for (let i = 0; i < 30 && Number((await heatmapState(page)).zoom) < 13.2; i += 1) {
+    const { box, picked } = await linePixels(page, 24)
+    await page.mouse.move(box.x + picked.at(-1).x, box.y + picked.at(-1).y)
+    await page.keyboard.down('Control') // the wheel alone scrolls the page (map/setup.ts)
+    await page.mouse.wheel(0, -300)
+    await page.keyboard.up('Control')
+    await page.waitForTimeout(500)
+    await heatmapUntil(page, (found) => found.map === 'ready' && found.detail !== 'loading', 30_000, 'the map zoomed in')
+  }
+  await heatmapUntil(page, ready('ready'), 30_000, 'the detailed lines near home')
+  await heatmapColours(page, size, 'zoomed in, the detailed lines', 8)
+  await shot(page, screens, size, 'heatmap-near')
+  await page.locator('[data-heatmap-page] canvas.maplibregl-canvas').focus()
+  await page.keyboard.press('Shift+ArrowLeft') // 15 degrees
+  await page.waitForTimeout(700)
+  await page.keyboard.press('Shift+ArrowUp') // and tilted
+  await page.waitForTimeout(1_000)
+  await heatmapUntil(page, ready('ready'), 30_000, 'the turned view')
+  const after = await heatmapColours(page, size, 'turned and tilted', 8)
+  if (String(after) !== scale) throw new Error(`the scale changed with the view: ${scale}, then ${after}`)
+  await shot(page, screens, size, 'heatmap-turned')
+}
+
+/** Heatmap round 3: the graphics context lost and given back (a phone that slept does it): the page says so, the map
+ * comes back by itself, the lines with it. */
+async function heatmapLost(page, size, often) {
+  const context = (action) => page.locator('[data-heatmap-page] canvas.maplibregl-canvas').evaluate((canvas, name) => {
+    globalThis.__lose ??= canvas.getContext('webgl2').getExtension('WEBGL_lose_context')
+    globalThis.__lose[name]()
+  }, action)
+  await context('loseContext')
+  await seen(page, '[data-heatmap-state="map-lost"]', 'the lost map said')
+  await context('restoreContext')
+  await seen(page, '[data-heatmap-state="map-lost"]', 'the lost map\'s notice to go', { state: 'detached' })
+  await heatmapColours(page, size, 'the graphics context lost and back', often)
+}
+
+/** Heatmap round 3: a graphics card that can't draw into the count's picture: the plain lines, no legend, no error. */
+async function heatmapPlain(page, size, screens, drawnFor) {
+  const other = await page.context().newPage()
+  tracked(other)
+  await workersListen(other)
+  try {
+    await other.addInitScript(() => {
+      const { prototype } = WebGL2RenderingContext
+      const real = prototype.texStorage2D
+      prototype.texStorage2D = function texStorage2D(...given) {
+        if (given[2] === this.R8) throw new Error('not on this graphics card')
+        return real.apply(this, given)
+      }
+    })
+    await go(other, '/heatmap')
+    const { drawn } = await heatmapDrawn(other, drawnFor, 'the heatmap without the count')
+    const said = await other.locator('[data-heatmap-page] [data-map]').getAttribute('data-colour')
+    if (said !== 'lines') throw new Error(`without the count's picture the lines are drawn as "${said}"`)
+    if ((await other.locator('[data-heatmap-legend]').count()) !== 0) throw new Error('the plain lines have a legend of the count')
+    if (drawn.size === 0 || (await linePixels(other, 8)).picked.length === 0) throw new Error('the plain lines are not in the picture')
+    await shot(other, screens, size, 'heatmap-plain')
+    const opened = await openALine(other, size)
+    if (!drawn.has(opened)) throw new Error(`a plain line opened workout ${opened}, which the map didn't say it drew`)
+    await workoutSettled(other, opened)
+    notes.push(`${size}: a graphics card that can't count: ${drawn.size} workouts drawn as plain lines, a line opens its workout`)
+  } finally {
+    await other.close()
+  }
+}
+
+/** A click (on the phone a tap) on a pixel of a drawn line, the reddest one on the map (a line few workouts pass, over the
  * plain stand-in tiles): the workout page it opens. The pixel is used, never printed. */
 async function openALine(page, size) {
   const map = page.locator('[data-heatmap-page] [data-map="ready"]')
@@ -1580,7 +1760,7 @@ async function openALine(page, size) {
 }
 
 /** Step 7c, phase C: the heatmap with the made-up athlete. The first view (the year of the last workout, where most
- * lines are: the trip abroad is counted as away), the lines drawn read from what MapLibre rendered: never the
+ * lines are: the trip abroad is counted as away), the lines in view read from what the map says: never the
  * indoor virtual ride (which has a stored line) and of the car drive only its training segments (it has a cut
  * one); a sport and a year from the pickers changing what is drawn (the year: two workouts moved back a year for
  * the step); a click or a tap on a line opening its workout; pending (asked again as a poll: a failed one reloads
@@ -1651,6 +1831,10 @@ async function heatmapPage(page, size, screens) {
       await noPositionKept(page, 'a pan')
       if (new URL(page.url()).search !== '') throw new Error('a pan changed the address')
     }
+    await heatmapColours(page, size, size === 'desktop' ? 'the heatmap, panned' : 'the heatmap', 8)
+    await heatmapLost(page, size, 8)
+    await heatmapNear(page, size, screens)
+    if (size === 'desktop') await heatmapPlain(page, size, screens, `${year}:all`)
     // The year the car drive is in, when that is another one: its training segments only.
     if (carYear !== year) {
       await go(page, `/heatmap?year=${carYear}`)
@@ -1668,6 +1852,7 @@ async function heatmapPage(page, size, screens) {
     sameIds(one.drawn, home(of(busy, sport)), 'one sport')
     if (one.lines !== of(busy, sport).length) throw new Error(`the map was given ${one.lines} workouts of the sport, not ${of(busy, sport).length}`)
     await noPositionKept(page, 'one sport')
+    await heatmapColours(page, size, 'one sport', 4)
     await shot(page, screens, size, 'heatmap-ride')
     await page.locator('select[name="sport"]').selectOption('')
     await page.waitForURL((url) => url.pathname + url.search === atYear(busy))
@@ -1816,7 +2001,7 @@ async function heatmapUntil(page, test, ms, what) {
   }
 }
 
-/** How many workouts drawn in detail also have a light line rendered (each one's count in data-drawn, both layers,
+/** How many workouts drawn in detail also have a light line in view (each one's count in data-drawn, both layers,
  * against its count in data-detail-drawn): 0 when the light lines are cut where the detailed ones are drawn. */
 function lightUnderDetail(state) {
   const parse = (text) => new Map((text ?? '') === '' ? [] : text.split(',').map((pair) => pair.split(':').map(Number)))
@@ -2461,5 +2646,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL')
 }

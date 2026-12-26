@@ -28,6 +28,15 @@ trip), the trip's workouts at a made-up **park** there (its loops as laps of the
 as laps in its world. The places were picked to be nobody's address (open country, high mountains, inside a
 large public park, open sea). The indoor rides and the pool swims have no positions.
 
+**Routes from a file, on request** (heatmap round 3; without it nothing here changes): ``plan(routes=...)``
+with what ``read_routes`` read (a JSON list of routes, each a list of [longitude, latitude]: real roads, made
+outside this repo). The runs and rides from home then go along a route of the file, at its own size and from
+its own start: one about as long as the workout (within 15 %, or the eight nearest when fewer than eight are),
+drawn from a generator of its own, each route once until all are used. A loop that is in the file many times
+is so taken often, as a habit is. The workout lasts as long as its route takes at the planned speeds. A route
+that doesn't come back to its start (within 100 m) is run out and back. The trip, the hikes, the virtual ride
+and the indoor workouts stay as they are.
+
 **Workouts entered by hand** (no file; importer part 2): every Monday, a rest day for the files, has one, as
 a row of a source's list would give it (``plan_entered``, its own random generator, so the files above stay
 what they were): a gym session with a rating in even weeks, a walk without a rating (a distance, some
@@ -45,15 +54,20 @@ indoor rides record no offset anywhere, as in real life: their day comes from th
 from __future__ import annotations
 
 import gzip
+import json
 import math
 import random
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
+from itertools import pairwise
+from pathlib import Path
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from trailden_engine.geo import EARTH_RADIUS_M
 from trailden_engine.testing.synth import (
     LOOP,
+    OUT_AND_BACK,
     Course,
     Leg,
     Pause,
@@ -101,6 +115,12 @@ TRIP_ZONE = "America/New_York"
 TRIP_SHARE = 0.10  # the trip starts on the first day at or after this share of the span
 TRIP_DAYS = 9
 TRIP_RUN_CLOCK = time(23, 15)  # runs on the trip start late in the evening
+# Routes from a file: how near a route's length must be to the workout's (a ratio); how many nearest ones are
+# drawn from when fewer than that are; and how near a loop's end is to its start.
+ROUTE_FIT = 0.15
+ROUTES_TO_FIT = 8
+LOOP_CLOSES_M = 100.0
+ROUTES_FILE_MAX = 200_000_000  # bytes
 
 
 @dataclass(frozen=True)
@@ -116,6 +136,58 @@ class PlannedWorkout:
         maker = {"fit": to_fit, "gpx": to_gpx, "tcx": to_tcx}[self.fmt]
         data = maker(self.scenario)
         return gzip.compress(data, mtime=0) if self.gzipped else data
+
+
+@dataclass(frozen=True)
+class FileRoute:
+    """A route read from a file: where it starts, its shape in metres and how long the workout along it is (an
+    out-and-back twice its line)."""
+
+    origin: tuple[float, float]  # latitude, longitude
+    course: Course
+    length_m: float
+
+
+def _file_route(number: int, raw: object) -> FileRoute:
+    """The ``number``-th route of a file. Refused with what is wrong, never with a place."""
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise ValueError(f"route {number} has fewer than two points")
+    for point in raw:
+        if not (isinstance(point, list) and len(point) == 2
+                and all(isinstance(value, int | float) and not isinstance(value, bool) for value in point)):
+            raise ValueError(f"route {number} has a point that is not [longitude, latitude]")
+        # Not a number and the infinities fail both. Short of the poles, where metres east mean nothing.
+        if not (abs(point[0]) <= 180 and abs(point[1]) <= 85):
+            raise ValueError(f"route {number} has a point that is off the map")
+    lon0, lat0 = raw[0]
+    # The course's metres, the other way round than synth places them (east by the point's own latitude).
+    points = [(math.radians(lon - lon0) * EARTH_RADIUS_M * math.cos(math.radians(lat)),
+               math.radians(lat - lat0) * EARTH_RADIUS_M) for lon, lat in raw]
+    line = sum(math.dist(a, b) for a, b in pairwise(points))
+    if line < 1.0:
+        raise ValueError(f"route {number} goes nowhere")
+    back = math.dist(points[0], points[-1])
+    if back <= LOOP_CLOSES_M:
+        return FileRoute((lat0, lon0), Course(LOOP, tuple(points)), line + back)
+    return FileRoute((lat0, lon0), Course(OUT_AND_BACK, tuple(points)), 2 * line)
+
+
+def read_routes(path: Path) -> tuple[FileRoute, ...]:
+    """The routes of a file (the module's text). A bad file raises ``ValueError`` with plain words: what is
+    wrong and in which route, never a place."""
+    try:
+        if path.stat().st_size > ROUTES_FILE_MAX:
+            raise ValueError("the routes file is too large")
+        raw = json.loads(path.read_bytes())
+    except OSError:
+        raise ValueError("the routes file can't be read") from None
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        raise ValueError("the routes file is not JSON") from None
+    if not isinstance(raw, list):
+        raise ValueError("the routes file must hold a list of routes")
+    if not raw:
+        raise ValueError("the routes file has no route in it")
+    return tuple(_file_route(number, route) for number, route in enumerate(raw, start=1))
 
 
 def block_of(day: int, days: int) -> str:
@@ -152,12 +224,14 @@ def virtual_ride_day(start: date, days: int) -> int | None:
                  and (start + timedelta(days=day)).weekday() == 2), None)
 
 
-def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
-         days: int = DEFAULT_DAYS) -> list[PlannedWorkout]:
-    """The workouts of ``days`` days from ``start``, in order. Pure: the same arguments, the same plan."""
+def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START, days: int = DEFAULT_DAYS,
+         routes: tuple[FileRoute, ...] = ()) -> list[PlannedWorkout]:
+    """The workouts of ``days`` days from ``start``, in order. Pure: the same arguments, the same plan. With
+    ``routes`` (from a file) the outdoor workouts from home go along them."""
     rng = random.Random(seed)  # noqa: S311 (made-up workouts, not a secret)
     away = trip_days(days)
     single = {car_drive_day(start, days): CAR_DRIVE, virtual_ride_day(start, days): VIRTUAL_RIDE}
+    left: list[FileRoute] = []  # the file's routes not taken yet
     out: list[PlannedWorkout] = []
     for day in range(days):
         when = start + timedelta(days=day)
@@ -172,6 +246,10 @@ def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
             # The route's shape comes from a generator of its own: the values above stay what they were.
             shapes = random.Random(f"made-up course {seed} {day}")  # noqa: S311 (made-up routes)
             scenario = _routed(scenario, family, variant, shapes)
+            if routes and scenario.origin == HOME and day not in away:
+                left = left or list(routes)
+                picks = random.Random(f"made-up route {seed} {day}")  # noqa: S311 (made-up routes)
+                scenario = _along(scenario, left.pop(_fitting(left, _distance(scenario), picks)))
             scenario = _recorded(scenario, family, fmt, abroad=day in away)
             out.append(PlannedWorkout(day, family, fmt, gzipped, scenario, variant))
     return out
@@ -179,6 +257,28 @@ def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
 
 def _distance(scenario: Scenario) -> float:
     return sum(part.speed_mps * part.duration_s for part in scenario.parts if isinstance(part, Leg))
+
+
+def _fitting(routes: list[FileRoute], metres: float, picks: random.Random) -> int:
+    """Which of ``routes`` a workout of ``metres`` takes: one of those about as long."""
+    off = sorted((abs(math.log(route.length_m / metres)), i) for i, route in enumerate(routes))
+    near = sum(value <= ROUTE_FIT for value, _ in off)
+    return picks.choice(off[:max(near, ROUTES_TO_FIT)])[1]
+
+
+def _paced(scenario: Scenario, *, longer: float = 1.0, faster: float = 1.0) -> Scenario:
+    """The scenario with its legs ``longer`` times as long (whole seconds) and ``faster`` times as fast."""
+    return replace(scenario, parts=tuple(
+        replace(part, duration_s=max(1, round(part.duration_s * longer)), speed_mps=part.speed_mps * faster)
+        if isinstance(part, Leg) else part for part in scenario.parts))
+
+
+def _along(scenario: Scenario, route: FileRoute) -> Scenario:
+    """The workout along a file's route: it lasts as long as the route takes at the planned speeds. What the
+    whole seconds leave goes into the speeds, so the distance is the route's and its shape keeps its size."""
+    timed = _paced(scenario, longer=route.length_m / _distance(scenario))
+    exact = _paced(timed, faster=route.length_m / _distance(timed))
+    return replace(exact, origin=route.origin, course=route.course)
 
 
 def _home_loop(shapes: random.Random, laps: int = 1) -> Course:

@@ -10,7 +10,12 @@ It refuses:
 - unless the settings allow made-up data (only ``settings_dev`` does, ``TRAILDEN_MADE_UP_DATA_ALLOWED``), and
   always under the production settings;
 - an email outside ``example.invalid``;
-- an athlete that exists already: nothing is changed then (delete the development database to start again).
+- an athlete that exists already: nothing is changed then (delete the development database to start again);
+- a ``--routes`` file it can't use: nothing is made then.
+
+``--routes FILE`` (heatmap round 3): routes on real roads for the outdoor workouts from home, a JSON list of
+routes, each a list of [longitude, latitude] (``madeup.read_routes``). Without it the routes are the invented
+ones. Such a file never goes into the repo.
 
 Prints counts only.
 """
@@ -68,6 +73,9 @@ class Command(BaseCommand):
         parser.add_argument("--start", type=date.fromisoformat, default=madeup.DEFAULT_START,
                             help="the first day, YYYY-MM-DD (default: the fixed start of the made-up year)")
         parser.add_argument("--days", type=int, default=madeup.DEFAULT_DAYS)
+        parser.add_argument("--routes", type=Path, default=None, metavar="FILE",
+                            help="a JSON list of routes, each a list of [longitude, latitude]: the outdoor "
+                                 "workouts from home follow them (default: invented routes)")
 
     def handle(self, *args: Any, **options: Any) -> None:
         refuse_unless_allowed()
@@ -78,7 +86,11 @@ class Command(BaseCommand):
         from trailden_web.training import madeup  # the synth code is loaded only here
 
         start: date = options["start"]
-        workouts = madeup.plan(int(options["seed"]), start, days)
+        try:
+            routes = () if options["routes"] is None else madeup.read_routes(options["routes"])
+        except ValueError as error:
+            raise CommandError(f"refused: {error}") from None
+        workouts = madeup.plan(int(options["seed"]), start, days, routes)
         data_dir = Path(settings.TRAILDEN_DATA_DIR)
         if not data_dir.exists():
             data_dir.mkdir(mode=0o700, parents=True)  # development and tests only: production never gets here

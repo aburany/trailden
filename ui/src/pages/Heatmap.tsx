@@ -1,5 +1,6 @@
 // The heatmap, `/heatmap` (step 7c, phase C): where the outdoor workouts of one year went, or of every year (heatmap
-// round 2), their light lines drawn see-through on a map (map/HeatmapMap.tsx, MapLibre's chunk), one sport or all.
+// round 2), one sport or all, on a map (map/HeatmapMap.tsx, MapLibre's chunk) where a place's colour says how many
+// workouts pass there (heatmap round 3), with a legend.
 // The address says the year (`all` for every year) and the sport (`/heatmap?year=2026&sport=run`) and nothing else:
 // never a place, never a view of the map. Without a year, the last workout's (the default stays one year: Ákos
 // decides whether "All years" becomes it). The map starts where most of the lines are, and says how many are far
@@ -90,9 +91,9 @@ export default function Heatmap() {
     <div data-heatmap-page={`${year ?? ''}:${view.sport ?? 'all'}`}>
       <Heading>Heatmap</Heading>
       <Text className="mt-2 max-w-3xl">
-        Where the outdoor workouts went, one year or all of them, each drawn see-through: where you go often shows
-        darker. Zoom in and the lines on screen are drawn in detail. Only the training time is drawn, never a stretch
-        by car or lift, and never an indoor workout. Click or tap a line to open its workout.
+        Where the outdoor workouts went, one year or all of them. The darker a line, the more workouts pass there.
+        Zoom in and the lines on screen are drawn in detail. Only the training time is drawn, never a stretch by car
+        or lift, and never an indoor workout. Click or tap a line to open its workout, the newest where several pass.
       </Text>
       <div className="mt-6 flex flex-wrap items-end gap-x-6 gap-y-4">
         <Field className="w-full sm:w-48">

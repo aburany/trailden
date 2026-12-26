@@ -198,8 +198,8 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   waits (as an edit's save), and the check, the records, what is new and the workout are asked for again; when
   the job is done, the frame asks every page's data again, and the next holder shows.
 - **The heatmap** (step 7c, phase C; a lazy route), `src/pages/Heatmap.tsx` (`/heatmap`): one year's (or every year's) light lines
-  of the outdoor workouts drawn see-through on a map (`src/map/HeatmapMap.tsx`, lazy too: MapLibre's chunk), so
-  where the athlete goes often shows darker. Only training segments of outdoor workouts are drawn: never a car
+  of the outdoor workouts on a map (`src/map/HeatmapMap.tsx`, lazy too: MapLibre's chunk), a place's colour saying
+  how many workouts pass there (heatmap round 3, below). Only training segments of outdoor workouts are drawn: never a car
   drive or a lift cut out of a workout, never an indoor workout (the server sends no others). A year and a sport
   from two pickers; **the address holds the year and the sport and nothing else** (`/heatmap?year=2026&sport=run`;
   no map hash, no view, no box: `api/heatmap.ts`, `viewOf`, tested), nothing goes into browser storage, and the
@@ -212,19 +212,17 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   place across the date line stays one place and its view runs past 180. When no place holds most of them (two
   places far apart, as many lines in each) the view fits every line and the page says they are in places far
   apart: never the whole world while there are lines, never "where most of them are" when no place is (review
-  of 7c, C5; vitest cases for both). The map's source is told not to
-  simplify (`tolerance: 0`), meant to keep a short line far out as a dot when zoomed out rather than leave it out
-  of the tile: not checked (no step zooms out), and at a zoom that shows home and a trip abroad together such a
-  line is a faint speck at best. The map fits again only when the
+  of 7c, C5; vitest cases for both). The map fits again only when the
   year or the sport changes: a line that arrives later is added where the athlete is looking. A click or a tap on
   a line opens its workout. The page says when some lines of the year are `pending` (a recompute waits or runs:
   it asks again every 30 s, as a poll, a background call; review of 7c, S4: a year is a few hundred kilobytes, so
   not every 5 s through a whole first recompute; the line still comes as soon as it is made, since the frame's
   freshness answer, asked every 5 s, is pending too and asks every page's data again when it clears) or
   `missing` (nothing will make them before the next update: never asked again), when some are `outdated` (all
-  three of the year shown, the server's), and when a year held more than one answer does (`capped`). When the map has drawn it marks its container from what MapLibre
-  rendered: `data-map="ready"`, `data-drawn-for` (`<year>:<sport or all>`), `data-drawn` (each workout's id with
-  how many of its segments are drawn, light and detailed together: ids and counts, never a place) and `data-lines`.
+  three of the year shown, the server's), and when a year held more than one answer does (`capped`). When the map has drawn it marks its container:
+  `data-map="ready"`, `data-drawn-for` (`<year>:<sport or all>`), `data-drawn` (each workout's id with
+  how many of its segments are in view, light and detailed together: ids and counts, never a place; since round 3 worked
+  out from the lines given to the layer, `summaryInView`: MapLibre can't be asked about a layer of our own) and `data-lines`.
   **Heatmap round 2:** the year picker's first choice is **"All years"** (`?year=all`; the server is asked for no
   year; the default stays the last workout's year). Both maps have a **north arrow** under the zoom buttons
   (MapLibre's compass): it turns with the map (rotation is on, as before: right-drag, two fingers, Shift and the
@@ -234,7 +232,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   (`POST /api/v1/heatmap/detail`, `api/heatmap.ts`: the box in the body, never in an address; the query key holds
   it in memory only, `gcTime` 0) unless the last answer still covers the view (it covers the box grown by a quarter
   each side). The view's box is shrunk to the server's limit around its middle when larger (a tilted map, a huge
-  screen: `askedBox`). The answer is drawn in a second layer, in place of the light lines where it covers: both
+  screen: `askedBox`). The answer is drawn in place of the light lines where it covers: both
   are cut at the answer's box (pieces cut where they cross its edge: a drawing only, the server still sends stored
   points), the detailed lines drawn inside it and each answered workout's light line outside it (`detailFeatures`,
   `lightFeatures`, pure, tested), so they meet at the edge, nothing is drawn twice and nothing is blank; a workout
@@ -244,6 +242,39 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   never a reload). A capped answer leaves the older workouts light and the map says so. More attributes on the
   map, counts only: `data-zoom`, `data-detail` (`off`, `loading`, `ready`, `failed`), `data-detail-drawn`,
   `data-detail-points`, `data-light-replaced`, `data-detail-answers`.
+  **Heatmap round 3, the colours:** orange where one or two workouts pass, red where they do regularly, nearly black on the usual
+  streets (MapLibre's own see-through lines were all the same red after eight of them).
+  - **The scale** (`map/heatScale.ts`, pure, tested): a logarithm from 1 to its dark end, which is a fifth of the workouts
+    drawn as the nearest of 5, 10, 20, 50, 100, 200 (90 workouts: 20; 900: 200). It depends on the year and the sport, never
+    on where the map is. The **legend** under the map draws the same colours with 1, one or two counts between and
+    the end ("20+") at their true places.
+  - **The count** (`map/heatLayer.ts`, a MapLibre custom layer of our own, no package): each frame that moves, the lines
+    are drawn into a picture nobody sees, each adding one where it passes, then as thin smooth lines into a second one,
+    then the lines are coloured by the count. **A workout counts once at a pixel**, whatever it does there (out and
+    back, laps, the joints of its pieces, its light line meeting its detailed one): each has a depth of its own, and a pixel
+    takes a workout only once. It is "how many pass **near**" in one way: a workout counts up to 10 m beside its
+    detailed line, 20 m beside its light one (and always a pixel past the line's edge), since two runs along one
+    street are never on the same pixels when zoomed in. So two paths closer than that share a count, a side street's
+    first metres have the main street's colour, and further out a pixel holds several streets.
+  - **The lines' points** go to the graphics card once an answer (`map/heatLines.ts`, pure, tested: whole numbers,
+    about a centimetre fine; 4 ms for 58,000 points here, 14 ms for 190,000), a frame sends only where the map is, so they move with it.
+    Light and detailed lines are in one list, counted together: no seam where they meet.
+  - **Under the lines** the app's map with a white veil (45 %), the names above both; street names get a white edge.
+    On this page only: a workout's map stays as it is. Lines are 2 pixels wide at zoom 9 to 12, 5 at 17, and wider again
+    far out, where a trip is a dot.
+  - **A click or a tap** opens the newest workout within three pixels of a line's edge (`underPointer`), the
+    pointer says so.
+  - **When it can't:** a graphics card that refuses the programs or the pictures: the plain lines of before, without
+    veil and legend (`data-colour="lines"`). No WebGL 2 at all: MapLibre itself can't start, the page says so in the map's
+    place. A lost graphics context: a notice, and the lines are put back when the browser gives it back. Leaving the page
+    frees everything.
+  - **More attributes:** `data-colour` (`count`, `lines`), `data-scale-top`, `data-under` (how many workouts pass under
+    the pointer: a count).
+  - **Measured** on the dev box, which has no graphics card (the processor draws; 936 x 576 pixels; a whole frame, the map
+    included, drawn and waited for; without any lines 12 to 20 ms): 1,000 lines (64,000 points) 63 to 70 ms, the
+    biggest answer (1,000 lines, 198,000 points) 111 to 115 ms; MapLibre's own see-through lines with the same answer 93
+    to 128 ms. Of it the page's own work is 3 ms a frame. Drawing each piece as an instance of one rectangle took ten times
+    as long: the vertices read the points from a picture instead.
 - **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
   load, a Python test reads the build). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
@@ -448,7 +479,7 @@ each part takes its year from them (the default's, the car drive's, the run's), 
 them apart without breaking the step. It fails when:
 
 - the first view (the last workout's year) isn't drawn, the map wasn't given all of the year's lines, or what
-  MapLibre rendered isn't exactly the year's workouts away from the trip (the trip's counted as away on the
+  the map says is in view isn't exactly the year's workouts away from the trip (the trip's counted as away on the
   page, the view said to be where most of them are); the indoor virtual ride is drawn, or the car drive has more or fewer segments drawn than its training
   ones (its cut one drawn); the map's worker was not seen under the app policy;
 - the address holds anything but the year and the sport, has a hash, or anything the browser keeps for the page
@@ -483,10 +514,21 @@ back by `heatmap-years-restore`). It fails when:
   Shift and "+" twice) and panned, no answer comes for the small box, or a line clicked (tapped) doesn't open a
   workout;
 - at 13, after the pan, and at street level before and after its pan, a workout drawn in detail also has a light
-  line rendered (its count in `data-drawn`, both layers, differs from its count in `data-detail-drawn`);
+  line there (its count in `data-drawn`, both kinds, differs from its count in `data-detail-drawn`);
 - the address, the history state or the browser's storage holds a number like a position after zooming and
   panning, or any request to the app (tile requests are z/x/y by nature and go to the tile host only) has one in its
   address, or a detail call has a query string.
+
+Heatmap round 3 adds to the step `heatmap`, at both sizes (screenshots `heatmap-near`, `heatmap-turned`, `heatmap-plain`): **the
+colours are the counts** (`heatmapColours`). On some 20 pixels in the middle of lines, read from a screenshot and spread
+over the colours there, the pointer is put, the map says how many workouts pass (`data-under`, worked out apart from the
+picture), and the pixel must have that count's colour on the scale (`src/map/heatScale.ts`, the app's own file: Node reads
+it as it is); near a crossing a pixel in eight may be wrong. It fails too when no place passed once or twice and none
+passed often is among them, when those two look alike, or when the legend or the scale's end isn't the one for the
+workouts drawn. Read in the first view (on the desktop after a pan), after the graphics context was lost and given back
+(the page must say so meanwhile), zoomed in on the busiest place until the detailed lines are drawn, turned and tilted
+there (the scale's end the same), and with one sport. On the desktop also with a graphics card that refuses the count's
+picture: the plain lines, no legend, and a click opens a workout.
 
 `--only STEP,STEP` runs only those steps of the walk (same setup, none of the runs after it): for working on a step.
 Such a run exits with 3 and never says "passed".

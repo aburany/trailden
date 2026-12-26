@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { HeatmapLine } from '../api/heatmap'
 import {
-  DETAIL_SPAN_MAX, NEAR_KM, askedBox, covers, detailFeatures, drawnSummary, firstView, heatmapFeatures, lightFeatures,
+  DETAIL_SPAN_MAX, NEAR_KM, askedBox, covers, detailFeatures, firstView, heatmapFeatures, lightFeatures,
   linesBounds, sportsOf, type Box,
 } from './heatmap'
 
@@ -31,19 +31,6 @@ describe('the heatmap\'s lines', () => {
   })
   it('name their sports in the sport module\'s order', () => {
     expect(sportsOf(lines, ['ride', 'run', 'swim'])).toEqual(['ride', 'run'])
-  })
-  it('are said drawn as ids and counts of distinct segments (a feature cut by tiles counts once)', () => {
-    expect(drawnSummary([
-      { properties: { workout_id: 9, segment: 0 } }, { properties: { workout_id: 7, segment: 1 } },
-      { properties: { workout_id: 7, segment: 0 } }, { properties: { workout_id: 7, segment: 1 } },
-      { properties: null }, { properties: { workout_id: '7', segment: 0 } },
-    ])).toBe('7:2,9:1')
-    expect(drawnSummary([])).toBe('')
-    // Heatmap round 2: the light and the detailed layers together, a segment named by its layer.
-    expect(drawnSummary([
-      { properties: { workout_id: 7, segment: 'light:0' } }, { properties: { workout_id: 7, segment: 'detail:0' } },
-      { properties: { workout_id: 7, segment: 'light:0' } }, { properties: { workout_id: 8, segment: 'detail:1' } },
-    ])).toBe('7:2,8:1')
   })
 })
 

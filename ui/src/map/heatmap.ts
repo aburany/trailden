@@ -153,22 +153,6 @@ export function sportsOf(lines: HeatmapLine[], order: Sport[]): Sport[] {
   return order.filter((sport) => found.has(sport))
 }
 
-/** What the map says it drew, from its rendered features: each workout's id with how many of its segments are
- * drawn ("12:1,15:2"), sorted by id. A segment is a number, or a name (the light and the detailed layers together:
- * "light:0", "detail:0"). Ids and counts only, never a place. */
-export function drawnSummary(features: { properties: Record<string, unknown> | null }[]): string {
-  const segments = new Map<number, Set<number | string>>()
-  for (const feature of features) {
-    const id = feature.properties?.workout_id
-    const segment = feature.properties?.segment
-    if (typeof id !== 'number' || (typeof segment !== 'number' && typeof segment !== 'string')) continue
-    const found = segments.get(id) ?? new Set<number | string>()
-    found.add(segment)
-    segments.set(id, found)
-  }
-  return [...segments].sort(([a], [b]) => a - b).map(([id, found]) => `${id}:${found.size}`).join(',')
-}
-
 // --- heatmap round 2: the detailed lines of a zoomed-in view -----------------------------------------------------
 
 /** From this zoom on (MapLibre's), the page asks for the detailed lines of the view's box. The light lines (25 m)

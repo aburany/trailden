@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import io
+import json
 import math
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -398,6 +401,148 @@ def test_the_production_settings_refuse_it_before_touching_anything(tmp_path: Pa
     assert reply.returncode != 0
     assert "refused: made-up data is for the development settings only" in reply.stderr
     assert not (tmp_path / "prod-data").exists()
+
+
+# --- routes from a file (heatmap round 3) ---------------------------------------------------------
+
+SEA = (10.0, -30.0)  # an invented place in open sea: the tiny files' home (latitude, longitude)
+
+
+def invented(kind: str, km: float) -> list[list[float]]:
+    """An invented route from ``SEA``, ``km`` long, as a routes file holds it ([longitude, latitude]): a
+    square round trip, or a line one way."""
+    corners = [(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)] if kind == "square" else [(0, 0), (0, 4)]
+    side = km * 1000 / 4
+    per_degree = math.radians(1.0) * EARTH_RADIUS_M
+    return [[SEA[1] + x * side / (per_degree * math.cos(math.radians(SEA[0] + y * side / per_degree))),
+             SEA[0] + y * side / per_degree] for x, y in corners]
+
+
+def routes_file(tmp_path: Path, content: object) -> Path:
+    path = tmp_path / "routes.json"
+    path.write_text(content if isinstance(content, str) else json.dumps(content))
+    return path
+
+
+def off_the_route(lat: float, lon: float, route: list[list[float]]) -> float:
+    """How far a point is from an invented route, in metres (flat, near ``SEA``)."""
+    per_degree = math.radians(1.0) * EARTH_RADIUS_M
+
+    def flat(at_lon: float, at_lat: float) -> tuple[float, float]:
+        return (at_lon - SEA[1]) * per_degree * math.cos(math.radians(at_lat)), (at_lat - SEA[0]) * per_degree
+
+    px, py = flat(lon, lat)
+    best = math.inf
+    for (lon0, lat0), (lon1, lat1) in pairwise(route):
+        (x0, y0), (x1, y1) = flat(lon0, lat0), flat(lon1, lat1)
+        along = ((px - x0) * (x1 - x0) + (py - y0) * (y1 - y0)) / math.hypot(x1 - x0, y1 - y0) ** 2
+        along = max(0.0, min(1.0, along))
+        best = min(best, math.hypot(px - x0 - along * (x1 - x0), py - y0 - along * (y1 - y0)))
+    return best
+
+
+def test_with_a_routes_file_the_outdoor_workouts_from_home_follow_it(tmp_path: Path) -> None:
+    """Each run and ride from home goes along a route of the file, at the route's own size and from its start;
+    the trip, the hike, the virtual ride and the indoor workouts are what they are without the file. Asserts
+    on metres and counts only."""
+    listed = [invented("square", 8.0)] * 4 + [invented("square", 9.0), invented("square", 17.0),
+                                              invented("square", 60.0), invented("line", 15.0)]
+    routes = madeup.read_routes(routes_file(tmp_path, listed))
+    assert [round(route.length_m) for route in routes] == [8000] * 4 + [9000, 17000, 60000, 30000]
+    plain, routed = madeup.plan(days=DAYS), madeup.plan(days=DAYS, routes=routes)
+    assert [(w.day, w.family, w.fmt, w.variant) for w in routed] == [
+        (w.day, w.family, w.fmt, w.variant) for w in plain]
+    followed = 0
+    for before, after in zip(plain, routed, strict=True):
+        from_home = before.scenario.origin == madeup.HOME
+        unchanged = before == after
+        assert unchanged is not from_home
+        if not from_home:
+            continue
+        followed += 1
+        points = build(after.scenario).points
+        far = min(max(off_the_route(p.lat, p.lon, route) for p in points[::20]
+                      if p.lat is not None and p.lon is not None) for route in listed)
+        on_a_route = far < 1.0
+        assert on_a_route
+        same_start = after.scenario.start == before.scenario.start
+        assert same_start
+        # The speeds stay (but for the whole seconds): the workout lasts as long as its route.
+        parts = zip(before.scenario.parts, after.scenario.parts, strict=True)
+        changed = [abs(a.speed_mps / b.speed_mps - 1) for b, a in parts
+                   if isinstance(b, Leg) and isinstance(a, Leg)]
+        assert max(changed) < 0.005
+    assert followed == 7
+    same_again = madeup.plan(days=DAYS, routes=routes) == routed
+    assert same_again
+
+
+def test_a_route_is_picked_by_its_distance_and_a_usual_one_often(tmp_path: Path) -> None:
+    """A year: the runs take the run-long routes and the rides the ride-long ones; a loop that is in the file
+    many times is taken many times, one that is in it once at most once while others are left."""
+    listed = [*([invented("square", 8.5)] * 100), *[invented("square", 7.0 + n / 100) for n in range(100)],
+              *([invented("square", 17.0)] * 30), *([invented("square", 55.0)] * 40),
+              *[invented("square", 40.0 + n) for n in range(40)]]
+    routes = madeup.read_routes(routes_file(tmp_path, listed))
+    taken: dict[str, Counter[int]] = {"run": Counter(), "ride": Counter()}
+    for workout in madeup.plan(routes=routes):
+        scenario = workout.scenario
+        if workout.variant or scenario.origin is None or abs(scenario.origin[0] - SEA[0]) > 1:
+            continue
+        metres = sum(p.speed_mps * p.duration_s for p in scenario.parts if isinstance(p, Leg))
+        taken[workout.family][round(metres / 10)] += 1
+    assert sum(taken["run"].values()) == 138
+    assert sum(taken["ride"].values()) == 51
+    assert max(taken["run"]) <= 1700
+    assert min(taken["ride"]) >= 4000
+    assert taken["run"][850] > 20
+    assert taken["ride"][5500] > 10
+    once = [n for metres, n in taken["run"].items() if metres not in (850, 1700)]
+    assert max(once) == 1
+
+
+BAD_ROUTES = {
+    "not JSON": "[[[1, 2]",
+    "a list of routes": {"routes": []},
+    "no route in it": [],
+    "route 2 has fewer than two points": [[[-30, 10], [-30, 10.1]], [[-30, 10]]],
+    "route 1 has a point that is not": [[[-30, 10], [-30, "10.123456"]]],
+    "route 1 has a point that is not [longitude": [[[-30, 10], [-30, 10.1, 5]]],
+    "route 1 has a point that is off the map": [[[-30, 10], [-30, 97.123456]]],
+    "route 1 has a point that is off": "[[[-30, 10], [NaN, 10.1]]]",
+    "route 1 goes nowhere": [[[-30, 10], [-30, 10]]],
+}
+
+
+@pytest.mark.parametrize("what", list(BAD_ROUTES))
+def test_a_bad_routes_file_is_refused_with_plain_words(what: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=re.escape(what)) as refused:
+        madeup.read_routes(routes_file(tmp_path, BAD_ROUTES[what]))
+    assert "123456" not in str(refused.value)  # what is wrong and in which route, never a place
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("allowed")
+def test_the_command_refuses_a_bad_or_absent_routes_file_before_making_anything(
+        tmp_path: Path, data_dir: Path) -> None:
+    with pytest.raises(CommandError, match="refused: the routes file is not JSON"):
+        make("--days", "7", "--routes", str(routes_file(tmp_path, "nonsense")))
+    with pytest.raises(CommandError, match="refused: the routes file can't be read"):
+        make("--days", "7", "--routes", str(tmp_path / "none.json"))
+    assert not Athlete.objects.exists()
+    assert not any(data_dir.iterdir())
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("allowed", "data_dir")
+def test_the_command_takes_a_routes_file(tmp_path: Path) -> None:
+    out = make("--days", "14", "--routes", str(routes_file(tmp_path, [invented("square", 8.0)] * 20)))
+    athlete = Athlete.objects.get(email=EMAIL)
+    assert "failed=0 waiting=0" in out
+    at_sea = display_read.heatmap(athlete, box_around(SEA)).lines
+    planned = [w for w in madeup.plan(days=14) if w.scenario.origin == madeup.HOME]
+    assert len(at_sea) == len(planned) > 0
+    assert display_read.heatmap(athlete, box_around(madeup.HOME)).lines == ()
 
 
 def test_the_development_settings_allow_it_and_keep_files_in_an_ignored_folder_of_the_checkout() -> None:

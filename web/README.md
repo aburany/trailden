@@ -684,6 +684,9 @@ tests plant them). Through `display_read.heatmap` (the light lines, asked for th
   own: the light one's notices stay on the page.
 - The GET's `sport` parameter is for other callers: the page filters the light lines by sport itself (a sport is a
   change of filter, not a call). The detailed call takes the page's sport, so it answers only what is drawn.
+- **The colours are the page's work** (heatmap round 3): how many workouts pass a place is counted in the browser, from
+  these same two answers (`ui/README.md`, "The heatmap": how it counts, the scale, the legend). No call, no stored line and
+  no number of the server's changed for it.
 
 **A pool swim's two clocks** (the swim records fix, part 1; `engine/README.md`, "Best efforts by distance").
 A pool swim with lengths has its distance efforts on swim time (the effort's value: the rests at the wall left
@@ -2094,6 +2097,14 @@ home, the hikes as loops from a made-up trailhead in the hills, the trip's worko
 13 from the trailhead, 5 at the park, the virtual ride); the indoor rides and the pool swims have no route.
 The places were picked to be nobody's address (home in open country, the trailhead in the high mountains,
 the park inside a large public park in New York, the virtual world in open sea), without a map at hand.
+**Routes on real roads** (heatmap round 3): `--routes FILE` lays the runs and the rides from home (the car drive's
+too) on routes from a file, so that a heatmap looks like one. The file is a JSON list of routes, each a list of at least two
+`[longitude, latitude]` points. A workout takes a route within 15 % of its planned length, or one of the eight
+nearest when fewer fit (a random generator of its own; each route once until all are used; a loop that is in the file many
+times is taken often, as a habit is), so its length and its time become the route's; a route that doesn't come back to its
+start is run out and back. The trip, the hikes and the virtual ride keep their made-up places. The file is
+read and checked before anything is made; a bad one is refused with a sentence that names no place. **No such
+file is in the repo and none goes in**: routes made from OpenStreetMap stay outside. Without the option nothing changes.
 **Workouts entered by hand** (importer part 2, `madeup.plan_entered`, a random generator of its own so the files
 stay what they were): every Monday, through the real path of a source's list (`entered.create`, connection
 `made_up`): a gym session with a rating in even weeks, a walk without one (a distance, some climbing) in the weeks
