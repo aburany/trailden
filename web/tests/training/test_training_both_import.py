@@ -28,7 +28,7 @@ from django.test.utils import CaptureQueriesContext
 from test_training_garmin_import import _rewrite_list
 from test_training_merge_exports import CLEAN, TWICE_WORKOUTS
 from test_training_strava_import import rewrite_csv
-from training_helpers import queued, run_jobs
+from training_helpers import queued, run_jobs, without_row_ids
 
 from trailden_engine.archive import unpack
 from trailden_engine.testing.archives import (
@@ -869,7 +869,8 @@ def assert_clean(text: str, unpacked: Unpacked, where: str) -> None:
     for marker in markers(unpacked):
         assert marker not in text, f"a marker leaked into {where}"
     for number in PERSONA.number_markers():
-        assert not re.search(rf"(?<![\d.]){number}(?![\d])", text), f"a number leaked into {where}"
+        assert not re.search(rf"(?<![\d.]){number}(?![\d])", without_row_ids(text)), \
+            f"a number leaked into {where}"
 
 
 @pytest.mark.django_db

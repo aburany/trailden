@@ -21,7 +21,7 @@ import pytest
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from training_helpers import import_one_for_real, run_jobs
+from training_helpers import import_one_for_real, run_jobs, without_row_ids
 
 from trailden_engine.archive import unpack
 from trailden_engine.load.codes import FAMILIES
@@ -617,7 +617,8 @@ def assert_clean(text: str, unpacked: Unpacked, where: str) -> None:
     for marker in markers(unpacked):
         assert marker not in text, f"a marker leaked into {where}"
     for number in PERSONA.number_markers():
-        assert not re.search(rf"(?<![\d.]){number}(?![\d])", text), f"a number leaked into {where}"
+        assert not re.search(rf"(?<![\d.]){number}(?![\d])", without_row_ids(text)), \
+            f"a number leaked into {where}"
 
 
 @pytest.mark.django_db

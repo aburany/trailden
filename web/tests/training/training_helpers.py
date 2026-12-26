@@ -7,6 +7,7 @@ up.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -137,6 +138,13 @@ def _args(raw: object) -> dict[str, Any]:
     value = json.loads(raw) if isinstance(raw, str) else raw
     assert isinstance(value, dict)
     return value
+
+
+def without_row_ids(text: str) -> str:
+    """A log without our own row ids ("raw file 219 stored"): they count up over a whole test run, so one can
+    happen to be a made-up heart rate or year that a leak test looks for. Only the number after the word
+    goes."""
+    return re.sub(r"\b(raw file|activity|athlete) \d+\b", r"\1 #", text)
 
 
 def run_jobs() -> int:
