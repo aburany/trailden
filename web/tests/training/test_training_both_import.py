@@ -444,7 +444,7 @@ def test_the_real_import_of_both_imports_stravas_then_garmins_waits_and_prints_t
     assert tail[7:17] == [*(f"  {code}: 0" for code in merge_entered.AUDIT_CODES),
                           "  files waiting to be read: 0", "  jobs of this athlete waiting for the worker: 0",
                           "  of these jobs, not started yet: 0", "  of these jobs, running: 0",
-                          "  of the running ones, with no living worker (stopped: they never end): 0"]
+                          "  of the running ones, with no living worker (lost: taken up again soon): 0"]
     assert tail[17:20] == ["", import_both.STORED_TITLE, f"  workouts stored: {TWICE_WORKOUTS}"]
     key, value = merge_entered.stored_decision(athlete.pk).summary()[-1]
     last_total = f"  {key}: {value}"
@@ -636,7 +636,7 @@ DRY_RULE = "the merge: the rule over both exports, as if both went into an empty
 INTERNAL_LINE = "  files that failed in a job (internal_error: a plain recompute reads them again): "
 NOT_STARTED_LINE = "  of these jobs, not started yet: "
 RUNNING_LINE = "  of these jobs, running: "
-NO_WORKER_LINE = "  of the running ones, with no living worker (stopped: they never end): "
+NO_WORKER_LINE = "  of the running ones, with no living worker (lost: taken up again soon): "
 
 
 def lines_under(text: str, title: str) -> list[str]:
@@ -760,10 +760,10 @@ def test_files_whose_job_failed_are_counted_apart_and_name_the_repair_until_it_h
 def test_a_job_whose_worker_died_is_counted_apart_and_names_the_repair_until_it_has_worked(
         twice: Unpacked, athlete: Athlete, monkeypatch: pytest.MonkeyPatch,
         heartbeat_age_s: int | None) -> None:
-    """Review 3's F5, review 1 M1 and S1: the worker killed while it read a file. Its job stays ``doing`` for
-    ever (the app asks for no retry) and its file waits; nothing else moves. The end tells that job apart and
-    names the repair; after the repair the line goes away, although the stopped job stays listed (and so the
-    check stays provisional: when it says final is not this round's)."""
+    """Review 3's F5, review 1 M1 and S1: the worker killed while it read a file. Its job stays ``doing``
+    until a worker's heartbeat takes it up (none runs here) and its file waits; nothing else moves. The
+    end tells that job apart and names the repair; after the repair the line goes away, although the
+    stopped job stays listed (and so the check stays provisional: when it says final is not this round's)."""
     dry = dry_run(twice, "--dry-run", "--strava-number", "2", "--garmin-number", "1")
 
     class Killed(Worker):

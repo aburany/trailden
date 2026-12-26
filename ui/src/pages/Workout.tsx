@@ -162,7 +162,7 @@ function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
           </Button>
         </div>
       )}
-      {choose.isError && <div className="mt-3"><SaveProblem error={choose.error} what={saveProblemText(choose.error)} again="the button" typed={false} /></div>}
+      {choose.isError && <div className="mt-3"><SaveProblem error={choose.error} what={saveProblemText(choose.error)} shows="this workout shows" /></div>}
     </section>
   )
 }

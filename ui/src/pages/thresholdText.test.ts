@@ -5,7 +5,7 @@ import { ApiError } from '../api/client'
 import type { ThresholdKey, ThresholdStored, ThresholdValues } from '../api/thresholds'
 import {
   CHANGE_PROBLEMS, GROUPS, KEYS, changeProblemText, clashText, effectText, evidenceText, exampleText, limitsText, nextAfter,
-  refusals, sinceText, sourceText, typedValue, valueText,
+  refusals, replacedBy, sinceText, sourceText, typedValue, valueText,
 } from './thresholdText'
 
 function stored(value: number, since: string | null, id = 1): ThresholdStored {
@@ -28,14 +28,15 @@ describe('a value in people\'s units', () => {
     expect(typedValue('run.critical_speed', ' 4:35 ')).toBeCloseTo(1000 / 275, 12)
     expect(typedValue('swim.css', '1:52')).toBeCloseTo(100 / 112, 12)
     expect(typedValue('ride.ftp', '250')).toBe(250)
-    expect(typedValue('run.max_hr', '191,5')).toBe(191.5)
+    expect(typedValue('ride.ftp', '250,5')).toBe(250.5)
+    expect(typedValue('run.max_hr', '191')).toBe(191)
     expect(typedValue('ride.ftp', ' ')).toBeNull()
   })
 
   it.each<[ThresholdKey, string]>([
     ['run.critical_speed', '4.35'], ['run.critical_speed', '4:75'], ['run.critical_speed', '275'], ['run.critical_speed', '0:00'],
     ['run.critical_speed', '4:35 /km'], ['ride.ftp', '4:35'], ['ride.ftp', '250 W'], ['ride.ftp', '0'], ['ride.ftp', '-250'],
-    ['ride.ftp', '1e3'], ['run.max_hr', 'high'],
+    ['ride.ftp', '1e3'], ['run.max_hr', 'high'], ['run.max_hr', '191,5'], ['run.threshold_hr', '171.5'],
   ])('refuses what is not one: %s "%s"', (key, text) => {
     expect(typedValue(key, text)).toBeUndefined()
   })
@@ -84,6 +85,9 @@ describe('what a new value will count for', () => {
     expect(nextAfter(entries, null, '2024-01-10')?.value).toBe(250)
     expect(nextAfter(entries, null, '2024-01-09')?.value).toBe(230)
     expect(nextAfter([stored(230, null)], null, '2024-01-09')).toBeNull()
+    // An accepted first value counts from the first workout with a file: it gives way too, a typed one of that day not.
+    expect(nextAfter([{ ...stored(238, '2026-03-02'), accepted: true, back_dated: true }], null, '2025-05-06')).toBeNull()
+    expect(nextAfter([stored(238, '2026-03-02')], null, '2025-05-06')?.value).toBe(238)
   })
 })
 
@@ -139,4 +143,13 @@ describe('the workouts a suggestion rests on', () => {
 it('the example in an empty field fits its key', () => {
   const keys: ThresholdKey[] = ['ride.ftp', 'run.critical_speed', 'swim.css', 'athlete.resting_hr', 'run.threshold_hr', 'swim.max_hr']
   expect(keys.map(exampleText)).toEqual(['250', '4:35', '1:52', '52', '172', '190'])
+})
+
+describe('a suggestion on top of a value he typed', () => {
+  const keys = [values('ride.ftp', stored(230, null), stored(260, '2026-03-09', 2), { ...stored(270, '2026-03-16', 3), accepted: true })]
+  const at = (since: string, back_dated = false) => replacedBy({ key: 'ride.ftp', since, back_dated }, keys)?.value ?? null
+
+  it('names the one of the same day, which it replaces', () => {
+    expect([at('2026-03-09'), at('2026-03-10'), at('2026-03-16'), at('2026-03-09', true)]).toEqual([260, null, null, null])
+  })
 })

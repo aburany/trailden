@@ -377,17 +377,30 @@ Procrastinate keeps its job queue in the same PostgreSQL database (its tables ar
 
 - Tasks are in `trailden_web/jobs.py`. The worker imports it by itself (`PROCRASTINATE_IMPORT_PATHS`).
   Nothing else is searched for tasks.
-- The only task is `trailden.heartbeat`, every minute: it writes the time into the one row of
-  `core_workerheartbeat`. The status page reads that row. Procrastinate has its own worker table, but a
+- The task there is `trailden.heartbeat`, every minute, before everything else that waits: it writes the time into the
+  one row of `core_workerheartbeat`, then takes up lost jobs (below). The other tasks are in `training/jobs.py`. The status page reads that row. Procrastinate has its own worker table, but a
   worker's row is deleted when it stops, so it can't say "last seen 3 hours ago".
 - A finished job is deleted (`PROCRASTINATE_WORKER_DEFAULTS`: `delete_jobs: successful`), so one job a
   minute doesn't fill the table. A failed job stays, and the status page counts it.
 - When a worker starts it also queues the heartbeat of the minute that just passed, so the page shows
   "0 min ago" a moment after the start. A tick that was missed while no worker ran is not made up.
 - **When it is stopped** (SIGTERM: an update, a restart) it takes no new job and waits for the one that runs. After 5
-  seconds (`shutdown_graceful_timeout`) that job is told so (`context.should_abort()`); only the Garmin sync asks, and ends
-  before its next request. Every other job runs to its end, as long as the unit's `TimeoutStopSec` allows. This holds for
-  plain functions, which all our tasks are: an `async def` task would be cancelled in the middle.
+  seconds (`shutdown_graceful_timeout`) that job is told so (`context.should_abort()`). Two ask: the Garmin
+  sync ends before its next request, and a load recompute between two parts (it saves a job that goes on from its
+  mark). Every other job runs to its end, as long as the unit's `TimeoutStopSec` (60 s) allows, or is killed then and
+  taken up again. This holds for plain functions, which all our tasks are: an `async def` task would be cancelled in the middle.
+- **A job whose worker is gone goes back into the queue** (`lost_jobs.py`). A worker that dies without a word (a power
+  cut, `kill -9`, the memory killer) leaves its job at `doing`, and Procrastinate doesn't take it up by itself. The
+  heartbeat job does, so within about a minute after a worker runs again.
+  - The worker counts as gone when it gave no sign of life for 30 s (it writes one every 10 s) **and** no process holds
+    the job's lock any more: every job holds a PostgreSQL advisory lock while it runs, which goes with its process. A
+    worker asked to stop gives no sign of life while it finishes its job; the lock keeps the job its own.
+  - Every task may run twice: it works in transactions under the athlete's or the file's lock, and looks first at what
+    there is to do. Keep it so in a new task.
+  - A job that lost its worker 3 times (`MAX_RUNS`) ends as failed: the status page counts it. A file whose reading did
+    that is stored as failed (`internal_error`), and the next update tries it again.
+  - The pages count a job as running only while its worker gave a sign of life in the last 2 minutes
+    (`lost_jobs.working`, `freshness_read.py`): after that they say "Stuck", not "Updating".
 - `trailden-web procrastinate worker --one-shot` works through the queue and stops (the tests use it).
 
 ## The API
@@ -486,8 +499,8 @@ argument. A test sets it with the `clock_at` fixture.
 | `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused` |
 | `GET /api/v1/thresholds` (`thresholds`) | the thresholds page (below): `today`, `keys` (each `key`, `in_force`: null or its `value`, `source` (`typed`, `accepted`, a copy of another sport's, or the guess for the resting heart rate) and since when; and `entries`, its history, oldest first, each with an `id`) |
 | `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, and whether it `fits` |
-| `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `repeated_key`, `day_refused`, `threshold_not_under_max` |
-| `DELETE /api/v1/thresholds/entries/{entry_id}` (`remove_threshold`) | a value taken back; answers the page. 409 `max_needed` for a max a threshold heart rate counts with; another athlete's: 404 |
+| `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `beats_not_whole` (half a heart beat), `repeated_key`, `day_refused`, `threshold_not_under_max`; a `since` that is not a `YYYY-MM-DD` text: 422 |
+| `POST /api/v1/thresholds/remove` (`remove_threshold`) | a value taken back: takes `{"id": 7, "value": 250}`, the value he saw with it (in the body, so it is in no address); answers the page. 409 `entry_changed` when that entry holds another value now (a value typed again for the same day keeps its id); 409 `max_needed` for a max a threshold heart rate counts with; another athlete's: 404 |
 | `POST /api/v1/thresholds/accept` (`accept_threshold`) | one suggestion, or a threshold heart rate with the max it needs, never more (422 `one_at_a_time`): takes `{"offers": "open", "accept": [{"key", "made_at", "value"}]}`; answers the page. 409 `suggestion_gone` when the list no longer makes it with that value |
 | `GET /api/v1/garmin-sync` (`garmin_sync`) | the Garmin sync (Settings): `enabled`, `running`, `asked`, the last run (`last_run`, `result`, `counts`), `next_run`, `hold_until`, and the given-up workouts (`missed`, at most 20). Never asks Garmin |
 | `PUT /api/v1/garmin-sync` (`set_garmin_sync`) | on or off: takes `{"enabled": true}`; answers as the GET does. 409 `sync_taken`: another athlete has it on |
@@ -784,7 +797,7 @@ zone, the workouts), three with the login's.
 | not settled | a number whose history is too short: per number, in the rows (not here) |
 | `pending` | something waits for the worker: files not processed yet, or a mark that the records, the fitness rows or the load must be worked out again. The records' and the fitness readers' `pending` together (a test holds them equal); and a missing or stale route line while a recompute of the athlete waits or runs (step 7b, below) |
 | `outdated` | rows of another engine version or other settings, or a workout without best efforts: the next update's recompute works them out. The records' and the fitness readers' `outdated` together. So a workout without best efforts is pending in a list (no numbers) while this says outdated. A missing or stale route line when no recompute waits or runs (step 7b) |
-| `stalled` | pending, and nothing is working on it. `why`: `worker_silent` (the worker's heartbeat is older than the status page's 5 minutes, or never seen), `no_job` (no job of **this athlete** waits or runs: `todo` or `doing`, its arguments' `athlete_id`), with `job_failed` when one of theirs failed |
+| `stalled` | pending, and nothing is working on it. `why`: `worker_silent` (the worker's heartbeat is older than the status page's 5 minutes, or never seen), `no_job` (no job of **this athlete** waits or runs: `todo`, or `doing` in a worker that is there, its arguments' `athlete_id`), with `job_failed` when one of theirs failed |
 
 The job table and the heartbeat belong to no athlete (the scope scan exempts them by name): a job counts only when
 its arguments name this athlete, so another athlete's job, or the heartbeat's own, never makes this one look alive
@@ -1125,18 +1138,23 @@ newest history. The instant to recompute from is kept in `LoadRecomputeMark`, no
 because job arguments are logged and that instant can be a workout's start. A change before every activity
 saves no job. **The recompute goes in parts** of 50 workouts, each its own transaction that also moves the mark on
 (`recompute.LOAD_BATCH`): so another change made meanwhile waits half a second for the lock and not for the whole run
-(13 s for 1,696 workouts), its earlier instant is kept in the mark, and a run that is stopped goes on where it was. An
+(13 s for 1,696 workouts), its earlier instant is kept in the mark, and a run that is stopped goes on where it was: the
+lost job is taken up again ("Background worker"), every update finishes a mark it finds (`recompute_stale`), and so
+does the next change, also one that touches no workout itself. An
 activity whose streams file can't be read (say, after a restore of the database alone) loses
-its outdated load row, and a version recompute job is saved that reads its raw file again, streams and all.
+its outdated load row, and a version recompute job is saved **with that part** that reads its raw file again, streams
+and all.
 
 **What the page does** (`set_values`, `remove_entry`, `offers`, `accept_offers`, `dismiss_offer`), and our choices in it:
 
 - A day is the athlete's: a value counts from midnight of it in the home zone. **"All my past workouts"** is one fixed
   instant, `FROM_THE_START` (1 January 1900): it also covers an older file imported later. It takes the place of the
-  key's values that count from the first workout on, and gives way to later ones.
+  key's values that count from the first workout on, and of an accepted first value (that one counts from the first
+  workout with a file, which can be later); it gives way to later ones.
 - A typed value takes the place of any value of the same key that starts on that day.
-- `LIMITS` holds the sane range of each key (a slip such as 2550 W is refused); the engine's own rules come after it.
+- `LIMITS` holds the sane range of each key (a slip such as 2550 W is refused), and a heart rate is whole beats; the engine's own rules come after it.
 - A max heart rate can't be removed while a threshold heart rate of the same sport counts with it.
+- A value is removed only as he saw it: another one in that row now (typed in another tab) is refused.
 - "Not now" on an open suggestion counts from now, for the engine's 90 days; on a step of the past, from that step's own
   Monday, so a step it hid may show up. Neither stores a value.
 
@@ -2295,7 +2313,8 @@ efforts equal stage A on a fresh read of the file (`test_training_roundtrip.py`)
 
 The thresholds page (`test_api_thresholds.py`): what is in force and where it came from; a value typed for a day in the
 home zone and for all past workouts; every refusal, with nothing stored; accepting one, and a threshold heart rate with
-its max; "Not now" in both lists; a removal, and the max that stays; the swims' load moves with a critical swim speed;
+its max; "Not now" in both lists; a removal, only of the value he saw, and the max that stays; a workout without a file
+at the same instant as one with a file; a recompute that was cut off, finished by an update or the next change; the swims' load moves with a critical swim speed;
 two changes in a row, and one during a recompute, end as a full recompute would; a busy lock; another athlete; the
 query counts; no value and no day in a log (also `test_training_leaks.py`).
 
@@ -2420,6 +2439,9 @@ download function is replaced by one that fails the test. Keys and tokens are ma
 - `test_status_leaks.py`: nothing planted shows up in the page, the report or the log.
 - `test_web_jobs.py`: the heartbeat task is registered and periodic, and a real worker
   (`procrastinate worker --one-shot`) runs a queued heartbeat and deletes the finished job.
+- `training/test_training_lost_jobs.py` (about 25 s): real workers, killed with SIGKILL in a load recompute and in the
+  reading of a file, and the next worker ends it right; one asked to stop (with and without a grace time) keeps its job
+  or hands it on; a job lost 3 times fails; one that waits already is not doubled.
 - `test_api.py` (step 7.0): walks the API's own list of operations, and the probe API's, each at a real URL: a
   `{parameter}` in a path is filled from `SAMPLE_PATH_VALUES` (a parameter with no sample fails the walk), a
   required query parameter from `SAMPLE_QUERY_VALUES`, by operation (review of 7c, C7: every reading operation

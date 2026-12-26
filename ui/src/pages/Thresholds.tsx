@@ -12,6 +12,7 @@
 // is asked again when it is done (api/thresholds.ts).
 import { ExclamationTriangleIcon } from '@heroicons/react/16/solid'
 import { useState } from 'react'
+import { ApiError } from '../api/client'
 import { useMe } from '../api/me'
 import {
   useThresholdChange, useThresholdOffers, useThresholds,
@@ -28,7 +29,7 @@ import { SPORTS } from '../sport'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
 import { ThresholdForm } from './ThresholdForm'
 import {
-  GROUPS, KEYS, WARNINGS, basisText, changeProblemText, evidenceText, groupOf, longLabel, sinceText, sourceText, valueText,
+  GROUPS, KEYS, WARNINGS, basisText, changeProblemText, evidenceText, groupOf, longLabel, replacedBy, sinceText, sourceText, valueText,
   type Group,
 } from './thresholdText'
 
@@ -82,6 +83,7 @@ function Value({ found, onRemove }: { found: ThresholdValues; onRemove: (entry: 
 
 function RemoveAlert({ id, entry, onClose, onDone }: { id: ThresholdKey; entry: ThresholdStored; onClose: () => void; onDone: () => void }) {
   const change = useThresholdChange()
+  const changed = change.error instanceof ApiError && change.error.code === 'entry_changed' // it names a value of before
   return (
     <Alert open onClose={onClose}>
       <AlertTitle>Remove {valueText(id, entry.value)}?</AlertTitle>
@@ -89,11 +91,11 @@ function RemoveAlert({ id, entry, onClose, onDone }: { id: ThresholdKey; entry: 
         {longLabel(id)}, {sinceText(entry.since)}. The value before it, if there is one, counts again from then on, and
         the load, fitness and form are worked out again.
       </AlertDescription>
-      {change.isError && <div className="mt-4"><SaveProblem error={change.error} what={changeProblemText(change.error)} again="Remove" typed={false} /></div>}
+      {change.isError && <div className="mt-4"><SaveProblem error={change.error} what={changeProblemText(change.error)} shows="the list behind this window shows" /></div>}
       <AlertActions>
         <Button plain onClick={onClose}>Cancel</Button>
-        <Button color="red" disabled={change.isPending} data-remove-confirm=""
-          onClick={() => change.mutate({ kind: 'remove', id: entry.id }, { onSuccess: onDone })}>
+        <Button color="red" disabled={change.isPending || changed} data-remove-confirm=""
+          onClick={() => change.mutate({ kind: 'remove', id: entry.id, value: entry.value }, { onSuccess: onDone })}>
           Remove
         </Button>
       </AlertActions>
@@ -122,8 +124,8 @@ function Evidence({ offer }: { offer: ThresholdOffer }) {
   )
 }
 
-function Offer({ offer, offers, hidesSteps, busy, onAccept, onDismiss, onType }: {
-  offer: ThresholdOffer; offers: ThresholdOffers; hidesSteps: boolean; busy: boolean; onAccept: () => void; onDismiss: () => void; onType: () => void
+function Offer({ offer, offers, replaces, hidesSteps, busy, onAccept, onDismiss, onType }: {
+  offer: ThresholdOffer; offers: ThresholdOffers; replaces: ThresholdStored | null; hidesSteps: boolean; busy: boolean; onAccept: () => void; onDismiss: () => void; onType: () => void
 }) {
   const { key, in_force: now, step_before: step, needs } = offer
   return (
@@ -146,6 +148,9 @@ function Offer({ offer, offers, hidesSteps, busy, onAccept, onDismiss, onType }:
         {offer.back_dated
           ? `It would count from your first workout, ${formatDay(offer.since)}, so for all your past ones.`
           : `It would count from ${formatDay(offer.since)}.`}
+        {replaces !== null && (
+          <span data-replaces=""> It takes the place of the {valueText(key, replaces.value)} you typed in for that day.</span>
+        )}
       </p>
       {hidesSteps && (
         <p className="text-sm/6 text-zinc-700 dark:text-zinc-300" data-hides-steps="">
@@ -186,8 +191,8 @@ function Offer({ offer, offers, hidesSteps, busy, onAccept, onDismiss, onType }:
 
 /** One list of suggestions, each accepted or put off by itself. `asking`: a newer list is on its way (after a
  * change): nothing can be pressed on the old one. */
-function OfferList({ found, offers, asking, onDone, onType }: {
-  found: ThresholdOfferList; asking: boolean; offers: ThresholdOffers; onDone: (said: string) => void; onType: (group: Group) => void
+function OfferList({ found, offers, values, asking, onDone, onType }: {
+  found: ThresholdOfferList; values: ThresholdValues[]; asking: boolean; offers: ThresholdOffers; onDone: (said: string) => void; onType: (group: Group) => void
 }) {
   const change = useThresholdChange()
   const [all, setAll] = useState(false)
@@ -197,17 +202,18 @@ function OfferList({ found, offers, asking, onDone, onType }: {
   return (
     <>
       {change.isError && (
-        <div className="mt-4"><SaveProblem error={change.error} what={changeProblemText(change.error)} again="the button" typed={false} /></div>
+        <div className="mt-4"><SaveProblem error={change.error} what={changeProblemText(change.error)} shows="this list and your values show" /></div>
       )}
       <ul className="mt-4 space-y-4" data-offers={offers} data-offers-count={found.items.length}>
         {shown.map((offer) => (
           <Offer key={`${offer.key} ${offer.made_at} ${offer.value}`} offer={offer} offers={offers} busy={change.isPending || asking}
+            replaces={replacedBy(offer, values)}
             hidesSteps={offers === 'open' && offer.back_dated && steps.some((step) => step.key === offer.key && step.value !== offer.value)}
             onType={() => onType(groupOf(offer.key))}
             onAccept={() => change.mutate({ kind: 'accept', offers, accept: offer.needs === null ? [offer] : [offer, offer.needs] },
               { onSuccess: () => onDone(`Accepted: ${longLabel(offer.key)}, ${valueText(offer.key, offer.value)}.`) })}
             onDismiss={() => change.mutate({ kind: 'dismiss', offers, dismiss: offer },
-              { onSuccess: () => onDone(offers === 'open' ? 'Put off: about this value the app says nothing for 90 days.' : 'Left out of the list.') })} />
+              { onSuccess: () => onDone(offers === 'open' ? 'Put off for 90 days. If the list from your past workouts, further down, has this value too, it stays there.' : 'Left out of the list.') })} />
         ))}
       </ul>
       {shown.length < found.items.length && (
@@ -217,7 +223,7 @@ function OfferList({ found, offers, asking, onDone, onType }: {
   )
 }
 
-function OpenSuggestions({ onDone, onType }: { onDone: (said: string) => void; onType: (group: Group) => void }) {
+function OpenSuggestions({ values, onDone, onType }: { values: ThresholdValues[]; onDone: (said: string) => void; onType: (group: Group) => void }) {
   const query = useThresholdOffers('open')
   const found = query.data
   return (
@@ -231,12 +237,12 @@ function OpenSuggestions({ onDone, onType }: { onDone: (said: string) => void; o
         ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
         : <Text className="mt-4">Looking through your workouts…</Text>)
         : found.items.length === 0 ? <Text className="mt-4" data-offers="open" data-offers-count={0}>Nothing to suggest now. The app looks again every Monday.</Text>
-          : <OfferList found={found} offers="open" asking={query.isFetching} onDone={onDone} onType={onType} />}
+          : <OfferList found={found} offers="open" values={values} asking={query.isFetching} onDone={onDone} onType={onType} />}
     </section>
   )
 }
 
-function PastSteps({ onDone, onType }: { onDone: (said: string) => void; onType: (group: Group) => void }) {
+function PastSteps({ values, onDone, onType }: { values: ThresholdValues[]; onDone: (said: string) => void; onType: (group: Group) => void }) {
   const query = useThresholdOffers('steps')
   const found = query.data
   if (found === undefined && !query.isError) return null
@@ -250,7 +256,7 @@ function PastSteps({ onDone, onType }: { onDone: (said: string) => void; onType:
         the list is worked out again after each, and a threshold heart rate shows up once its max is set.
       </Text>
       {found === undefined ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
-        : <OfferList found={found} offers="steps" asking={query.isFetching} onDone={onDone} onType={onType} />}
+        : <OfferList found={found} offers="steps" values={values} asking={query.isFetching} onDone={onDone} onType={onType} />}
     </section>
   )
 }
@@ -309,9 +315,9 @@ export default function ThresholdsPage() {
         ? <div className="mt-8"><Problem error={page.error} retry={() => void page.refetch()} /></div>
         : <Text className="mt-8">Loading…</Text>) : (
         <>
-          <OpenSuggestions onDone={setSaid} onType={type} />
+          <OpenSuggestions values={found.keys} onDone={setSaid} onType={type} />
           <Values page={found} onChange={type} onRemove={(key, entry) => { setSaid(null); setRemoving({ key, entry }) }} />
-          <PastSteps onDone={setSaid} onType={type} />
+          <PastSteps values={found.keys} onDone={setSaid} onType={type} />
           {form !== null && (
             <ThresholdForm group={form} page={found} firstWorkout={me.data?.first_workout_day ?? null}
               onClose={() => setForm(null)} onSaved={() => { setForm(null); setSaid('Saved. The load, fitness and form are worked out again.') }} />

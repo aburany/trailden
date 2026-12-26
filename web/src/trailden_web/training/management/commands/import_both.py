@@ -95,8 +95,8 @@ def jobs_failed(athlete_id: int) -> int:
 
 def jobs_by_state(athlete_id: int) -> tuple[int, int, int]:
     """The athlete's jobs not started yet (``todo``), running (``doing``), and of the running ones those with
-    no living worker: its worker row is gone, or silent for over ``LIVING_WORKER_S``. Such a job stays
-    ``doing`` for ever (the app asks for no retry)."""
+    no living worker: its worker row is gone, or silent for over ``LIVING_WORKER_S``. Such a job is
+    taken up again by the heartbeat of a worker that runs (``lost_jobs``)."""
     jobs = ProcrastinateJob.objects.filter(args__athlete_id=athlete_id)
     running = jobs.filter(status="doing")
     silent = Now() - timedelta(seconds=LIVING_WORKER_S)
@@ -113,7 +113,7 @@ def after_the_jobs(athlete_id: int, failed_before: int | None) -> str:
     The repair's line (print only; final or provisional is decided as before, by ``jobs_left``): when a file
     still waits, a file's job failed, or a count of the merge is above 0, and no job can still change that (no
     job waits to start and none runs with a living worker): ``REPAIR``. While one still can:
-    ``REPAIR_IF_IT_STAYS``. Failed jobs and stopped running jobs stay in the queue for ever, so they are not
+    ``REPAIR_IF_IT_STAYS``. Failed jobs stay in the queue for ever, and lost ones for a while, so they are not
     what asks for it: after the repair the line goes away."""
     failed = jobs_failed(athlete_id)
     failed_files = RawFile.objects.of(athlete_id).filter(status=RawFileStatus.FAILED.value)
@@ -134,7 +134,7 @@ def after_the_jobs(athlete_id: int, failed_before: int | None) -> str:
     lines.extend(["", merge_entered.AUDIT_TITLE, *(f"  {label}: {value}" for label, value in audit)])
     todo, running, gone = jobs_by_state(athlete_id)
     lines.extend([f"  of these jobs, not started yet: {todo}", f"  of these jobs, running: {running}",
-                  f"  of the running ones, with no living worker (stopped: they never end): {gone}"])
+                  f"  of the running ones, with no living worker (lost: taken up again soon): {gone}"])
     found = dict(audit)
     damaged = (in_a_job > 0 or found["files waiting to be read"] > 0
                or any(found[code] > 0 for code in merge_entered.AUDIT_CODES))

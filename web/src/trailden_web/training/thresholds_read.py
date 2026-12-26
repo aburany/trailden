@@ -190,7 +190,9 @@ def _needs(s: Suggestion, made: Sequence[Suggestion],
 def _workouts_of(athlete: Athlete, made: Sequence[Suggestion]) -> dict[tuple[datetime, str], Activity]:
     """The workouts the suggestions rest on, by start and sport (two may start at one instant)."""
     starts = {e.start for s in made for e in s.evidence}
-    rows = (Activity.objects.of(athlete).filter(start_time__in=starts).select_related("curves")
+    # A workout without a file has no curves, so no suggestion rests on one; it may start at the same instant.
+    rows = (Activity.objects.of(athlete).filter(start_time__in=starts, curves__isnull=False)
+            .select_related("curves")
             .only("athlete", "start_time", "utc_offset_min", "curves__family").order_by("id"))
     return {(row.start_time, row.curves.family): row for row in rows}
 

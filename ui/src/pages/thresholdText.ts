@@ -75,14 +75,23 @@ export function unitText(key: ThresholdKey): string {
 
 const PACE = /^(\d{1,2}):([0-5]\d)$/
 const NUMBER = /^\d{1,4}([.,]\d{1,2})?$/
+const WHOLE = /^\d{1,4}$/
 
-/** What was typed, in the server's units: a pace as "4:35", a number ("250", "171,5"). null: an empty field;
+/** A heart rate is typed and shown in whole beats. */
+export function isHeartRate(key: ThresholdKey): boolean {
+  return key.endsWith('_hr')
+}
+
+/** What was typed, in the server's units: a pace as "4:35", a number ("250", "250,5"; whole beats for a heart rate). null: an empty field;
  * undefined: not a value. */
 export function typedValue(key: ThresholdKey, text: string): number | null | undefined {
   const trimmed = text.trim()
   if (trimmed === '') return null
   const { unit } = KEYS[key]
-  if (unit.kind === 'number') return NUMBER.test(trimmed) && Number(trimmed.replace(',', '.')) > 0 ? Number(trimmed.replace(',', '.')) : undefined
+  if (unit.kind === 'number') {
+    const value = (isHeartRate(key) ? WHOLE : NUMBER).test(trimmed) ? Number(trimmed.replace(',', '.')) : 0
+    return value > 0 ? value : undefined
+  }
   const found = PACE.exec(trimmed)
   const seconds = found === null ? 0 : Number(found[1]) * 60 + Number(found[2])
   return seconds > 0 ? unit.per / seconds : undefined
@@ -127,10 +136,17 @@ function before(a: Day | null, b: Day | null): boolean {
 }
 
 /** The stored value that ends a new one typed for `since`: the first that starts later, or null. A value for all
- * past workouts takes the place of one that counts from the first workout (the server does the same). */
+ * past workouts takes the place of one that counts from the first workout, and of an accepted first value (`back_dated`:
+ * its day can be later, the first workout with a file). The server does the same. */
 export function nextAfter(entries: ThresholdStored[], since: Day | null, firstWorkout: Day | null): ThresholdStored | null {
   return entries.find((entry) => before(since, entry.since)
-    && !(since === null && entry.since !== null && firstWorkout !== null && entry.since <= firstWorkout)) ?? null
+    && !(since === null && (entry.back_dated || (entry.since !== null && firstWorkout !== null && entry.since <= firstWorkout)))) ?? null
+}
+
+/** The value he typed in that accepting a suggestion would replace: one for the same day. */
+export function replacedBy(offer: Pick<ThresholdOffer, 'key' | 'since' | 'back_dated'>, keys: ThresholdValues[]): ThresholdStored | null {
+  if (offer.back_dated) return null
+  return keys.find(({ key }) => key === offer.key)?.entries.find((entry) => entry.since === offer.since && !entry.accepted) ?? null
 }
 
 /** What a new value would count for, when it is not simply "from then on": said while it is typed. */
@@ -169,6 +185,7 @@ export function clashText(keys: ThresholdValues[], typed: Partial<Record<Thresho
 const REFUSED: Record<string, string> = {
   day_refused: 'A day up to today.',
   repeated_key: 'Typed twice.',
+  beats_not_whole: 'Whole beats only.',
   threshold_not_under_max: 'A threshold heart rate must be under the max heart rate, on every day both count.',
 }
 
@@ -189,8 +206,9 @@ export function refusals(error: unknown, sent: ThresholdKey[], keys: ThresholdVa
 export const CHANGE_PROBLEMS: Record<string, string> = {
   busy: 'The app is working out your numbers right now, so nothing was changed. Try again in a moment.',
   suggestion_gone: 'This suggestion has changed since the page showed it, so nothing was changed. The list is up to date now.',
-  threshold_not_under_max: 'Nothing was changed: a threshold heart rate would no longer be under its max heart rate. Change or remove the other one first.',
+  threshold_not_under_max: 'Nothing was changed: a threshold heart rate would no longer be under its max heart rate. Remove the other one first, or type in another max for the same day.',
   max_needed: 'Nothing was changed: a threshold heart rate counts together with this max. Remove the threshold first, or type in another max for the same day.',
+  entry_changed: 'Nothing was removed: this value was changed since the page showed it. The list behind this window has the value of now.',
   one_at_a_time: 'Nothing was changed: suggestions are accepted one at a time.',
   not_found: 'This value is gone already.',
 }
@@ -201,7 +219,7 @@ export function changeProblemText(error: unknown): string | null {
 
 /** What to look at before accepting. */
 export const WARNINGS: Record<ThresholdWarning, string> = {
-  first_max_hr: 'This is the highest heart rate your workouts show, and your real max may well be higher. If you know yours, type it in instead.',
+  first_max_hr: 'Your real max is probably higher than this. If you know yours, type it in instead.',
   single_activity: 'It rests on one workout only: no second one comes close.',
   possible_hr_spike: 'The highest peaks stand well above every other workout: the strap or the watch may have misread them.',
   short_hr_window: 'A workout it rests on has less than 20 minutes of heart rate without a pause.',

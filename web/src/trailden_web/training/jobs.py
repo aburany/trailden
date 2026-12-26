@@ -16,6 +16,7 @@ import logging
 from procrastinate import JobContext
 from procrastinate.contrib.django import app
 
+from trailden_web import lost_jobs
 from trailden_web.training import (
     fitness,
     garmin_sync_state,
@@ -57,6 +58,11 @@ def process_raw_file(athlete_id: int, raw_file_id: int) -> None:
         raise JobFailed(INTERNAL) from None
 
 
+# A file that is lost with its worker each time ends as a file that failed, not as one that waits for ever.
+lost_jobs.ON_GIVEN_UP[PROCESS_TASK] = lambda ids: processing.record_internal_failure(
+    ids["athlete_id"], ids["raw_file_id"], INTERNAL)
+
+
 @app.task(name=REREAD_TASK)
 def reread_raw_file(athlete_id: int, raw_file_id: int) -> None:
     """The merge's rule (importer part 4a) says this file is to be read again: it left a workout it was
@@ -86,15 +92,15 @@ def settle_raw_file(athlete_id: int, raw_file_id: int) -> None:
 
 @app.task(name=RECOMPUTE_LOAD_TASK)
 def recompute_load(athlete_id: int) -> None:
-    """After a threshold changed: the load from the athlete's mark on."""
+    """After a threshold changed: the load from the athlete's mark on. A worker that is asked to stop, and
+    waited its ``shutdown_graceful_timeout``, stops it between two parts: a new job goes on from the mark."""
     try:
-        result = recompute.recompute_marked_load(athlete_id)
+        result = recompute.recompute_marked_load(athlete_id, stop=lost_jobs.asked_to_stop)
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("recompute_load failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None
-    if result.unreadable:
-        # Their streams could not be read: read their raw files again (the version recompute does).
-        recompute_stale.defer(athlete_id=athlete_id, everything=False)
+    if result.stopped:
+        recompute_load.defer(athlete_id=athlete_id)
 
 
 @app.task(name=RECOMPUTE_TASK)

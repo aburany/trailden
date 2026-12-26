@@ -41,13 +41,17 @@ SILENT = AthleteFreshness(pending=True, outdated=False, stalled=True, why=(WORKE
 
 
 def job(athlete: Athlete | None, status: str, task: str = "trailden.recompute_records") -> None:
-    """A Procrastinate job row; ``athlete`` None: the heartbeat's (no arguments)."""
+    """A Procrastinate job row; ``athlete`` None: the heartbeat's (no arguments). One at ``doing`` has a
+    worker that is there (one whose worker is gone: ``test_training_lost_jobs.py``)."""
     args = {} if athlete is None else {"athlete_id": athlete.pk}
     with connection.cursor() as cursor:
         cursor.execute(
-            "INSERT INTO procrastinate_jobs (queue_name, task_name, args, status, abort_requested) "
-            "VALUES ('default', %s, %s, %s::procrastinate_job_status, false)",
-            [task, json.dumps(args), status])
+            "WITH worker AS (INSERT INTO procrastinate_workers DEFAULT VALUES RETURNING id) "
+            "INSERT INTO procrastinate_jobs "
+            "(queue_name, task_name, args, status, abort_requested, worker_id) "
+            "SELECT 'default', %s, %s, %s::procrastinate_job_status, false, "
+            "CASE WHEN %s = 'doing' THEN id END FROM worker",
+            [task, json.dumps(args), status, status])
 
 
 def heartbeat(minutes_ago: float) -> None:

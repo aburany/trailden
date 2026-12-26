@@ -104,7 +104,7 @@ DAY_FORMS = (*DAYS, "datetime.date(", "date(2026", "date(2025")
 
 
 # Threshold values typed on the page, one of them refused, one taken back.
-TYPED = (3.71828, 191.4142, 199.7321, 241.6180)
+TYPED = (3.71828, 191.0, 199.0, 241.6180)  # heart rates in whole beats
 
 
 def planted_files() -> list[bytes]:
@@ -223,7 +223,7 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         slip = thresholds.set_values(athlete, {"ride.ftp": TYPED[3]}, T0.date(), now=now)
         assert len(slip.entries) == 4
         taken = ThresholdEntry.objects.of(athlete).get(key="ride.ftp")
-        assert thresholds.remove_entry(athlete, taken.pk)
+        assert thresholds.remove_entry(athlete, taken.pk, taken.value)
         for which in thresholds.Offers:
             thresholds.offers(athlete, which, now)
         arguments, names = arguments + job_arguments(), names + job_names()

@@ -445,7 +445,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/thresholds/entries/{entry_id}": {
+    "/api/v1/thresholds/remove": {
         parameters: {
             query?: never;
             header?: never;
@@ -454,12 +454,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post?: never;
         /**
          * Remove Threshold
          * @description Takes one value back: the one before it counts again. Answers the page's values.
          */
-        delete: operations["remove_threshold"];
+        post: operations["remove_threshold"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1768,6 +1768,16 @@ export interface components {
             values: components["schemas"]["ThresholdValueIn"][];
         };
         /**
+         * ThresholdRemoveIn
+         * @description One value of a key's ``entries``, with the value he saw: another one there now is a 409.
+         */
+        ThresholdRemoveIn: {
+            /** Id */
+            id: number;
+            /** Value */
+            value: number;
+        };
+        /**
          * ThresholdAcceptIn
          * @description One suggestion, or a threshold heart rate with the max it needs.
          */
@@ -2998,12 +3008,14 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                entry_id: number;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThresholdRemoveIn"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

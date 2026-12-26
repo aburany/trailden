@@ -158,7 +158,7 @@ function CheckSection({ sport }: { sport: Sport | null }) {
         </Text>
       )}
       {choose.isError && (
-        <div className="mt-3"><SaveProblem error={choose.error} what={saveProblemText(choose.error)} again="the button" typed={false} /></div>
+        <div className="mt-3"><SaveProblem error={choose.error} what={saveProblemText(choose.error)} shows="the list shows" /></div>
       )}
       {notice === 'pending' && (
         <Text className="mt-3" data-check-pending="">

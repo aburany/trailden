@@ -19,7 +19,8 @@ still made. A refusal is a ``ThresholdRefused`` with a fixed code, and nothing i
   its key that starts on that day (one accepted from the day's first workout on would else hide it), and
   counts until the next one starts.
 - **"All my past workouts"** is the instant ``FROM_THE_START``, before any workout there can be, so a file
-  imported later is covered too. It takes the place of the values that counted from his first workout on.
+  imported later is covered too. It takes the place of the values that counted from his first workout on, and
+  of an accepted first value: that one counts from the first workout **with curves**, which can be later.
 
 Suggestions are made for the athlete's own weeks: Monday 00:00 in his home time zone, each workout on its
 local day (``days.home_zone_of``, and the offset stored on the activity). The offset is taken from the
@@ -76,12 +77,14 @@ class Refusal(StrEnum):
     """Why the page's change was refused (nothing stored)."""
 
     OUT_OF_RANGE = "value_out_of_range"  # outside LIMITS
+    NOT_WHOLE = "beats_not_whole"  # a heart rate with half a beat: the page shows whole ones
     REPEATED_KEY = "repeated_key"  # one key twice in one change
     DAY = "day_refused"  # a day after today, or before FIRST_DAY
     NOT_UNDER_MAX = "threshold_not_under_max"  # a threshold heart rate not under its max at some moment
     MAX_NEEDED = "max_needed"  # a threshold heart rate would lose the max it is used with
     ONE_AT_A_TIME = "one_at_a_time"  # two suggestions that are not a threshold heart rate and its max
     GONE = "suggestion_gone"  # the suggestion is no longer made (something changed meanwhile)
+    ENTRY_CHANGED = "entry_changed"  # the value to remove holds another one now (another tab changed it)
 
 
 class ThresholdRefused(Exception):
@@ -167,12 +170,14 @@ def set_values(athlete: Athlete, values: Mapping[str, float], day: date | None, 
         low, high = LIMITS[key]
         if not low <= value <= high:
             raise ThresholdRefused(Refusal.OUT_OF_RANGE, key)
+        if key.endswith("_hr") and value != round(value):
+            raise ThresholdRefused(Refusal.NOT_WHOLE, key)
 
     def make(current: ThresholdHistory) -> tuple[ThresholdHistory, set[tuple[str, datetime]]]:
         first, last = _span(athlete, day, now)
         new = [EngineEntry(key, value, first) for key, value in sorted(values.items())]
         replaced = {(e.key, e.valid_from) for e in current.entries
-                    if e.key in values and first < e.valid_from <= last}
+                    if e.key in values and (first < e.valid_from <= last or (day is None and e.back_dated))}
         kept = [e for e in current.entries
                 if (e.key, e.valid_from) not in replaced and (e.key, e.valid_from) not in
                 {(n.key, first) for n in new}]
@@ -263,10 +268,11 @@ def _still_made(athlete: Athlete, which: Offers, refs: Sequence[OfferRef],
     return [s for s in found if s is not None]
 
 
-def remove_entry(athlete: Athlete, entry_id: int) -> bool:
+def remove_entry(athlete: Athlete, entry_id: int, value: float) -> bool:
     """Take back one value (a slip): the one before it counts again from its start on. False: he has no such
-    entry. Refused when a threshold heart rate would then not be under its max, or would lose the max it is
-    used with."""
+    entry. ``value`` is the one he saw: a value typed again for the same day keeps its row, so another one
+    there now (typed in another tab) is refused. Refused too when a threshold heart rate would then not be
+    under its max, or would lose the max it is used with."""
     missing = False
 
     def make(current: ThresholdHistory) -> tuple[ThresholdHistory, set[tuple[str, datetime]]]:
@@ -275,6 +281,8 @@ def remove_entry(athlete: Athlete, entry_id: int) -> bool:
         if row is None:
             missing = True
             return current, set()
+        if row.value != value:
+            raise ThresholdRefused(Refusal.ENTRY_CHANGED, row.key)
         kept = [e for e in current.entries if (e.key, e.valid_from) != (row.key, row.valid_from)]
         if _leaves_without_max(row.key, row.valid_from, kept):
             raise ThresholdRefused(Refusal.MAX_NEEDED, row.key)

@@ -26,12 +26,12 @@ describe('a change', () => {
     const name = { key: 'ride.ftp', made_at: '2026-03-08T23:00:00Z', value: 285.123456789 }
     await sendChange({ kind: 'accept', offers: 'open', accept: [offer] })
     await sendChange({ kind: 'dismiss', offers: 'steps', dismiss: offer })
-    await sendChange({ kind: 'remove', id: 7 })
+    await sendChange({ kind: 'remove', id: 7, value: 250 })
     await sendChange({ kind: 'set', sent: { since: null, values: [{ key: 'ride.ftp', value: 250 }] } })
     expect(sent).toEqual([
       ['POST', '/api/v1/thresholds/accept', { offers: 'open', accept: [name] }],
       ['POST', '/api/v1/thresholds/dismiss', { offers: 'steps', dismiss: name }],
-      ['DELETE', '/api/v1/thresholds/entries/7', {}],
+      ['POST', '/api/v1/thresholds/remove', { id: 7, value: 250 }],
       ['POST', '/api/v1/thresholds/entries', { since: null, values: [{ key: 'ride.ftp', value: 250 }] }],
     ])
   })

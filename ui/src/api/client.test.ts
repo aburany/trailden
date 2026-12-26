@@ -213,7 +213,7 @@ describe('a save (every unsafe call)', () => {
     const { request, rememberCsrfToken } = await client()
     rememberCsrfToken('made-up-token')
     answers.push(answer, answer, answer)
-    for (const [method, path] of [['PUT', '/api/v1/workouts/7/edit'], ['POST', '/api/v1/thresholds/entries'], ['DELETE', '/api/v1/thresholds/entries/7']]) {
+    for (const [method, path] of [['PUT', '/api/v1/workouts/7/edit'], ['POST', '/api/v1/thresholds/entries'], ['DELETE', '/api/v1/x/7']]) {
       await expect(request(method, path, { name: 'typed' })).rejects.toMatchObject({ name: 'ServerUnreachable', login, offline: false })
     }
     expect([reloads, storage.size, replaced.length]).toEqual([0, 0, 0])

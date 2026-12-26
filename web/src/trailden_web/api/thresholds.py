@@ -4,7 +4,7 @@
 - ``GET thresholds/offers``: one list of suggestions (``open`` or ``steps``). It reads the curves of the
   workouts, so the page asks for it apart.
 - ``POST thresholds/entries``: values typed in, in force from a day (or for all his past workouts).
-- ``DELETE thresholds/entries/{entry_id}``: one value taken back.
+- ``POST thresholds/remove``: one value taken back, named with the value he saw.
 - ``POST thresholds/accept`` and ``POST thresholds/dismiss``: one suggestion (with the max heart rate it
   needs). There is no call that takes a whole list.
 
@@ -13,18 +13,17 @@ compared under the lock (``training/thresholds.py``). Every change is stored who
 load from its day on is worked out again by the worker (``GET freshness`` says ``pending`` meanwhile).
 
 Refusals, nothing stored: a value or a day that can't be, ``422`` at its field (``value_out_of_range``,
-``repeated_key``, ``day_refused``, ``threshold_not_under_max``); a change that doesn't go with what is stored,
-``409`` (``threshold_not_under_max``, ``max_needed``, ``suggestion_gone``, ``one_at_a_time``); the athlete's
-lock not free within a few seconds, ``409 busy``.
+``beats_not_whole``, ``repeated_key``, ``day_refused``, ``threshold_not_under_max``); a change that doesn't
+go with what is stored, ``409`` (``threshold_not_under_max``, ``max_needed``, ``entry_changed``,
+``suggestion_gone``, ``one_at_a_time``); the athlete's lock not free within a few seconds, ``409 busy``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated
 
 from django.http import HttpRequest
-from ninja import Path, Router, Status
+from ninja import Router, Status
 
 from trailden_web import clock
 from trailden_web.api.core import NOT_FOUND, ApiError, as_known, athlete, log_unknown
@@ -41,6 +40,7 @@ from trailden_web.api.schemas import (
     ThresholdOfferList,
     ThresholdOfferRef,
     ThresholdOffers,
+    ThresholdRemoveIn,
     Thresholds,
     ThresholdSource,
     ThresholdStored,
@@ -49,12 +49,10 @@ from trailden_web.api.schemas import (
     ThresholdWarning,
     responses,
 )
-from trailden_web.api.workout import BUSY, ID_MAX
+from trailden_web.api.workout import BUSY
 from trailden_web.core.models import Athlete
 from trailden_web.training import locks, thresholds, thresholds_read
 from trailden_web.training.thresholds import OfferRef, Offers, Refusal, ThresholdRefused
-
-EntryId = Annotated[int, Path(ge=1, le=ID_MAX)]
 
 router = Router(tags=["thresholds"])
 
@@ -93,12 +91,12 @@ def set_thresholds(request: HttpRequest, body: ThresholdValuesIn) -> Thresholds:
     return _page(who)
 
 
-@router.delete("/thresholds/entries/{int:entry_id}", operation_id="remove_threshold",
-               response=responses(Thresholds, 404, 409, 422))
-def remove_threshold(request: HttpRequest, entry_id: EntryId) -> Thresholds:
+@router.post("/thresholds/remove", operation_id="remove_threshold",
+             response=responses(Thresholds, 404, 409, 422))
+def remove_threshold(request: HttpRequest, body: ThresholdRemoveIn) -> Thresholds:
     """Takes one value back: the one before it counts again. Answers the page's values."""
     who = athlete(request)
-    if not _or_conflict(lambda: thresholds.remove_entry(who, entry_id)):
+    if not _or_conflict(lambda: thresholds.remove_entry(who, body.id, body.value)):
         raise ApiError(404, NOT_FOUND)
     return _page(who)
 

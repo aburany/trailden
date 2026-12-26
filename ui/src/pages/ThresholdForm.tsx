@@ -17,11 +17,12 @@ import { Radio, RadioField, RadioGroup } from '../catalyst/radio'
 import type { Day } from '../format/units'
 import { SaveProblem } from './Problem'
 import {
-  KEYS, changeProblemText, clashText, effectText, exampleText, refusals, typedValue, unitText, valueText, type Group,
+  KEYS, changeProblemText, clashText, effectText, exampleText, isHeartRate, refusals, typedValue, unitText, valueText, type Group,
 } from './thresholdText'
 
 const NOT_A_PACE = 'Minutes and seconds, such as '
 const NOT_A_NUMBER = 'A number, such as '
+const NOT_BEATS = 'Whole beats, such as '
 
 export function ThresholdForm({ group, page, firstWorkout, onClose, onSaved }: {
   group: Group; page: Thresholds; firstWorkout: Day | null; onClose: () => void; onSaved: () => void
@@ -77,11 +78,11 @@ export function ThresholdForm({ group, page, firstWorkout, onClose, onSaved }: {
               const pace = KEYS[key].unit.kind === 'pace'
               const value = values[key]
               const effect = value === undefined || found === undefined || day === '' ? null : effectText(key, found.entries, since, firstWorkout)
-              const problem = checked && wrong.includes(key) ? `${pace ? NOT_A_PACE : NOT_A_NUMBER}${exampleText(key)}.` : refused[key]
+              const problem = checked && wrong.includes(key) ? `${pace ? NOT_A_PACE : isHeartRate(key) ? NOT_BEATS : NOT_A_NUMBER}${exampleText(key)}.` : refused[key]
               return (
                 <Field key={key}>
                   <Label>{KEYS[key].label} ({unitText(key)})</Label>
-                  <Input name={key} value={texts[key] ?? ''} autoComplete="off" inputMode={pace ? 'text' : 'decimal'} maxLength={12}
+                  <Input name={key} value={texts[key] ?? ''} autoComplete="off" inputMode={pace ? 'text' : isHeartRate(key) ? 'numeric' : 'decimal'} maxLength={12}
                     placeholder={now === null ? `such as ${exampleText(key)}` : `now ${valueText(key, now.value)}`}
                     invalid={problem !== undefined} onChange={(event) => change(key, event.target.value)} />
                   {effect !== null && <Description data-effect={key}>{effect}</Description>}
@@ -106,6 +107,7 @@ export function ThresholdForm({ group, page, firstWorkout, onClose, onSaved }: {
             {from === 'day' && (
               <Field>
                 <Label>Day</Label>
+                <Description>From midnight at home, also for a workout on a trip.</Description>
                 <Input type="date" name="since" value={day} max={page.today} invalid={refused.since !== undefined || (checked && day === '')}
                   onChange={(event) => { setDay(event.target.value); if (save.isError) save.reset() }} />
                 {(refused.since !== undefined || (checked && day === '')) && (

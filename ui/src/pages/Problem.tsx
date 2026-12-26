@@ -34,28 +34,32 @@ export function Problem({ error, retry, what: words = null }: { error: unknown; 
 }
 
 /** What a form (or a button) shows when its save didn't go through. A server that can't be reached never reloads the
- * page (client.ts): the page says that nothing was saved, and what was typed is still in the form. `again` is the
- * button to press again. An expired login is renewed in another tab (Cloudflare's login page needs a page of its
- * own; the cookie it sets is this tab's too). An answer of the API is the page's `Problem`, in the page's words. */
-export function SaveProblem({ error, what = null, again = 'Save', typed = true }: {
-  error: unknown; what?: string | null; again?: string; typed?: boolean
-}) {
+ * page (client.ts), and what was typed is still in the form. Only an expired login is surely "not saved": the request
+ * never reached the app. Without an answer the save may be stored all the same (the answer got lost on its way), so
+ * the words say "may not". The login is renewed in another tab (Cloudflare's login page needs a page of its own; the
+ * cookie it sets is this tab's too). An answer of the API is the page's `Problem`, in the page's words.
+ *
+ * - A form: pressing Save again is the way on, and does no harm: it stores the same values once more.
+ * - A button on a list (`shows`): not to be pressed blindly, since the list may have moved on. `shows` names what
+ *   says how things stand, with its verb: "the list shows". */
+export function SaveProblem({ error, what = null, shows = null }: { error: unknown; what?: string | null; shows?: string | null }) {
   if (!(error instanceof ServerUnreachable)) return <Problem error={error} what={what} />
-  const kept = typed ? ' What you typed is still here.' : ''
+  const why = error.offline ? 'This device is offline' : `The server can't be reached right now (${error.reason})`
   return (
     <div role="alert" data-save-failed={error.offline ? 'offline' : error.login ? 'login' : 'unreachable'}>
-      {error.offline ? (
-        <p className={RED}>Not saved: this device is offline.{kept} Press {again} again once it is back online.</p>
-      ) : error.login ? (
+      {error.login ? (
         <p className={RED}>
-          Not saved: your login ran out.{kept}{' '}
+          Not saved: your login ran out.{shows === null && ' What you typed is still here.'}{' '}
           <a href="/" target="_blank" rel="noopener" className="font-medium underline">Log in again in a new tab</a>,
-          then come back and press {again} again.
+          then come back{shows === null ? ' and press Save again' : ' and try again'}.
+        </p>
+      ) : shows === null ? (
+        <p className={RED}>
+          {why}, so this may not be saved. What you typed is still here. Press Save again
+          {error.offline ? ' once it is back online' : ' in a moment'}: saving twice does no harm.
         </p>
       ) : (
-        <p className={RED}>
-          Not saved: the server can&apos;t be reached right now ({error.reason}).{kept} Press {again} again in a moment.
-        </p>
+        <p className={RED}>{why}, so this may or may not be done. Once this page can refresh, {shows} what is stored: look there first.</p>
       )}
     </div>
   )

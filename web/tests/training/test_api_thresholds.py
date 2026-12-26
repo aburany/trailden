@@ -17,6 +17,7 @@ from api_helpers import ApiClient
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from test_api_workout_page import holding_the_lock
+from test_training_entered import hand_workout, make
 from training_helpers import ORIGIN, T0, days, pool_swim, queued, ride, run, run_jobs, store_and_process
 
 from trailden_engine.load import estimates, suggestions
@@ -24,7 +25,7 @@ from trailden_engine.load.thresholds import ALL_KEYS
 from trailden_engine.testing.synth import Leg, Scenario, to_fit
 from trailden_web.api.schemas import ThresholdBasis, ThresholdConfidence, ThresholdKey, ThresholdWarning
 from trailden_web.core.models import Athlete
-from trailden_web.training import history, processing, recompute, thresholds, thresholds_read
+from trailden_web.training import files, history, processing, recompute, thresholds, thresholds_read
 from trailden_web.training.codes import CONFIDENCES
 from trailden_web.training.days import set_home_zone
 from trailden_web.training.jobs import RECOMPUTE_LOAD_TASK
@@ -58,6 +59,11 @@ def post(api: ApiClient, path: str, sent: Any, status: int = 200) -> Any:
 def type_in(api: ApiClient, values: dict[str, float], since: str | None, status: int = 200) -> Any:
     return post(api, "thresholds/entries",
                 {"since": since, "values": [{"key": k, "value": v} for k, v in values.items()]}, status)
+
+
+def remove(api: ApiClient, entry: dict[str, Any], status: int = 200) -> Any:
+    """As the page does: the value's id, and the value it shows."""
+    return post(api, "thresholds/remove", {"id": entry["id"], "value": entry["value"]}, status)
 
 
 def key_of(page: dict[str, Any], key: str) -> dict[str, Any]:
@@ -199,6 +205,21 @@ def test_all_my_past_workouts_covers_them_all_and_what_counted_from_the_first(ap
 
 
 @pytest.mark.django_db
+def test_all_my_past_workouts_takes_the_place_of_an_accepted_first_value(api: ApiClient,
+                                                                         owner: Athlete) -> None:
+    """An accepted first value counts from the first workout with a file; an older one without a file makes it
+    start after the first workout there is."""
+    hard_rides(owner)
+    make(owner, hand_workout(start=T0 - days(300)))
+    ftp = offers(api)["ride.ftp"]
+    assert ftp["back_dated"]
+    post(api, "thresholds/accept", {"offers": "open", "accept": [ref(ftp)]})
+    page = type_in(api, {"ride.ftp": 200.0}, None)
+    assert [(e["value"], e["since"]) for e in key_of(page, "ride.ftp")["entries"]] == [(200.0, None)]
+    assert key_of(page, "ride.ftp")["in_force"]["value"] == 200.0
+
+
+@pytest.mark.django_db
 def test_a_value_typed_for_a_day_takes_the_place_of_one_that_starts_on_it(api: ApiClient,
                                                                          owner: Athlete) -> None:
     """An accepted first value counts from his first workout on, in the middle of a day: left in place, it
@@ -236,6 +257,8 @@ def test_the_same_value_again_changes_nothing(api: ApiClient, owner: Athlete) ->
      "threshold_not_under_max"),
     ("2025-06-01", [("ride.threshold_hr", 175.0)], ["body", "values", 0, "value"],
      "threshold_not_under_max"),  # fits under today's max, not under the one from January on
+    ("2026-03-01", [("ride.ftp", 250.0), ("ride.max_hr", 190.5)], ["body", "values", 1, "value"],
+     "beats_not_whole"),
     ("2026-03-01", [("ride.ftp", 250.0), ("ride.ftp", 251.0)], ["body", "values", 1, "key"],
      "repeated_key"),
 ])
@@ -261,6 +284,8 @@ def test_a_refused_value_says_which_and_stores_nothing(
     {"since": "2026-03-01", "values": [{"key": "ride.ftp", "value": True}]},
     {"since": "2026-03-01", "values": [{"key": "ride.ftp", "value": -1.0}]},
     {"since": "2026-03-01", "values": [{"key": "ride.power", "value": 250.0}]},
+    {"since": 0, "values": [{"key": "ride.ftp", "value": 250.0}]},  # not 1 January 1970
+    {"since": "2026-03-01T00:00:00", "values": [{"key": "ride.ftp", "value": 250.0}]},
     {"since": "2026-02-30", "values": [{"key": "ride.ftp", "value": 250.0}]},
     {"since": "2026-03-01", "values": [{"key": "ride.ftp", "value": 250.0}], "all": True},
     {"since": "2026-03-01", "values": [{"key": "ride.ftp", "value": 250.0}] * 13},
@@ -287,7 +312,7 @@ def test_a_value_taken_back_puts_the_one_before_it_in_force_again(api: ApiClient
     computed = {r.activity_id: r.computed_at for r in ActivityLoad.objects.of(owner)}
 
     slip = key_of(page, "ride.ftp")["entries"][1]
-    page = body(api.call("delete", f"thresholds/entries/{slip['id']}"))
+    page = remove(api, slip)
     assert [e["value"] for e in key_of(page, "ride.ftp")["entries"]] == [250.0]
     assert key_of(page, "ride.ftp")["in_force"]["value"] == 250.0
     run_jobs()
@@ -305,7 +330,7 @@ def test_the_only_value_taken_back_leaves_none(api: ApiClient, owner: Athlete) -
     page = type_in(api, {"ride.ftp": 250.0}, None)
     run_jobs()
     assert points(owner) != before
-    page = body(api.call("delete", f"thresholds/entries/{key_of(page, 'ride.ftp')['entries'][0]['id']}"))
+    page = remove(api, key_of(page, "ride.ftp")["entries"][0])
     assert key_of(page, "ride.ftp")["in_force"] is None
     run_jobs()
     assert points(owner) == before
@@ -314,30 +339,42 @@ def test_the_only_value_taken_back_leaves_none(api: ApiClient, owner: Athlete) -
 @pytest.mark.django_db
 def test_a_max_that_a_threshold_heart_rate_depends_on_is_not_taken_back(api: ApiClient,
                                                                         owner: Athlete) -> None:
-    def remove(key: str, at: datetime, status: int) -> Any:
+    def take_back(key: str, at: datetime, status: int) -> Any:
         row = ThresholdEntry.objects.of(owner).get(key=key, valid_from=at)
-        return body(api.call("delete", f"thresholds/entries/{row.pk}"), status)
+        return remove(api, {"id": row.pk, "value": row.value}, status)
 
     later = EARLY + days(20)
     thresholds.type_in(owner, EARLY, {"run.max_hr": 185.0, "run.threshold_hr": 170.0})
     thresholds.type_in(owner, later, {"run.max_hr": 195.0})
     thresholds.type_in(owner, later + days(1), {"run.threshold_hr": 188.0})
     before = stored_rows(owner)
-    assert remove("run.max_hr", EARLY, 409) == {"code": "max_needed"}  # 170 would have no max for a while
-    assert remove("run.max_hr", later, 409) == {"code": "threshold_not_under_max"}  # 188 under 185
+    assert take_back("run.max_hr", EARLY, 409) == {"code": "max_needed"}  # 170 would have no max for a while
+    assert take_back("run.max_hr", later, 409) == {"code": "threshold_not_under_max"}  # 188 under 185
     assert stored_rows(owner) == before
-    remove("run.threshold_hr", later + days(1), 200)
-    remove("run.max_hr", later, 200)
-    remove("run.threshold_hr", EARLY, 200)
-    remove("run.max_hr", EARLY, 200)
+    take_back("run.threshold_hr", later + days(1), 200)
+    take_back("run.max_hr", later, 200)
+    take_back("run.threshold_hr", EARLY, 200)
+    take_back("run.max_hr", EARLY, 200)
     assert stored_rows(owner) == []
+
+
+@pytest.mark.django_db
+def test_only_the_value_he_saw_is_taken_back(api: ApiClient, owner: Athlete) -> None:
+    """A value typed again for the same day keeps its row: another tab still shows the old one."""
+    seen = key_of(type_in(api, {"ride.ftp": 250.0}, "2026-03-01"), "ride.ftp")["entries"][0]
+    typed_since = key_of(type_in(api, {"ride.ftp": 262.0}, "2026-03-01"), "ride.ftp")["entries"][0]
+    assert typed_since["id"] == seen["id"]
+    before = stored_rows(owner)
+    assert remove(api, seen, 409) == {"code": "entry_changed"}
+    assert stored_rows(owner) == before
+    assert key_of(remove(api, typed_since), "ride.ftp")["entries"] == []
 
 
 @pytest.mark.django_db
 def test_another_athletes_value_is_a_404(api: ApiClient, owner: Athlete, other_athlete: Athlete) -> None:
     thresholds.type_in(other_athlete, EARLY, {"ride.ftp": 200.0})
     theirs = ThresholdEntry.objects.of(other_athlete).get()
-    assert body(api.call("delete", f"thresholds/entries/{theirs.pk}"), 404) == {"code": "not_found"}
+    assert remove(api, {"id": theirs.pk, "value": 200.0}, 404) == {"code": "not_found"}
     assert key_of(body(api.get("thresholds")), "ride.ftp")["entries"] == []
     assert ThresholdEntry.objects.of(other_athlete).count() == 1
 
@@ -367,6 +404,17 @@ def test_an_open_suggestion_says_what_and_why(api: ApiClient, owner: Athlete) ->
     assert "first_max_hr" in top["warnings"]
     assert (top["in_force"], top["back_dated"], top["since"]) == (None, True, "2026-02-22")
     assert "first_max_hr" not in ftp["warnings"]
+
+
+@pytest.mark.django_db
+def test_a_workout_without_a_file_at_the_same_instant_is_not_in_the_way(api: ApiClient,
+                                                                        owner: Athlete) -> None:
+    """A watch's file and an entry without a file of the same workout stay two workouts, often with one
+    start: the suggestions rest on the one with a file."""
+    hard_rides(owner)
+    before = {which: offers(api, which) for which in ("open", "steps")}
+    make(owner, hand_workout(start=T0))
+    assert {which: offers(api, which) for which in ("open", "steps")} == before
 
 
 @pytest.mark.django_db
@@ -564,6 +612,60 @@ def test_a_change_during_a_recompute_ends_right(owner: Athlete, monkeypatch: pyt
     assert found == fresh_loads(owner)
 
 
+class Killed(BaseException):
+    """The worker is gone in the middle of its job."""
+
+
+def cut_off_after(monkeypatch: pytest.MonkeyPatch, parts: int, owner: Athlete) -> None:
+    """The load job, cut off after so many parts, and never taken up again (its row is lost)."""
+    real, done = recompute._recompute_part, []
+
+    def part(athlete_id: int) -> recompute.LoadRecompute | None:
+        if len(done) == parts:
+            raise Killed
+        done.append(1)
+        return real(athlete_id)
+
+    with monkeypatch.context() as patch, connection.cursor() as cursor:
+        patch.setattr(recompute, "_recompute_part", part)
+        cursor.execute("DELETE FROM procrastinate_jobs WHERE task_name = %s", [RECOMPUTE_LOAD_TASK])
+        with pytest.raises(Killed):
+            recompute.recompute_marked_load(owner.pk)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("by", ["update", "a change from today on"])
+def test_a_recompute_that_was_cut_off_is_finished(api: ApiClient, owner: Athlete, by: str,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recompute, "LOAD_BATCH", 2)
+    store_and_process(owner, *(ride(T0 + days(n)) for n in range(6)))
+    type_in(api, {"ride.ftp": 250.0}, None)
+    cut_off_after(monkeypatch, 1, owner)
+    assert sorted(m for m, _ in points(owner).values()) == ["fallback"] * 4 + ["power"] * 2
+    if by == "update":
+        recompute.recompute_stale(owner.pk)  # what every update runs
+    else:
+        type_in(api, {"swim.css": 1.2}, "2026-03-18")  # no workout from that day on
+    run_jobs()
+    assert not LoadRecomputeMark.objects.of(owner).exists()
+    assert {m for m, _ in points(owner).values()} == {"power"}
+
+
+@pytest.mark.django_db
+def test_a_load_lost_with_its_streams_is_read_again_though_the_job_never_ends(
+        api: ApiClient, owner: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recompute, "LOAD_BATCH", 2)
+    store_and_process(owner, *(ride(T0 + days(n)) for n in range(6)))
+    type_in(api, {"ride.ftp": 250.0}, None)
+    first = Activity.objects.of(owner).earliest("start_time")
+    files.absolute(first.streams_path).write_bytes(b"")
+    cut_off_after(monkeypatch, 1, owner)
+    assert not ActivityLoad.objects.of(owner).filter(activity=first).exists()
+    LoadRecomputeMark.objects.of(owner).delete()  # so only the job saved with the part can do it
+    run_jobs()
+    assert ActivityLoad.objects.of(owner).filter(activity=first).get().picked_method == "power"
+
+
 @pytest.mark.django_db
 def test_workouts_that_start_at_one_instant_stay_together(owner: Athlete,
                                                           monkeypatch: pytest.MonkeyPatch) -> None:
@@ -590,7 +692,7 @@ def test_a_change_waits_a_few_seconds_for_the_lock_then_says_busy(
                 ("post", "entries", {"since": None, "values": [{"key": "ride.ftp", "value": 200.0}]}),
                 ("post", "accept", {"offers": "open", "accept": [any_ref]}),
                 ("post", "dismiss", {"offers": "open", "dismiss": any_ref}),
-                ("delete", f"entries/{entry.pk}", None)):
+                ("post", "remove", {"id": entry.pk, "value": 250.0})):
             started = time.monotonic()
             assert body(api.call(method, f"thresholds/{path}", sent), 409) == {"code": "busy"}
             assert 0.2 <= time.monotonic() - started < 3.0
@@ -627,20 +729,21 @@ def test_no_value_and_no_day_reaches_a_log(api: ApiClient, owner: Athlete,
     hard_rides(owner)
     caplog.clear()
     caplog.set_level(logging.DEBUG)
-    page = type_in(api, {"ride.ftp": 243.25, "ride.max_hr": 197.5}, "2026-02-11")
+    page = type_in(api, {"ride.ftp": 243.25, "ride.max_hr": 197.0}, "2026-02-11")
     type_in(api, {"ride.ftp": 9243.25}, "2026-02-11", 422)
-    type_in(api, {"ride.threshold_hr": 198.5}, "2026-02-12", 422)
+    type_in(api, {"ride.threshold_hr": 198.0}, "2026-02-12", 422)
     found = offers(api)["ride.ftp"]
     offers(api, "steps")
     post(api, "thresholds/dismiss", {"offers": "open", "dismiss": ref(found)}, 204)
     post(api, "thresholds/accept", {"offers": "open", "accept": [ref(found)]}, 409)
     entry = key_of(page, "ride.max_hr")["entries"][0]
-    body(api.call("delete", f"thresholds/entries/{entry['id']}"))
+    remove(api, {**entry, "value": 244.25}, 409)
+    remove(api, entry)
     run_jobs()
     written = "\n".join(r.getMessage() for r in caplog.records
                         if r.name != "django.db.backends")  # the SQL, at DEBUG only: never in the app's logs
-    markers = ("243.25", "197.5", "198.5", "2026-02-1", "2026-03-0", str(found["value"])[:6], "ride.ftp",
-               "max_hr")
+    markers = ("243.25", "244.25", "197.0", "198.0", "2026-02-1", "2026-03-0",
+               str(found["value"])[:6], "ride.ftp", "max_hr")
     assert [m for m in markers if m in written] == []
     assert "load recomputed for 7 activities" in written
     assert date(2026, 2, 11) == date.fromisoformat(

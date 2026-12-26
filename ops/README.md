@@ -1089,7 +1089,8 @@ the worker at most; 60 without it). **Three steps:**
      `stored_together_against_the_rule`, `primary_not_the_rules`, `workouts_with_files_and_no_primary`,
      `read_files_in_no_workout` (all 0 is right), the files still waiting to be read, the jobs still waiting or
      running, and of those: how many have not started yet, how many run, and how many run **with no living
-     worker** (their worker was killed: such a job stays listed as running for ever).
+     worker** (their worker was killed: such a job goes back into the queue by itself about a minute after the worker
+     runs again).
    - prints **the stored totals**: `workouts stored: N`, then the lines under `the merge: the rule over the
      stored workouts`, in the dry run's own words (see "The totals" below). Both titles end in `, so far` while
      the check is provisional.
@@ -1125,8 +1126,8 @@ nothing is wrong yet; print the check again later with `ops/manage.sh merge_audi
 harm when nothing is wrong (a second one does nothing), so when in doubt, run it. **It is repaired** when files
 waiting is 0, the five counts are 0, files that failed in a job is 0 and the totals equal the dry run's: the
 repair line is gone then. Two things can stay, and don't matter then: the failed-jobs lines keep their numbers
-(failed jobs stay in the queue), and a job whose worker was killed can stay listed as running (`with no living
-worker`), which keeps the check `PROVISIONAL`. `two_existing_workouts` above 0 is cured by the same plain recompute
+(failed jobs stay in the queue), and a job whose worker was killed is listed as running (`with no living
+worker`) for a minute or two, until the worker takes it up again: until then the check says `PROVISIONAL`. `two_existing_workouts` above 0 is cured by the same plain recompute
 (a job that should have made the two workouts one stopped). Only if it stays above 0 after that do both workouts
 carry an edit of yours: a row with your edit is never deleted, so they are left for you (and the repair line then
 stays). If the repair line is still there after one repair for any other reason, don't run it again and again:
@@ -1438,7 +1439,9 @@ recompute has read them again. Nothing is lost for good (the raw files are kept)
 **After the update that brings the page "Thresholds"** there is nothing to run, and no number changes by itself. Open
 "Thresholds" and set your values there: type them in, or accept a suggestion after looking at its reasons. Each change
 works your load, fitness and form out again (about 15 seconds for 1,700 workouts on the dev box); the pages say
-"Updating" and refresh by themselves. An older release reads the values you set there as they are.
+"Updating" and refresh by themselves. After a power cut or a killed worker in the middle of that there is nothing to
+do: about a minute after the worker runs again it goes on where it was. A job that lost its worker three times is
+counted as failed on the status page; `ops/manage.sh recompute` (or the next update) then does its work. An older release reads the values you set there as they are.
 
 **Back from v0.3.9 to an older release** (a `rolled_back` update to v0.3.9, or going back by hand): v0.3.9
 stores your word on a workout's records ("Leave out", "It's fine") in a new column, and going back drops it.

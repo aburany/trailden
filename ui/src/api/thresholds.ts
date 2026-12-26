@@ -45,9 +45,10 @@ export function useThresholdOffers(offers: ThresholdOffers) {
 }
 
 /** A change of the thresholds. Accept: one suggestion, or a threshold heart rate with the max it needs. */
+// Remove: with the value he saw, so that a value typed for that day in another tab is not the one that goes.
 export type ThresholdChange =
   | { kind: 'set'; sent: ThresholdValuesIn }
-  | { kind: 'remove'; id: number }
+  | { kind: 'remove'; id: number; value: number }
   | { kind: 'accept'; offers: ThresholdOffers; accept: ThresholdOfferRef[] }
   | { kind: 'dismiss'; offers: ThresholdOffers; dismiss: ThresholdOfferRef }
 
@@ -59,7 +60,7 @@ export function refOf({ key, made_at, value }: ThresholdOfferRef): ThresholdOffe
 /** Send a change. The page's new values, or nothing for one that changes none (a suggestion put off). */
 export function sendChange(change: ThresholdChange): Promise<Thresholds | undefined> {
   if (change.kind === 'set') return request('POST', '/api/v1/thresholds/entries', change.sent)
-  if (change.kind === 'remove') return request('DELETE', `/api/v1/thresholds/entries/${change.id}`)
+  if (change.kind === 'remove') return request('POST', '/api/v1/thresholds/remove', { id: change.id, value: change.value })
   if (change.kind === 'accept') {
     return request('POST', '/api/v1/thresholds/accept', { offers: change.offers, accept: change.accept.map(refOf) })
   }

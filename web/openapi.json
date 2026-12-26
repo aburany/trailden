@@ -1669,23 +1669,11 @@
         }
       }
     },
-    "/api/v1/thresholds/entries/{entry_id}": {
-      "delete": {
+    "/api/v1/thresholds/remove": {
+      "post": {
         "operationId": "remove_threshold",
         "summary": "Remove Threshold",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "entry_id",
-            "schema": {
-              "maximum": 9223372036854775807,
-              "minimum": 1,
-              "title": "Entry Id",
-              "type": "integer"
-            },
-            "required": true
-          }
-        ],
+        "parameters": [],
         "responses": {
           "200": {
             "description": "OK",
@@ -1751,7 +1739,17 @@
         "description": "Takes one value back: the one before it counts again. Answers the page's values.",
         "tags": [
           "thresholds"
-        ]
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThresholdRemoveIn"
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/v1/thresholds/accept": {
@@ -5712,6 +5710,29 @@
           "values"
         ],
         "title": "ThresholdValuesIn",
+        "type": "object"
+      },
+      "ThresholdRemoveIn": {
+        "additionalProperties": false,
+        "description": "One value of a key's ``entries``, with the value he saw: another one there now is a 409.",
+        "properties": {
+          "id": {
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "title": "Id",
+            "type": "integer"
+          },
+          "value": {
+            "exclusiveMinimum": 0,
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "title": "ThresholdRemoveIn",
         "type": "object"
       },
       "ThresholdAcceptIn": {

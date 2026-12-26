@@ -1096,10 +1096,12 @@ async function thresholdsPage(page, size, screens) {
     await page.locator('[data-remove-confirm]').waitFor({ state: 'detached' })
     await says(card('run.max_hr'), '192 bpm', 'the value before the slip')
     // The max that the threshold heart rate needs stays.
-    const entry = await card('run.max_hr').locator('[data-remove]').getAttribute('data-remove')
-    expected = [{ status: 409, path: `/api/v1/thresholds/entries/${entry}` }]
     await card('run.max_hr').locator('[data-remove]').click()
-    await page.locator('[data-remove-confirm]').click()
+    const remove = page.locator('[data-remove-confirm]')
+    await saveThatFails(page, 'unreachable', () => remove.click(), () => remove.isVisible(), 'a removal')
+    await shotHere(page, screens, size, 'thresholds-remove-failed')
+    expected = [{ status: 409, path: '/api/v1/thresholds/remove' }]
+    await remove.click()
     await page.locator('[data-problem-code="max_needed"]').waitFor()
     await shotHere(page, screens, size, 'thresholds-max-needed')
     await page.getByRole('button', { name: 'Cancel' }).click()

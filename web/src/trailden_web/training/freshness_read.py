@@ -16,11 +16,12 @@ The four states a page needs:
   will do now fills it in.)
 - **The route lines** (step 7b): a workout whose route row is missing or stale (``routes.stale_route``, the
   version recompute's own rule) is **pending while a recompute of this athlete waits or runs** (a
-  ``trailden.recompute`` job, ``todo`` or ``doing``: after an update every workout lacks its line for minutes,
+  ``trailden.recompute`` job, ``lost_jobs.working``: after an update every workout lacks its line for minutes,
   and the pages must say they are updating), and **outdated** otherwise (the next update makes it). The same
   test (``recompute_alive``) tells a workout's own route apart: ``pending`` or ``missing`` (``display_read``).
 - **stalled**: pending, but nothing is working on it. Either **no job of this athlete** waits or runs (a job
-  that failed leaves its mark and no waiting job; ``job_failed`` says when one of theirs failed), or **the
+  that failed leaves its mark and no waiting job; ``job_failed`` says when one of theirs failed; a job at
+  ``doing`` whose worker is gone runs no more: ``lost_jobs.working``), or **the
   worker is silent**: its heartbeat is older than the status page's limit (``report.WORKER_STALE_MINUTES``) or
   was never seen. A job is this athlete's when its arguments name them (``athlete_id``: every training job
   takes it): another athlete's job, or the worker's own heartbeat, never makes this one look alive.
@@ -44,6 +45,7 @@ from django.db.models import Exists, QuerySet, Subquery
 from procrastinate.contrib.django.models import ProcrastinateJob
 
 from trailden_engine.version import ENGINE_VERSION
+from trailden_web import lost_jobs
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
 from trailden_web.report import WORKER_STALE_MINUTES
 from trailden_web.training import fitness, records, routes
@@ -65,7 +67,6 @@ NO_JOB = "no_job"  # no job of this athlete waits or runs
 JOB_FAILED = "job_failed"  # with no_job: a job of this athlete failed (the status page lists failed jobs)
 REASONS = (WORKER_SILENT, NO_JOB, JOB_FAILED)
 
-ALIVE = ("todo", "doing")  # Procrastinate's states of a job that waits or runs
 FAILED = "failed"
 # The version recompute's job: ``jobs.RECOMPUTE_TASK`` (a test holds them equal; ``jobs`` loads the worker).
 RECOMPUTE_TASK = "trailden.recompute"
@@ -91,12 +92,12 @@ def _athlete_id(athlete: Athlete | int) -> int:
 
 
 def recompute_alive(athlete_id: int) -> QuerySet[ProcrastinateJob]:
-    """The recompute jobs of this athlete that wait or run (``trailden.recompute``, ``todo`` or ``doing``, its
+    """The recompute jobs of this athlete that wait or run (``trailden.recompute``, ``lost_jobs.working``, its
     ``athlete_id``): the one test of "a recompute is on its way", for this answer's route lines and for
     ``display_read`` (a workout without its route row is ``pending`` only while one exists, else
     ``missing``)."""
-    return ProcrastinateJob.objects.filter(args__athlete_id=athlete_id, task_name=RECOMPUTE_TASK,
-                                           status__in=ALIVE)
+    return ProcrastinateJob.objects.filter(lost_jobs.working(), args__athlete_id=athlete_id,
+                                           task_name=RECOMPUTE_TASK)
 
 
 def worker_silent(seen_at: datetime | None, now: datetime) -> bool:
@@ -129,7 +130,7 @@ def freshness(athlete: Athlete | int, *, now: datetime) -> AthleteFreshness:
         Exists(MetricSnapshot.objects.of(athlete_id).exclude(
             model_version=fitness.FITNESS_SETTINGS.model_version())),
         # stalled: this athlete's jobs, and the worker's heartbeat
-        Exists(jobs.filter(status__in=ALIVE)),
+        Exists(jobs.filter(lost_jobs.working())),
         Exists(jobs.filter(status=FAILED)),
         # the route lines: a missing or stale row, and whether a recompute of this athlete waits or runs
         Exists(Activity.objects.of(athlete_id).filter(routes.stale_route())),

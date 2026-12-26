@@ -38,7 +38,6 @@ FOREIGN = "https://evil.example"
 # the walk.
 SAMPLE_PATH_VALUES = {
     "item_id": "4242",  # the probe API's items/{int:item_id} (api_probe_urls.py)
-    "entry_id": "4242",  # thresholds/entries/{int:entry_id}: no such value, so a 404 from the operation
     "workout_id": "4242",  # workouts/{int:workout_id} (step 7b): no such workout, so a 404 from the operation
 }
 # A sample value for every **required query** parameter, by operation (a name can mean different things in
@@ -146,7 +145,7 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "heatmap", "get"), (API + "heatmap/detail", "post"),
                      (API + "thresholds", "get"), (API + "thresholds/offers", "get"),
                      (API + "thresholds/entries", "post"),
-                     (API + "thresholds/entries/{entry_id}", "delete"),
+                     (API + "thresholds/remove", "post"),
                      (API + "thresholds/accept", "post"), (API + "thresholds/dismiss", "post"),
                          (API + "garmin-sync", "get"), (API + "garmin-sync", "put"),
                          (API + "garmin-sync/run", "post")}

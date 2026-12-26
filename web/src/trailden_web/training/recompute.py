@@ -13,7 +13,8 @@
   routes of workouts stored before that step. A raw file that failed under another engine version (or with
   an internal error) is tried again, and one still waiting is processed. Then the fitness rows and the
   records: those made by other settings or another engine version are marked to be worked out again by their
-  jobs (``fitness.mark_if_outdated``, ``records.mark_if_outdated``). Idempotent: run twice, the second run
+  jobs (``fitness.mark_if_outdated``, ``records.mark_if_outdated``). Before those two, a load recompute that
+  never ended (its mark is still there) is finished. Idempotent: run twice, the second run
   finds nothing to do.
 - A workout without a file (importer part 2) has no raw file to read again: its rows (its load and stage-A
   row) are worked out again from its stored values when one is missing or of another engine version, and its
@@ -53,12 +54,15 @@ Every load row these write or remove marks the athlete's fitness rows as stale f
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
+from procrastinate.contrib.django import app
+from procrastinate.exceptions import AlreadyEnqueued
 
 from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.version import ENGINE_VERSION
@@ -79,6 +83,7 @@ LOGGER = logging.getLogger("trailden_web.training")
 # How many activities a threshold recompute works out in one transaction: well under a second of the athlete's
 # lock on the box this was measured on (1,696 workouts in 12 s), so his next change gets it in time.
 LOAD_BATCH = 50
+RECOMPUTE_TASK = "trailden.recompute"  # ``jobs.recompute_stale``
 
 
 @dataclass
@@ -101,10 +106,11 @@ class Counts:
 
 def mark_from(athlete: Athlete, since: datetime) -> bool:
     """Note that the load must be worked out again from ``since`` on (the caller holds the athlete's lock).
-    Returns whether any activity is affected: if none, nothing is noted."""
-    if not Activity.objects.of(athlete).filter(start_time__gte=since).exists():
-        return False
+    Returns whether a job must do it. If no activity is affected, nothing is noted, and only a mark that is
+    there already asks for one: a job that failed leaves its mark and no waiting job."""
     mark = LoadRecomputeMark.objects.of(athlete).select_for_update().first()
+    if not Activity.objects.of(athlete).filter(start_time__gte=since).exists():
+        return mark is not None
     if mark is None:
         LoadRecomputeMark.objects.create(athlete=athlete, since=since)
     elif since < mark.since:
@@ -121,9 +127,10 @@ class LoadRecompute:
 
     done: int = 0
     unreadable: int = 0
+    stopped: bool = False  # asked to stop between two parts: the mark is still there
 
 
-def recompute_marked_load(athlete_id: int) -> LoadRecompute:
+def recompute_marked_load(athlete_id: int, *, stop: Callable[[], bool] = lambda: False) -> LoadRecompute:
     """Work out the load of the activities from the athlete's mark on, and clear the mark. Nothing to do when
     there is no mark (a later job did the work already).
 
@@ -133,11 +140,15 @@ def recompute_marked_load(athlete_id: int) -> LoadRecompute:
     between two parts moves the mark back to its own ``valid_from`` when that is earlier (``mark_from``), and
     every part reads the thresholds anew: whatever is worked out with an older history is worked out again.
     The mark goes away with the last part, so until then the pages say that numbers are on their way, and a
-    job that is cut off leaves it where it came to."""
+    job that is cut off leaves it where it came to: the next one goes on from there (``lost_jobs``, and
+    ``recompute_stale`` at every update). ``stop`` is asked between two parts."""
     result = LoadRecompute()
     while (part := _recompute_part(athlete_id)) is not None:
         result.done += part.done
         result.unreadable += part.unreadable
+        if stop() and LoadRecomputeMark.objects.of(athlete_id).exists():
+            result.stopped = True
+            break
     LOGGER.info("load recomputed for %s activities (%s unreadable)", result.done, result.unreadable)
     return result
 
@@ -162,7 +173,23 @@ def _recompute_part(athlete_id: int) -> LoadRecompute | None:
         else:
             mark.since = until
             mark.save(update_fields=["since"])
-        return recompute_load_since(athlete_id, since, until=until)
+        result = recompute_load_since(athlete_id, since, until=until)
+        if result.unreadable:
+            _defer_reading_again(athlete_id)
+        return result
+
+
+def _defer_reading_again(athlete_id: int) -> None:
+    """Workouts lost their load because their streams could not be read: a job reads their raw files again
+    (the version recompute, ``recompute_stale``). Saved with the part that lost them, so a worker that dies
+    before the last part leaves no workout without a load and without a word. One waits at a time."""
+    try:
+        with transaction.atomic():
+            app.configure_task(RECOMPUTE_TASK, allow_unknown=False,
+                               queueing_lock=f"{RECOMPUTE_TASK}:unreadable:{athlete_id}").defer(
+                athlete_id=athlete_id, everything=False)
+    except AlreadyEnqueued:
+        return
 
 
 def recompute_load_since(athlete_id: int, since: datetime, *, until: datetime | None = None) -> LoadRecompute:
@@ -309,6 +336,8 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
             counts.add_error(ErrorCode.INTERNAL.value)
             continue
         counts.activities += done
+    # A load recompute that failed, or was lost with its worker for good, left its mark: finished here.
+    recompute_marked_load(athlete_id)
     # The fitness rows and the records: those of other settings or another engine version, or all with
     # ``everything``. The activities read again above marked them already.
     fitness.mark_if_outdated(athlete_id, everything=everything)

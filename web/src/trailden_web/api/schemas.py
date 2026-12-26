@@ -11,7 +11,7 @@ from enum import StrEnum
 from typing import Annotated, Any
 
 from ninja import Field, Schema
-from pydantic import AwareDatetime, ConfigDict, field_validator
+from pydantic import AwareDatetime, BeforeValidator, ConfigDict, field_validator
 
 from trailden_web.training.names import (
     HANGUL_FILLERS,
@@ -861,6 +861,13 @@ class Thresholds(Schema):
     keys: list[ThresholdValues]  # every key, in the order of ``ThresholdKey``
 
 
+def _day_text(value: object) -> object:
+    """A day as the contract writes it. Pydantic would also read a number (0: 1970) and a midnight."""
+    if value is not None and not (isinstance(value, str) and len(value) == len("2026-03-01")):
+        raise ValueError("a day is YYYY-MM-DD")
+    return value
+
+
 class ThresholdValueIn(Schema):
     model_config = ConfigDict(extra="forbid")
 
@@ -874,8 +881,17 @@ class ThresholdValuesIn(Schema):
 
     model_config = ConfigDict(extra="forbid")
 
-    since: date | None
+    since: Annotated[date | None, BeforeValidator(_day_text)]
     values: Annotated[list[ThresholdValueIn], Field(min_length=1, max_length=len(ThresholdKey))]
+
+
+class ThresholdRemoveIn(Schema):
+    """One value of a key's ``entries``, with the value he saw: another one there now is a 409."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)]
+    value: Annotated[Finite, Field(gt=0, strict=True)]
 
 
 class ThresholdOffers(StrEnum):

@@ -356,8 +356,10 @@ def test_the_heatmap_runs_under_a_role_that_may_not_read_the_detail(athlete: Ath
     store_and_process(athlete, run(T0), car_run(T0 + days(1)))
     table = ActivityRoute._meta.db_table
     columns = [f.column for f in ActivityRoute._meta.concrete_fields if f.column != "detail"]
-    # The athlete's tables it reads besides, and Procrastinate's jobs (whether a recompute waits).
-    others = [m._meta.db_table for m in (Activity, Athlete, AthleteProfile)] + ["procrastinate_jobs"]
+    # The athlete's tables it reads besides, and Procrastinate's jobs (whether a recompute waits, or runs in a
+    # worker that is there).
+    others = [m._meta.db_table for m in (Activity, Athlete, AthleteProfile)] + [
+        "procrastinate_jobs", "procrastinate_workers"]
     with connection.cursor() as cursor:
         cursor.execute("CREATE ROLE trailden_no_detail NOLOGIN")
         cursor.execute(f"GRANT SELECT ({', '.join(columns)}) ON {table} TO trailden_no_detail")

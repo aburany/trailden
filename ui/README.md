@@ -299,7 +299,9 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   the whole past, so it says when the steps of the past have other values. `ThresholdForm.tsx` is the form for one
   sport: a pace is typed as `4:35`; a threshold heart rate over its max is said while it is typed (`clashOf`); what the
   server refuses is shown at its field. All words and the reading of typed text are in `thresholdText.ts` (pure,
-  tested); the calls in `src/api/thresholds.ts`. After a change every page's data is asked for again.
+  tested); the calls in `src/api/thresholds.ts`. A removal names the value he saw: when the entry holds another one now,
+  nothing goes and the list is asked again. A suggestion says when it would replace a value typed for that day.
+  After a change every page's data is asked for again.
 - **The Garmin sync** (`src/pages/GarminSync.tsx`, a part of Settings with its own question): the switch, "Sync now", how the
   last run went, what to do about a refused key, the workouts that didn't come. All words are in `garminSyncText.ts` (pure,
   tested: every code of the API has some). `src/api/garminSync.ts` asks every 3 seconds during a run, every 10 while one is
@@ -345,9 +347,11 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   open, no question reloads the tab** (`holdReloads` in `api/client.ts`), a first one neither.
   **A save never reloads the page** (any call that changes something): when it doesn't get through (a tunnel's error
   page, an expired login, no network) it fails with `ServerUnreachable`, and `SaveProblem` in `src/pages/Problem.tsx`
-  says that nothing was saved and that what is typed is still there. For an expired login it links to a new tab to log
-  in; Save then works in the old one. What is typed is kept in the open page only, never in the address or the browser's
-  storage. "Not saved" is also said when the answer got lost after the server had saved: saving again changes nothing.
+  says so, and that what is typed is still there. **"Not saved" is said for an expired login only**: it links to a new
+  tab to log in; Save then works in the old one. Any other time the answer may have got lost after the server saved, so
+  the words are "may not be saved": in a form Save can be pressed again (the same values once more), and a button on a
+  list (accept, "Not now", remove, a workout's records) points to the list instead, which shows what is stored. What is
+  typed is kept in the open page only, never in the address or the browser's storage.
 - `src/boot.ts`: the first module `main.tsx` imports, so the reload guards are installed before the router reads
   the address and before any page file is asked for.
 - `src/lazyPage.ts`: **the one way to load a page (or part of one) from a chunk of its own** (a vitest test holds
@@ -640,6 +644,7 @@ The fixture takes the athlete's thresholds away first (`thresholds-bare`) and pu
 - the page can't be reached from the settings or the form chart, shows other suggestions than the server has, has
   anything to tick or an "accept all", or a max heart rate shown without its warning, or a suggestion without a workout;
 - accepting one stores more than that one, or "Not now" stores a value;
+- a removal without an answer closes the dialog or says nothing (screenshot `thresholds-remove-failed`);
 - an empty form, a pace such as `4.35`, a value out of range or a threshold heart rate over its max isn't refused at its
   place; a value for all past workouts, a slip for a day and its removal don't show; or a max that a threshold needs goes;
 - the page doesn't say "updating" after a change, or no swim's load comes from its pace after a critical swim speed;
