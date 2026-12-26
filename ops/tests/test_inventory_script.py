@@ -260,7 +260,8 @@ def test_a_run_killed_after_unpacking_says_where_the_files_are_and_how_to_delete
     [stamp] = [path for path in box.unpacked.iterdir() if re.fullmatch(r"\d{8}T\d{6}Z", path.name)]
     assert f"still in {stamp}: delete them when you are done: rm -r {stamp}" in result.stdout
     assert "--memory-gb 6" in result.stdout  # the way to give a run more memory
-    assert "137" not in result.stdout  # systemd-run never gives it
+    # systemd-run never gives it. Without the folder: pytest numbers its own, such as .../pytest-1376/...
+    assert "137" not in result.stdout.replace(str(stamp), "")
     assert "exit 1 with no lines from the program" in result.stdout
     assert "Exit 255: it was killed" in result.stdout
     assert "Zorbald" not in result.stdout + result.stderr
