@@ -19,6 +19,7 @@ from trailden_web.training.models import GarminSync, GarminSyncItem
 SYNC_NOW_TASK = "trailden.garmin_sync_now"
 ASK_AGAIN = timedelta(minutes=5)  # "Sync now" at most this often
 RUN_AT_MOST = timedelta(minutes=5)  # a run begun longer ago than this was killed: it is not running
+LONGEST_WAIT = timedelta(days=7, hours=1)  # Garmin's longest Retry-After (the connector's cap), and a bit
 FAILING_AFTER = timedelta(days=1)  # the status page says so after this
 LISTED_AT_MOST = 20  # given-up workouts named on the page
 
@@ -74,7 +75,13 @@ NOTHING = SyncState(enabled=False, running=False, asked=False, result="", last_r
 
 
 def is_running(row: GarminSync, now: datetime) -> bool:
-    return row.started_at is not None and now - row.started_at < RUN_AT_MOST
+    return row.started_at is not None and abs(now - row.started_at) < RUN_AT_MOST
+
+
+def is_ahead(moment: datetime | None, now: datetime) -> bool:
+    """Whether a stored "not before" still holds. One further away than the longest wait there is was written
+    while the clock was wrong: it holds nothing up."""
+    return moment is not None and now < moment <= now + LONGEST_WAIT
 
 
 def _counts(stored: object) -> dict[str, int]:
@@ -87,7 +94,11 @@ def state_of(athlete_id: int, now: datetime) -> SyncState:
     row = GarminSync.objects.of(athlete_id).first()
     if row is None:
         return NOTHING
+    running = row.enabled and is_running(row, now)
     items = GarminSyncItem.objects.of(athlete_id)
+    if running and row.started_at is not None:
+        # The one that is being fetched now is written down as a try: it hasn't failed.
+        items = items.exclude(code=SyncResult.INTERNAL.value, updated_at=row.started_at)
     status = {word.value: Count("id", filter=Q(status=word.value)) for word in SyncItemStatus}
     totals = items.aggregate(**status)
     missed: tuple[MissedWorkout, ...] = ()
@@ -95,12 +106,13 @@ def state_of(athlete_id: int, now: datetime) -> SyncState:
         missed = tuple(MissedWorkout(item.pk, item.start_time, item.name, item.code)
                        for item in items.filter(status=SyncItemStatus.GIVEN_UP.value)
                        .order_by("-start_time", "-id")[:LISTED_AT_MOST] if item.code in SYNC_ITEM_CODES)
-    held = row.hold_until if row.hold_until is not None and row.hold_until > now else None
+    held = row.hold_until if is_ahead(row.hold_until, now) else None
+    next_run = row.next_at if row.next_at is not None and row.next_at <= now + LONGEST_WAIT else None
     return SyncState(
-        enabled=row.enabled, running=row.enabled and is_running(row, now),
+        enabled=row.enabled, running=running,
         asked=row.enabled and row.asked_at is not None, result=row.result, last_run=row.last_run_at,
         last_ok=row.last_ok_at, failing_since=row.failing_since,
-        next_run=row.next_at if row.enabled else None, hold_until=held, counts=_counts(row.counts),
+        next_run=next_run if row.enabled else None, hold_until=held, counts=_counts(row.counts),
         came_total=row.came_total, retrying=totals[SyncItemStatus.RETRY.value],
         given_up=totals[SyncItemStatus.GIVEN_UP.value], no_file=totals[SyncItemStatus.NO_FILE.value],
         missed=missed)
@@ -127,7 +139,8 @@ def turn_on(athlete_id: int, now: datetime) -> None:
                 return
             row.enabled = True
             row.asked_at = None
-            row.next_at = row.last_run_at + ASK_AGAIN if row.last_run_at is not None else None
+            row.next_at = (row.last_run_at + ASK_AGAIN
+                           if row.last_run_at is not None and row.last_run_at <= now else None)
             row.save(update_fields=["enabled", "asked_at", "next_at"])
             _queue(athlete_id)
     except IntegrityError:
@@ -147,9 +160,9 @@ def ask(athlete_id: int, now: datetime) -> None:
             raise SyncRefused(Refusal.OFF)
         if is_running(row, now):
             raise SyncRefused(Refusal.RUNNING)
-        if row.hold_until is not None and row.hold_until > now:
+        if is_ahead(row.hold_until, now):
             raise SyncRefused(Refusal.WAITING)
-        if row.last_run_at is not None and now - row.last_run_at < ASK_AGAIN:
+        if row.last_run_at is not None and timedelta(0) <= now - row.last_run_at < ASK_AGAIN:
             raise SyncRefused(Refusal.TOO_SOON)
         row.asked_at = now
         row.save(update_fields=["asked_at"])

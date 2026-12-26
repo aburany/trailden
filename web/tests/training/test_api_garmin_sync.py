@@ -111,7 +111,8 @@ def test_what_didnt_come_is_listed_his_own_only(api: ApiClient, owner: Athlete, 
     with django_assert_num_queries(5):  # the login's athlete, the row, the counts, the list, the home zone
         found = page(api)
     assert (found["given_up"], found["retrying"], found["no_file"], found["came_total"]) == (25, 1, 1, 41)
-    assert found["counts"] == {"listed": 9, "came": 2, "had": 0, "unread": 0, "simple": 0, "failed": 0}
+    assert found["counts"] == {"listed": 9, "came": 2, "had": 0, "unread": 0, "simple": 0, "failed": 0,
+                               "outside": 0}
     assert len(found["missed"]) == 20
     first = found["missed"][0]
     assert first == {"id": first["id"], "local_start": "2026-12-20T13:02:00+01:00", "name": "Long run",

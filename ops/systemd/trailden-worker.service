@@ -4,6 +4,8 @@
 Description=Trailden background worker (Procrastinate)
 After=network.target postgresql.service
 Wants=postgresql.service
+# It is started again and again for as long as it takes (see Restart below): never "start request repeated too quickly".
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -19,8 +21,10 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=/etc/training/secrets.env
 EnvironmentFile=-/etc/training/app.env
 ExecStart=/opt/training/venv/bin/trailden-web procrastinate worker
-Restart=on-failure
-RestartSec=5
+# Always, not only after a failure: when PostgreSQL is restarted the worker ends by itself, and with exit code 0. While
+# the database is away it fails at each start, every 10 seconds, until it is back. "systemctl stop" still stops it.
+Restart=always
+RestartSec=10
 # A job gets this long to finish when the worker is asked to stop.
 TimeoutStopSec=60
 

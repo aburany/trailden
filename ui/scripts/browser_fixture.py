@@ -74,8 +74,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   suggestions each list has.
 - ``garmin-sync EMAIL STATE``: the Garmin sync's row as the worker would leave it (nothing here ever asks Garmin):
   ``none`` (never turned on), ``running``, ``done`` (a run ten minutes ago that brought two workouts), ``justnow``
-  (the same, a moment ago), ``refused`` (the key), ``missed`` (given-up workouts, one named with markup, one very
-  long, and ones without a recording).
+  (the same, a moment ago), ``refused`` (the key), ``late`` (the worker is down since hours), ``cutoff`` (killed twice in a
+  row), ``missed`` (given-up workouts, one named with markup, one very long, and ones without a recording).
 
 Every value is made up.
 """
@@ -611,10 +611,16 @@ def garmin_sync_as(athlete: Athlete, state: str) -> None:
         row: dict[str, object] = {
             "enabled": True, "asked_at": None, "started_at": None, "last_run_at": ran, "last_ok_at": ran,
             "result": "ok", "next_at": now + timedelta(minutes=50), "hold_until": None, "failing_since": None,
-            "counts": {"listed": 9, "came": 2, "had": 0, "unread": 0, "simple": 0, "failed": 0},
+            "counts": {"listed": 9, "came": 2, "had": 0, "unread": 0, "simple": 0, "failed": 0,
+                       "outside": 0},
             "came_total": 14}
         if state == "running":
             row["started_at"] = now
+        if state == "late":  # the worker is down: nothing began when it should have
+            row |= {"last_run_at": now - timedelta(hours=4), "next_at": now - timedelta(hours=3)}
+        if state == "cutoff":  # its worker was killed twice in a row
+            row |= {"result": "internal_error", "failing_since": now - timedelta(hours=1), "counts": {},
+                    "next_at": now + timedelta(hours=1)}
         if state == "refused":
             row |= {"result": "key_rejected", "failing_since": now - timedelta(days=2), "counts": {},
                     "hold_until": now + timedelta(hours=8), "next_at": now + timedelta(hours=8)}

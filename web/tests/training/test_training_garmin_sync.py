@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,7 +20,7 @@ from typing import Any, cast
 import psycopg
 import pytest
 from django.core.management import CommandError, call_command
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from fake_garmin import (
     KEY,
@@ -123,6 +124,16 @@ def row(athlete: Athlete) -> GarminSync:
     return GarminSync.objects.of(athlete).get()
 
 
+def hours(athlete: Athlete, clock_at: Clock, start: datetime, count: float) -> list[str]:
+    """The job of every five minutes, for so many hours: how its runs ended."""
+    out = []
+    for minute in range(0, int(count * 60), 5):
+        clock_at(start + timedelta(minutes=minute))
+        if (result := sync(athlete)) is not None:
+            out.append(result)
+    return out
+
+
 def days_ago(n: float, hour: int = 6) -> datetime:
     return (NOW - timedelta(days=n)).replace(hour=hour, minute=0)
 
@@ -150,7 +161,8 @@ def test_the_first_run_fetches_the_last_thirty_days(on: Athlete, garmin: FakeGar
     origins = set(RawFile.objects.of(on).values_list("origins__connection__kind", flat=True))
     assert origins == {ConnectionKind.GARMIN_API.value}
     state = row(on)
-    assert state.counts == {"listed": 3, "came": 3, "had": 0, "unread": 0, "simple": 0, "failed": 0}
+    assert state.counts == {"listed": 3, "came": 3, "had": 0, "unread": 0, "simple": 0, "failed": 0,
+                            "outside": 0}
     assert (state.came_total, state.synced_to, state.window_from) == (3, NOW.date(), None)
     assert (state.last_run_at, state.last_ok_at) == (NOW, NOW)
     assert (state.failing_since, state.started_at) == (None, None)
@@ -244,7 +256,8 @@ def test_every_page_is_read_when_there_is_something_new(on: Athlete, garmin: Fak
     assert results[-1] == "ok"
     assert sorted(garmin.downloaded()) == [400 + n for n in range(45)]
     starts = [int(details["start"]) for kind, details in garmin.asked if kind == "list"]
-    assert set(starts) == {0, 20, 40}
+    # The first stretch holds two; and only an empty page is the end of a stretch.
+    assert set(starts) == {0, 2, 20, 40, 43}
 
 
 def test_a_server_that_sends_the_same_page_for_ever_is_not_followed(on: Athlete, garmin: FakeGarmin) -> None:
@@ -688,6 +701,336 @@ class Killed(BaseException):
     pass
 
 
+def dies_at(monkeypatch: pytest.MonkeyPatch, *numbers: int) -> None:
+    """The worker is killed (say, by the memory killer) each time it reads one of these."""
+    real = garmin_sync.pick
+
+    def deadly(files: Any, number: int, start: datetime | None) -> Any:
+        if number in numbers:
+            raise Killed
+        return real(files, number, start)
+
+    monkeypatch.setattr(garmin_sync, "pick", deadly)
+
+
+def test_a_file_that_kills_the_worker_is_given_up_and_holds_up_no_other(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review M2: it was fetched again every five minutes, for ever, and the page said "Syncing now"."""
+    garmin.add(a_run(101, 3), a_run(102, 2), a_run(103, 1))
+    dies_at(monkeypatch, 101)
+    deaths = 0
+    for minute in range(0, 24 * 60 * 6, 5):
+        clock_at(NOW + timedelta(minutes=minute))
+        try:
+            sync(on)
+        except Killed:
+            deaths += 1
+    assert deaths == garmin.downloaded().count(101) == 5
+    assert set(names(on)) == {"102", "103"}
+    now = NOW + timedelta(days=6)
+    state = garmin_sync_state.state_of(on.pk, now)
+    assert [(one.name, one.code) for one in state.missed] == [("Morning run", "internal_error")]
+    assert (state.result, state.failing_since, state.running) == ("ok", None, False)
+
+
+def test_a_run_killed_once_goes_on_and_looks_like_no_trouble(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A power cut in the middle of a download: that workout comes an hour later, the others at once."""
+    garmin.add(a_run(101, 3), a_run(102, 2))
+    with monkeypatch.context() as patch:
+        dies_at(patch, 101)
+        with pytest.raises(Killed):
+            sync(on)
+    seen = []
+    for minute in (0, 1, 3, 5, 6):
+        now = NOW + timedelta(minutes=minute)
+        clock_at(now)
+        if minute:
+            sync(on)
+        state = garmin_sync_state.state_of(on.pk, now)
+        seen.append((state.result, state.failing_since))
+        assert not garmin_sync_state.failing(on.pk, now)
+    assert seen == [("", None)] * 3 + [("ok", None)] * 2
+    assert set(names(on)) == {"102"}
+    assert garmin_sync_state.state_of(on.pk, NOW).retrying == 1
+    clock_at(NOW + timedelta(minutes=66))
+    assert sync(on) == "ok"
+    assert set(names(on)) == {"101", "102"}
+
+
+def test_a_sync_that_is_killed_each_time_waits_longer_and_counts_as_failing(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not one workout's fault: the whole run dies each time."""
+    def killed(*args: Any, **kwargs: Any) -> Any:
+        raise Killed
+
+    monkeypatch.setattr(garmin_sync._Run, "again", killed)
+    begun = []
+    for minute in range(0, 26 * 60, 5):
+        clock_at(NOW + timedelta(minutes=minute))
+        try:
+            sync(on)
+        except Killed:
+            begun.append(minute)
+    assert begun[:2] == [0, 5]
+    assert [round((b - a) / 60) for a, b in pairwise(begun)] == [0, 1, 2, 4, 6, 6, 6]
+    now = NOW + timedelta(hours=26)
+    assert garmin_sync_state.failing(on.pk, now)
+    state = garmin_sync_state.state_of(on.pk, now)
+    assert (state.result, state.failing_since) == ("internal_error", NOW + timedelta(minutes=10))
+    assert state.last_run == NOW + timedelta(minutes=begun[-1])  # when it began: it is said, not "never"
+    monkeypatch.undo()
+
+
+def test_the_page_doesnt_count_the_one_that_is_being_fetched(
+        on: Athlete, garmin: FakeGarmin, monkeypatch: pytest.MonkeyPatch) -> None:
+    garmin.add(a_run(101, 3), a_run(102, 2))
+    garmin.always["download:101"] = Answer(404)
+    seen: list[tuple[bool, int, int]] = []
+    real = garmin_sync.pick
+
+    def look(files: Any, number: int, start: datetime | None) -> Any:
+        state = garmin_sync_state.state_of(on.pk, NOW)
+        seen.append((state.running, state.retrying, GarminSyncItem.objects.count()))
+        return real(files, number, start)
+
+    monkeypatch.setattr(garmin_sync, "pick", look)
+    assert sync(on) == "ok"
+    assert seen == [(True, 1, 2)]  # 101 has failed, 102 is on its way
+
+
+@pytest.mark.parametrize("trouble", ["the disk", "the database", "the login"])
+def test_our_own_trouble_is_no_workouts_try(on: Athlete, garmin: FakeGarmin, clock_at: Clock,
+                                            monkeypatch: pytest.MonkeyPatch, trouble: str) -> None:
+    """A disk that is full for days must not give up the workouts one after the other."""
+    garmin.add(a_run(101, 3), a_run(102, 2))
+    with monkeypatch.context() as patch:
+        def broken(*args: Any, **kwargs: Any) -> Any:
+            raise OSError(28, "PATHMARKER") if trouble == "the disk" else OperationalError("TEXTMARKER")
+
+        if trouble == "the login":
+            garmin.always["download"] = Answer(429)
+        else:
+            patch.setattr(store, "store_file", broken)
+        results = hours(on, clock_at, NOW, 24 * 5)
+    assert 5 < len(results) < 30
+    assert not GarminSyncItem.objects.exists()
+    garmin.always.clear()
+    hours(on, clock_at, NOW + timedelta(days=5), 24)
+    assert set(names(on)) == {"101", "102"}
+
+
+# ------------------------------------------------------------------ one workout's own fault
+
+
+def test_a_title_with_half_an_emoji_is_no_title(on: Athlete, garmin: FakeGarmin, clock_at: Clock) -> None:
+    """Review M1: a title cut in the middle of an emoji can't be stored. The sync failed at it for ever."""
+    garmin.add(a_run(101, 3, name="Run \ud83c"), a_run(102, 2, name="Run \U0001f3c3"), by_hand(103, 1))
+    garmin.workouts[103].name = "\udfc3 Gym"
+    assert sync(on) == "ok"
+    assert names(on) == {"101": "", "102": "Run \U0001f3c3"}
+    assert GarminSyncItem.objects.get(source_id="103").name == ""
+
+
+@pytest.mark.parametrize("where", ["its title", "its file", "its record"])
+def test_whatever_is_wrong_with_one_workout_holds_up_no_other(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture, where: str) -> None:
+    garmin.add(a_run(101, 3, name="Run \ud83c"), a_run(102, 2), a_run(103, 1))
+    if where == "its title":  # as if the rule of the names let it through
+        monkeypatch.setattr(garmin_api, "checked_source_name", lambda text: SimpleNamespace(stored=text))
+    elif where == "its file":
+        real = store.store_file
+
+        def store_file(athlete: Athlete, data: bytes, batch: ImportBatch, *, source_id: str = "") -> Any:
+            if source_id == "101":
+                raise ValueError("VALUEMARKER")
+            return real(athlete, data, batch, source_id=source_id)
+
+        monkeypatch.setattr(store, "store_file", store_file)
+    else:
+        real_record = garmin_sync._Run._record
+
+        def record(self: Any, one: Any, raw_file_id: int) -> None:
+            if one.number == 101:
+                raise ValueError("VALUEMARKER")
+            real_record(self, one, raw_file_id)
+
+        monkeypatch.setattr(garmin_sync._Run, "_record", record)
+    assert set(hours(on, clock_at, NOW, 24 * 6)) == {"ok"}
+    assert set(names(on)) == {"102", "103"}
+    item = GarminSyncItem.objects.get()
+    assert (item.source_id, item.status, item.code) == ("101", "given_up", "internal_error")
+    assert garmin.downloaded().count(101) <= 5
+    assert "MARKER" not in caplog.text
+    assert "\\ud83c" not in ascii(caplog.text)
+
+
+def test_of_two_files_of_the_workout_the_fit_file_is_taken(on: Athlete, garmin: FakeGarmin) -> None:
+    start = days_ago(3)
+    garmin.add(a_run(101, 3))
+    garmin.always["download:101"] = Answer(200, zipped({
+        "101_ACTIVITY.tcx": run(start, minutes=4, fmt="tcx"), "101_ACTIVITY.fit": run(start, minutes=4)}))
+    assert sync(on) == "ok"
+    assert RawFile.objects.get().format == "fit"
+
+
+# ------------------------------------------------------------------ a list that isn't what was asked for
+
+
+def test_an_empty_answer_is_no_empty_list(on: Athlete, garmin: FakeGarmin, clock_at: Clock) -> None:
+    """Review S1: 200 with nothing in it closed a gap of months for good."""
+    GarminSync.objects.of(on).update(synced_to=(NOW - timedelta(days=120)).date())
+    garmin.add(*(a_run(300 + n, 10 * n + 1) for n in range(12)))
+    garmin.plan["list"] = [Answer(200, b"")] * 3
+    assert sync(on) == "bad_response"
+    assert row(on).window_from == (NOW - timedelta(days=141)).date()
+    hours(on, clock_at, NOW + HOUR, 24)
+    assert len(names(on)) == 12
+
+
+def test_204_is_an_empty_list(on: Athlete, garmin: FakeGarmin) -> None:
+    garmin.always["list"] = Answer(204, b"")
+    assert sync(on) == "ok"
+
+
+@pytest.mark.parametrize(("known", "result"), [(2, "ok"), (3, "bad_response")])
+def test_an_empty_list_of_days_that_hold_workouts_is_odd(
+        athlete: Athlete, garmin: FakeGarmin, known: int, result: str) -> None:
+    """One or two he may have deleted at Garmin; three are too many for that."""
+    store_all(athlete, *(run(days_ago(60 + n), minutes=4) for n in range(known)),
+              kind=ConnectionKind.GARMIN_EXPORT)
+    store_all(athlete, *(run(days_ago(63 + n), minutes=4) for n in range(3)),
+              kind=ConnectionKind.STRAVA_ARCHIVE)  # says nothing about Garmin's list
+    run_jobs()
+    garmin_sync_state.turn_on(athlete.pk, NOW)
+    garmin.always["list"] = Answer(200, b"[]")
+    assert sync(athlete) == result
+
+
+def test_a_server_with_smaller_pages_loses_nothing(on: Athlete, garmin: FakeGarmin, clock_at: Clock) -> None:
+    """Review S4: a short page is not the last one."""
+    garmin.page_limit = 10
+    garmin.add(*(a_run(400 + n, 1 + n * 0.7) for n in range(30)))
+    hours(on, clock_at, NOW, 2)
+    assert len(names(on)) == 30
+    assert garmin_sync.look(on.pk)["here already"] == 30
+
+
+def test_workouts_of_other_days_are_left_out_and_counted(on: Athlete, garmin: FakeGarmin,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    garmin.add(a_run(101, 2), a_run(102, 400), a_run(103, 900))
+    real = garmin._page
+    monkeypatch.setattr(garmin, "_page", lambda query: real({**query, "startDate": "0", "endDate": "9"}))
+    assert sync(on) == "ok"
+    assert set(names(on)) == {"101"}
+    assert row(on).counts["outside"] >= 2
+    assert garmin_sync.look(on.pk)["of other days"] >= 2
+
+
+def test_days_left_out_of_account_are_paged_through_not_believed(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The old days of a gap: the list begins with newer workouts, and that is not the end of those days."""
+    GarminSync.objects.of(on).update(synced_to=(NOW - timedelta(days=120)).date())
+    garmin.add(*(a_run(300 + n, 2.5 * n + 1) for n in range(60)))
+    real = garmin._page
+    monkeypatch.setattr(garmin, "_page", lambda query: real({**query, "startDate": "0", "endDate": "9"}))
+    hours(on, clock_at, NOW, 12)
+    first = NOW - timedelta(days=141)
+    assert set(names(on)) >= {str(one.number) for one in garmin.workouts.values() if one.start > first}
+
+
+# ------------------------------------------------------------------ a slow Garmin, and a clock that was wrong
+
+
+@pytest.fixture
+def slow(garmin: FakeGarmin, monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    """Every answer takes so many seconds (by the run's own clock: nobody waits)."""
+    ticks = [0.0]
+    make = garmin_sync.make_client
+
+    def set_to(seconds: float) -> None:
+        def client(value: str) -> GarminClient:
+            made = make(value)
+            real = made._transport
+
+            def transport(*args: Any, **kwargs: Any) -> Any:
+                ticks[0] += seconds
+                return real(*args, **kwargs)
+
+            monkeypatch.setattr(made, "_transport", transport)
+            return made
+
+        monkeypatch.setattr(garmin_sync, "time",
+                            SimpleNamespace(monotonic=lambda: ticks[0], sleep=lambda s: None))
+        monkeypatch.setattr(garmin_sync, "make_client", client)
+
+    return set_to
+
+
+@pytest.mark.parametrize("seconds", [21, 45])
+def test_a_slow_garmin_brings_one_workout_a_run_all_the_same(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, slow: Callable[[float], None],
+        seconds: float) -> None:
+    """Review S2: the list alone took the run's time, and nothing ever came."""
+    garmin.add(*(a_run(400 + n, 2 + n * 0.9) for n in range(28)))
+    slow(seconds)
+    hours(on, clock_at, NOW, 12)
+    assert len(names(on)) == 28
+
+
+def test_a_garmin_so_slow_that_nothing_comes_counts_as_an_outage(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, slow: Callable[[float], None]) -> None:
+    """A long list of known workouts, each page as slow as it can be: the run never gets to its end."""
+    garmin.add(*(a_run(400 + n, 2 + n * 0.2) for n in range(90)))
+    hours(on, clock_at, NOW, 2)
+    assert len(names(on)) == 90
+    GarminSync.objects.update(looked_back_on=None, next_at=None)
+    slow(59)
+    garmin.forget()
+    now = NOW + timedelta(days=1)
+    results = hours(on, clock_at, now, 26)
+    assert set(results) == {"service_unavailable"}
+    assert len(results) <= 8
+    assert garmin_sync_state.failing(on.pk, now + timedelta(hours=26))
+
+
+def test_a_clock_that_was_wrong_once_stops_nothing(on: Athlete, garmin: FakeGarmin,
+                                                   clock_at: Clock) -> None:
+    """Review S3: 400 days ahead for one run, then right again."""
+    garmin.add(a_run(101, 3), a_run(103, 2))
+    garmin.always["download:103"] = Answer(500)
+    ahead = NOW + timedelta(days=400)
+    GarminSync.objects.update(window_from=days_ago(20).date())
+    clock_at(ahead)
+    sync(on)
+    state = garmin_sync_state.state_of(on.pk, NOW)
+    assert (state.running, state.next_run, state.hold_until) == (False, None, None)
+    garmin_sync_state.ask(on.pk, NOW)  # not "too soon"
+    garmin_sync_state.turn_off(on.pk)
+    garmin_sync_state.turn_on(on.pk, NOW)
+    assert row(on).next_at is None
+    garmin.always.clear()
+    garmin.add(a_run(102, 0))
+    assert hours(on, clock_at, NOW, 3) == ["ok"] * 3
+    assert set(names(on)) == {"101", "102", "103"}
+
+
+def test_a_wait_written_by_a_wrong_clock_holds_nothing(on: Athlete, garmin: FakeGarmin,
+                                                       clock_at: Clock) -> None:
+    garmin.plan["list"] = [Answer(429)]
+    clock_at(NOW + timedelta(days=400))
+    assert sync(on) == "rate_limited"
+    clock_at(NOW)
+    assert sync(on) == "ok"
+    # The longest wait there is still holds.
+    garmin.plan["list"] = [Answer(429, retry_after=str(7 * 86400))]
+    clock_at(NOW + HOUR)
+    assert sync(on) == "rate_limited"
+    clock_at(NOW + timedelta(days=7))
+    assert sync(on) is None
+
+
 @pytest.mark.parametrize("where", ["store", "record"])
 def test_killed_between_the_steps_nothing_is_lost_or_doubled(on: Athlete, garmin: FakeGarmin, clock_at: Clock,
                                                              monkeypatch: pytest.MonkeyPatch,
@@ -966,6 +1309,7 @@ def test_the_look_first_command_prints_counts_only(athlete: Athlete, garmin: Fak
         with pytest.raises(CommandError) as caught:
             call_command("garmin_sync", "--look", stdout=out)
         said.append(str(caught.value))
+        GarminSync.objects.all().delete()  # the wait after the 429
     assert "ops/set-secret.sh garmin" in said[1]
     monkeypatch.delenv(garmin_sync.KEY_VARIABLE)
     with pytest.raises(CommandError, match="no_key"):
@@ -982,6 +1326,36 @@ def test_the_look_first_run_asks_nothing_during_a_wait(on: Athlete, garmin: Fake
     garmin.forget()
     with pytest.raises(CommandError, match="wait"):
         call_command("garmin_sync", "--look")
+    assert garmin.asked == []
+
+
+@pytest.mark.parametrize(("retry_after", "until"), [(None, "13:02"), ("7200", "14:02")])
+def test_a_wait_garmin_tells_a_look_is_kept(athlete: Athlete, garmin: FakeGarmin, clock_at: Clock,
+                                            retry_after: str | None, until: str) -> None:
+    """Review C3: his very first step may be answered "too many requests". Looking again, and the sync he
+    turns on, wait too."""
+    garmin.always["list"] = Answer(429, retry_after=retry_after)
+    with pytest.raises(CommandError, match="rate_limited"):
+        call_command("garmin_sync", "--look")
+    garmin.forget()
+    with pytest.raises(CommandError, match=f"Nothing was asked. Try again after 2026-12-20 {until} UTC"):
+        call_command("garmin_sync", "--look")
+    garmin_sync_state.turn_on(athlete.pk, NOW)
+    assert sync(athlete) is None
+    assert garmin.asked == []
+    assert garmin_sync_state.state_of(athlete.pk, NOW).hold_until is not None
+    garmin.always.clear()
+    clock_at(NOW + 3 * HOUR)
+    assert sync(athlete) == "ok"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_look_waits_for_a_sync_that_is_on(no_job_left: None, on: Athlete, garmin: FakeGarmin) -> None:
+    settings = connection.settings_dict
+    with psycopg.connect(host=settings["HOST"], dbname=settings["NAME"], user=settings["USER"]) as other:
+        other.execute("SELECT pg_advisory_lock(%s::integer, %s::integer)", [locks.SYNC_LOCK, on.pk])
+        with pytest.raises(CommandError, match="A sync is running right now"):
+            call_command("garmin_sync", "--look")
     assert garmin.asked == []
 
 

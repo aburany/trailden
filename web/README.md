@@ -396,9 +396,14 @@ Procrastinate keeps its job queue in the same PostgreSQL database (its tables ar
     the job's lock any more: every job holds a PostgreSQL advisory lock while it runs, which goes with its process. A
     worker asked to stop gives no sign of life while it finishes its job; the lock keeps the job its own.
   - Every task may run twice: it works in transactions under the athlete's or the file's lock, and looks first at what
-    there is to do. Keep it so in a new task.
+    there is to do. Keep it so in a new task, make it with `retry=lost_jobs.AGAIN`, and never close the database
+    connection in it: the job's lock would go with it (tests hold the code to both).
+  - A job whose database connection was cut (PostgreSQL was started again) is a lost one too, not a failed one: it goes
+    back into the queue. The worker itself ends then, with exit code 0, which is why its unit says `Restart=always`.
+  - One lost job that can't be moved holds up no other.
   - A job that lost its worker 3 times (`MAX_RUNS`) ends as failed: the status page counts it. A file whose reading did
-    that is stored as failed (`internal_error`), and the next update tries it again.
+    that is stored as failed (`internal_error`), and the next update tries it again. The Garmin sync leaves no failed job
+    behind (`COMES_AGAIN`): the next look does its work, and the sync says itself how it goes.
   - The pages count a job as running only while its worker gave a sign of life in the last 2 minutes
     (`lost_jobs.working`, `freshness_read.py`): after that they say "Stuck", not "Updating".
 - `trailden-web procrastinate worker --one-shot` works through the queue and stops (the tests use it).
@@ -1935,6 +1940,14 @@ The jobs: `trailden.garmin_sync` every five minutes (is a run due? mostly not), 
 on or "Sync now" is pressed. A job that runs twice, or again after its worker was killed, does nothing the second time: the
 row says that no run is due, and an advisory lock (`locks.SYNC_LOCK`) keeps two apart.
 
+**A worker that dies in the middle of a run** leaves two things. The run's `started_at` with no end: the next run counts it as
+cut off (once, it just goes on; twice in a row it is a failure like an outage, with growing waits). And the try of the
+workout it was fetching, written before the download: a file that kills the worker is given up after five tries. A normal
+stop leaves neither.
+
+**Whatever is wrong with one workout is counted as that workout's**, and the others go on. A full disk or a lost database
+ends the run instead, and is no workout's try.
+
 The tests talk to a made-up Garmin over a real connection on this machine (`tests/training/fake_garmin.py`: its own
 certificate, tokens that expire, page limits, answers that are late, cut off, too large or wrong).
 
@@ -2472,8 +2485,8 @@ download function is replaced by one that fails the test. Keys and tokens are ma
 - `test_status_leaks.py`: nothing planted shows up in the page, the report or the log.
 - `test_web_jobs.py`: the heartbeat task is registered and periodic, and a real worker
   (`procrastinate worker --one-shot`) runs a queued heartbeat and deletes the finished job.
-- `training/test_training_lost_jobs.py` (about 25 s): real workers, killed with SIGKILL in a load recompute and in the
-  reading of a file, and the next worker ends it right; one asked to stop (with and without a grace time) keeps its job
+- `training/test_training_lost_jobs.py` (about 45 s): real workers, killed with SIGKILL in a load recompute and in the
+  reading of a file, or their PostgreSQL started again, and the next worker ends it right; one asked to stop (with and without a grace time) keeps its job
   or hands it on; a job lost 3 times fails; one that waits already is not doubled.
 - `test_api.py` (step 7.0): walks the API's own list of operations, and the probe API's, each at a real URL: a
   `{parameter}` in a path is filled from `SAMPLE_PATH_VALUES` (a parameter with no sample fails the walk), a

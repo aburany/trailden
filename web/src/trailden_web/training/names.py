@@ -38,6 +38,10 @@ def _escaped(code: int) -> str:
 WORKOUT_NAME_PATTERN = "^[^" + "".join(
     _escaped(first) if first == last else f"{_escaped(first)}-{_escaped(last)}"
     for first, last in NAME_REFUSED_RANGES) + "]*$"
+# Half an emoji (a title that was cut in the middle of one): JSON can carry it, PostgreSQL can't store it. Not
+# in the pattern: pydantic's engine doesn't take it there (it refuses such a text by itself), and a browser
+# that reads the pattern letter by letter would refuse every whole emoji with it.
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
 # Shown as nothing on their own: white space, the format characters (Cf: a zero-width space, a joiner), the
 # marks that sit on another character (Mn, Me: a variation selector) and the Hangul fillers (letters that draw
 # nothing). A name of only these is stored as "": no name, so a page shows the sport's own (a blank heading
@@ -63,7 +67,7 @@ class NameCheck(StrEnum):
     KEPT = "kept"  # stored as it came
     CLEANED = "cleaned"  # stored without white space at its ends, or as "" (nothing in it shows)
     REFUSED_TOO_LONG = "refused_too_long"  # over WORKOUT_NAME_MAX characters: no name is stored
-    REFUSED_CHARACTERS = "refused_characters"  # a character the pattern refuses: no name is stored
+    REFUSED_CHARACTERS = "refused_characters"  # one the pattern refuses, or half of one: no name is stored
 
 
 @dataclass(frozen=True)
@@ -81,7 +85,7 @@ def checked_source_name(text: str) -> CheckedName:
         return CheckedName("", NameCheck.EMPTY)
     if len(text) > WORKOUT_NAME_MAX:
         return CheckedName("", NameCheck.REFUSED_TOO_LONG)
-    if _PATTERN.fullmatch(text) is None:
+    if _PATTERN.fullmatch(text) is None or _HALF_CHARACTER.search(text) is not None:
         return CheckedName("", NameCheck.REFUSED_CHARACTERS)
     stored = name_as_stored(text)
     return CheckedName(stored, NameCheck.KEPT if stored == text else NameCheck.CLEANED)

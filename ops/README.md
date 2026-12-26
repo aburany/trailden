@@ -11,7 +11,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `backup.sh` | Dumps the database to the NAS dataset and enters the dump in the manifest. The nightly timer runs it; `update.sh` and `import.sh` (before the real import) take one first. See "Backups". |
 | `restore-test.sh` | Proves the newest backup restores: into a scratch database, then compares the row counts. The monthly timer runs it. |
 | `restore.sh <dump>` | Replaces the live database with a dump that `backup.sh` made. For a disaster: see "After a disaster" (`--unlisted`). |
-| `set-secret.sh garmin` | Asks for the Garmin key (hidden) and stores it, then starts the worker again if it runs (it reads the key only when it starts). Run again to replace the key: that is all there is to do. |
+| `set-secret.sh garmin` | Asks for the Garmin key (hidden) and stores it, then starts the worker again if it runs (it reads the key only when it starts). Run again to replace the key: that is all there is to do. While an update or a setup runs it asks nothing and saves nothing, and says so: try again a few minutes later. |
 | `set-secret.sh tunnel` | Asks for the Cloudflare tunnel token (hidden) and stores it in a file of its own. Run again to replace it, then run `bootstrap.sh` again. |
 | `set-config.sh access` | Asks for your Cloudflare team name, the Access application's AUD tag and your email (not secret, so they show as you type; nothing is printed back), checks them with the app's own rules, saves them in `app.env` and restarts the web app. |
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
@@ -85,7 +85,7 @@ and a re-run changes only what is missing or different.
 | app config | creates `app.env` with `TRAILDEN_ALLOWED_HOSTS` if the file is missing. An existing file is never rewritten (only its mode is put right) |
 | release | writes the checkout's exact git tag (or `unknown`) to `/var/lib/trailden-state/release` |
 | migrate | `ops/manage.sh migrate --noinput` (the app's tables and Procrastinate's). It runs as the unit `trailden-migrate.service`, so it can be found and stopped by name (see "If an update fails", point 4) |
-| services | copies the two unit files into `/etc/systemd/system` if they differ, reloads systemd, enables both, and restarts them when a unit file changed, when the git commit is not the one recorded in `/opt/training/deployed-rev`, or when one isn't running |
+| services | copies the two unit files into `/etc/systemd/system` if they differ, reloads systemd, enables both, and restarts them when a unit file changed, when the git commit is not the one recorded in `/opt/training/deployed-rev`, or when one isn't running. So the Update button brings a changed unit file in too: `update.sh` runs the new release's `bootstrap.sh`. Both units say `Restart=always` without a limit: whatever ends the app or the worker, also a restart of PostgreSQL, systemd starts it again (`systemctl stop` still stops it) |
 | timers | makes `/srv/training/data/backups` as the app user, installs the update path, the three timers and their four oneshot services, reloads systemd when a file changed, enables the four `.path` and `.timer` units and (re)starts those that changed or aren't running. It never restarts a `.service`: this step runs inside `trailden-update.service` during an update |
 | health | polls `http://127.0.0.1:8000/healthz` for up to 30 seconds and expects exactly `ok`; then checks both units are running. On failure it prints each unit's `ActiveState`, `SubState`, `Result` and `ExecMainStatus` (codes only, no journal text), which tells a sandbox failure from the app refusing to start |
 | recompute (optional) | `ops/manage.sh recompute --defer`: saves one job per athlete for the worker and comes back at once. The worker then works out again the numbers of every workout an older engine version worked out (a release with a new engine version), and does nothing for any other release. If the job can't be saved within 2 minutes, the step fails and the app runs on the numbers it has; the step's line says to run that command by hand later. The time limit ends only the waiting: the command may still save its jobs a moment later, which does no harm. A recompute is never a reason to roll an update back |
@@ -1215,14 +1215,16 @@ next backup can delete the oldest one, so keep its name and the nightly dump fro
 The worker fetches new workouts from Garmin by itself, once an hour. **It is off until you turn it on**, and it needs the
 Garmin key (`ops/set-secret.sh garmin`, once). Three steps:
 
-1. **Look first** (nothing is downloaded, nothing is written; it asks Garmin only for the list):
+1. **Look first** (it asks Garmin only for the list: no workout is downloaded, and nothing of your data is changed):
 
        ops/manage.sh garmin_sync --look
 
-   It prints counts only, so it is safe to paste. What you should see: `here already` is most of the list, and `would be
-   downloaded` is about the number of workouts since your export (at most the last months; with no export: the last 30
-   days). **Paste it to Claude before step 2 if** `here already` is 0 although you imported your export, if `without a
-   usable id` or `without a start time` is not 0, or if it says `FAILED`.
+   It prints counts only, so it is safe to paste. What you should see: `here already` is about a week of workouts (it
+   looks back seven days from the newest one it knows from Garmin, however much you imported), and `would be downloaded`
+   is about the number of workouts since your export (with no export: of the last 30 days). **Paste it to Claude before
+   step 2 if** `here already` is 0 although you imported your export, if `without a usable id`, `without a start time`
+   or `of other days` is not 0, if `units differ` is more than `units agree`, or if it says `FAILED`. If Garmin says "too many requests", the app
+   leaves it alone from then on, and the command says until when.
 2. **Turn it on**: the page Settings, "Sync with Garmin". The first sync starts within a minute. A long gap comes in parts
    of 20 workouts, every five minutes.
 3. **Look at the result** on the same page: when the last sync was, what came, and what didn't.
@@ -1238,13 +1240,23 @@ Garmin key (`ops/set-secret.sh garmin`, once). Three steps:
 
 What the report says of it: `garmin_sync` is `off`, `never` (on, no run yet) or how long ago it ran and how that ended (`12
 min ago (ok)`), and `garmin_last_run` is that run's counts: `listed` (in Garmin's list), `came`, `had` (the same file was here
-already), `unread` (stored, but the app can't read the file), `simple` (entered by hand, no file), `failed`, and `given_up`
-(workouts tried five times over four days; the page Settings names them, the report never does).
+already), `unread` (stored, but the app can't read the file), `simple` (entered by hand, no file), `failed`,
+`outside` (of other days than it asked for: left out), and `given_up` (workouts tried five times over four days; the page
+Settings names them, the report never does).
 
 **How it treats Garmin.** One request at a time with a pause between them, one request for the list an hour when nothing is
 new. After "too many requests" or a refusal it leaves Garmin alone for 1, 2, 4 and so on up to 24 hours, or as long as
 Garmin says; "Sync now", off and on, a restart or an update don't shorten that. A workout that came with your export is not
 fetched again. Turned off, nothing is asked, and what came stays.
+
+**What it doesn't do.** A title you change at Garmin after the workout came doesn't arrive: change it in the app. A workout
+you entered by hand at Garmin next to the same one with a file from Strava stays two workouts, as with the exports.
+
+**If the worker is stopped in the middle of a sync.** An update, a restart or a new key lets the sync end before its next
+request, and it goes on a few minutes later: nothing is lost, and the page shows no fault. After a power cut the one workout
+that was just being fetched comes an hour later, everything else at the next look. Only when a sync is cut off twice in a row
+does the page say that it failed, and then it waits longer each time. A file that ends the worker each time it is read is
+given up after five tries, like any other that doesn't come.
 
 ## Checking the swims
 

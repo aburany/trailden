@@ -770,6 +770,16 @@ def test_the_name_refuses_exactly_cc_zl_zp_and_the_bidi_controls() -> None:
 
 
 @pytest.mark.django_db
+def test_half_an_emoji_is_refused_not_stored(api: ApiClient, owner: Athlete) -> None:
+    """A browser can send one (a text cut in the middle of an emoji); PostgreSQL can't store it."""
+    (activity,) = stored(owner, ride(T0))
+    sent = {"name": "Run \ud83c", "sport_override": None, "rpe": None}
+    reply = api.put(f"workouts/{activity.pk}/edit", sent)
+    assert reply.status_code in (400, 422)
+    assert edit_of(owner, activity) is None
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(("typed", "kept"), [
     ("  Hill repeats  ", "Hill repeats"),  # white space at the ends: gone
     ("   ", ""),  # nothing shows: no name

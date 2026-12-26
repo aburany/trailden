@@ -128,6 +128,7 @@ SYNC_COUNTS: tuple[str, ...] = (
     "unread",  # stored, but the engine can't read the file (yet)
     "simple",  # came as a workout without a file
     "failed",  # didn't come this time
+    "outside",  # of other days than the ones asked for: left out
 )
 
 

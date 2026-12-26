@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from access_helpers import OWNER, FakeCloudflare, KeyPair, keys_reply, make_key, token_for
 from api_helpers import ApiClient, History, Workout, history_plan, load_history
+from django.db import connection
 
 from trailden_web import access, clock, status
 from trailden_web.core.models import Athlete
@@ -74,6 +75,22 @@ def private_postgres() -> Iterator[Path]:
                            capture_output=True, check=False)
         shutil.rmtree(data_root, ignore_errors=True)
         shutil.rmtree(socket_dir, ignore_errors=True)
+
+
+@pytest.fixture
+def restart_postgres(private_postgres: Path) -> Callable[[], None]:
+    """Starts the throwaway server again, as a power cut would: every connection is cut. For a test that
+    commits (``transaction=True``)."""
+    def restart() -> None:
+        with connection.cursor() as cursor:
+            cursor.execute("SHOW data_directory")
+            data = Path(cursor.fetchone()[0])
+        assert data.parent.name.startswith("tdpgdata")  # ours, never another one
+        connection.close()
+        _run([str(_postgres_bin() / "pg_ctl"), "-D", str(data), "-m", "immediate", "-w", "-t", "60",
+              "-l", str(private_postgres / "pg.log"), "restart"], "pg_ctl restart")
+
+    return restart
 
 
 @pytest.fixture(scope="session")

@@ -9,8 +9,10 @@ one, minutes after a run that had more to do, at once on "Sync now", and later a
 
 - **Garmin refused** (401, 403, 429): no request at all, not even on "Sync now", for 1, 2, 4 ... at most 24
   hours, and never sooner than its Retry-After. A refused **key** that was replaced since lifts the wait.
-- **No answer, a failing one or an odd one**: 1, 2, 4, at most 6 hours; "Sync now" may try sooner, unless
-  Garmin said how long to wait.
+- **No answer, a failing one or an odd one, or so slow that a run got nowhere**: 1, 2, 4, at most 6 hours;
+  "Sync now" may try sooner, unless Garmin said how long to wait.
+- **A run that was cut off** (the worker was killed): once, it goes on at the next look, minutes later; again
+  and again, it waits like the line above, and counts as failing.
 - **No key**: nothing is asked; the job looks again every five minutes.
 
 **What it asks.** One request at a time, with a pause before each. The list of the last 7 days: one page, and
@@ -35,7 +37,13 @@ numbers, as the export's import does, once at least 5 of the files here agree wi
 **Never two at once**: an advisory lock of the database session. PostgreSQL lets go of it when the worker is
 killed; a lock kept by the job queue would stay. A killed run goes on four minutes later: the next look is
 written before its first request, so a worker that dies and starts again and again doesn't ask Garmin each
-time.
+time. Every try of a workout is written before its download too, so a file that kills the worker is given up
+after five tries like any other that doesn't come, and holds up no other. A normal restart is no such thing:
+the worker is asked to stop, the sync ends before its next request ("stopped") and leaves nothing behind.
+Killed in the middle of a download (a power cut), it costs that one workout an hour.
+
+**One workout never holds up the others**: whatever goes wrong with its file, its title or its record counts
+as that workout's. Only what is about us ends the run: a refusal, a full disk, a lost database.
 
 Only counts, row ids and fixed codes are logged or stored about a run.
 """
@@ -44,17 +52,18 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from django.db import connection, transaction
-from django.db.models import Max
+from django.db import DataError, InterfaceError, OperationalError, connection, transaction
+from django.db.models import Max, Q
 
 from trailden_connectors.download import Member, unpack
 from trailden_connectors.errors import ConnectorError, ErrorCode
@@ -64,7 +73,7 @@ from trailden_engine.errors import EngineError
 from trailden_engine.pipeline import read_activity
 from trailden_web import clock
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, entered, garmin_sync_state, locks, merge_entered, store
+from trailden_web.training import batches, entered, files, garmin_sync_state, locks, merge_entered, store
 from trailden_web.training.codes import (
     ITEM_BY_HAND,
     ITEM_NO_SAMPLES,
@@ -105,6 +114,7 @@ SLICE_DAYS = 30
 
 MAX_DOWNLOADS = 20  # per run; the next run, minutes later, goes on
 RUN_S = 40.0  # no new request after this: the worker does nothing else meanwhile
+SLOW_RUN_S = 150.0  # but this long, and one download, while a run has got nowhere yet (a slow Garmin)
 TIMEOUT_S = 20.0  # per read; three times that for a whole reply
 PAUSE_S = 1.0
 
@@ -116,7 +126,13 @@ MAX_QUIET_HOURS = 6
 ITEM_WAITS = (HOUR, 6 * HOUR, 24 * HOUR, 72 * HOUR)  # after the 1st, 2nd ... try; then it is given up
 BAD_IN_A_ROW = 3
 START_TOLERANCE_S = 120.0
+DAY = timedelta(days=1)
+# An empty answer for days in which this many Garmin workouts are known is an odd one. Not one or two: he may
+# have deleted those at Garmin.
+SURELY_SOME = 3
 
+# Our own trouble, whichever workout it hits: the run ends, and no workout is blamed for it.
+_OURS = (OperationalError, InterfaceError, OSError, files.StorageError)
 _OUTAGE = (ErrorCode.UNAVAILABLE, ErrorCode.NETWORK)
 _ENDS_THE_RUN = (ErrorCode.RATE_LIMITED, ErrorCode.TOKEN_REJECTED, ErrorCode.FORBIDDEN)
 
@@ -217,6 +233,20 @@ def window_of(athlete_id: int, state: GarminSync | None, now: datetime, *, asked
                   quick=not longer and (end - start).days < SLICE_DAYS)
 
 
+def _midnight(day: date) -> datetime:
+    return datetime.combine(day, datetime.min.time(), tzinfo=UTC)
+
+
+def _limits(first: date, last: date) -> tuple[datetime, datetime]:
+    """Where a workout of these days may start, with a day more at both ends: Garmin counts days by the clock
+    of the place."""
+    return _midnight(first - DAY), _midnight(last + 2 * DAY)
+
+
+def _all_before(found: Iterable[Listed], earliest: datetime) -> bool:
+    return all(one.start is not None and one.start < earliest for one in found)
+
+
 # ------------------------------------------------------------------ what is known, and what a file says
 
 
@@ -251,6 +281,7 @@ class _Read:
     starts: tuple[float, ...]
     elapsed_s: float | None = None
     distance_m: float | None = None
+    fit: bool = True
 
 
 def _read(data: bytes) -> _Read | None:
@@ -273,14 +304,16 @@ def _read(data: bytes) -> _Read | None:
     try:
         summary = read_activity(data).summary
     except EngineError as error:
-        return _Read(data, error.code.value, ())
-    return _Read(data, "ok", (summary.start_time.timestamp(),), summary.elapsed_s, summary.distance_m)
+        return _Read(data, error.code.value, (), fit=False)
+    return _Read(data, "ok", (summary.start_time.timestamp(),), summary.elapsed_s, summary.distance_m,
+                 fit=False)
 
 
-def pick(files: Sequence[Member], number: int, start: datetime | None) -> _Read | str:
+def pick(members: Sequence[Member], number: int, start: datetime | None) -> _Read | str:
     """The workout's file in a download, or why there is none (an item code). A file is the workout asked for
-    when its name starts with the id, or it starts when the list says."""
-    read = [(member, found) for member in files if (found := _read(member.data)) is not None]
+    when its name starts with the id, or it starts when the list says. Of two, the one that reads; then the
+    FIT file, which holds the most."""
+    read = [(member, found) for member in members if (found := _read(member.data)) is not None]
     if not read:
         return ITEM_NO_WORKOUT_FILE
     at = start.timestamp() if start is not None else None
@@ -290,7 +323,7 @@ def pick(files: Sequence[Member], number: int, start: datetime | None) -> _Read 
     if not right:
         return ITEM_NOT_THE_WORKOUT
     order = {"ok": 0, "no_samples": 2}
-    return min(right, key=lambda found: order.get(found.code, 1))
+    return min(right, key=lambda found: (order.get(found.code, 1), not found.fit))
 
 
 # ------------------------------------------------------------------ one run
@@ -311,6 +344,8 @@ class _Run:
     requests: int = 0
     bad_in_a_row: int = 0
     found_new: bool = False
+    got_on: bool = False  # it brought a workout, or finished a stretch of days
+    before: GarminSyncItem | None = None  # the note of the workout being fetched, before this try
     agree: set[str] = field(default_factory=set)
     differ: set[str] = field(default_factory=set)
     batch: ImportBatch | None = None
@@ -318,11 +353,11 @@ class _Run:
 
     # --- before every request
 
-    def _ready(self) -> None:
+    def _ready(self, limit: float) -> None:
         """Before each request: may the run go on, and the pause."""
         if self.stop() or not GarminSync.objects.of(self.athlete).filter(enabled=True).exists():
             raise _Ended(SyncResult.STOPPED)
-        if time.monotonic() - self.began > RUN_S:
+        if time.monotonic() - self.began > limit:
             raise _Ended(SyncResult.MORE)
         if self.requests:
             time.sleep(PAUSE_S)
@@ -333,20 +368,32 @@ class _Run:
     def days(self) -> None:
         """The whole window, a stretch at a time, the oldest first."""
         for first, last in self.window.slices():
-            new = self._new_in(first, last)
-            for listed in sorted(new, key=lambda one: (one.start or self.now, one.number)):
-                if listed.by_hand:
-                    self._note_simple(listed, ITEM_BY_HAND)
-                else:
-                    self._fetch(listed)
-            GarminSync.objects.of(self.athlete).update(window_from=last + timedelta(days=1))
+            new: dict[int, Listed] = {}
+            try:
+                self._list(first, last, new)
+            except _Ended as ended:
+                # The time went into the list alone (a slow Garmin): one workout comes all the same.
+                if ended.result is SyncResult.MORE and not self.downloads:
+                    self._bring(new.values())
+                raise
+            self._bring(new.values())
+            GarminSync.objects.of(self.athlete).update(window_from=last + DAY)
+            self.got_on = True
 
-    def _new_in(self, first: date, last: date) -> list[Listed]:
-        new: dict[int, Listed] = {}
+    def _bring(self, new: Iterable[Listed]) -> None:
+        for one in sorted(new, key=lambda one: (one.start or self.now, one.number)):
+            if one.by_hand:
+                self._note_simple(one, ITEM_BY_HAND)
+            else:
+                self._fetch(one)
+
+    def _list(self, first: date, last: date, new: dict[int, Listed]) -> None:
+        """Every page of these days: what isn't here yet goes into ``new``."""
         seen: set[int] = set()
+        earliest, latest = _limits(first, last)
         start = 0
         for _ in range(MAX_PAGES):
-            self._ready()
+            self._ready(RUN_S if new or self.got_on else SLOW_RUN_S)
             self.lists += 1
             page = self.client.search_activities(start=start, limit=PAGE, start_date=first, end_date=last)
             entries = {one.number: one for raw in page if (one := garmin_api.read(raw)) is not None}
@@ -354,13 +401,26 @@ class _Run:
                 raise ConnectorError(ErrorCode.BAD_RESPONSE, stage="list")  # not the list we know
             unseen = [one for number, one in entries.items() if number not in seen]
             seen.update(entries)
-            fresh = self._sort_out(unseen)
+            inside = [one for one in unseen if one.start is None or earliest <= one.start < latest]
+            self.counts["outside"] += len(unseen) - len(inside)
+            fresh = self._sort_out(inside)
             new.update((one.number, one) for one in fresh)
-            # The last page; or a server that sends the same page again; or nothing new in the last days.
-            if len(page) < PAGE or not unseen or (self.window.quick and not fresh):
-                return list(new.values())
+            if not seen and self._surely_some(first, last):
+                raise ConnectorError(ErrorCode.BAD_RESPONSE, stage="list")  # it can't be empty
+            # Nothing more (a short page is not the end: Garmin may give fewer than asked for); or a server
+            # that sends the same page again; or nothing new in the last days; or a server that leaves the
+            # days out of account and is past them (its list has the newest first).
+            if not unseen or (self.window.quick and not fresh) or _all_before(unseen, earliest):
+                return
             start += len(page)
         raise ConnectorError(ErrorCode.BAD_RESPONSE, stage="list")
+
+    def _surely_some(self, first: date, last: date) -> bool:
+        """Whether workouts from Garmin are known in the middle of these days."""
+        inside = (_midnight(first + DAY), _midnight(last - DAY))
+        return (RawFile.objects.of(self.athlete)
+                .filter(origins__connection__kind__in=GARMIN, read_start__range=inside)
+                .values("pk").distinct().count()) >= SURELY_SOME
 
     def _sort_out(self, page: list[Listed]) -> list[Listed]:
         """The ones that aren't here. The known ones say whether the list's units are what we think."""
@@ -371,7 +431,7 @@ class _Run:
             if one.source_id in known.recorded:
                 self._compare(one, *known.recorded[one.source_id])
             elif one.source_id in known.stored:
-                self._record(one, known.stored[one.source_id])
+                self._record_again(one, known.stored[one.source_id])
             elif one.source_id not in known.noted:
                 fresh.append(one)
         self.found_new = self.found_new or bool(fresh)
@@ -387,13 +447,15 @@ class _Run:
     def _fetch(self, one: Listed) -> None:
         if self.downloads >= MAX_DOWNLOADS:
             raise _Ended(SyncResult.MORE)
-        self._ready()
+        self._ready(RUN_S if self.downloads else math.inf)
         self.downloads += 1
+        self._try(one)
         try:
-            _kind, files = unpack(self.client.download_activity(one.number))
+            _kind, members = unpack(self.client.download_activity(one.number))
         except ConnectorError as error:
             if error.stage == "token" or error.code in (ErrorCode.RATE_LIMITED, ErrorCode.TOKEN_REJECTED):
-                raise  # it is about us, not about this workout
+                self._untry(one)  # it is about us, not about this workout
+                raise
             self._missed(one, error.code.value)
             if error.code in _ENDS_THE_RUN or error.retry_after is not None \
                     or self.bad_in_a_row >= (2 if error.code in _OUTAGE else BAD_IN_A_ROW):
@@ -401,7 +463,7 @@ class _Run:
             return
         self.bad_in_a_row = 0
         try:
-            found = pick(files, one.number, one.start)
+            found = pick(members, one.number, one.start)
         except Exception as exc:  # noqa: BLE001 (one odd file must not hold up the others: only its class name)
             LOGGER.error("garmin sync: a file could not be read: %s", type(exc).__name__)
             found = SyncResult.INTERNAL.value
@@ -412,7 +474,15 @@ class _Run:
             self._note_simple(one, ITEM_NO_SAMPLES)
         else:
             self._compare(one, found.elapsed_s, found.distance_m)
-            self._keep(one, found)
+            try:
+                self._keep(one, found)
+            except _OURS:
+                self._untry(one)
+                raise
+            except Exception as exc:  # noqa: BLE001 (as above)
+                LOGGER.error("garmin sync: a workout could not be stored: %s", type(exc).__name__)
+                self._missed(one, SyncResult.INTERNAL.value)
+                self.bad_in_a_row = 0
 
     def _keep(self, one: Listed, found: _Read) -> None:
         """The one way in. A file the engine refuses is stored all the same, as failed: a later engine may
@@ -421,8 +491,9 @@ class _Run:
             self.batch = batches.open_batch(self.athlete, ConnectionKind.GARMIN_API)
         outcome = store.store_file(self.athlete, found.data, self.batch, source_id=one.source_id)
         what = "had" if outcome.result == "duplicate" else "came" if found.code == "ok" else "unread"
-        self.counts[what] += 1
         self._record(one, outcome.raw_file_id)
+        self.counts[what] += 1
+        self.got_on = True
 
     def _record(self, one: Listed, raw_file_id: int) -> None:
         """Garmin's id and title of a stored file, as the export's import keeps them."""
@@ -434,39 +505,71 @@ class _Run:
                 defaults={"raw_file_id": raw_file_id, "name": one.name})
             GarminSyncItem.objects.of(self.athlete).filter(source_id=one.source_id).delete()
 
+    def _record_again(self, one: Listed, raw_file_id: int) -> None:
+        """A run was killed between a file and its record."""
+        try:
+            self._record(one, raw_file_id)
+        except _OURS:
+            raise
+        except Exception as exc:  # noqa: BLE001 (as in ``_fetch``)
+            LOGGER.error("garmin sync: a workout could not be recorded: %s", type(exc).__name__)
+            self._try(one)
+            self._missed(one, SyncResult.INTERNAL.value)
+            self.bad_in_a_row = 0
+
+    def _try(self, one: Listed) -> None:
+        """Written before the download: this try, and when the next one is, or that it was the last. A run
+        that is killed from here on leaves that behind; a workout that comes takes it away (``_record``)."""
+        self.before = GarminSyncItem.objects.of(self.athlete).filter(source_id=one.source_id).first()
+        tries = min(self.before.tries + 1 if self.before is not None else 1, 1000)
+        waits = tries <= len(ITEM_WAITS)
+        self._note(one, status=(SyncItemStatus.RETRY if waits else SyncItemStatus.GIVEN_UP).value,
+                   code=SyncResult.INTERNAL.value, tries=tries,
+                   next_try_at=self.now + ITEM_WAITS[tries - 1] if waits else None)
+
+    def _untry(self, one: Listed) -> None:
+        """The try didn't count: the note as it was."""
+        if self.before is None:
+            GarminSyncItem.objects.of(self.athlete).filter(source_id=one.source_id).delete()
+        else:
+            self.before.save()
+
     def _missed(self, one: Listed, code: str) -> None:
-        """It didn't come: when to try again, or that it is given up."""
+        """It didn't come, and why. (``_try`` wrote the rest.)"""
         self.counts["failed"] += 1
         self.bad_in_a_row += 1
-        item = GarminSyncItem.objects.of(self.athlete).filter(source_id=one.source_id).first()
-        tries = min(item.tries + 1 if item is not None else 1, 1000)
-        waits = tries <= len(ITEM_WAITS)
-        GarminSyncItem.objects.of(self.athlete).update_or_create(
-            athlete=self.athlete, source_id=one.source_id, defaults={
-                "status": (SyncItemStatus.RETRY if waits else SyncItemStatus.GIVEN_UP).value, "code": code,
-                "tries": tries, "next_try_at": self.now + ITEM_WAITS[tries - 1] if waits else None,
-                "updated_at": self.now, **_facts(one)})
+        GarminSyncItem.objects.of(self.athlete).filter(source_id=one.source_id).update(code=code)
 
     def _note_simple(self, one: Listed, code: str) -> None:
         """It has no recording: noted, and made from the list's numbers when they can be believed."""
-        GarminSyncItem.objects.of(self.athlete).update_or_create(
-            athlete=self.athlete, source_id=one.source_id, defaults={
-                "status": SyncItemStatus.NO_FILE.value, "code": code, "next_try_at": None,
-                "updated_at": self.now, **_facts(one)})
+        self._note(one, status=SyncItemStatus.NO_FILE.value, code=code, next_try_at=None)
+        self.got_on = True
+
+    def _note(self, one: Listed, **values: object) -> None:
+        def write(facts: dict[str, object]) -> None:
+            with transaction.atomic():
+                GarminSyncItem.objects.of(self.athlete).update_or_create(
+                    athlete=self.athlete, source_id=one.source_id,
+                    defaults={**values, "updated_at": self.now, **facts})
+
+        try:
+            write(_facts(one))
+        except (DataError, ValueError):  # a title or a number the database doesn't take: without them
+            write({"start_time": one.start, "name": "", "entered": None})
 
     # --- after the list
 
     def again(self) -> None:
         """The workouts that didn't come before and are due; on "Sync now" the given-up ones too. They wait
         for the next run when this one has done enough."""
-        due = GarminSyncItem.objects.of(self.athlete).filter(status=SyncItemStatus.RETRY.value,
-                                                             next_try_at__lte=self.now)
+        due = GarminSyncItem.objects.of(self.athlete).filter(
+            Q(next_try_at__lte=self.now) | Q(next_try_at__gt=self.now + garmin_sync_state.LONGEST_WAIT),
+            status=SyncItemStatus.RETRY.value)
         if self.asked:
-            due = due | GarminSyncItem.objects.of(self.athlete).filter(
-                status=SyncItemStatus.GIVEN_UP.value, updated_at__lt=self.now)
+            due = due | GarminSyncItem.objects.of(self.athlete).filter(status=SyncItemStatus.GIVEN_UP.value)
         try:
-            for item in due.order_by("updated_at", "id")[:MAX_DOWNLOADS]:
-                if item.updated_at < self.now and item.source_id.isdigit():
+            for item in due.exclude(updated_at=self.now).order_by("updated_at", "id")[:MAX_DOWNLOADS]:
+                if item.source_id.isdigit():
                     self._fetch(_listed(item))
         except _Ended as ended:
             if ended.result is not SyncResult.MORE:
@@ -496,6 +599,7 @@ class _Run:
                 merge_entered.keep_entered(source, [item for _pk, item in made])
                 GarminSyncItem.objects.of(self.athlete).filter(pk__in=[pk for pk, _item in made]).delete()
         self.counts["simple"] += len(made)
+        self.got_on = self.got_on or bool(made)
 
     def close(self) -> None:
         if self.batch is not None:
@@ -530,9 +634,37 @@ def _due(state: GarminSync, now: datetime, mark: str) -> bool:
     if not state.enabled:
         return False
     new_key = bool(mark) and mark != state.key_mark and state.result in SYNC_KEY_REFUSED
-    if state.hold_until is not None and state.hold_until > now and not new_key:
+    if garmin_sync_state.is_ahead(state.hold_until, now) and not new_key:
         return False
-    return new_key or state.asked_at is not None or state.next_at is None or state.next_at <= now
+    return new_key or state.asked_at is not None or not garmin_sync_state.is_ahead(state.next_at, now)
+
+
+def _cut_off(state: GarminSync, now: datetime) -> None:
+    """The run before this one began and never ended: its worker was killed (nobody else runs now: the lock).
+    Once is a power cut, and the sync goes on at its next look. When it happens to the next run too, it counts
+    as failing, and the waits grow."""
+    began, state.started_at = state.started_at, None
+    state.outages = min(state.outages + 1, 100)
+    values: dict[str, object] = {"started_at": None, "outages": state.outages}
+    if state.outages > 1:
+        state.next_at = now + min(2 ** (state.outages - 2), MAX_OUTAGE_HOURS) * HOUR
+        state.result = SyncResult.INTERNAL.value
+        if not _since(state, now):
+            state.failing_since = now
+        values |= {"next_at": state.next_at, "result": state.result, "failing_since": state.failing_since,
+                   "last_run_at": began}  # the page tells of it, also when no run ever came to its end
+        LOGGER.warning("garmin sync: cut off %s times in a row", state.outages)
+    GarminSync.objects.of(state.athlete_id).update(**values)
+
+
+def _since(state: GarminSync, now: datetime) -> bool:
+    """Whether it is known since when it fails (a day in the future is a clock gone wrong)."""
+    return state.failing_since is not None and state.failing_since <= now
+
+
+def _refused_for(refusals: int, retry_after: int | None) -> timedelta:
+    hours: int = min(2 ** (refusals - 1), MAX_REFUSED_HOURS)
+    return max(timedelta(seconds=retry_after or 0), hours * HOUR)
 
 
 def _finish(state: GarminSync, result: SyncResult, run_: _Run | None, now: datetime,
@@ -546,7 +678,7 @@ def _finish(state: GarminSync, result: SyncResult, run_: _Run | None, now: datet
         "came_total": state.came_total + (run_.counts["came"] + run_.counts["simple"] if run_ else 0)}
     if result in (SyncResult.OK, SyncResult.MORE):
         values |= {"refusals": 0, "outages": 0, "failing_since": None, "last_ok_at": now}
-    elif result is not SyncResult.STOPPED and state.failing_since is None:
+    elif result is not SyncResult.STOPPED and not _since(state, now):
         values["failing_since"] = now
     if result is SyncResult.OK and run_ is not None:
         quiet = 1 if run_.found_new else min(max(run_.lists, 1), MAX_QUIET_HOURS)
@@ -559,7 +691,7 @@ def _finish(state: GarminSync, result: SyncResult, run_: _Run | None, now: datet
         values["next_at"] = None
     elif value in SYNC_REFUSED:
         refusals = min(state.refusals + 1, 100)
-        until = now + max(wait, min(2 ** (refusals - 1), MAX_REFUSED_HOURS) * HOUR)
+        until = now + _refused_for(refusals, retry_after)
         values |= {"refusals": refusals, "hold_until": until, "next_at": until}
     else:
         outages = min(state.outages + 1, 100)
@@ -578,6 +710,8 @@ def run(athlete_id: int, stop: Callable[[], bool] = lambda: False) -> SyncResult
         state = GarminSync.objects.of(athlete_id).select_related("athlete").first()
         the_key = key()
         mark = key_mark(the_key)
+        if state is not None and state.enabled and state.started_at is not None:
+            _cut_off(state, now)
         if state is None or not _due(state, now, mark):
             return None
         asked = state.asked_at is not None
@@ -613,6 +747,8 @@ def _run(state: GarminSync, the_key: str, now: datetime, asked: bool,
             except _Ended as ended:
                 result = ended.result
             sync.simple()
+            if result is SyncResult.MORE and not sync.got_on:
+                result = SyncResult.UNAVAILABLE  # so slow that the next run would get no further
         finally:
             sync.close()
     except ConnectorError as error:
@@ -639,30 +775,64 @@ def run_all(stop: Callable[[], bool] = lambda: False) -> None:
 
 LOOK_LINES = ("days looked at", "list requests", "workouts in the list", "here already",
               "would be downloaded", "entered by hand", "without a usable id", "without a start time",
-              "units agree", "units differ")
+              "of other days", "units agree", "units differ")
+
+
+class LookRefused(Exception):
+    """Garmin isn't asked now. ``until``: when it may be asked again (None: a sync is on, in a moment)."""
+
+    def __init__(self, until: datetime | None) -> None:
+        self.until = until
+        super().__init__("not now")
 
 
 def look(athlete_id: int) -> dict[str, int]:
-    """What a sync would fetch now, counted: asks for the list only, downloads nothing, writes nothing.
-    Raises ``ConnectorError``."""
+    """What a sync would fetch now, counted: asks for the list only, downloads no workout and writes nothing
+    of the athlete's. (It keeps the login for the next request, as the sync does, and a wait Garmin asks for:
+    looking again is no way round that.) Raises ``ConnectorError``, and ``LookRefused`` before any request."""
     now = clock.now()
-    window = window_of(athlete_id, GarminSync.objects.of(athlete_id).first(), now, asked=True)
+    with _only_one(athlete_id) as mine:
+        state = GarminSync.objects.of(athlete_id).first()
+        if state is not None and garmin_sync_state.is_ahead(state.hold_until, now):
+            raise LookRefused(state.hold_until)
+        if not mine:
+            raise LookRefused(None)
+        try:
+            return _look(athlete_id, window_of(athlete_id, state, now, asked=True))
+        except ConnectorError as error:
+            if error.code is ErrorCode.RATE_LIMITED or error.retry_after:
+                _hold(athlete_id, clock.now(), error.retry_after)
+            raise
+
+
+def _hold(athlete_id: int, now: datetime, retry_after: int | None) -> None:
+    """Garmin told a look to wait: the sync, "Sync now" and the next look do."""
+    state, _ = GarminSync.objects.of(athlete_id).get_or_create(athlete_id=athlete_id)
+    refusals = min(state.refusals + 1, 100)
+    until = now + _refused_for(refusals, retry_after)
+    GarminSync.objects.of(athlete_id).update(refusals=refusals, hold_until=until, next_at=until)
+
+
+def _look(athlete_id: int, window: Window) -> dict[str, int]:
     client = make_client(key())
     counts: Counter[str] = Counter()
     seen: set[int] = set()
     for first, last in window.slices():
-        for page_number in range(MAX_PAGES):
+        earliest, latest = _limits(first, last)
+        start = 0
+        for _ in range(MAX_PAGES):
             if counts["list requests"]:
                 time.sleep(PAUSE_S)
             counts["list requests"] += 1
-            page = client.search_activities(start=page_number * PAGE, limit=PAGE, start_date=first,
-                                            end_date=last)
+            page = client.search_activities(start=start, limit=PAGE, start_date=first, end_date=last)
             entries = {one.number: one for raw in page if (one := garmin_api.read(raw)) is not None}
             counts["without a usable id"] += sum(1 for raw in page if garmin_api.read(raw) is None)
             unseen = [one for number, one in entries.items() if number not in seen]
             seen.update(entries)
-            known = _known(athlete_id, [one.source_id for one in unseen])
-            for one in unseen:
+            inside = [one for one in unseen if one.start is None or earliest <= one.start < latest]
+            counts["of other days"] += len(unseen) - len(inside)
+            known = _known(athlete_id, [one.source_id for one in inside])
+            for one in inside:
                 counts["workouts in the list"] += 1
                 counts["without a start time"] += one.start is None
                 if one.source_id in known.recorded or one.source_id in known.stored:
@@ -674,13 +844,8 @@ def look(athlete_id: int) -> dict[str, int]:
                     counts["entered by hand"] += 1
                 else:
                     counts["would be downloaded"] += 1
-            if len(page) < PAGE or not unseen:
+            if not unseen or _all_before(unseen, earliest):
                 break
+            start += len(page)
     counts["days looked at"] = (window.end - window.start).days + 1
     return dict(counts)
-
-
-def held(athlete_id: int) -> bool:
-    """Whether Garmin made us wait and the wait is not over (then nothing asks it, not even ``look``)."""
-    state = GarminSync.objects.of(athlete_id).first()
-    return state is not None and state.hold_until is not None and state.hold_until > clock.now()

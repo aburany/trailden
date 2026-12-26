@@ -866,7 +866,7 @@ class GarminSync(models.Model):
     # No request before this, not even on "Sync now": Garmin refused us, or said how long to wait.
     hold_until = models.DateTimeField(null=True, blank=True)
     refusals = models.PositiveSmallIntegerField(default=0)  # in a row: the wait grows with them
-    outages = models.PositiveSmallIntegerField(default=0)  # in a row: no answer, or a failing one
+    outages = models.PositiveSmallIntegerField(default=0)  # in a row: no answer, a failing one, or cut off
     window_from = models.DateField(null=True, blank=True)  # catching up from this day (None: up to date)
     synced_to = models.DateField(null=True, blank=True)  # the day of the last complete run
     looked_back_on = models.DateField(null=True, blank=True)  # the day of the last longer look back

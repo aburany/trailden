@@ -324,7 +324,8 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
 - **The Garmin sync** (`src/pages/GarminSync.tsx`, a part of Settings with its own question): the switch, "Sync now", how the
   last run went, what to do about a refused key, the workouts that didn't come. All words are in `garminSyncText.ts` (pure,
   tested: every code of the API has some). `src/api/garminSync.ts` asks every 3 seconds during a run, every 10 while one is
-  due, else once a minute, and when a run ends every other page's data is asked again.
+  due, else once a minute, and when a run ends every other page's data is asked again. A run that should have begun half an
+  hour ago is said to be late, with a word on the page Status (the worker may be down).
 - **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
   load, a Python test reads the build). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
@@ -674,8 +675,8 @@ The fixture takes the athlete's thresholds away first (`thresholds-bare`) and pu
 
 The Garmin sync (step `garmin sync`; screenshots `garmin-sync-*`; the worker's side is played by the fixture, nothing asks
 Garmin). It fails when "Sync now" shows while it is off or can be pressed during a run or a wait; when the page doesn't see a
-run begin and end by itself, or doesn't ask for the rest of its data then; when a refusal, a refused key's command or the
-workouts that didn't come are missing, or a title's markup isn't shown as text; or when a switch whose call fails moves.
+run begin and end by itself, or doesn't ask for the rest of its data then; when a refusal, a refused key's command, a sync that is
+hours late or was cut off, or the workouts that didn't come are missing, or a title's markup isn't shown as text; or when a switch whose call fails moves.
 
 `TRAILDEN_PYTHON`, when set, is the Python the check starts every process with (default the repo's `.venv`):
 on a box whose own Python is slowed by something outside it, a copy of the same Python over the same packages.

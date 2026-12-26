@@ -282,6 +282,23 @@ def test_a_second_refusal_is_an_error(tmp_path: Path) -> None:
     assert caught.value.code is ErrorCode.TOKEN_REJECTED
 
 
+def test_only_204_says_that_there_is_nothing() -> None:
+    fake = FakeGarmin()
+    fake.plan["list"] = [Response(204, b"")]
+    assert client(fake, None).search_activities() == []
+
+
+@pytest.mark.parametrize("body", [b"", b"null", b"{}", b"[" * 100_000, b"[1]", b"<html>BODYMARKER</html>"])
+def test_a_list_that_is_none_is_a_bad_response(body: bytes) -> None:
+    """Also nothing at all, and brackets without end (a ``RecursionError`` of the JSON reader)."""
+    fake = FakeGarmin()
+    fake.plan["list"] = [Response(200, body)]
+    with pytest.raises(ConnectorError) as caught:
+        client(fake, None).search_activities()
+    assert caught.value.code is ErrorCode.BAD_RESPONSE
+    assert "MARKER" not in str(caught.value)
+
+
 def test_the_token_cache_is_private_and_reused(tmp_path: Path) -> None:
     cache = tmp_path / "token.json"
     fake = FakeGarmin()

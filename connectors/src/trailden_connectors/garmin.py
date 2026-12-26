@@ -125,9 +125,11 @@ class GarminClient:
             params["endDate"] = end_date.isoformat()
         body = self._get(f"{SEARCH_PATH}?{urlencode(params)}", accept="application/json",
                          stage="list", max_bytes=MAX_JSON_BYTES)
+        if body is None:
+            return []
         try:
-            data = json.loads(body) if body else []
-        except ValueError:
+            data = json.loads(body)  # an empty body is no list either: only 204 says "nothing"
+        except (ValueError, RecursionError):
             raise ConnectorError(ErrorCode.BAD_RESPONSE, stage="list") from None
         if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
             raise ConnectorError(ErrorCode.BAD_RESPONSE, stage="list")
@@ -144,14 +146,15 @@ class GarminClient:
             raise ConnectorError(ErrorCode.DOWNLOAD_NOT_A_FILE, stage="download")
         return body
 
-    def _get(self, path: str, *, accept: str, stage: str, max_bytes: int) -> bytes:
+    def _get(self, path: str, *, accept: str, stage: str, max_bytes: int) -> bytes | None:
+        """The answer's body (None: Garmin said 204, "no content")."""
         for attempt in (1, 2):
             headers = {"Accept": accept, "Authorization": f"Bearer {self.token(force=attempt == 2)}"}
             reply = self._send("GET", path, headers, stage=stage, max_bytes=max_bytes)
             if reply.status == 200:
                 return reply.body
             if reply.status == 204:
-                return b""
+                return None
             if reply.status != 401 or attempt == 2:
                 raise status_error(reply.status, stage=stage, retry_after=reply.retry_after)
         raise AssertionError("unreachable")

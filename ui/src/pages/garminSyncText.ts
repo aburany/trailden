@@ -43,7 +43,7 @@ export const OUTCOMES: Record<GarminSyncResult, Outcome> = {
   forbidden: { good: false, what: 'Garmin doesn\'t let this key read workouts.',
     todo: `Make a new key on Garmin's site, one that may read activities. ${KEY_STEPS}` },
   rate_limited: { good: false, what: 'Garmin said that it was asked too often.', todo: WAITS },
-  service_unavailable: { good: false, what: 'Garmin had a fault on its side.', todo: WAITS },
+  service_unavailable: { good: false, what: 'Garmin had a fault on its side, or was far too slow.', todo: WAITS },
   network_error: { good: false, what: 'Garmin couldn\'t be reached, or its answer was cut off.', todo: WAITS },
   not_found: { good: false, what: 'Garmin doesn\'t know the address the sync asks.', todo: ODD },
   http_error: { good: false, what: 'Garmin said no.', todo: ODD },
@@ -62,6 +62,8 @@ export function outcomeOf(result: GarminSyncResult | null): Outcome {
   return result === null ? UNKNOWN : OUTCOMES[result]
 }
 
+const LATE_MS = 30 * 60_000
+
 /** The line under the switch: what the sync is doing. */
 export function stateText(found: GarminSync, now = Date.now()): string {
   if (!found.enabled) return found.last_run === null ? 'Off.' : 'Off. The workouts that came stay.'
@@ -69,7 +71,13 @@ export function stateText(found: GarminSync, now = Date.now()): string {
   if (found.asked) return 'Asked for. It starts in a moment.'
   if (found.last_run === null) return 'On. The first sync starts in a moment.'
   if (found.hold_until !== null && found.hold_until === found.next_run) return `On. It asks Garmin again after ${momentText(found.hold_until)}.`
-  if (due(found, now)) return 'On. The next sync starts within five minutes.'
+  if (due(found, now)) {
+    // The worker looks every five minutes, and a long job of its own may hold it up: not a word before half an hour.
+    if (found.next_run !== null && now - Date.parse(found.next_run) > LATE_MS) {
+      return `On. The next sync should have begun after ${momentText(found.next_run)}. The page Status says whether the worker runs.`
+    }
+    return 'On. The next sync starts within five minutes.'
+  }
   if (found.next_run === null) return 'On.'
   return `On. The next sync is after ${momentText(found.next_run)}.`
 }

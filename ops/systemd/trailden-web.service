@@ -5,6 +5,8 @@
 Description=Trailden web app (gunicorn on 127.0.0.1:8000)
 After=network.target postgresql.service
 Wants=postgresql.service
+# Like the worker: started again for as long as it takes. (The app itself outlives a restart of the database.)
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -23,7 +25,7 @@ EnvironmentFile=-/etc/training/app.env
 # No access log (it would hold query strings). The control socket is off: the app has no use for it.
 # An empty --forwarded-allow-ips: no peer may set the request's scheme or address by a header.
 ExecStart=/opt/training/venv/bin/gunicorn trailden_web.wsgi:application --bind 127.0.0.1:8000 --workers 2 --timeout 60 --no-control-socket --forwarded-allow-ips=
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 # Hardening. MemoryDenyWriteExecute stops anything that needs memory that is both writable and executable

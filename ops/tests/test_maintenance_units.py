@@ -267,7 +267,7 @@ def test_systemd_knows_every_directive_and_every_calendar_expression() -> None:
         "systemd-analyze",
         "verify",
         "--man=no",
-        *(str(UNITS / name) for name in (*SERVICES, *MAINTENANCE)),
+        *(str(UNITS / name) for name in (*SERVICES, *MAINTENANCE, *APP_UNITS)),
     ]
     reply = subprocess.run(command, capture_output=True, text=True, check=False)
     unexpected = [
@@ -335,6 +335,41 @@ def test_the_step_installs_enables_and_starts_the_path_and_the_timers(box: Sandb
         f"systemctl restart {name}" for name in MAINTENANCE
     )
     assert touching_a_service(calls) == []
+
+
+APP_UNITS = ["trailden-web.service", "trailden-worker.service"]
+
+
+@pytest.mark.parametrize("name", APP_UNITS)
+def test_the_app_and_the_worker_are_started_again_whatever_ended_them(name: str) -> None:
+    """Review M3 of the Garmin sync: when PostgreSQL is restarted the worker ends with exit code 0
+    (``test_training_lost_jobs`` shows it), and ``Restart=on-failure`` left it down. And systemd must not give
+    up while the database is away for minutes."""
+    unit = parse_unit(UNITS / name)
+    assert unit["Service"]["Restart"] == ["always"]
+    assert 5 <= int(unit["Service"]["RestartSec"][0]) <= 30
+    assert unit["Unit"]["StartLimitIntervalSec"] == ["0"]  # systemd reads it in [Unit] only
+
+
+def test_an_update_brings_a_changed_unit_to_the_running_worker(box: Sandbox, tmp_path: Path) -> None:
+    """``update.sh`` runs the new release's ``bootstrap.sh`` (``test_update``), and this is its step: the new
+    file is put in place, systemd reads it, and both services start again with it."""
+    deployed = {"TRAINING_DEPLOYED_FILE": str(tmp_path / "deployed-rev")}
+    assert run_step(box, "step_services", **deployed).returncode == 0
+    for name in APP_UNITS:
+        box.switch(f"active-{name}")
+    box.clear_calls()
+    assert run_step(box, "step_services", **deployed).returncode == 0  # nothing new: nothing is restarted
+    assert not [call for call in box.calls() if "restart" in call or "daemon-reload" in call]
+    old = (UNITS / "trailden-worker.service").read_text().replace("Restart=always", "Restart=on-failure")
+    (box.root / "units" / "trailden-worker.service").write_text(old)  # what v0.3.10 left there
+    box.clear_calls()
+    reply = run_step(box, "step_services", **deployed)
+    assert re.fullmatch(r"services:\s+ok \(restarted\)\n|services \(restarted\):\s+ok\n", reply.stdout)
+    calls = box.calls()
+    reload = calls.index("systemctl daemon-reload")
+    assert calls.index(f"systemctl restart {' '.join(APP_UNITS)}") > reload
+    assert "Restart=always" in (box.root / "units" / "trailden-worker.service").read_text()
 
 
 def test_a_second_run_changes_nothing(box: Sandbox) -> None:

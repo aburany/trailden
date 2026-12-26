@@ -1863,6 +1863,8 @@ export interface components {
             simple: number;
             /** Failed */
             failed: number;
+            /** Outside */
+            outside: number;
         };
         /** GarminSyncMissed */
         GarminSyncMissed: {

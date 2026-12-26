@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { GarminSync, GarminSyncResult } from '../api/garminSync'
 import { OUTCOMES, REASONS, REFUSALS, cameText, missingTexts, momentText, outcomeOf, reasonText, stateText, whyNotNow } from './garminSyncText'
 
-const NONE = { listed: 0, came: 0, had: 0, unread: 0, simple: 0, failed: 0 }
+const NONE = { listed: 0, came: 0, had: 0, unread: 0, simple: 0, failed: 0, outside: 0 }
 
 function sync(changes: Partial<GarminSync> = {}): GarminSync {
   return {
@@ -64,6 +64,7 @@ describe('the line under the switch', () => {
     [{}, 'On. The next sync is after Sun 20 Dec 2026, 15:05.'],
     [{ hold_until: '2026-12-20T15:05:00+01:00' }, 'On. It asks Garmin again after Sun 20 Dec 2026, 15:05.'],
     [{ next_run: '2026-12-20T14:30:00+01:00' }, 'On. The next sync starts within five minutes.'],
+    [{ next_run: '2026-12-20T14:05:00+01:00' }, 'On. The next sync should have begun after Sun 20 Dec 2026, 14:05. The page Status says whether the worker runs.'],
     [{ next_run: null }, 'On. The next sync starts within five minutes.'],
     [{ next_run: null, result: 'no_key' }, 'On.'],
   ])('%j', (changes, text) => {

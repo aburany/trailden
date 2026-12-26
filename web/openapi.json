@@ -5977,6 +5977,10 @@
           "failed": {
             "title": "Failed",
             "type": "integer"
+          },
+          "outside": {
+            "title": "Outside",
+            "type": "integer"
           }
         },
         "required": [
@@ -5985,7 +5989,8 @@
           "had",
           "unread",
           "simple",
-          "failed"
+          "failed",
+          "outside"
         ],
         "title": "GarminSyncCounts",
         "type": "object"

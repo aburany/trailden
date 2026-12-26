@@ -29,7 +29,7 @@ app.worker_defaults["task_middleware"] = [*(app.worker_defaults.get("task_middle
 
 
 @app.periodic(cron="* * * * *")
-@app.task(name=HEARTBEAT_TASK, priority=HEARTBEAT_PRIORITY)
+@app.task(name=HEARTBEAT_TASK, priority=HEARTBEAT_PRIORITY, retry=lost_jobs.AGAIN)
 def heartbeat(timestamp: int) -> None:
     """Every minute: note that the worker fetched and ran a job, and take up the jobs of a worker that is
     gone. ``timestamp`` is the scheduled time."""

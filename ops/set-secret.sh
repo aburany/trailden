@@ -26,6 +26,18 @@ case "${1:-}" in
 esac
 [[ -n ${TRAINING_CONF_DIR:-} ]] || require_root
 
+# Not in the middle of an update or a setup: both write secrets.env and start the worker, and between the new code and its
+# migrations the worker must not start. Looked at before the key is asked for (nothing is pasted for nothing) and held
+# from the moment it is saved until the worker runs again. (bootstrap.sh gives its lock back before it asks for the key.)
+not_during_an_update() {
+    [[ $1 == garmin ]] || return 0
+    local status=0
+    take_lock bootstrap "$2" || status=$?
+    ((status == 0)) || { lock_failure "$status" "$label: an update or a setup" "nothing saved. Try again when it is done, in a few minutes" || exit $?; }
+}
+not_during_an_update "$1" 0
+release_lock bootstrap
+
 value=""
 read -rsp "$label (paste it, nothing is shown; Enter alone skips): " value || true
 echo
@@ -42,6 +54,7 @@ if ! valid_secret "$value"; then
     failed "$label" "unexpected characters or length, nothing saved. $hint"
     exit 1
 fi
+not_during_an_update "$1" "$LOCK_WAIT"
 if [[ $1 == tunnel ]]; then
     if ! write_token_file "$TUNNEL_TOKEN_FILE" "$value"; then
         unset value

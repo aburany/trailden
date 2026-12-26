@@ -126,10 +126,10 @@ def test_problems(changes: dict[str, Any], expected: tuple[Problem, ...]) -> Non
     ("off", "off", "none"),
     (GarminReading(None, "", (), 0, failing=False), "never", "none"),
     (GarminReading(12, "ok", (("listed", 9), ("came", 2)), 1, failing=False), "12 min ago (ok)",
-     "listed 9, came 2, had 0, unread 0, simple 0, failed 0, given_up 1"),
+     "listed 9, came 2, had 0, unread 0, simple 0, failed 0, outside 0, given_up 1"),
     (GarminReading(12, "MARKER", (), 0, failing=False), "unknown", "unknown"),
     (GarminReading(3, "ok", (("MARKER", 9), ("came", "MARKER")), -4, failing=False), "3 min ago (ok)",  # type: ignore[arg-type]
-     "listed 0, came 0, had 0, unread 0, simple 0, failed 0, given_up 0"),
+     "listed 0, came 0, had 0, unread 0, simple 0, failed 0, outside 0, given_up 0"),
     (None, "unknown", "unknown"), ("MARKER", "unknown", "unknown"),
 ])
 def test_the_garmin_lines_say_counts_and_fixed_words_only(garmin: Any, sync: str, last_run: str) -> None:

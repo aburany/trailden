@@ -6,13 +6,16 @@ step prints one line, and a failure names the step.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path, PurePosixPath
+from typing import IO
 
 import pytest
 
@@ -69,11 +72,13 @@ def test_write_secret_replaces_only_its_own_line(tmp_path: Path) -> None:
     assert not list(tmp_path.glob(".secrets.*"))
 
 
-def set_secret(stdin: str, conf: Path, systemctl: Path | None = None) -> subprocess.CompletedProcess[str]:
+def set_secret(stdin: str, conf: Path, systemctl: Path | None = None,
+               **more: str) -> subprocess.CompletedProcess[str]:
     """``systemctl``: a stand-in. Without one the script calls none (never this machine's)."""
     stand_in = {} if systemctl is None else {"TRAINING_SYSTEMCTL": str(systemctl)}
     return subprocess.run([str(OPS / "set-secret.sh"), "garmin"], input=stdin,  # noqa: S603
-                          env={**os.environ, "TRAINING_CONF_DIR": str(conf), **stand_in},
+                          env={**os.environ, "TRAINING_CONF_DIR": str(conf),
+                               "TRAINING_LOCK_DIR": str(conf / "locks"), **stand_in, **more},
                           capture_output=True, text=True, check=False)
 
 
@@ -112,6 +117,50 @@ def test_a_new_garmin_key_starts_the_worker_again(tmp_path: Path, active: int, r
     assert said in result.stdout + result.stderr
     assert "KEYMARKER" not in result.stdout + result.stderr
     assert (tmp_path / "asked").read_text().splitlines() == asked
+    assert "KEYMARKER-0123456789" in (tmp_path / "secrets.env").read_text()
+
+
+def lock_in(folder: Path) -> IO[str]:
+    """The lock of a setup or an update that runs."""
+    folder.mkdir(mode=0o700, exist_ok=True)
+    held = (folder / "trailden-bootstrap.lock").open("w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    return held
+
+
+def test_a_new_key_is_refused_while_an_update_runs(tmp_path: Path) -> None:
+    """Review C10: it started the worker on the new code before its migrations were through. Refused before
+    the key is asked for."""
+    with lock_in(tmp_path / "locks"):
+        result = set_secret("KEYMARKER-0123456789\n", tmp_path)
+        assert result.returncode == 75
+        assert result.stdout == ("Garmin key: an update or a setup is running, nothing saved. Try again when "
+                                 "it is done, in a few minutes\n")
+        assert "paste it" not in result.stderr
+        assert not (tmp_path / "secrets.env").exists()
+    assert set_secret("KEYMARKER-0123456789\n", tmp_path).returncode == 0
+
+
+def test_an_update_that_begins_while_the_key_is_typed_is_waited_for(tmp_path: Path) -> None:
+    process = subprocess.Popen([str(OPS / "set-secret.sh"), "garmin"], stdin=subprocess.PIPE,  # noqa: S603
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               env={**os.environ, "TRAINING_CONF_DIR": str(tmp_path),
+                                    "TRAINING_LOCK_DIR": str(tmp_path / "locks")})
+    assert process.stdin is not None
+    lock = tmp_path / "locks" / "trailden-bootstrap.lock"
+    end = time.monotonic() + 10
+    while not lock.exists() and time.monotonic() < end:
+        time.sleep(0.02)
+    time.sleep(0.3)  # it has given its lock back, and waits for the key
+    held = lock_in(tmp_path / "locks")
+    process.stdin.write("KEYMARKER-0123456789\n")
+    process.stdin.flush()
+    time.sleep(0.5)
+    assert process.poll() is None
+    assert not (tmp_path / "secrets.env").exists()
+    held.close()
+    said, _ = process.communicate(timeout=10)
+    assert process.returncode == 0, said
     assert "KEYMARKER-0123456789" in (tmp_path / "secrets.env").read_text()
 
 
@@ -445,7 +494,7 @@ def test_unit_runs_as_the_app_user_with_its_settings_files(name: str) -> None:
     assert service["Group"] == ["training"]
     assert service["WorkingDirectory"] == ["/opt/training/app"]  # root's checkout, not the app's home
     assert service["EnvironmentFile"] == ["/etc/training/secrets.env", "-/etc/training/app.env"]
-    assert service["Restart"] == ["on-failure"]
+    assert service["Restart"] == ["always"]
     assert unit["Install"]["WantedBy"] == ["multi-user.target"]
     assert service["ExecStart"][0].startswith("/opt/training/venv/bin/")
     assert service["Environment"] == [

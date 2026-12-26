@@ -521,7 +521,7 @@ def test_a_file_name_is_never_followed_out_of_the_listing(unpacked: Unpacked, at
 
 @pytest.mark.parametrize("text", [
     "", "Ride", "  Ride  ", "a\tb", "x" * 300, "x" * 301, "\u200b", "a\u202eb", "line\n",
-    "Flag \U0001F1ED\U0001F1FA",
+    "Flag \U0001F1ED\U0001F1FA", "Run \ud83c", "\udfc3", "Run \U0001F3C3",
     "\u3164", " \u200d ", "Kör és ül",
 ])
 def test_the_name_rule_is_the_edit_forms(text: str) -> None:

@@ -23,7 +23,8 @@ readonly UV_SHA256=5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387
 readonly UV_URL="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz"
 # Tests point this at a temporary file; on the NAS it is always /var/log/training-bootstrap.log.
 readonly LOG=${TRAINING_LOG:-/var/log/training-bootstrap.log}
-readonly DEPLOYED=$OPT_DIR/deployed-rev  # the commit the services were last (re)started on
+# The commit the services were last (re)started on. Tests point this at a temporary file.
+readonly DEPLOYED=${TRAINING_DEPLOYED_FILE:-$OPT_DIR/deployed-rev}
 readonly UNITS=(trailden-web.service trailden-worker.service)
 # How long the tunnel gets to settle after a (re)start before it is checked. Tests make it 0.
 readonly TUNNEL_SETTLE=${TRAINING_TUNNEL_SETTLE:-5}

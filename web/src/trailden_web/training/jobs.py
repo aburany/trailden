@@ -44,17 +44,18 @@ class JobFailed(Exception):
     """A job that failed. Its text is a fixed code: Procrastinate logs it with the traceback."""
 
 
-@app.task(name=PROCESS_TASK)
+@app.task(name=PROCESS_TASK, retry=lost_jobs.AGAIN)
 def process_raw_file(athlete_id: int, raw_file_id: int) -> None:
     """Read one stored file and make its activity (see processing.process_raw_file)."""
     try:
         processing.process_raw_file(athlete_id, raw_file_id)
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("process_raw_file failed: %s", type(exc).__name__)
-        try:
-            processing.record_internal_failure(athlete_id, raw_file_id, INTERNAL)
-        except Exception as again:  # noqa: BLE001 (the database itself may be the problem)
-            LOGGER.error("process_raw_file could not record the failure: %s", type(again).__name__)
+        if not lost_jobs.cut_off():  # then it isn't the file's fault: the job runs again
+            try:
+                processing.record_internal_failure(athlete_id, raw_file_id, INTERNAL)
+            except Exception as again:  # noqa: BLE001 (the database itself may be the problem)
+                LOGGER.error("process_raw_file could not record the failure: %s", type(again).__name__)
         raise JobFailed(INTERNAL) from None
 
 
@@ -63,7 +64,7 @@ lost_jobs.ON_GIVEN_UP[PROCESS_TASK] = lambda ids: processing.record_internal_fai
     ids["athlete_id"], ids["raw_file_id"], INTERNAL)
 
 
-@app.task(name=REREAD_TASK)
+@app.task(name=REREAD_TASK, retry=lost_jobs.AGAIN)
 def reread_raw_file(athlete_id: int, raw_file_id: int) -> None:
     """The merge's rule (importer part 4a) says this file is to be read again: it left a workout it was
     joined to and makes its own, or it is its workout's primary now and the workout is written from it
@@ -79,7 +80,7 @@ def reread_raw_file(athlete_id: int, raw_file_id: int) -> None:
         raise JobFailed(INTERNAL) from None
 
 
-@app.task(name=SETTLE_TASK)
+@app.task(name=SETTLE_TASK, retry=lost_jobs.AGAIN)
 def settle_raw_file(athlete_id: int, raw_file_id: int) -> None:
     """A stored file got one more source (a duplicate from another kind of import): the merge's rule is asked
     again for its group (``merge_store.settle``; no file is read here)."""
@@ -90,7 +91,7 @@ def settle_raw_file(athlete_id: int, raw_file_id: int) -> None:
         raise JobFailed(INTERNAL) from None
 
 
-@app.task(name=RECOMPUTE_LOAD_TASK)
+@app.task(name=RECOMPUTE_LOAD_TASK, retry=lost_jobs.AGAIN)
 def recompute_load(athlete_id: int) -> None:
     """After a threshold changed: the load from the athlete's mark on. A worker that is asked to stop, and
     waited its ``shutdown_graceful_timeout``, stops it between two parts: a new job goes on from the mark."""
@@ -103,7 +104,7 @@ def recompute_load(athlete_id: int) -> None:
         recompute_load.defer(athlete_id=athlete_id)
 
 
-@app.task(name=RECOMPUTE_TASK)
+@app.task(name=RECOMPUTE_TASK, retry=lost_jobs.AGAIN)
 def recompute_stale(athlete_id: int, everything: bool) -> None:
     """Rows of another engine version (or all, ``everything``) worked out again."""
     try:
@@ -113,7 +114,7 @@ def recompute_stale(athlete_id: int, everything: bool) -> None:
         raise JobFailed(INTERNAL) from None
 
 
-@app.task(name=RECOMPUTE_FITNESS_TASK, priority=fitness.FITNESS_PRIORITY)
+@app.task(name=RECOMPUTE_FITNESS_TASK, priority=fitness.FITNESS_PRIORITY, retry=lost_jobs.AGAIN)
 def recompute_fitness(athlete_id: int) -> None:
     """After a load or a workout's day changed: the fitness rows from the athlete's mark on. At most one waits
     per athlete (``fitness.queue_job``), and it runs after the files that wait to be processed."""
@@ -124,7 +125,7 @@ def recompute_fitness(athlete_id: int) -> None:
         raise JobFailed(INTERNAL) from None
 
 
-@app.task(name=RECOMPUTE_RECORDS_TASK, priority=records.RECORDS_PRIORITY)
+@app.task(name=RECOMPUTE_RECORDS_TASK, priority=records.RECORDS_PRIORITY, retry=lost_jobs.AGAIN)
 def recompute_records(athlete_id: int) -> None:
     """After a stage-A row was written or removed, a day moved, or a setting or the engine version changed:
     the athlete's records, from every stored stage-A row. At most one waits per athlete
@@ -134,6 +135,10 @@ def recompute_records(athlete_id: int) -> None:
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("recompute_records failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None
+
+
+# The job of every five minutes does what one of these left undone, and the sync says itself how it goes.
+lost_jobs.COMES_AGAIN.update((GARMIN_SYNC_TASK, GARMIN_SYNC_NOW_TASK))
 
 
 @app.periodic(cron="*/5 * * * *")

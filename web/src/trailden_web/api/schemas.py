@@ -1051,6 +1051,7 @@ class GarminSyncCounts(Schema):
     unread: int  # stored, but the engine can't read the file
     simple: int  # came as a workout without a file
     failed: int
+    outside: int  # of other days than the sync asked for: left out
 
 
 class GarminSyncMissed(Schema):

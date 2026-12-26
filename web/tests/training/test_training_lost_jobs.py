@@ -9,6 +9,7 @@ worker's last sign of life a minute back, and frees the minute's heartbeat for t
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -16,11 +17,16 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from django.conf import settings
 from django.db import connection, transaction
+from procrastinate import JobContext
 from procrastinate.contrib.django import app
+from procrastinate.contrib.django.models import ProcrastinateJob
+from procrastinate.jobs import Job
 from training_helpers import T0, days, ride, run_jobs, store_all
 
 from trailden_web import jobs as web_jobs
@@ -28,10 +34,13 @@ from trailden_web import lost_jobs
 from trailden_web.core.models import Athlete, WorkerHeartbeat
 from trailden_web.training import fitness, freshness_read, locks, thresholds
 from trailden_web.training.jobs import (
+    GARMIN_SYNC_NOW_TASK,
+    GARMIN_SYNC_TASK,
     PROCESS_TASK,
     RECOMPUTE_FITNESS_TASK,
     RECOMPUTE_LOAD_TASK,
     RECOMPUTE_RECORDS_TASK,
+    JobFailed,
 )
 from trailden_web.training.models import Activity, ActivityLoad, LoadRecomputeMark, MetricSnapshot, RawFile
 
@@ -210,6 +219,28 @@ def test_a_stopping_worker_that_still_works_keeps_its_job(athlete: Athlete, work
 
 
 @pytest.mark.django_db(transaction=True)
+def test_a_job_whose_database_was_started_again_is_a_lost_one(
+        athlete: Athlete, workers: Workers, restart_postgres: Callable[[], None]) -> None:
+    """Review M3: the worker ends by itself, and with exit code 0 (so its unit says ``Restart=always``). The
+    job it had was ``failed`` for good, and its file waited until the next update."""
+    store_all(athlete, ride(T0))
+    worker = workers.start(slow=3)
+    until(lambda: jobs(PROCESS_TASK) == [(PROCESS_TASK, "doing", 0)] and any(
+        settings.TRAILDEN_DATA_DIR.rglob("*.streams.npz")))
+    restart_postgres()
+    assert worker.wait(40) == 0
+    assert RawFile.objects.of(athlete).get().status == "waiting"
+    assert [status for _task, status, _runs in jobs(PROCESS_TASK)] in (["todo"], ["doing"])
+    a_minute_passes()
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE procrastinate_jobs SET scheduled_at = now() WHERE status = 'todo'")
+    workers.start()
+    until(lambda: not jobs())
+    assert RawFile.objects.of(athlete).get().status == "processed"
+    assert "its database connection was cut" in workers.words()
+
+
+@pytest.mark.django_db(transaction=True)
 def test_a_worker_with_a_grace_time_stops_between_two_parts(athlete: Athlete, workers: Workers) -> None:
     """With ``shutdown_graceful_timeout``: the running part ends, a new job goes on from the mark."""
     worker = load_cut_off(athlete, workers, grace="5", slow=4)
@@ -282,6 +313,111 @@ def test_a_job_that_is_lost_each_time_ends_as_failed(athlete: Athlete,
     assert [r.levelname for r in said] == ["WARNING"] * (lost_jobs.MAX_RUNS - 1) + ["ERROR"]
     assert "athlete_id" not in caplog.text  # the task and the job's own number, never its arguments
     assert "raw_file_id" not in caplog.text
+
+
+@pytest.mark.django_db
+def test_one_that_cannot_be_taken_up_holds_up_no_other(caplog: pytest.LogCaptureFixture,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review C1: a job whose last step fails (here: it has no arguments) stopped the round, each minute."""
+    lost(PROCESS_TASK, runs=lost_jobs.MAX_RUNS - 1)
+    lost("odd")
+    lost("c")
+    real = lost_jobs._move
+
+    def move(job: ProcrastinateJob) -> None:
+        if job.task_name == "odd":
+            raise ValueError("VALUEMARKER")
+        real(job)
+
+    monkeypatch.setattr(lost_jobs, "_move", move)
+    assert lost_jobs.take_up() == 2
+    assert jobs() == [(PROCESS_TASK, "failed", lost_jobs.MAX_RUNS), ("odd", "doing", 0), ("c", "todo", 1)]
+    assert "KeyError" in caplog.text
+    assert "ValueError" in caplog.text
+    assert "VALUEMARKER" not in caplog.text
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("task", [GARMIN_SYNC_TASK, GARMIN_SYNC_NOW_TASK])
+def test_a_sync_leaves_no_failed_job(task: str) -> None:
+    """Review C2: the next look does its work, and the sync itself says when it fails. A failed job would
+    show on the status page for good."""
+    lost(task, runs=lost_jobs.MAX_RUNS - 1)
+    lost(task, status="failed")  # an older release didn't know it, after a rollback
+    lost("another", status="failed")
+    assert lost_jobs.take_up() == 1
+    assert jobs() == [("another", "failed", 0)]
+
+
+# --- a database connection that is cut ----------------------------------------------------------------------
+
+
+class Cut:
+    """In place of the job's own connection: it was cut while the task ran."""
+
+    broken = True
+
+
+def run_cut_off(task: str, attempts: int, lock: str | None = None, *,
+                broken: bool = True) -> Exception | None:
+    """The middleware around a task that fails, on a connection that is cut."""
+    job = SimpleNamespace(id=4242, task_name=task, task_kwargs={"athlete_id": 1, "raw_file_id": 2},
+                          attempts=attempts, queueing_lock=lock)
+    context = SimpleNamespace(job=job, should_abort=lambda: False)
+
+    def fails() -> None:
+        lost_jobs._CONNECTION.set(Cut() if broken else None)
+        raise JobFailed("internal_error")
+
+    try:
+        lost_jobs.holding(fails, cast("JobContext", context), None)
+    except Exception as exc:  # noqa: BLE001 (it is what is looked at)
+        return exc
+    return None
+
+
+@pytest.fixture
+def stays_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The test's own connection holds its transaction."""
+    monkeypatch.setattr(connection, "close", lambda: None)
+
+
+@pytest.mark.django_db
+def test_a_job_cut_off_runs_again_but_not_for_ever(stays_open: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    given_up: list[object] = []
+    monkeypatch.setitem(lost_jobs.ON_GIVEN_UP, PROCESS_TASK, given_up.append)
+
+    def again(attempts: int, *, broken: bool = True) -> bool:
+        exc = run_cut_off(PROCESS_TASK, attempts, broken=broken)
+        assert exc is not None
+        job = cast("Job", SimpleNamespace(attempts=attempts))
+        return app.tasks[PROCESS_TASK].get_retry_exception(exc, job) is not None
+
+    assert [again(n) for n in range(lost_jobs.MAX_RUNS)] == [True, True, False]
+    assert given_up == [{"athlete_id": 1, "raw_file_id": 2}]
+    assert not again(0, broken=False)  # any other failure is one
+
+
+@pytest.mark.django_db
+def test_a_job_cut_off_gives_way_to_one_that_waits_for_the_same(stays_open: None) -> None:
+    assert isinstance(run_cut_off(RECOMPUTE_FITNESS_TASK, 0, "only one"), lost_jobs.ConnectionLost)
+    lost(RECOMPUTE_FITNESS_TASK, lock="only one", status="todo")
+    assert run_cut_off(RECOMPUTE_FITNESS_TASK, 0, "only one") is None  # done: the other one does its work
+
+
+def test_every_task_is_made_for_it() -> None:
+    ours = {name: task for name, task in app.tasks.items() if name.startswith("trailden.")}
+    assert len(ours) >= 10
+    for name, task in ours.items():
+        assert (task.retry_strategy is lost_jobs.AGAIN) != (name in lost_jobs.COMES_AGAIN), name
+
+
+def test_no_code_a_task_runs_closes_its_connection() -> None:
+    """Review C7: the job's lock lives on it. (``lost_jobs`` itself does, when it is cut already.)"""
+    source = Path(lost_jobs.__file__).parent
+    closes = re.compile(r"close_old_connections|connections?\b[^\n]*\.close\(|close_all\(")
+    found = [path.name for path in source.rglob("*.py") if closes.search(path.read_text())]
+    assert found == ["lost_jobs.py"]
 
 
 @pytest.mark.django_db
