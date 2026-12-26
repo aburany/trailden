@@ -277,15 +277,17 @@ function ordinalPlace(rank: number): string {
   return `${rank}${suffix}`
 }
 
-function periodName(period: TotalsPeriod, firstDay: string): string {
-  if (period === 'week') return `Week of ${formatDay(firstDay)}`
+/** A period's name; a week's is its Monday, on a phone the date alone, so the table fits the screen. */
+function PeriodName({ period, firstDay }: { period: TotalsPeriod; firstDay: string }) {
   if (period === 'month') return formatMonth(firstDay.slice(0, 7))
-  return firstDay.slice(0, 4)
+  if (period === 'year') return firstDay.slice(0, 4)
+  const [weekday, ...date] = formatDay(firstDay).split(' ')
+  return <><span className="max-sm:hidden">Week of {weekday} </span>{date.join(' ')}</>
 }
 
 function TotalsTable({ rows, period }: { rows: PeriodTotals[]; period: TotalsPeriod }) {
   return (
-    <Table dense className="mt-3 [--gutter:--spacing(1)]" data-totals-rows={rows.length}>
+    <Table dense className="mt-3 [--gutter:--spacing(1)] max-sm:[&_td]:px-1 max-sm:[&_th]:px-1" data-totals-rows={rows.length}>
       <TableHead>
         <TableRow>
           <TableHeader>{period === 'week' ? 'Week' : period === 'month' ? 'Month' : 'Year'}</TableHeader>
@@ -299,7 +301,7 @@ function TotalsTable({ rows, period }: { rows: PeriodTotals[]; period: TotalsPer
       <TableBody>
         {[...rows].reverse().map((row) => (
           <TableRow key={row.first_day} data-total={row.first_day}>
-            <TableCell className="whitespace-normal">{periodName(period, row.first_day)}</TableCell>
+            <TableCell><PeriodName period={period} firstDay={row.first_day} /></TableCell>
             <TableCell className="text-right tabular-nums">{row.workouts}</TableCell>
             <TableCell className="text-right tabular-nums">{row.workouts === 0 ? '–' : km(row.distance_m, 1)}</TableCell>
             <TableCell className="text-right tabular-nums">{row.workouts === 0 ? '–' : duration(row.moving_s)}</TableCell>
