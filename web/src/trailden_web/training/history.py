@@ -7,7 +7,7 @@ key and instant, a threshold heart rate under its max) before anything is writte
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 
 from trailden_engine.load import Dismissal as EngineDismissal
@@ -54,16 +54,22 @@ def dismissals_of(athlete: Athlete | int) -> tuple[EngineDismissal, ...]:
     return tuple(EngineDismissal(row.key, row.value, row.at) for row in rows)
 
 
-def save(athlete: Athlete, history: ThresholdHistory) -> datetime | None:
-    """Write a new history (one the engine made from the stored one) and return the earliest ``valid_from``
-    that changed, or None when nothing changed. Entries are only added or replaced, never removed: that is all
-    the engine's ``with_entries`` and ``accept`` do."""
+def save(athlete: Athlete, history: ThresholdHistory, *,
+         removed: Collection[tuple[str, datetime]] = ()) -> datetime | None:
+    """Write a new history (one made from the stored one, checked by the engine) and return the earliest
+    ``valid_from`` that changed, or None when nothing changed.
+
+    Entries are added or replaced: all the engine's ``with_entries`` and ``accept`` do. One that is gone must
+    be named in ``removed`` (its key and ``valid_from``): a history that lost an entry nobody asked to remove
+    is refused (``ValueError``, nothing written)."""
     stored = {(e.key, e.valid_from): e for e in entries_of(athlete)}
     wanted = {(e.key, e.valid_from): e for e in history.entries}
-    if not stored.keys() <= wanted.keys():
-        raise ValueError("a threshold history may only gain or replace entries")
+    if stored.keys() - wanted.keys() != set(removed):
+        raise ValueError("a threshold history lost an entry that nobody removed, or kept a removed one")
     changed: Sequence[EngineEntry] = [e for key, e in wanted.items() if stored.get(key) != e]
+    for key, valid_from in removed:
+        ThresholdEntry.objects.of(athlete).filter(key=key, valid_from=valid_from).delete()
     for entry in changed:
         ThresholdEntry.objects.update_or_create(athlete=athlete, key=entry.key, valid_from=entry.valid_from,
                                                 defaults=row_values(entry))
-    return min((e.valid_from for e in changed), default=None)
+    return min((*(e.valid_from for e in changed), *(since for _, since in removed)), default=None)

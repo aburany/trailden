@@ -201,14 +201,39 @@ describe('while a form holds what is typed (page fixes, C4)', () => {
     await expect(request('GET', '/api/v1/workouts/7')).rejects.toBeInstanceOf(ServerUnreachable)
     expect(reloads).toBe(1)
   })
+})
 
-  it('still reloads for the save itself (an expired login needs it)', async () => {
-    const { ServerUnreachable, holdReloads, rememberCsrfToken, request } = await client()
+describe('a save (every unsafe call)', () => {
+  const failures: [string, () => Response | Promise<Response>, boolean][] = [
+    ['an expired login', () => new Response('', { status: 401 }), true],
+    ['no answer', networkError, false],
+    ['the tunnel\'s error page', () => new Response('<html>', { status: 502, headers: { 'Content-Type': 'text/html' } }), false],
+  ]
+  it.each(failures)('never reloads the page, which would lose what is typed: %s', async (_name, answer, login) => {
+    const { request, rememberCsrfToken } = await client()
     rememberCsrfToken('made-up-token')
-    holdReloads()
+    answers.push(answer, answer, answer)
+    for (const [method, path] of [['PUT', '/api/v1/workouts/7/edit'], ['POST', '/api/v1/thresholds/entries'], ['DELETE', '/api/v1/thresholds/entries/7']]) {
+      await expect(request(method, path, { name: 'typed' })).rejects.toMatchObject({ name: 'ServerUnreachable', login, offline: false })
+    }
+    expect([reloads, storage.size, replaced.length]).toEqual([0, 0, 0])
+  })
+
+  it('nor for the question it asks its token with', async () => {
+    const { request } = await client()
     answers.push(() => new Response('', { status: 401 }))
-    await expect(request('PUT', '/api/v1/workouts/7/edit', {})).rejects.toBeInstanceOf(ServerUnreachable)
-    expect(reloads).toBe(1)
+    await expect(request('PUT', '/api/v1/me/home-zone', { home_zone: 'x' })).rejects.toMatchObject({ login: true })
+    expect(calls.map((call) => call.url)).toEqual(['/api/v1/me'])
+    expect(reloads).toBe(0)
+  })
+
+  it('goes through when it is pressed again after the login in another tab', async () => {
+    const { request, rememberCsrfToken } = await client()
+    rememberCsrfToken('made-up-token')
+    answers.push(() => new Response('', { status: 401 }), () => json(200, { saved: true }))
+    await expect(request('PUT', '/api/v1/workouts/7/edit', { name: 'typed' })).rejects.toMatchObject({ login: true })
+    await expect(request('PUT', '/api/v1/workouts/7/edit', { name: 'typed' })).resolves.toEqual({ saved: true })
+    expect(calls[1].init.body).toBe('{"name":"typed"}')
   })
 })
 

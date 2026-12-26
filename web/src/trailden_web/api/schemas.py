@@ -11,7 +11,7 @@ from enum import StrEnum
 from typing import Annotated, Any
 
 from ninja import Field, Schema
-from pydantic import ConfigDict, field_validator
+from pydantic import AwareDatetime, ConfigDict, field_validator
 
 from trailden_web.training.names import (
     HANGUL_FILLERS,
@@ -789,3 +789,188 @@ class Heatmap(Schema):
     pending: bool  # a workout's line isn't worked out yet, and a recompute waits or runs: ask again soon
     missing: bool  # a workout's line isn't worked out, and nothing will make it before the next update
     outdated: bool  # a line of another engine version or other settings: drawn as it is
+
+
+# --- thresholds --------------------------------------------------------------------------------------------
+
+
+class ThresholdKey(StrEnum):
+    """The values the load is worked out with (the engine's ``ALL_KEYS``, in its order; a test holds the two
+    equal). In SI units: W, m/s, beats per minute."""
+
+    RIDE_FTP = "ride.ftp"  # W
+    RUN_CRITICAL_SPEED = "run.critical_speed"  # m/s, on the flat
+    SWIM_CSS = "swim.css"  # m/s
+    RESTING_HR = "athlete.resting_hr"  # beats per minute, as every heart rate
+    RUN_THRESHOLD_HR = "run.threshold_hr"
+    RUN_MAX_HR = "run.max_hr"
+    RIDE_THRESHOLD_HR = "ride.threshold_hr"
+    RIDE_MAX_HR = "ride.max_hr"
+    SWIM_THRESHOLD_HR = "swim.threshold_hr"
+    SWIM_MAX_HR = "swim.max_hr"
+    OTHER_THRESHOLD_HR = "other.threshold_hr"
+    OTHER_MAX_HR = "other.max_hr"
+
+
+class ThresholdConfidence(StrEnum):
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class ThresholdSource(StrEnum):
+    """Where a value in force came from (``thresholds_read.Source``)."""
+
+    TYPED = "typed"
+    ACCEPTED = "accepted"
+    COPIED_FROM_RUN = "copied_from_run"  # a heart rate of swims or other sports: the run's
+    COPIED_FROM_RIDE = "copied_from_ride"
+    ASSUMED = "assumed"  # the resting heart rate until one is typed in
+
+
+class ThresholdInForce(Schema):
+    value: float
+    source: ThresholdSource
+    confidence: ThresholdConfidence
+    since: date | None  # the day it counts from; None: all his past workouts (``assumed``: always)
+    back_dated: bool  # accepted as a first value: it counts from his first workout on
+
+
+class ThresholdStored(Schema):
+    """One value he typed in or accepted."""
+
+    id: int
+    value: float
+    since: date | None  # the day it counts from, until the next one's; None: all his past workouts
+    accepted: bool  # False: typed in
+    confidence: ThresholdConfidence
+    back_dated: bool
+    made_on: date | None  # accepted: the Monday it was suggested
+
+
+class ThresholdValues(Schema):
+    key: ThresholdKey
+    low: float  # what may be typed in, both ends included
+    high: float
+    in_force: ThresholdInForce | None  # today's; None: the load is worked out without it
+    entries: list[ThresholdStored]  # everything set for it, oldest first
+
+
+class Thresholds(Schema):
+    today: date  # in his home zone: the last day a value may be typed in from
+    keys: list[ThresholdValues]  # every key, in the order of ``ThresholdKey``
+
+
+class ThresholdValueIn(Schema):
+    model_config = ConfigDict(extra="forbid")
+
+    key: ThresholdKey
+    value: Annotated[Finite, Field(gt=0, strict=True)]
+
+
+class ThresholdValuesIn(Schema):
+    """Values typed in, in one change: those that belong together (a threshold heart rate and its max) are
+    checked together. ``since``: the day in his home zone they count from; null: all his past workouts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    since: date | None
+    values: Annotated[list[ThresholdValueIn], Field(min_length=1, max_length=len(ThresholdKey))]
+
+
+class ThresholdOffers(StrEnum):
+    """The two lists of suggestions (``thresholds.Offers``)."""
+
+    OPEN = "open"  # suggested now
+    STEPS = "steps"  # what his past would have suggested, week by week
+
+
+class ThresholdOfferRef(Schema):
+    """Which suggestion: its three values as the list gave them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: ThresholdKey
+    made_at: AwareDatetime
+    value: Annotated[Finite, Field(gt=0, strict=True)]
+
+
+class ThresholdAcceptIn(Schema):
+    """One suggestion, or a threshold heart rate with the max it needs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offers: ThresholdOffers
+    accept: Annotated[list[ThresholdOfferRef], Field(min_length=1, max_length=2)]
+
+
+class ThresholdDismissIn(Schema):
+    model_config = ConfigDict(extra="forbid")
+
+    offers: ThresholdOffers
+    dismiss: ThresholdOfferRef
+
+
+class ThresholdWarning(StrEnum):
+    """What to look at before accepting (the engine's ``WARN_*`` that a suggestion can carry, and ours)."""
+
+    FIRST_MAX_HR = "first_max_hr"  # ours: the highest one recorded may be under his real one
+    SINGLE_ACTIVITY = "single_activity"
+    POSSIBLE_HR_SPIKE = "possible_hr_spike"
+    SHORT_HR_WINDOW = "short_hr_window"
+    CADENCE_LOCK_NEARBY = "cadence_lock_nearby"
+    GPX_ALTITUDE = "gpx_altitude"
+    ACCEPT_WITH_MAX_HR = "accept_with_max_hr"
+
+
+class ThresholdBasis(StrEnum):
+    """How a suggested value was worked out (the engine's ``BASIS_*`` of a suggestion)."""
+
+    BEST_20MIN_POWER = "best_20min_power_x095"
+    CRITICAL_SPEED_FIT = "critical_speed_2param_3to20min"
+    BEST_20MIN_SPEED = "best_20min_speed_x095"
+    BEST_20MIN_HR = "best_20min_hr_x095"
+    MAX_5S_HR = "robust_max_5s_hr"
+
+
+class ThresholdEvidence(Schema):
+    """A workout a suggestion rests on, with the numbers that count (null: not of this workout, or not what
+    this value rests on)."""
+
+    workout_id: int | None  # None: the workout is gone since
+    day: date  # its local day
+    sport: Sport
+    hard: bool  # it counted as a hard effort (max heart rate: not judged, always False)
+    best_20min_power_w: float | None
+    best_20min_hr_bpm: float | None
+    best_hr_bpm: float | None  # over ``best_hr_window_s``, when it has no 20 minutes of heart rate
+    best_hr_window_s: float | None
+    peak_5s_hr_bpm: float | None
+    best_3min_speed_mps: float | None
+    best_5min_speed_mps: float | None
+    best_10min_speed_mps: float | None
+    best_20min_speed_mps: float | None
+
+
+class ThresholdOffer(Schema):
+    """A suggestion. It changes nothing until he accepts it."""
+
+    key: ThresholdKey
+    made_at: datetime  # with key and value: its name (``ThresholdOfferRef``)
+    value: float
+    made_on: date  # the Monday it was made, in his home zone
+    since: date  # the day it would count from
+    back_dated: bool  # a first value: from his first workout on
+    in_force: float | None  # the value set that it would take the place of (None: a first value)
+    step_before: float | None  # a step of the past: the value of the step before it (None: the first)
+    confidence: ThresholdConfidence
+    basis: ThresholdBasis | None  # None: a way this release has no word for
+    warnings: list[ThresholdWarning]
+    needs: ThresholdOfferRef | None  # the max heart rate of the same list it is accepted with
+    fits: bool  # False: it can't be accepted now (not under his max heart rate)
+    evidence: list[ThresholdEvidence]  # the most telling first
+
+
+class ThresholdOfferList(Schema):
+    offers: ThresholdOffers
+    items: list[ThresholdOffer]  # ``open``: at most one a key; ``steps``: oldest first

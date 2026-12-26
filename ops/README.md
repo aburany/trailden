@@ -1399,6 +1399,11 @@ away, before you change any threshold.** A threshold change works every load out
 workout whose streams the older release can't read then loses its load, so your fitness misses those swims until a
 recompute has read them again. Nothing is lost for good (the raw files are kept).
 
+**After the update that brings the page "Thresholds"** there is nothing to run, and no number changes by itself. Open
+"Thresholds" and set your values there: type them in, or accept a suggestion after looking at its reasons. Each change
+works your load, fitness and form out again (about 15 seconds for 1,700 workouts on the dev box); the pages say
+"Updating" and refresh by themselves. An older release reads the values you set there as they are.
+
 **Back from v0.3.9 to an older release** (a `rolled_back` update to v0.3.9, or going back by hand): v0.3.9
 stores your word on a workout's records ("Leave out", "It's fine") in a new column, and going back drops it.
 

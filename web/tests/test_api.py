@@ -38,6 +38,7 @@ FOREIGN = "https://evil.example"
 # the walk.
 SAMPLE_PATH_VALUES = {
     "item_id": "4242",  # the probe API's items/{int:item_id} (api_probe_urls.py)
+    "entry_id": "4242",  # thresholds/entries/{int:entry_id}: no such value, so a 404 from the operation
     "workout_id": "4242",  # workouts/{int:workout_id} (step 7b): no such workout, so a 404 from the operation
 }
 # A sample value for every **required query** parameter, by operation (a name can mean different things in
@@ -47,6 +48,7 @@ SAMPLE_PATH_VALUES = {
 SAMPLE_QUERY_VALUES = {
     "fitness_chart": {"first": "2026-03-01", "last": "2026-03-31"},
     "fitness_day": {"day": "2026-03-02"},
+    "threshold_offers": {"offers": "steps"},
     "totals": {"period": "week"},
     "probe_finite": {"value_m": "1.5"},  # the probe API's (api_probe_urls.py)
     "probe_day": {"on": "2026-03-02"},
@@ -141,7 +143,11 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "fitness", "get"), (API + "fitness/day", "get"), (API + "records", "get"),
                      (API + "records/new", "get"), (API + "records/check", "get"), (API + "streaks", "get"),
                      (API + "totals", "get"),
-                     (API + "heatmap", "get"), (API + "heatmap/detail", "post")}
+                     (API + "heatmap", "get"), (API + "heatmap/detail", "post"),
+                     (API + "thresholds", "get"), (API + "thresholds/offers", "get"),
+                     (API + "thresholds/entries", "post"),
+                     (API + "thresholds/entries/{entry_id}", "delete"),
+                     (API + "thresholds/accept", "post"), (API + "thresholds/dismiss", "post")}
 
 
 def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> None:

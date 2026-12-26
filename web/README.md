@@ -475,6 +475,12 @@ argument. A test sets it with the `clock_at` fixture.
 |---|---|
 | `GET /api/v1/me` (`me`) | `email`, `home_zone`, `today` (in the home zone), `first_workout_day` and `last_workout_day` (local days; null without workouts), `counts` (`workouts`, `files_waiting`, `files_failed`), `release` (`vN.N.N`, null when unknown), `csrf_token` |
 | `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused` |
+| `GET /api/v1/thresholds` (`thresholds`) | the thresholds page (below): `today`, `keys` (each `key`, `in_force`: null or its `value`, `source` (`typed`, `accepted`, a copy of another sport's, or the guess for the resting heart rate) and since when; and `entries`, its history, oldest first, each with an `id`) |
+| `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, and whether it `fits` |
+| `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `repeated_key`, `day_refused`, `threshold_not_under_max` |
+| `DELETE /api/v1/thresholds/entries/{entry_id}` (`remove_threshold`) | a value taken back; answers the page. 409 `max_needed` for a max a threshold heart rate counts with; another athlete's: 404 |
+| `POST /api/v1/thresholds/accept` (`accept_threshold`) | one suggestion, or a threshold heart rate with the max it needs, never more (422 `one_at_a_time`): takes `{"offers": "open", "accept": [{"key", "made_at", "value"}]}`; answers the page. 409 `suggestion_gone` when the list no longer makes it with that value |
+| `POST /api/v1/thresholds/dismiss` (`dismiss_threshold`) | "Not now": takes `{"offers": .., "dismiss": {..}}`; 204 |
 | `GET /api/v1/workouts?offset=&limit=&year=` (`workouts`) | one page of the list, newest first: `items` (each a `Workout`, below), `offset`, `limit`, `next_offset` (null on the last page), and (page fixes, S5) `year` (the year asked for; null: every year), `total` (the workouts listed on all the pages) and `years` (every year with workouts, newest first, whatever year was asked for). `activities_read.page` as it is. `year` 1900 to 9998: the workouts whose local day is in it. `offset` 0 to 1,000,000, `limit` 1 to 200 (default 50); anything else is a 422 on that query field |
 | `GET /api/v1/calendar?month=YYYY-MM` (`calendar`) | a month as six weeks, built by the server: `month` (the month answered), `today` (the athlete's), `prev` and `next` (`"2026-10"`; null past 1900 and 9998), `weeks` (six: `start`, its Monday; `days`, Monday to Sunday, each `day`, `in_month` and its `workouts`; `totals`). Without `month`: the month of the athlete's today. A month that isn't one: 422 `string_pattern_mismatch`; a year outside 1900 to 9998: 422 `month_refused` |
 | `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` (below) |
@@ -496,6 +502,18 @@ argument. A test sets it with the `clock_at` fixture.
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
 calendar's month too, `test_api_workouts.py`). The route answer is the one that holds positions: the one door
 they leave the server through, to the page (`test_api_workout_page.py` plants a place and finds it in no log).
+
+**The thresholds page** (`api/thresholds.py`, readers in `training/thresholds_read.py`, writes in
+`training/thresholds.py`; tests in `tests/training/test_api_thresholds.py`). **A value changes only when the athlete
+types it or accepts it**: no list is ever accepted as a whole, by the API either.
+
+- **The two lists are made again at each call**, not stored: on five made-up years (1,696 workouts) either takes about
+  0.17 s, so the page asks for them apart from the values (a few ms) and nothing has to be kept in step. An accept
+  makes the list again under the lock and takes only what it still says, at the value he saw.
+- **Warnings are codes.** The engine's own, and one of ours: `first_max_hr`, on every first max heart rate: the highest
+  recorded one may be under his real one.
+- Every write waits for the athlete's lock a few seconds at most (409 `busy`), as an edit does. A change answers at
+  once; the load is worked out again by the job, and `freshness` says `pending` until it is done.
 
 **A workout's page** (step 7b, `api/workout.py`; tests in `tests/training/test_api_workout_page.py`, through the
 real store path and jobs). The id is the path's one value (`{int:workout_id}`, 1 to the largest bigint: past it,
@@ -1093,8 +1111,22 @@ writes, so two changes at once can't store a history the engine would refuse; th
 every recompute take the same lock before reading the thresholds, so the last one to write always used the
 newest history. The instant to recompute from is kept in `LoadRecomputeMark`, not in the job's arguments,
 because job arguments are logged and that instant can be a workout's start. A change before every activity
-saves no job. An activity whose streams file can't be read (say, after a restore of the database alone) loses
+saves no job. **The recompute goes in parts** of 50 workouts, each its own transaction that also moves the mark on
+(`recompute.LOAD_BATCH`): so another change made meanwhile waits half a second for the lock and not for the whole run
+(13 s for 1,696 workouts), its earlier instant is kept in the mark, and a run that is stopped goes on where it was. An
+activity whose streams file can't be read (say, after a restore of the database alone) loses
 its outdated load row, and a version recompute job is saved that reads its raw file again, streams and all.
+
+**What the page does** (`set_values`, `remove_entry`, `offers`, `accept_offers`, `dismiss_offer`), and our choices in it:
+
+- A day is the athlete's: a value counts from midnight of it in the home zone. **"All my past workouts"** is one fixed
+  instant, `FROM_THE_START` (1 January 1900): it also covers an older file imported later. It takes the place of the
+  key's values that count from the first workout on, and gives way to later ones.
+- A typed value takes the place of any value of the same key that starts on that day.
+- `LIMITS` holds the sane range of each key (a slip such as 2550 W is refused); the engine's own rules come after it.
+- A max heart rate can't be removed while a threshold heart rate of the same sport counts with it.
+- "Not now" on an open suggestion counts from now, for the engine's 90 days; on a step of the past, from that step's own
+  Monday, so a step it hid may show up. Neither stores a value.
 
 ### Recompute
 
@@ -2224,6 +2256,12 @@ makes an entry come back as new; a year of history announces nothing and yesterd
 the records, an activity's badges, the new entries, and streaks and totals equal to the engine's over the full
 rows (weeks, months and years at their ends, a trip west, a workout without a load row). The stored best
 efforts equal stage A on a fresh read of the file (`test_training_roundtrip.py`).
+
+The thresholds page (`test_api_thresholds.py`): what is in force and where it came from; a value typed for a day in the
+home zone and for all past workouts; every refusal, with nothing stored; accepting one, and a threshold heart rate with
+its max; "Not now" in both lists; a removal, and the max that stays; the swims' load moves with a critical swim speed;
+two changes in a row, and one during a recompute, end as a full recompute would; a busy lock; another athlete; the
+query counts; no value and no day in a log (also `test_training_leaks.py`).
 
 The route lines (`test_training_routes.py`, `test_training_display_read.py`, about 10 s): one row per workout
 (FIT, GPX and TCX runs, a ride, a run with a car drive, a virtual ride, an indoor ride, a pool swim, strength),

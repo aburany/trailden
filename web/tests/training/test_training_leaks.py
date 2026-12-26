@@ -6,7 +6,8 @@ time zones, and in the text of an error no one expected. Every logger is read at
 imports, a threshold change recomputes, a home-zone change marks the fitness rows (step 5b) and the records
 (step 5c) and their jobs work them out, and the recompute and sweep commands run. None of the markers may show
 up in the log, the commands' output, a stored error code or a batch report; nor may a workout's day (the
-fitness mark's day), a stored fitness number, or a record's key or value. A job's arguments are ids only.
+fitness mark's day), a stored fitness number, a threshold value typed on the page (one is refused, one taken
+back), or a record's key or value. A job's arguments are ids only.
 
 The route lines (step 7) put positions in the database: every stored latitude, longitude and box value is
 looked for too, in the log, the commands' output, the status report and in what the page readers print
@@ -81,6 +82,7 @@ from trailden_web.training.models import (
     RecordsRecomputeMark,
     SourceConnection,
     SourceRecord,
+    ThresholdEntry,
 )
 
 T0 = Scenario((Leg(600, 3.0),)).start
@@ -99,6 +101,10 @@ MARKERS = ("PLANTEDPRODUCTq7", "PLANTEDTITLEq7", "PLANTEDNOTESq7", "PLANTEDBROKE
 # could print them.
 DAYS = tuple(f"2025-12-{d}" for d in (30, 31)) + tuple(f"2026-01-0{d}" for d in range(1, 6))
 DAY_FORMS = (*DAYS, "datetime.date(", "date(2026", "date(2025")
+
+
+# Threshold values typed on the page, one of them refused, one taken back.
+TYPED = (3.71828, 191.4142, 199.7321, 241.6180)
 
 
 def planted_files() -> list[bytes]:
@@ -208,6 +214,18 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         # After the import: a threshold change and its job, a home-zone change and the fitness job, a
         # recompute, a sweep.
         thresholds.type_in(athlete, T0, {"run.critical_speed": 3.7})
+        # What the page does: values typed for a day, a refused one, a slip taken back, both lists made.
+        now = datetime(2026, 2, 1, tzinfo=UTC)
+        pair = {"run.critical_speed": TYPED[0], "run.max_hr": TYPED[1]}
+        thresholds.set_values(athlete, pair, T0.date(), now=now)
+        with pytest.raises(thresholds.ThresholdRefused) as refused:
+            thresholds.set_values(athlete, {"run.threshold_hr": TYPED[2]}, T0.date(), now=now)
+        slip = thresholds.set_values(athlete, {"ride.ftp": TYPED[3]}, T0.date(), now=now)
+        assert len(slip.entries) == 4
+        taken = ThresholdEntry.objects.of(athlete).get(key="ride.ftp")
+        assert thresholds.remove_entry(athlete, taken.pk)
+        for which in thresholds.Offers:
+            thresholds.offers(athlete, which, now)
         arguments, names = arguments + job_arguments(), names + job_names()
         call_command("procrastinate", "worker", "--one-shot")
         days.set_home_zone(athlete, SECOND_ZONE)
@@ -230,8 +248,9 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
             cursor.execute("DELETE FROM procrastinate_jobs")
 
     # A job's arguments are ids only (Procrastinate logs them): the fitness job's too.
-    assert names == [PROCESS_TASK] * 5 + [RECOMPUTE_LOAD_TASK, RECOMPUTE_FITNESS_TASK, RECOMPUTE_RECORDS_TASK]
-    assert [sorted(a) for a in arguments] == [["athlete_id", "raw_file_id"]] * 5 + [["athlete_id"]] * 3
+    assert names == [PROCESS_TASK] * 5 + [RECOMPUTE_LOAD_TASK] * 4 + [RECOMPUTE_FITNESS_TASK,
+                                                                      RECOMPUTE_RECORDS_TASK]
+    assert [sorted(a) for a in arguments] == [["athlete_id", "raw_file_id"]] * 5 + [["athlete_id"]] * 6
     assert all(type(value) is int for a in arguments for value in a.values())
     assert len(numbers) >= 5  # the fitness rows were there, with numbers worth looking for
     # The offset and the zone were really there (the test is meaningless otherwise), and were used.
@@ -251,7 +270,8 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
     printed = capsys.readouterr()
     everything = "\n".join([caplog.text, out.getvalue(), printed.out, printed.err, json.dumps(report),
                             json.dumps(codes), *shown,
-                            *(str(r.msg) for r in caplog.records), *(repr(r.args) for r in caplog.records)])
+                            *(str(r.msg) for r in caplog.records), *(repr(r.args) for r in caplog.records),
+                            str(refused.value), repr(refused.value)])
     # The routes held the planted place, in the database and in what the readers return (a count in a local:
     # an assert that named the list would print it). The made-up lines run due north: two points a line.
     forms = len(places)
@@ -261,7 +281,7 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
     leaked = sum(1 for place in places if place in everything)
     assert leaked == 0
     assert len(keys) >= 10  # the records were there, with keys and values worth looking for
-    for marker in (*MARKERS, *DAY_FORMS, *numbers, *keys):
+    for marker in (*MARKERS, *DAY_FORMS, *numbers, *keys, *map(repr, TYPED)):
         assert marker not in everything, marker
     assert not re.search(r"(?<!\w)-570(?!\d)", everything)  # the offset in minutes, never inside an id
     assert "fitness rows of athlete" in caplog.text  # the fitness job logged, in counts only

@@ -36,20 +36,21 @@ async function questions(): Promise<Record<string, Query>> {
   const { heatmapQuery } = await import('./heatmap')
   const { meQuery } = await import('./me')
   const { newRecordsQuery, recordsCheckQuery, recordsQuery, streaksQuery, totalsQuery } = await import('./records')
+  const { thresholdOffersQuery, thresholdsQuery } = await import('./thresholds')
   const { workoutChartQuery, workoutQuery, workoutRouteQuery } = await import('./workout')
   const { calendarQuery, workoutsQuery } = await import('./workouts')
   const all = {
     calendar: calendarQuery(null), fitness: fitnessChartQuery('all', { first: '2026-01-01', last: '2026-01-02', capped: false }),
     fitnessDay: fitnessDayQuery('all', '2026-01-01'), heatmap: heatmapQuery(2026), me: meQuery, newRecords: newRecordsQuery,
     records: recordsQuery(null, null), recordsCheck: recordsCheckQuery, streaks: streaksQuery,
-    totals: totalsQuery('week', 12, null, 0), workout: workoutQuery(7), workoutChart: workoutChartQuery(7, 100, null),
+    thresholdOffers: thresholdOffersQuery('open'), thresholds: thresholdsQuery, totals: totalsQuery('week', 12, null, 0), workout: workoutQuery(7), workoutChart: workoutChartQuery(7, 100, null),
     workoutRoute: workoutRouteQuery(7), workouts: workoutsQuery({ year: null, page: 1 }),
   }
   return all as unknown as Record<string, Query>
 }
 
 const NAMES = ['calendar', 'fitness', 'fitnessDay', 'heatmap', 'me', 'newRecords', 'records', 'recordsCheck', 'streaks',
-  'totals', 'workout', 'workoutChart', 'workoutRoute', 'workouts']
+  'thresholdOffers', 'thresholds', 'totals', 'workout', 'workoutChart', 'workoutRoute', 'workouts']
 
 describe('a page\'s questions', () => {
   it('are all here', async () => {

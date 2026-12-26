@@ -1484,6 +1484,414 @@
           "required": true
         }
       }
+    },
+    "/api/v1/thresholds": {
+      "get": {
+        "operationId": "thresholds",
+        "summary": "Thresholds Page",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thresholds"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "thresholds"
+        ]
+      }
+    },
+    "/api/v1/thresholds/offers": {
+      "get": {
+        "operationId": "threshold_offers",
+        "summary": "Threshold Offers",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offers",
+            "schema": {
+              "description": "The two lists of suggestions (``thresholds.Offers``).",
+              "enum": [
+                "open",
+                "steps"
+              ],
+              "title": "ThresholdOffers",
+              "type": "string"
+            },
+            "required": true,
+            "description": "The two lists of suggestions (``thresholds.Offers``)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThresholdOfferList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "One list of suggestions, made from the workouts as they are now.",
+        "tags": [
+          "thresholds"
+        ]
+      }
+    },
+    "/api/v1/thresholds/entries": {
+      "post": {
+        "operationId": "set_thresholds",
+        "summary": "Set Thresholds",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thresholds"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Stores values typed in, in one change; answers the page's values.",
+        "tags": [
+          "thresholds"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThresholdValuesIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/v1/thresholds/entries/{entry_id}": {
+      "delete": {
+        "operationId": "remove_threshold",
+        "summary": "Remove Threshold",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Entry Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thresholds"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Takes one value back: the one before it counts again. Answers the page's values.",
+        "tags": [
+          "thresholds"
+        ]
+      }
+    },
+    "/api/v1/thresholds/accept": {
+      "post": {
+        "operationId": "accept_threshold",
+        "summary": "Accept Threshold",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thresholds"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Accepts one suggestion, or a threshold heart rate with the max it needs; answers the page's values.",
+        "tags": [
+          "thresholds"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThresholdAcceptIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/v1/thresholds/dismiss": {
+      "post": {
+        "operationId": "dismiss_threshold",
+        "summary": "Dismiss Threshold",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Says no to one suggestion for 90 days. No threshold and no load changes.",
+        "tags": [
+          "thresholds"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThresholdDismissIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
     }
   },
   "components": {
@@ -4550,6 +4958,637 @@
           "east"
         ],
         "title": "HeatmapDetailIn",
+        "type": "object"
+      },
+      "ThresholdConfidence": {
+        "enum": [
+          "high",
+          "medium",
+          "low"
+        ],
+        "title": "ThresholdConfidence",
+        "type": "string"
+      },
+      "ThresholdInForce": {
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ThresholdSource"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ThresholdConfidence"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "back_dated": {
+            "title": "Back Dated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value",
+          "source",
+          "confidence",
+          "since",
+          "back_dated"
+        ],
+        "title": "ThresholdInForce",
+        "type": "object"
+      },
+      "ThresholdKey": {
+        "description": "The values the load is worked out with (the engine's ``ALL_KEYS``, in its order; a test holds the two\nequal). In SI units: W, m/s, beats per minute.",
+        "enum": [
+          "ride.ftp",
+          "run.critical_speed",
+          "swim.css",
+          "athlete.resting_hr",
+          "run.threshold_hr",
+          "run.max_hr",
+          "ride.threshold_hr",
+          "ride.max_hr",
+          "swim.threshold_hr",
+          "swim.max_hr",
+          "other.threshold_hr",
+          "other.max_hr"
+        ],
+        "title": "ThresholdKey",
+        "type": "string"
+      },
+      "ThresholdSource": {
+        "description": "Where a value in force came from (``thresholds_read.Source``).",
+        "enum": [
+          "typed",
+          "accepted",
+          "copied_from_run",
+          "copied_from_ride",
+          "assumed"
+        ],
+        "title": "ThresholdSource",
+        "type": "string"
+      },
+      "ThresholdStored": {
+        "description": "One value he typed in or accepted.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ThresholdConfidence"
+          },
+          "back_dated": {
+            "title": "Back Dated",
+            "type": "boolean"
+          },
+          "made_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Made On"
+          }
+        },
+        "required": [
+          "id",
+          "value",
+          "since",
+          "accepted",
+          "confidence",
+          "back_dated",
+          "made_on"
+        ],
+        "title": "ThresholdStored",
+        "type": "object"
+      },
+      "ThresholdValues": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ThresholdKey"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "in_force": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ThresholdInForce"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ThresholdStored"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "low",
+          "high",
+          "in_force",
+          "entries"
+        ],
+        "title": "ThresholdValues",
+        "type": "object"
+      },
+      "Thresholds": {
+        "properties": {
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/ThresholdValues"
+            },
+            "title": "Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "today",
+          "keys"
+        ],
+        "title": "Thresholds",
+        "type": "object"
+      },
+      "ThresholdOffers": {
+        "description": "The two lists of suggestions (``thresholds.Offers``).",
+        "enum": [
+          "open",
+          "steps"
+        ],
+        "title": "ThresholdOffers",
+        "type": "string"
+      },
+      "ThresholdBasis": {
+        "description": "How a suggested value was worked out (the engine's ``BASIS_*`` of a suggestion).",
+        "enum": [
+          "best_20min_power_x095",
+          "critical_speed_2param_3to20min",
+          "best_20min_speed_x095",
+          "best_20min_hr_x095",
+          "robust_max_5s_hr"
+        ],
+        "title": "ThresholdBasis",
+        "type": "string"
+      },
+      "ThresholdEvidence": {
+        "description": "A workout a suggestion rests on, with the numbers that count (null: not of this workout, or not what\nthis value rests on).",
+        "properties": {
+          "workout_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workout Id"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "hard": {
+            "title": "Hard",
+            "type": "boolean"
+          },
+          "best_20min_power_w": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best 20Min Power W"
+          },
+          "best_20min_hr_bpm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best 20Min Hr Bpm"
+          },
+          "best_hr_bpm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Hr Bpm"
+          },
+          "best_hr_window_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Hr Window S"
+          },
+          "peak_5s_hr_bpm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak 5S Hr Bpm"
+          },
+          "best_3min_speed_mps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best 3Min Speed Mps"
+          },
+          "best_5min_speed_mps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best 5Min Speed Mps"
+          },
+          "best_10min_speed_mps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best 10Min Speed Mps"
+          },
+          "best_20min_speed_mps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best 20Min Speed Mps"
+          }
+        },
+        "required": [
+          "workout_id",
+          "day",
+          "sport",
+          "hard",
+          "best_20min_power_w",
+          "best_20min_hr_bpm",
+          "best_hr_bpm",
+          "best_hr_window_s",
+          "peak_5s_hr_bpm",
+          "best_3min_speed_mps",
+          "best_5min_speed_mps",
+          "best_10min_speed_mps",
+          "best_20min_speed_mps"
+        ],
+        "title": "ThresholdEvidence",
+        "type": "object"
+      },
+      "ThresholdOffer": {
+        "description": "A suggestion. It changes nothing until he accepts it.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ThresholdKey"
+          },
+          "made_at": {
+            "format": "date-time",
+            "title": "Made At",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "made_on": {
+            "format": "date",
+            "title": "Made On",
+            "type": "string"
+          },
+          "since": {
+            "format": "date",
+            "title": "Since",
+            "type": "string"
+          },
+          "back_dated": {
+            "title": "Back Dated",
+            "type": "boolean"
+          },
+          "in_force": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Force"
+          },
+          "step_before": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Before"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ThresholdConfidence"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ThresholdBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ThresholdWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "needs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ThresholdOfferRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fits": {
+            "title": "Fits",
+            "type": "boolean"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/ThresholdEvidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "made_at",
+          "value",
+          "made_on",
+          "since",
+          "back_dated",
+          "in_force",
+          "step_before",
+          "confidence",
+          "basis",
+          "warnings",
+          "needs",
+          "fits",
+          "evidence"
+        ],
+        "title": "ThresholdOffer",
+        "type": "object"
+      },
+      "ThresholdOfferList": {
+        "properties": {
+          "offers": {
+            "$ref": "#/components/schemas/ThresholdOffers"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ThresholdOffer"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "offers",
+          "items"
+        ],
+        "title": "ThresholdOfferList",
+        "type": "object"
+      },
+      "ThresholdOfferRef": {
+        "additionalProperties": false,
+        "description": "Which suggestion: its three values as the list gave them.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ThresholdKey"
+          },
+          "made_at": {
+            "format": "date-time",
+            "title": "Made At",
+            "type": "string"
+          },
+          "value": {
+            "exclusiveMinimum": 0,
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "made_at",
+          "value"
+        ],
+        "title": "ThresholdOfferRef",
+        "type": "object"
+      },
+      "ThresholdWarning": {
+        "description": "What to look at before accepting (the engine's ``WARN_*`` that a suggestion can carry, and ours).",
+        "enum": [
+          "first_max_hr",
+          "single_activity",
+          "possible_hr_spike",
+          "short_hr_window",
+          "cadence_lock_nearby",
+          "gpx_altitude",
+          "accept_with_max_hr"
+        ],
+        "title": "ThresholdWarning",
+        "type": "string"
+      },
+      "ThresholdValueIn": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ThresholdKey"
+          },
+          "value": {
+            "exclusiveMinimum": 0,
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "title": "ThresholdValueIn",
+        "type": "object"
+      },
+      "ThresholdValuesIn": {
+        "additionalProperties": false,
+        "description": "Values typed in, in one change: those that belong together (a threshold heart rate and its max) are\nchecked together. ``since``: the day in his home zone they count from; null: all his past workouts.",
+        "properties": {
+          "since": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/ThresholdValueIn"
+            },
+            "maxItems": 12,
+            "minItems": 1,
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "since",
+          "values"
+        ],
+        "title": "ThresholdValuesIn",
+        "type": "object"
+      },
+      "ThresholdAcceptIn": {
+        "additionalProperties": false,
+        "description": "One suggestion, or a threshold heart rate with the max it needs.",
+        "properties": {
+          "offers": {
+            "$ref": "#/components/schemas/ThresholdOffers"
+          },
+          "accept": {
+            "items": {
+              "$ref": "#/components/schemas/ThresholdOfferRef"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Accept",
+            "type": "array"
+          }
+        },
+        "required": [
+          "offers",
+          "accept"
+        ],
+        "title": "ThresholdAcceptIn",
+        "type": "object"
+      },
+      "ThresholdDismissIn": {
+        "additionalProperties": false,
+        "properties": {
+          "offers": {
+            "$ref": "#/components/schemas/ThresholdOffers"
+          },
+          "dismiss": {
+            "$ref": "#/components/schemas/ThresholdOfferRef"
+          }
+        },
+        "required": [
+          "offers",
+          "dismiss"
+        ],
+        "title": "ThresholdDismissIn",
         "type": "object"
       }
     }

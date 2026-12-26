@@ -20,7 +20,7 @@ import { Button } from '../catalyst/button'
 import { Field, Label } from '../catalyst/fieldset'
 import { Heading } from '../catalyst/heading'
 import { Select } from '../catalyst/select'
-import { Text } from '../catalyst/text'
+import { Text, TextLink } from '../catalyst/text'
 import { COLOURS } from '../chart/colours'
 import { buildingUp, formAxis, modelSettledFrom, stepDay } from '../chart/fitnessSeries'
 import { formatDay, type Day } from '../format/units'
@@ -114,7 +114,8 @@ export default function Fitness() {
         Fitness is the average daily load of about the last six weeks, fatigue of about the last week, recent days
         counting more. Form is how fresh a day starts: the day before&apos;s fitness minus its fatigue. A sport&apos;s
         form is a percentage of its fitness and counts the other sports in part, so it is shown next to its usual
-        level; the classic number counts every sport in full, and its usual level is 0.
+        level; the classic number counts every sport in full, and its usual level is 0. The load is worked out
+        against <TextLink href="/thresholds" data-to-thresholds="">your thresholds</TextLink>.
       </Text>
 
       <div className="mt-6 flex flex-wrap items-end gap-x-6 gap-y-4">

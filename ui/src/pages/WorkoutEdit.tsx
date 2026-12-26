@@ -9,7 +9,8 @@
 //
 // Page fixes: an empty name or rating says what it gives (`nameHint`, `ratingHint`), and shows it in the empty
 // field: the title the workout came with, the list's rating. While the form is open the page never reloads by
-// itself (`holdReloads`): only a save that meets an unreachable server still does.
+// itself (`holdReloads`), and a save that meets an unreachable server says that nothing was saved: what is typed
+// stays, and Save can be pressed again (`SaveProblem`).
 import { PencilSquareIcon } from '@heroicons/react/16/solid'
 import { useEffect, useState, type FormEvent } from 'react'
 import { holdReloads } from '../api/client'
@@ -21,7 +22,7 @@ import { Input } from '../catalyst/input'
 import { Select } from '../catalyst/select'
 import { SPORTS, type Sport } from '../sport'
 import { MESSAGES, NAME_MAX, fieldErrors, isFormProblem, nameHint, ratingHint, rpeOf, rpeText, saveProblemText, type FieldName } from './editFields'
-import { Problem } from './Problem'
+import { SaveProblem } from './Problem'
 
 export function WorkoutEdit({ found }: { found: WorkoutDetail }) {
   const id = found.workout.id
@@ -96,7 +97,7 @@ export function WorkoutEdit({ found }: { found: WorkoutDetail }) {
                 {shown('rpe')}
               </Field>
             </FieldGroup>
-            {other && <div className="mt-6"><Problem error={save.error} what={saveProblemText(save.error)} /></div>}
+            {other && <div className="mt-6"><SaveProblem error={save.error} what={saveProblemText(save.error)} /></div>}
           </DialogBody>
           <DialogActions>
             <Button plain onClick={() => setOpen(false)}>Cancel</Button>

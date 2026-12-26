@@ -9,6 +9,8 @@
 import { Button } from '../catalyst/button'
 import { ApiError, ServerUnreachable } from '../api/client'
 
+const RED = 'text-base/6 text-red-700 sm:text-sm/6 dark:text-red-400'
+
 export function Problem({ error, retry, what: words = null }: { error: unknown; retry?: () => void; what?: string | null }) {
   let what = 'Something went wrong.'
   if (error instanceof ServerUnreachable && error.offline) {
@@ -21,11 +23,39 @@ export function Problem({ error, retry, what: words = null }: { error: unknown; 
   return (
     <div role="alert" data-problem={error instanceof ServerUnreachable && error.offline ? 'offline' : 'error'}
       data-problem-code={error instanceof ApiError ? error.code : undefined}>
-      <p data-slot="text" className="text-base/6 text-red-700 sm:text-sm/6 dark:text-red-400">{what}</p>
+      <p data-slot="text" className={RED}>{what}</p>
       {retry && error instanceof ServerUnreachable && (
         <Button outline className="mt-3" onClick={retry}>
           Try again
         </Button>
+      )}
+    </div>
+  )
+}
+
+/** What a form (or a button) shows when its save didn't go through. A server that can't be reached never reloads the
+ * page (client.ts): the page says that nothing was saved, and what was typed is still in the form. `again` is the
+ * button to press again. An expired login is renewed in another tab (Cloudflare's login page needs a page of its
+ * own; the cookie it sets is this tab's too). An answer of the API is the page's `Problem`, in the page's words. */
+export function SaveProblem({ error, what = null, again = 'Save', typed = true }: {
+  error: unknown; what?: string | null; again?: string; typed?: boolean
+}) {
+  if (!(error instanceof ServerUnreachable)) return <Problem error={error} what={what} />
+  const kept = typed ? ' What you typed is still here.' : ''
+  return (
+    <div role="alert" data-save-failed={error.offline ? 'offline' : error.login ? 'login' : 'unreachable'}>
+      {error.offline ? (
+        <p className={RED}>Not saved: this device is offline.{kept} Press {again} again once it is back online.</p>
+      ) : error.login ? (
+        <p className={RED}>
+          Not saved: your login ran out.{kept}{' '}
+          <a href="/" target="_blank" rel="noopener" className="font-medium underline">Log in again in a new tab</a>,
+          then come back and press {again} again.
+        </p>
+      ) : (
+        <p className={RED}>
+          Not saved: the server can&apos;t be reached right now ({error.reason}).{kept} Press {again} again in a moment.
+        </p>
       )}
     </div>
   )

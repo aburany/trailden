@@ -86,6 +86,14 @@
 // year choices, the totals paged back to the first workout's week; a left-out run listed when its sport is chosen; and
 // each page kept as it is, with the open edit form and its text, when the refresh after a recompute fails.
 //
+// The thresholds page: with nothing set, its suggestions with their reasons, links and warnings (a first max heart rate
+// always says that it may be too low), nothing to tick and no "accept all"; one accepted (that one only), one put off;
+// values typed in (a pace as 4:35, all past workouts, a day), refused at their field, a threshold heart rate over its
+// max said while it is typed; the load worked out again and the pages asked again, the swims' too once a threshold
+// swim pace is set; a slip removed; a max that a threshold needs not removed. And **every form's save that doesn't get
+// through** (a tunnel's error page, an expired login, no answer): the page is not loaded again, says that nothing was
+// saved, keeps what is typed, and saves it when Save is pressed again.
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles] [--only STEP,STEP]
 //
 // TRAILDEN_PYTHON, when set, is the Python every process it starts runs with (default: the repo's .venv); it must
@@ -346,6 +354,7 @@ async function watch(context, base, where) {
   context.on('response', (response) => {
     const url = new URL(response.url())
     if (url.origin !== origin) return
+    if (response.status() === 204) noContent.add(response.request())
     if (response.status() < 400) {
       if (response.request().resourceType() === 'document') policyChecks.push(checkPolicy(response, where, 'the shell'))
       else if (url.pathname.endsWith('.mjs')) policyChecks.push(checkPolicy(response, where, 'the map worker'))
@@ -357,6 +366,8 @@ async function watch(context, base, where) {
   context.on('requestfailed', (request) => {
     const url = new URL(request.url())
     if (url.origin !== origin) return
+    // Refused by the check on purpose (saveThatFails), or a 204: no body to read, which Chromium reports as aborted.
+    if (refusedByCheck.has(request) || noContent.has(request)) return
     // A module script answered with the 404 a step asks for is also reported as aborted by Chromium.
     if (expected.some((e) => e.status === 404 && e.path === url.pathname)) return
     if (expectedAborts.has(url.pathname) && request.failure()?.errorText === 'net::ERR_ABORTED') {
@@ -430,6 +441,9 @@ async function shotHere(page, screens, size, name) {
 const underWay = new WeakMap()
 // Calls cancelled by a page load the check itself started (go): not failures of the app.
 const cancelledByCheck = new WeakSet()
+// Calls the check let fail with no answer (saveThatFails), and answers without a body.
+const refusedByCheck = new WeakSet()
+const noContent = new WeakSet()
 // The step that runs now (`step`): a console error names it.
 let currentStep = ''
 
@@ -855,6 +869,250 @@ async function serverAway(page, during) {
   }
 }
 
+// How a save can fail to get through: no answer at all, a tunnel's error page, an expired login (Cloudflare Access
+// answers a script's call with a 401).
+const FAILURES = {
+  unreachable: (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<!doctype html><title>502 Bad Gateway</title>' }),
+  login: (route) => route.fulfill({ status: 401, contentType: 'text/html', body: '' }),
+  offline: (route) => route.abort('failed'),
+}
+
+/** A save (`press`) while every call to the app fails one way: the page is never loaded again, says that nothing was
+ * saved, `kept()` still holds, and nothing typed is in the address or the browser's storage. The time of the last
+ * reload is taken away first, so the guard against a second reload can't be what holds it back. */
+async function saveThatFails(page, how, press, kept, what) {
+  let loads = 0
+  let refused = 0
+  const counted = (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1
+  }
+  const calls = (url) => url.pathname.startsWith('/api/v1/')
+  const refuse = (route) => {
+    refused += 1
+    refusedByCheck.add(route.request())
+    expected.push({ status: how === 'login' ? 401 : 502, path: new URL(route.request().url()).pathname })
+    return FAILURES[how](route)
+  }
+  const address = page.url()
+  await page.evaluate(() => sessionStorage.clear())
+  page.on('request', counted)
+  await page.route(calls, refuse)
+  expectedConsole = [/Failed to load resource: net::ERR_FAILED/]
+  try {
+    await press()
+    // Chromium itself still says it is online when a call fails: "unreachable" for both.
+    await seen(page, `[data-save-failed="${how === 'login' ? 'login' : 'unreachable'}"]`, `${what}: the failed save said`)
+    await page.waitForTimeout(500)
+    if (refused === 0) throw new Error(`${what}: no call was refused`)
+    if (loads !== 0) throw new Error(`${what}: a failed save (${how}) loaded the page again`)
+    if (page.url() !== address) throw new Error(`${what}: a failed save (${how}) changed the address`)
+    if (!(await kept())) throw new Error(`${what}: what was typed was lost (${how})`)
+    const stored = await page.evaluate(() => JSON.stringify([{ ...sessionStorage }, { ...localStorage }]))
+    if (stored !== '[{},{}]') throw new Error(`${what}: something was kept in the browser`)
+  } finally {
+    page.off('request', counted)
+    await page.unroute(calls, refuse)
+    await page.waitForTimeout(300)
+    expected = []
+    expectedConsole = []
+  }
+}
+
+/** Every form keeps what is typed when its save doesn't get through, and saves it when Save is pressed again. */
+async function savesThatFail(page, size, screens) {
+  fixture('clear')
+  // The edit form of a workout.
+  await openWorkout(page, extras.strength)
+  const name = 'Typed while the server was away'
+  const form = await openEdit(page, name, '', '6,5')
+  const typed = async () => (await form.locator('input[name="name"]').inputValue()) === name
+    && (await form.locator('input[name="rpe"]').inputValue()) === '6,5'
+  for (const how of Object.keys(FAILURES)) {
+    await saveThatFails(page, how, () => form.locator('[data-edit-save]').click(), typed, 'the edit form')
+    if (how === 'login') {
+      const link = form.locator('[data-save-failed="login"] a')
+      const said = [await link.getAttribute('href'), await link.getAttribute('target'), await link.getAttribute('rel')]
+      if (said.join() !== '/,_blank,noopener') throw new Error(`the login link: ${said}`)
+      await shotHere(page, screens, size, 'save-failed-login')
+    }
+  }
+  await form.locator('[data-edit-save]').click()
+  await form.waitFor({ state: 'detached' })
+  await page.locator('[data-workout-name]').getByText(name, { exact: true }).waitFor()
+  const back = await openEdit(page, '', '', '')
+  await back.locator('[data-edit-save]').click()
+  await back.waitFor({ state: 'detached' })
+  fixture('work')
+  // The home zone.
+  await go(page, '/settings')
+  const zone = page.locator('input[name="home_zone"]')
+  await page.waitForFunction(() => document.querySelector('input[name="home_zone"]')?.value !== '')
+  await zone.fill('Europe/Lisbon')
+  for (const how of Object.keys(FAILURES)) {
+    await saveThatFails(page, how, () => page.getByRole('button', { name: 'Save' }).click(),
+      async () => (await zone.inputValue()) === 'Europe/Lisbon', 'the home zone')
+  }
+  await shot(page, screens, size, 'save-failed-settings')
+  for (const again of ['Europe/Lisbon', 'Europe/Budapest']) {
+    await zone.fill(again)
+    await page.getByRole('button', { name: 'Save' }).click()
+    await page.locator(`[data-saved="${again}"]`).waitFor()
+  }
+  fixture('clear')
+}
+
+/** The thresholds page: with nothing set, the first values it suggests with their reasons and warnings, none
+ * accepted by itself; one accepted, one put off, the max heart rate's first-value warning; values typed in with
+ * their refusals, a day, all past workouts; the load worked out again and every page's data asked again; a value
+ * removed, and one that can't be; and a save that fails. */
+async function thresholdsPage(page, size, screens) {
+  const facts = () => JSON.parse(fixture('threshold-facts').trim().split('\n').at(-1))
+  const taken = fixture('thresholds-bare').trim().split('\n').at(-1)
+  const card = (key) => page.locator(`[data-threshold="${key}"]`)
+  const text = async (where) => (await where.innerText()).replace(/\s+/g, ' ')
+  const says = async (where, wanted, what) => {
+    const found = await text(where)
+    if (!found.includes(wanted)) throw new Error(`${what}: "${wanted}" is not in "${found.slice(0, 200)}"`)
+  }
+  const updated = async () => {
+    await page.locator('[data-freshness="pending"]').waitFor({ timeout: 20_000 })
+    fixture('work')
+    await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 })
+  }
+  try {
+    const before = facts()
+    if (before.stored.length !== 0 || before.open.length === 0 || before.steps === 0) throw new Error(`the start: ${JSON.stringify(before)}`)
+    // Reached from the settings and from the form chart.
+    for (const from of ['/settings', '/fitness']) {
+      await go(page, from)
+      await page.locator('[data-to-thresholds]').click()
+      await seen(page, '[data-thresholds-page]', `the thresholds page from ${from}`)
+    }
+    await seen(page, '[data-offers="open"] [data-offer]', 'the open suggestions')
+    const open = await attributes(page, '[data-offers="open"] [data-offer]', 'data-offer')
+    if (open.join() !== before.open.join()) throw new Error(`the open suggestions: ${open}, not ${before.open}`)
+    await seen(page, '[data-offers="steps"]', 'the steps of the past')
+    const steps = await page.locator('[data-offers="steps"]').getAttribute('data-offers-count')
+    if (Number(steps) !== before.steps) throw new Error(`${steps} steps, not ${before.steps}`)
+    if ((await page.locator('main input').count()) !== 0) throw new Error('something can be ticked or typed before a button is pressed')
+    if (/accept all/i.test(await text(page.locator('main')))) throw new Error('there is an "accept all"')
+    await says(card('ride.ftp'), 'Not set', 'the FTP')
+    await says(card('athlete.resting_hr'), 'A guess', 'the resting heart rate')
+    // Every first max heart rate says that it may be too low, in both lists; every suggestion has a link to why.
+    const unsaid = await page.evaluate(() => [...document.querySelectorAll('[data-offer$=".max_hr"]')]
+      .filter((offer) => offer.querySelector('[data-warning="first_max_hr"]') === null).length)
+    const maxes = await page.locator('[data-offer$=".max_hr"]').count()
+    if (maxes === 0 || unsaid !== 0) throw new Error(`${unsaid} of ${maxes} max heart rates without the warning`)
+    const unlinked = await page.evaluate(() => [...document.querySelectorAll('[data-offer]')]
+      .filter((offer) => offer.querySelector('a[data-evidence]') === null).length)
+    if (unlinked !== 0) throw new Error(`${unlinked} suggestions without a workout to look at`)
+    // A value of today that would take the place of the smaller ones of the past says so.
+    await seen(page, '[data-offers="open"] [data-offer="ride.ftp"] [data-hides-steps]', 'the steps it would hide, said')
+    await noSidewaysScroll(page, 'the thresholds page')
+    await shot(page, screens, size, 'thresholds-suggested')
+
+    // One accepted: that value alone, and the list made again.
+    const first = open.find((key) => !key.endsWith('_hr'))
+    const offer = page.locator(`[data-offers="open"] [data-offer="${first}"]`)
+    const value = await offer.locator('[data-offer-value]').innerText()
+    await offer.locator('[data-accept]').click()
+    await seen(page, '[data-said]', 'the accepted value said')
+    await seen(page, `[data-threshold="${first}"][data-source="accepted"]`, 'the accepted value in force')
+    await says(card(first), value, 'the accepted value')
+    await seen(page, `[data-offers="open"] [data-offer="${first}"]`, 'the accepted suggestion gone', { state: 'detached' })
+    if (facts().stored.length !== 1) throw new Error('more than the accepted value was stored')
+    await shot(page, screens, size, 'thresholds-accepted')
+    await updated()
+    // One put off: gone, nothing stored.
+    const other = (await attributes(page, '[data-offers="open"] [data-offer]', 'data-offer'))[0]
+    await page.locator(`[data-offers="open"] [data-dismiss="${other}"]`).click()
+    await seen(page, `[data-offers="open"] [data-offer="${other}"]`, 'the suggestion put off gone', { state: 'detached' })
+    if (facts().stored.length !== 1) throw new Error('a suggestion put off stored a value')
+
+    // Typed in: refusals at their field, then a pace and two heart rates for all past workouts.
+    const form = page.locator('[data-form="thresholds"]')
+    const field = (key) => form.locator(`input[name="${key}"]`)
+    const save = () => form.locator('[data-thresholds-save]').click()
+    await page.locator('[data-change="run"]').click()
+    await form.waitFor()
+    await save()
+    await seen(page, '[data-nothing-typed]', 'nothing filled in, said')
+    await field('run.critical_speed').fill('4.35')
+    await save()
+    await seen(page, '[data-refused="run.critical_speed"]', 'a pace that is none, said')
+    await field('run.critical_speed').fill('0:35')
+    expected = [{ status: 422, path: '/api/v1/thresholds/entries' }]
+    await save()
+    await page.locator('[data-refused="run.critical_speed"]').getByText('Between 2:00 and 15:00').waitFor()
+    await field('run.critical_speed').fill('')
+    await field('run.threshold_hr').fill('185')
+    await field('run.max_hr').fill('180')
+    await seen(page, '[data-clash]', 'the clash of the two heart rates, said while typed')
+    await save()
+    await seen(page, '[data-refused="run.threshold_hr"]', 'the refused threshold heart rate')
+    await shotHere(page, screens, size, 'thresholds-form-refused')
+    expected = []
+    await field('run.critical_speed').fill('4:35')
+    await field('run.threshold_hr').fill('172')
+    await field('run.max_hr').fill('192')
+    await seen(page, '[data-clash]', 'no clash any more', { state: 'detached' })
+    await form.locator('[data-from="all"]').click()
+    const kept = async () => (await field('run.critical_speed').inputValue()) === '4:35' && (await field('run.max_hr').inputValue()) === '192'
+    for (const how of Object.keys(FAILURES)) await saveThatFails(page, how, save, kept, 'the thresholds form')
+    await shotHere(page, screens, size, 'thresholds-form-not-saved')
+    if (facts().stored.length !== 1) throw new Error('a save that failed stored a value')
+    await save()
+    await form.waitFor({ state: 'detached' })
+    await says(card('run.critical_speed'), '4:35 /km Typed in, for all your past workouts', 'the pace')
+    await says(card('run.max_hr'), '192 bpm', 'the max heart rate')
+    await says(card('swim.max_hr'), 'The same as for running', 'the swim\'s max')
+    await updated()
+    // The threshold swim pace moves the swims' load.
+    if (facts().swims.includes('swim_pace')) throw new Error('a swim\'s load came from its pace with no threshold pace')
+    await page.locator('[data-change="swim"]').click()
+    await field('swim.css').fill('1:27')
+    await form.locator('[data-from="all"]').click()
+    await save()
+    await form.waitFor({ state: 'detached' })
+    await updated()
+    if (!facts().swims.includes('swim_pace')) throw new Error('no swim\'s load comes from its pace after a threshold pace')
+    // A slip for a day, and its removal.
+    await page.locator('[data-change="run"]').click()
+    await field('run.max_hr').fill('219')
+    const day = daysBefore(todayInBudapest(), 20)
+    await form.locator('input[name="since"]').fill(day)
+    await shotHere(page, screens, size, 'thresholds-form')
+    await save()
+    await form.waitFor({ state: 'detached' })
+    await says(card('run.max_hr'), '219 bpm', 'the slip')
+    await card('run.max_hr').locator('summary').click()
+    const slips = card('run.max_hr').locator('[data-entry]')
+    if ((await slips.count()) !== 2) throw new Error('the history does not hold two values')
+    await shot(page, screens, size, 'thresholds-history')
+    await slips.nth(1).locator('[data-remove]').click()
+    await page.locator('[data-remove-confirm]').click()
+    await page.locator('[data-remove-confirm]').waitFor({ state: 'detached' })
+    await says(card('run.max_hr'), '192 bpm', 'the value before the slip')
+    // The max that the threshold heart rate needs stays.
+    const entry = await card('run.max_hr').locator('[data-remove]').getAttribute('data-remove')
+    expected = [{ status: 409, path: `/api/v1/thresholds/entries/${entry}` }]
+    await card('run.max_hr').locator('[data-remove]').click()
+    await page.locator('[data-remove-confirm]').click()
+    await page.locator('[data-problem-code="max_needed"]').waitFor()
+    await shotHere(page, screens, size, 'thresholds-max-needed')
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await page.locator('[data-remove-confirm]').waitFor({ state: 'detached' })
+    expected = []
+    await updated()
+    await noSidewaysScroll(page, 'the thresholds page with values')
+    await shot(page, screens, size, 'thresholds')
+    notes.push(`${size}: thresholds: ${open.length} suggestions and ${steps} steps shown, ${maxes} max heart rates with their warning; now stored ${facts().stored.length}`)
+  } finally {
+    expected = []
+    fixture('thresholds-restore', taken)
+  }
+}
+
 /** Page fixes, C4: something waits while a page is open, it clears, the page asks for its data again and the server
  * can't be reached. The page stays, says so, and is never loaded again; an open edit form keeps its text. "Try
  * again" once the server is back takes the notice away. */
@@ -911,6 +1169,7 @@ async function refreshThatFails(page, size, screens) {
     ['/records', '[data-record-entry]', '[data-problem]'],
     ['/fitness', '[data-chart="ready"]', '[data-problem]'],
     ['/settings', 'input[name="home_zone"]', NOTICE],
+    ['/thresholds', '[data-threshold="ride.ftp"]', NOTICE],
   ]) {
     await waiting(path, shown)
     await ended(path, shown, problem)
@@ -2642,6 +2901,8 @@ async function walk(browser, base, size, screens) {
     await shot(page, screens, size, 'settings')
     fixture('clear') // a zone change marks the fitness rows: the later pages' notice stays out of the way
   })
+  await step('saves that fail', () => savesThatFail(page, size, screens))
+  await step('thresholds', () => thresholdsPage(page, size, screens))
   for (const name of PLACEHOLDERS) {
     await step(name, async () => {
       await go(page, `/${name}`)
@@ -2794,6 +3055,14 @@ async function noWorkouts(browser, base, screens) {
       await page.locator('[data-empty="heatmap"]').waitFor()
       if ((await page.locator('[data-map]').count()) !== 0) throw new Error('the heatmap without workouts shows a map')
       await shot(page, screens, size, 'heatmap-empty')
+      // Values can be typed in before the first workout; there is nothing to suggest, and no list of the past.
+      await go(page, '/thresholds')
+      await page.locator('[data-offers="open"][data-offers-count="0"]').waitFor()
+      await page.locator('[data-threshold="ride.ftp"][data-source="none"]').waitFor()
+      if ((await page.locator('#steps-heading').count()) !== 0) throw new Error('steps of the past without workouts')
+      await page.locator('[data-change="run"]').click()
+      await page.locator('[data-form="thresholds"]').waitFor()
+      await shotHere(page, screens, size, 'thresholds-empty')
     } catch (error) {
       fail(where, error.message.split('\n')[0])
     }
@@ -2961,5 +3230,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; and every form\'s text kept, with no reload, when its save doesn\'t get through')
 }

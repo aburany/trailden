@@ -388,6 +388,123 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/thresholds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Thresholds Page */
+        get: operations["thresholds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/thresholds/offers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Threshold Offers
+         * @description One list of suggestions, made from the workouts as they are now.
+         */
+        get: operations["threshold_offers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/thresholds/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Thresholds
+         * @description Stores values typed in, in one change; answers the page's values.
+         */
+        post: operations["set_thresholds"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/thresholds/entries/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Threshold
+         * @description Takes one value back: the one before it counts again. Answers the page's values.
+         */
+        delete: operations["remove_threshold"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/thresholds/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Threshold
+         * @description Accepts one suggestion, or a threshold heart rate with the max it needs; answers the page's values.
+         */
+        post: operations["accept_threshold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/thresholds/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss Threshold
+         * @description Says no to one suggestion for 90 days. No threshold and no load changes.
+         */
+        post: operations["dismiss_threshold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1417,6 +1534,218 @@ export interface components {
             year?: number | null;
             sport?: components["schemas"]["Sport"] | null;
         };
+        /**
+         * ThresholdConfidence
+         * @enum {string}
+         */
+        ThresholdConfidence: "high" | "medium" | "low";
+        /** ThresholdInForce */
+        ThresholdInForce: {
+            /** Value */
+            value: number;
+            source: components["schemas"]["ThresholdSource"];
+            confidence: components["schemas"]["ThresholdConfidence"];
+            /** Since */
+            since: string | null;
+            /** Back Dated */
+            back_dated: boolean;
+        };
+        /**
+         * ThresholdKey
+         * @description The values the load is worked out with (the engine's ``ALL_KEYS``, in its order; a test holds the two
+         *     equal). In SI units: W, m/s, beats per minute.
+         * @enum {string}
+         */
+        ThresholdKey: "ride.ftp" | "run.critical_speed" | "swim.css" | "athlete.resting_hr" | "run.threshold_hr" | "run.max_hr" | "ride.threshold_hr" | "ride.max_hr" | "swim.threshold_hr" | "swim.max_hr" | "other.threshold_hr" | "other.max_hr";
+        /**
+         * ThresholdSource
+         * @description Where a value in force came from (``thresholds_read.Source``).
+         * @enum {string}
+         */
+        ThresholdSource: "typed" | "accepted" | "copied_from_run" | "copied_from_ride" | "assumed";
+        /**
+         * ThresholdStored
+         * @description One value he typed in or accepted.
+         */
+        ThresholdStored: {
+            /** Id */
+            id: number;
+            /** Value */
+            value: number;
+            /** Since */
+            since: string | null;
+            /** Accepted */
+            accepted: boolean;
+            confidence: components["schemas"]["ThresholdConfidence"];
+            /** Back Dated */
+            back_dated: boolean;
+            /** Made On */
+            made_on: string | null;
+        };
+        /** ThresholdValues */
+        ThresholdValues: {
+            key: components["schemas"]["ThresholdKey"];
+            /** Low */
+            low: number;
+            /** High */
+            high: number;
+            in_force: components["schemas"]["ThresholdInForce"] | null;
+            /** Entries */
+            entries: components["schemas"]["ThresholdStored"][];
+        };
+        /** Thresholds */
+        Thresholds: {
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            /** Keys */
+            keys: components["schemas"]["ThresholdValues"][];
+        };
+        /**
+         * ThresholdOffers
+         * @description The two lists of suggestions (``thresholds.Offers``).
+         * @enum {string}
+         */
+        ThresholdOffers: "open" | "steps";
+        /**
+         * ThresholdBasis
+         * @description How a suggested value was worked out (the engine's ``BASIS_*`` of a suggestion).
+         * @enum {string}
+         */
+        ThresholdBasis: "best_20min_power_x095" | "critical_speed_2param_3to20min" | "best_20min_speed_x095" | "best_20min_hr_x095" | "robust_max_5s_hr";
+        /**
+         * ThresholdEvidence
+         * @description A workout a suggestion rests on, with the numbers that count (null: not of this workout, or not what
+         *     this value rests on).
+         */
+        ThresholdEvidence: {
+            /** Workout Id */
+            workout_id: number | null;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            sport: components["schemas"]["Sport"];
+            /** Hard */
+            hard: boolean;
+            /** Best 20Min Power W */
+            best_20min_power_w: number | null;
+            /** Best 20Min Hr Bpm */
+            best_20min_hr_bpm: number | null;
+            /** Best Hr Bpm */
+            best_hr_bpm: number | null;
+            /** Best Hr Window S */
+            best_hr_window_s: number | null;
+            /** Peak 5S Hr Bpm */
+            peak_5s_hr_bpm: number | null;
+            /** Best 3Min Speed Mps */
+            best_3min_speed_mps: number | null;
+            /** Best 5Min Speed Mps */
+            best_5min_speed_mps: number | null;
+            /** Best 10Min Speed Mps */
+            best_10min_speed_mps: number | null;
+            /** Best 20Min Speed Mps */
+            best_20min_speed_mps: number | null;
+        };
+        /**
+         * ThresholdOffer
+         * @description A suggestion. It changes nothing until he accepts it.
+         */
+        ThresholdOffer: {
+            key: components["schemas"]["ThresholdKey"];
+            /**
+             * Made At
+             * Format: date-time
+             */
+            made_at: string;
+            /** Value */
+            value: number;
+            /**
+             * Made On
+             * Format: date
+             */
+            made_on: string;
+            /**
+             * Since
+             * Format: date
+             */
+            since: string;
+            /** Back Dated */
+            back_dated: boolean;
+            /** In Force */
+            in_force: number | null;
+            /** Step Before */
+            step_before: number | null;
+            confidence: components["schemas"]["ThresholdConfidence"];
+            basis: components["schemas"]["ThresholdBasis"] | null;
+            /** Warnings */
+            warnings: components["schemas"]["ThresholdWarning"][];
+            needs: components["schemas"]["ThresholdOfferRef"] | null;
+            /** Fits */
+            fits: boolean;
+            /** Evidence */
+            evidence: components["schemas"]["ThresholdEvidence"][];
+        };
+        /** ThresholdOfferList */
+        ThresholdOfferList: {
+            offers: components["schemas"]["ThresholdOffers"];
+            /** Items */
+            items: components["schemas"]["ThresholdOffer"][];
+        };
+        /**
+         * ThresholdOfferRef
+         * @description Which suggestion: its three values as the list gave them.
+         */
+        ThresholdOfferRef: {
+            key: components["schemas"]["ThresholdKey"];
+            /**
+             * Made At
+             * Format: date-time
+             */
+            made_at: string;
+            /** Value */
+            value: number;
+        };
+        /**
+         * ThresholdWarning
+         * @description What to look at before accepting (the engine's ``WARN_*`` that a suggestion can carry, and ours).
+         * @enum {string}
+         */
+        ThresholdWarning: "first_max_hr" | "single_activity" | "possible_hr_spike" | "short_hr_window" | "cadence_lock_nearby" | "gpx_altitude" | "accept_with_max_hr";
+        /** ThresholdValueIn */
+        ThresholdValueIn: {
+            key: components["schemas"]["ThresholdKey"];
+            /** Value */
+            value: number;
+        };
+        /**
+         * ThresholdValuesIn
+         * @description Values typed in, in one change: those that belong together (a threshold heart rate and its max) are
+         *     checked together. ``since``: the day in his home zone they count from; null: all his past workouts.
+         */
+        ThresholdValuesIn: {
+            /** Since */
+            since: string | null;
+            /** Values */
+            values: components["schemas"]["ThresholdValueIn"][];
+        };
+        /**
+         * ThresholdAcceptIn
+         * @description One suggestion, or a threshold heart rate with the max it needs.
+         */
+        ThresholdAcceptIn: {
+            offers: components["schemas"]["ThresholdOffers"];
+            /** Accept */
+            accept: components["schemas"]["ThresholdOfferRef"][];
+        };
+        /** ThresholdDismissIn */
+        ThresholdDismissIn: {
+            offers: components["schemas"]["ThresholdOffers"];
+            dismiss: components["schemas"]["ThresholdOfferRef"];
+        };
     };
     responses: never;
     parameters: never;
@@ -2376,6 +2705,339 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    thresholds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thresholds"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    threshold_offers: {
+        parameters: {
+            query: {
+                /** @description The two lists of suggestions (``thresholds.Offers``). */
+                offers: "open" | "steps";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThresholdOfferList"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    set_thresholds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThresholdValuesIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thresholds"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    remove_threshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thresholds"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    accept_threshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThresholdAcceptIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thresholds"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    dismiss_threshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThresholdDismissIn"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

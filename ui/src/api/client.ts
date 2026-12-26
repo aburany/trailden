@@ -13,8 +13,12 @@
 // (`{ background: true }`: a poll asking again for an answer the page already shows, review of 7b, M2): an
 // unreachable server is then a plain ServerUnreachable, the page keeps the answer it has and the next tick
 // asks again; one tunnel error page during a poll must not reload the tab (and lose what is typed in a
-// dialog). The page's own calls (a page load, a save) still reload; while an edit form is open, only a save
-// (`holdReloads`, page fixes C4). Never an empty list. Every other error is
+// dialog). **And never for a save** (any unsafe call, and the `me` it asks its token from): a reload would throw
+// away what was typed and look as if it was saved. The page stays, says that nothing was saved, and Save can be
+// pressed again (`SaveProblem`, pages/Problem.tsx). An expired login (`login` on the error) is renewed by opening
+// the app in another tab: the cookies are the browser's, so the save in this one then goes through. Only a
+// page's own first question still reloads, and not while a form holds typed text (`holdReloads`, page fixes
+// C4). Never an empty list. Every other error is
 // an ApiError with the API's fixed `code`. A call made with a `signal` that the page then aborts (a stale request:
 // heatmap round 2's detailed lines while the map moves on) fails with the browser's own AbortError, never as an
 // unreachable server: nothing is reloaded or shown for it.
@@ -45,18 +49,20 @@ export class ApiError extends Error {
   }
 }
 
-/** The server can't be read right now (the login ran out, an update, no network), and the page is not being
- * reloaded for it: it was reloaded once in the last minute, the browser is offline (`offline`), or the page is
- * leaving. */
+/** The server can't be read right now (the login ran out: `login`; an update, no network), and the page is not
+ * being reloaded for it: the call was a save or a poll, the page was reloaded once in the last minute, the browser
+ * is offline (`offline`), or the page is leaving. */
 export class ServerUnreachable extends Error {
   readonly reason: string
   readonly offline: boolean
+  readonly login: boolean
 
-  constructor(reason: string, offline = false) {
+  constructor(reason: string, { offline = false, login = false }: { offline?: boolean; login?: boolean } = {}) {
     super(`server unreachable: ${reason}`)
     this.name = 'ServerUnreachable'
     this.reason = reason
     this.offline = offline
+    this.login = login
   }
 }
 
@@ -142,8 +148,8 @@ export type RequestOptions = { background?: boolean; signal?: AbortSignal }
 let held = 0 // forms open right now that hold what is typed (holdReloads)
 
 /** While a form is open that holds what the athlete typed: no question of the page reloads it (page fixes, C4),
- * also not one whose first answer is still to come. Returns the release. The save itself (an unsafe call) still
- * reloads: an expired login is renewed only by loading the page. */
+ * also not one whose first answer is still to come. Returns the release. (A save never reloads the page, with or
+ * without this.) */
 export function holdReloads(): () => void {
   held += 1
   let released = false
@@ -153,16 +159,20 @@ export function holdReloads(): () => void {
   }
 }
 
+const LOGIN_RAN_OUT = 'the login ran out'
+
 function unreachable(reason: string, options: RequestOptions, method: string): never {
   if (leaving) throw new ServerUnreachable(reason)
-  if (isOffline()) throw new ServerUnreachable(reason, true)
-  if (options.background !== true && !(held > 0 && SAFE.has(method))) reloadOnce(reason)
-  throw new ServerUnreachable(reason)
+  if (isOffline()) throw new ServerUnreachable(reason, { offline: true })
+  // A save never reloads (what is typed would be gone), nor does a poll, nor anything while a form is open.
+  if (SAFE.has(method) && options.background !== true && held === 0) reloadOnce(reason)
+  throw new ServerUnreachable(reason, { login: reason === LOGIN_RAN_OUT })
 }
 
+/** The token for a save. Asked from `me` in the background: this question is part of the save. */
 async function token(): Promise<string> {
   if (csrfToken === null) {
-    const me = await request<{ csrf_token: string }>('GET', '/api/v1/me')
+    const me = await request<{ csrf_token: string }>('GET', '/api/v1/me', undefined, { background: true })
     csrfToken = me.csrf_token
   }
   return csrfToken
@@ -184,7 +194,7 @@ async function send<T>(method: string, path: string, body: unknown, options: Req
     if (options.signal?.aborted === true) throw error // cancelled by the page: not the server's doing
     return unreachable('no answer from the server', options, method)
   }
-  if (response.status === 401) return unreachable('the login ran out', options, method)
+  if (response.status === 401) return unreachable(LOGIN_RAN_OUT, options, method)
   if (response.status === 204) {
     reloadedByGuard = false // a good answer: the guard in the address has done its work
     return undefined as T // success with no body (every answer of the API is JSON or a 204: a contract test)

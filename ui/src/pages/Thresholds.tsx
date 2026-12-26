@@ -1,0 +1,327 @@
+// The page "Thresholds": the values the load of every workout is worked out with. **A value changes only when the
+// athlete types it or accepts it** (his rule: a check of the suggestions found wrong ones). So nothing is chosen
+// beforehand, every suggestion has its own "Accept" and "Not now" with its reasons and warnings beside them, and
+// there is no button for a whole list.
+//
+// - Suggestions: what his workouts of the last months say now (`thresholds/offers`, asked apart from the values).
+// - The values: a card for each sport with what is in force today, where it came from and what it is for, its
+//   history with a "Remove" for a typing mistake, and "Change" (ThresholdForm.tsx).
+// - From your past workouts: what the app would have suggested over the years, oldest first.
+//
+// After a change the load, fitness and form are worked out again; the frame's notice says so, and every page's data
+// is asked again when it is done (api/thresholds.ts).
+import { ExclamationTriangleIcon } from '@heroicons/react/16/solid'
+import { useState } from 'react'
+import { useMe } from '../api/me'
+import {
+  useThresholdChange, useThresholdOffers, useThresholds,
+  type ThresholdKey, type ThresholdOffer, type ThresholdOfferList, type ThresholdOffers, type Thresholds, type ThresholdStored, type ThresholdValues,
+} from '../api/thresholds'
+import { Alert, AlertActions, AlertDescription, AlertTitle } from '../catalyst/alert'
+import { Badge } from '../catalyst/badge'
+import { Button } from '../catalyst/button'
+import { Heading, Subheading } from '../catalyst/heading'
+import { Link } from '../catalyst/link'
+import { Text } from '../catalyst/text'
+import { formatDay } from '../format/units'
+import { SPORTS } from '../sport'
+import { Problem, RefreshProblem, SaveProblem } from './Problem'
+import { ThresholdForm } from './ThresholdForm'
+import {
+  GROUPS, KEYS, WARNINGS, basisText, changeProblemText, evidenceText, groupOf, longLabel, sinceText, sourceText, valueText,
+  type Group,
+} from './thresholdText'
+
+const CARD = 'rounded-lg px-4 py-4 ring-1 ring-zinc-950/10 sm:px-6 dark:ring-white/10'
+const SMALL = 'text-sm/6 text-zinc-500 dark:text-zinc-400'
+const STEPS_SHOWN = 5
+
+/** One stored value, with "Remove". */
+function Entry({ id, entry, onRemove }: { id: ThresholdKey; entry: ThresholdStored; onRemove: () => void }) {
+  return (
+    <li className="flex items-center justify-between gap-x-4 py-1" data-entry={entry.id}>
+      <span className="text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">
+        <span className="font-medium text-zinc-950 dark:text-white">{valueText(id, entry.value)}</span>
+        {' '}{entry.back_dated ? `from your first workout, ${formatDay(entry.since)}` : sinceText(entry.since)}
+        <span className="text-zinc-500 dark:text-zinc-400">
+          {entry.accepted ? `, accepted (suggested ${formatDay(entry.made_on)})` : ', typed in'}
+        </span>
+      </span>
+      <Button outline onClick={onRemove} data-remove={entry.id} aria-label={`Remove ${valueText(id, entry.value)} ${sinceText(entry.since)}`}>
+        Remove
+      </Button>
+    </li>
+  )
+}
+
+function Value({ found, onRemove }: { found: ThresholdValues; onRemove: (entry: ThresholdStored) => void }) {
+  const { key, in_force: now, entries } = found
+  return (
+    <li className="py-4 first:pt-0 last:pb-0" data-threshold={key} data-source={now?.source ?? 'none'}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+        <h3 className="text-base/7 font-medium text-zinc-950 sm:text-sm/6 dark:text-white">{KEYS[key].label}</h3>
+        <span className={now === null ? SMALL : 'text-lg/7 font-semibold text-zinc-950 tabular-nums dark:text-white'} data-value="">
+          {now === null ? 'Not set' : valueText(key, now.value)}
+        </span>
+      </div>
+      {now !== null && <p className="text-sm/6 text-zinc-700 dark:text-zinc-300" data-from="">{sourceText(now)}</p>}
+      <p className={SMALL}>{KEYS[key].use}</p>
+      {entries.length > 0 && (
+        <details className="mt-1" data-history={key}>
+          <summary className="cursor-pointer text-sm/6 text-zinc-700 underline decoration-zinc-950/20 dark:text-zinc-300 dark:decoration-white/20">
+            {entries.length === 1 ? '1 value set' : `${entries.length} values set, oldest first`}
+          </summary>
+          <ul className="mt-1 divide-y divide-zinc-950/5 dark:divide-white/5">
+            {entries.map((entry) => <Entry key={entry.id} id={key} entry={entry} onRemove={() => onRemove(entry)} />)}
+          </ul>
+        </details>
+      )}
+    </li>
+  )
+}
+
+function RemoveAlert({ id, entry, onClose, onDone }: { id: ThresholdKey; entry: ThresholdStored; onClose: () => void; onDone: () => void }) {
+  const change = useThresholdChange()
+  return (
+    <Alert open onClose={onClose}>
+      <AlertTitle>Remove {valueText(id, entry.value)}?</AlertTitle>
+      <AlertDescription>
+        {longLabel(id)}, {sinceText(entry.since)}. The value before it, if there is one, counts again from then on, and
+        the load, fitness and form are worked out again.
+      </AlertDescription>
+      {change.isError && <div className="mt-4"><SaveProblem error={change.error} what={changeProblemText(change.error)} again="Remove" typed={false} /></div>}
+      <AlertActions>
+        <Button plain onClick={onClose}>Cancel</Button>
+        <Button color="red" disabled={change.isPending} data-remove-confirm=""
+          onClick={() => change.mutate({ kind: 'remove', id: entry.id }, { onSuccess: onDone })}>
+          Remove
+        </Button>
+      </AlertActions>
+    </Alert>
+  )
+}
+
+/** The workouts a suggestion rests on. */
+function Evidence({ offer }: { offer: ThresholdOffer }) {
+  return (
+    <ul className="mt-1 text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">
+      {offer.evidence.map((found) => {
+        const name = `${SPORTS[found.sport].label}, ${formatDay(found.day)}`
+        const number = evidenceText(found, offer.key)
+        return (
+          <li key={`${found.workout_id ?? ''} ${found.day} ${number}`}>
+            {found.workout_id === null ? name : (
+              <Link href={`/workouts/${found.workout_id}`} data-evidence={found.workout_id}
+                className="underline decoration-zinc-950/30 hover:decoration-zinc-950 dark:decoration-white/30">{name}</Link>
+            )}
+            {number !== '' && <span className="text-zinc-500 dark:text-zinc-400">: {number}</span>}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function Offer({ offer, offers, hidesSteps, busy, onAccept, onDismiss, onType }: {
+  offer: ThresholdOffer; offers: ThresholdOffers; hidesSteps: boolean; busy: boolean; onAccept: () => void; onDismiss: () => void; onType: () => void
+}) {
+  const { key, in_force: now, step_before: step, needs } = offer
+  return (
+    <li className={CARD} data-offer={key} data-offer-made={offer.made_on}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h3 className="text-base/7 font-medium text-zinc-950 sm:text-sm/6 dark:text-white">{longLabel(key)}</h3>
+        <Badge color={offer.confidence === 'high' ? 'green' : 'zinc'}>
+          {offer.confidence === 'high' ? 'Well supported' : 'Less sure'}
+        </Badge>
+      </div>
+      <p className="mt-1 text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">
+        <span className="text-lg/7 font-semibold text-zinc-950 dark:text-white" data-offer-value="">{valueText(key, offer.value)}</span>
+        {' '}
+        <span data-offer-old="">
+          {now !== null ? `instead of your ${valueText(key, now)}` : 'a first value: none is set'}
+          {step !== null && step !== now && `, after ${valueText(key, step)} in the step before`}
+        </span>
+      </p>
+      <p className="text-sm/6 text-zinc-700 dark:text-zinc-300">
+        {offer.back_dated
+          ? `It would count from your first workout, ${formatDay(offer.since)}, so for all your past ones.`
+          : `It would count from ${formatDay(offer.since)}.`}
+      </p>
+      {hidesSteps && (
+        <p className="text-sm/6 text-zinc-700 dark:text-zinc-300" data-hides-steps="">
+          Further down, &quot;From your past workouts&quot; has the values of your earlier time. To have your older
+          workouts judged by those, start there: accepting this one takes them off that list.
+        </p>
+      )}
+      <p className={`mt-2 ${SMALL}`}>Worked out as {basisText(offer)}:</p>
+      <Evidence offer={offer} />
+      {offer.warnings.length > 0 && (
+        <ul className="mt-3 space-y-1 text-sm/6 text-amber-800 dark:text-amber-300">
+          {offer.warnings.map((warning) => (
+            <li key={warning} className="flex gap-x-2" data-warning={warning}>
+              <ExclamationTriangleIcon aria-hidden="true" className="mt-1 size-4 flex-none text-amber-500" />
+              <span>{WARNINGS[warning]}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {needs !== null && !offer.warnings.includes('accept_with_max_hr') && (
+        <p className="mt-3 text-sm/6 text-zinc-700 dark:text-zinc-300">It fits only under the max heart rate suggested in this list: the two are accepted together.</p>
+      )}
+      {!offer.fits && (
+        <p className="mt-3 text-sm/6 text-zinc-700 dark:text-zinc-300" data-no-fit="">
+          It can&apos;t be accepted as it is: the threshold heart rate would not be under the max. Change the other one first.
+        </p>
+      )}
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Button disabled={busy || !offer.fits} onClick={onAccept} data-accept={key}>
+          {needs === null ? 'Accept' : `Accept with the max of ${valueText(needs.key, needs.value)}`}
+        </Button>
+        <Button outline disabled={busy} onClick={onDismiss} data-dismiss={key}>Not now</Button>
+        {offers === 'open' && <Button outline disabled={busy} onClick={onType}>Type in my own</Button>}
+      </div>
+    </li>
+  )
+}
+
+/** One list of suggestions, each accepted or put off by itself. `asking`: a newer list is on its way (after a
+ * change): nothing can be pressed on the old one. */
+function OfferList({ found, offers, asking, onDone, onType }: {
+  found: ThresholdOfferList; asking: boolean; offers: ThresholdOffers; onDone: (said: string) => void; onType: (group: Group) => void
+}) {
+  const change = useThresholdChange()
+  const [all, setAll] = useState(false)
+  // A first value of today counts for the whole past, and takes the place of the steps of the past.
+  const steps = useThresholdOffers('steps').data?.items ?? []
+  const shown = offers === 'steps' && !all ? found.items.slice(0, STEPS_SHOWN) : found.items
+  return (
+    <>
+      {change.isError && (
+        <div className="mt-4"><SaveProblem error={change.error} what={changeProblemText(change.error)} again="the button" typed={false} /></div>
+      )}
+      <ul className="mt-4 space-y-4" data-offers={offers} data-offers-count={found.items.length}>
+        {shown.map((offer) => (
+          <Offer key={`${offer.key} ${offer.made_at} ${offer.value}`} offer={offer} offers={offers} busy={change.isPending || asking}
+            hidesSteps={offers === 'open' && offer.back_dated && steps.some((step) => step.key === offer.key && step.value !== offer.value)}
+            onType={() => onType(groupOf(offer.key))}
+            onAccept={() => change.mutate({ kind: 'accept', offers, accept: offer.needs === null ? [offer] : [offer, offer.needs] },
+              { onSuccess: () => onDone(`Accepted: ${longLabel(offer.key)}, ${valueText(offer.key, offer.value)}.`) })}
+            onDismiss={() => change.mutate({ kind: 'dismiss', offers, dismiss: offer },
+              { onSuccess: () => onDone(offers === 'open' ? 'Put off: about this value the app says nothing for 90 days.' : 'Left out of the list.') })} />
+        ))}
+      </ul>
+      {shown.length < found.items.length && (
+        <Button outline className="mt-4" onClick={() => setAll(true)} data-show-steps="">Show all {found.items.length}</Button>
+      )}
+    </>
+  )
+}
+
+function OpenSuggestions({ onDone, onType }: { onDone: (said: string) => void; onType: (group: Group) => void }) {
+  const query = useThresholdOffers('open')
+  const found = query.data
+  return (
+    <section className="mt-10" aria-labelledby="open-heading">
+      <Subheading id="open-heading">Suggestions</Subheading>
+      <Text className="mt-1 max-w-3xl">
+        What your workouts of the last three months say (of a year for a max heart rate). They can be wrong: look at the
+        reasons first. Nothing changes until you accept one, and a lower value is never suggested.
+      </Text>
+      {found === undefined ? (query.isError
+        ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
+        : <Text className="mt-4">Looking through your workouts…</Text>)
+        : found.items.length === 0 ? <Text className="mt-4" data-offers="open" data-offers-count={0}>Nothing to suggest now. The app looks again every Monday.</Text>
+          : <OfferList found={found} offers="open" asking={query.isFetching} onDone={onDone} onType={onType} />}
+    </section>
+  )
+}
+
+function PastSteps({ onDone, onType }: { onDone: (said: string) => void; onType: (group: Group) => void }) {
+  const query = useThresholdOffers('steps')
+  const found = query.data
+  if (found === undefined && !query.isError) return null
+  if (found?.items.length === 0) return null
+  return (
+    <section className="mt-12" aria-labelledby="steps-heading">
+      <Subheading id="steps-heading">From your past workouts</Subheading>
+      <Text className="mt-1 max-w-3xl">
+        What the app would have suggested over the years, oldest first. Each one counts from its own time, so your older
+        workouts are judged by what you could do then. Go from the top, one by one, and accept only those you believe:
+        the list is worked out again after each, and a threshold heart rate shows up once its max is set.
+      </Text>
+      {found === undefined ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
+        : <OfferList found={found} offers="steps" asking={query.isFetching} onDone={onDone} onType={onType} />}
+    </section>
+  )
+}
+
+function Values({ page, onChange, onRemove }: { page: Thresholds; onChange: (group: Group) => void; onRemove: (key: ThresholdKey, entry: ThresholdStored) => void }) {
+  return (
+    <section className="mt-10" aria-labelledby="values-heading">
+      <Subheading id="values-heading">Your values today</Subheading>
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        {GROUPS.map((group) => (
+          <div key={group.id} className={CARD} data-card={group.id}>
+            <div className="mb-3 flex items-center justify-between gap-x-4">
+              <h2 className="text-base/7 font-semibold text-zinc-950 dark:text-white">{group.label}</h2>
+              <Button outline onClick={() => onChange(group)} data-change={group.id} aria-label={`Change, ${group.label.toLowerCase()}`}>Change</Button>
+            </div>
+            <ul className="divide-y divide-zinc-950/5 dark:divide-white/5">
+              {group.keys.map((key) => {
+                const found = page.keys.find((item) => item.key === key)
+                return found === undefined ? null : <Value key={key} found={found} onRemove={(entry) => onRemove(key, entry)} />
+              })}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export default function ThresholdsPage() {
+  const me = useMe()
+  const page = useThresholds()
+  const [form, setForm] = useState<Group | null>(null)
+  const [removing, setRemoving] = useState<{ key: ThresholdKey; entry: ThresholdStored } | null>(null)
+  const [said, setSaid] = useState<string | null>(null)
+  const type = (group: Group) => {
+    setSaid(null)
+    setForm(group)
+  }
+  const found = page.data
+  return (
+    <div data-thresholds-page="">
+      <RefreshProblem query={page} />
+      <Heading>Thresholds</Heading>
+      <Text className="mt-2 max-w-3xl">
+        What you can hold for a long time, and your heart rates. The load of every workout is worked out against them, and
+        fitness and form from the load. A value changes only when you type it in or accept a suggestion.
+      </Text>
+      <div role="status">
+        {said !== null && (
+          <p className="mt-6 rounded-lg bg-green-50 px-4 py-3 text-sm/6 text-green-900 ring-1 ring-green-600/20 dark:bg-green-400/10 dark:text-green-200 dark:ring-green-400/20" data-said="">
+            {said}
+          </p>
+        )}
+      </div>
+      {found === undefined ? (page.isError
+        ? <div className="mt-8"><Problem error={page.error} retry={() => void page.refetch()} /></div>
+        : <Text className="mt-8">Loading…</Text>) : (
+        <>
+          <OpenSuggestions onDone={setSaid} onType={type} />
+          <Values page={found} onChange={type} onRemove={(key, entry) => { setSaid(null); setRemoving({ key, entry }) }} />
+          <PastSteps onDone={setSaid} onType={type} />
+          {form !== null && (
+            <ThresholdForm group={form} page={found} firstWorkout={me.data?.first_workout_day ?? null}
+              onClose={() => setForm(null)} onSaved={() => { setForm(null); setSaid('Saved. The load, fitness and form are worked out again.') }} />
+          )}
+          {removing !== null && (
+            <RemoveAlert id={removing.key} entry={removing.entry} onClose={() => setRemoving(null)}
+              onDone={() => { setRemoving(null); setSaid('Removed. The load, fitness and form are worked out again.') }} />
+          )}
+        </>
+      )}
+    </div>
+  )
+}

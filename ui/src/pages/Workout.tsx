@@ -32,7 +32,7 @@ import { lazyPage } from '../lazyPage'
 import { badgeText, clocksValue } from '../records'
 import { ENTERED_BY_HAND, SPORTS, cadenceText, rateLabel, rateText, workoutName } from '../sport'
 import { saveProblemText } from './editFields'
-import { Problem, RefreshProblem } from './Problem'
+import { Problem, RefreshProblem, SaveProblem } from './Problem'
 import { WorkoutEdit } from './WorkoutEdit'
 
 const RouteMap = lazyPage(() => import('../map/RouteMap'))
@@ -162,7 +162,7 @@ function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
           </Button>
         </div>
       )}
-      {choose.isError && <div className="mt-3"><Problem error={choose.error} what={saveProblemText(choose.error)} /></div>}
+      {choose.isError && <div className="mt-3"><SaveProblem error={choose.error} what={saveProblemText(choose.error)} again="the button" typed={false} /></div>}
     </section>
   )
 }

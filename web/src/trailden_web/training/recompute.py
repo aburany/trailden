@@ -2,7 +2,8 @@
 
 - ``recompute_marked_load``: after a threshold changed. The load of every activity whose start is on or after
   the athlete's ``LoadRecomputeMark`` is worked out again from the stored streams (curves don't depend on
-  thresholds). Every sport: the swim and "other" heart rates are copies of the run and ride ones.
+  thresholds), in parts, so a change he makes meanwhile gets the lock. Every sport: the swim and "other"
+  heart rates are copies of the run and ride ones.
 - ``recompute_stale``: after an engine version bump (or for everything, ``everything=True``). An activity
   whose own row, curves or load were made by another engine version is read again from its raw file:
   streams, activity and derived rows. So is one whose best efforts (stage A of the records, step 5c) are
@@ -75,6 +76,10 @@ from trailden_web.training.models import (
 
 LOGGER = logging.getLogger("trailden_web.training")
 
+# How many activities a threshold recompute works out in one transaction: well under a second of the athlete's
+# lock on the box this was measured on (1,696 workouts in 12 s), so his next change gets it in time.
+LOAD_BATCH = 50
+
 
 @dataclass
 class Counts:
@@ -120,24 +125,55 @@ class LoadRecompute:
 
 def recompute_marked_load(athlete_id: int) -> LoadRecompute:
     """Work out the load of the activities from the athlete's mark on, and clear the mark. Nothing to do when
-    there is no mark (a later job did the work already)."""
+    there is no mark (a later job did the work already).
+
+    **In parts of ``LOAD_BATCH`` activities, oldest first, each in a transaction of its own** under the
+    athlete's lock: five years take 10 seconds and more, and a change he makes meanwhile must not wait for
+    all of it (it would be told "busy"). Each part moves the mark to the first activity it left. A change
+    between two parts moves the mark back to its own ``valid_from`` when that is earlier (``mark_from``), and
+    every part reads the thresholds anew: whatever is worked out with an older history is worked out again.
+    The mark goes away with the last part, so until then the pages say that numbers are on their way, and a
+    job that is cut off leaves it where it came to."""
+    result = LoadRecompute()
+    while (part := _recompute_part(athlete_id)) is not None:
+        result.done += part.done
+        result.unreadable += part.unreadable
+    LOGGER.info("load recomputed for %s activities (%s unreadable)", result.done, result.unreadable)
+    return result
+
+
+def _recompute_part(athlete_id: int) -> LoadRecompute | None:
+    """The next part from the mark on (None: there is no mark). Activities that start at one instant stay
+    together: the mark is an instant, so it can't stand between them."""
     with transaction.atomic():
         locks.lock_athlete(athlete_id)
         mark = LoadRecomputeMark.objects.of(athlete_id).select_for_update().first()
         if mark is None:
-            return LoadRecompute()
+            return None
         since = mark.since
-        mark.delete()
-        return recompute_load_since(athlete_id, since)
+        starts = (Activity.objects.of(athlete_id).filter(start_time__gte=since).order_by("start_time")
+                  .values_list("start_time", flat=True))
+        part = list(starts[:LOAD_BATCH + 1])
+        until = part[LOAD_BATCH] if len(part) > LOAD_BATCH else None
+        if until is not None and until == part[0]:
+            until = starts.filter(start_time__gt=until).first()
+        if until is None:
+            mark.delete()
+        else:
+            mark.since = until
+            mark.save(update_fields=["since"])
+        return recompute_load_since(athlete_id, since, until=until)
 
 
-def recompute_load_since(athlete_id: int, since: datetime) -> LoadRecompute:
-    """The load of every activity starting at or after ``since``, from the stored streams. The caller holds
-    the athlete's lock, in a transaction. An activity whose streams can't be read loses its (outdated) load
-    row, so the version recompute picks it up; the others go on."""
+def recompute_load_since(athlete_id: int, since: datetime, *, until: datetime | None = None) -> LoadRecompute:
+    """The load of every activity starting at or after ``since`` (and before ``until``, when given), from the
+    stored streams. The caller holds the athlete's lock, in a transaction. An activity whose streams can't be
+    read loses its (outdated) load row, so the version recompute picks it up; the others go on."""
     threshold_history = history.history_for(athlete_id)
     result = LoadRecompute()
     affected = Activity.objects.of(athlete_id).filter(start_time__gte=since).order_by("start_time", "id")
+    if until is not None:
+        affected = affected.filter(start_time__lt=until)
     for activity in affected:
         try:
             processing.rederive(activity, threshold_history, curves=False)
@@ -149,7 +185,6 @@ def recompute_load_since(athlete_id: int, since: datetime) -> LoadRecompute:
             result.unreadable += 1
             continue
         result.done += 1
-    LOGGER.info("load recomputed for %s activities (%s unreadable)", result.done, result.unreadable)
     return result
 
 

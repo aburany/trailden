@@ -67,6 +67,12 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   Prints the ids moved back one and two years, and how many detail and light points the routes have in all
   (counts). ``heatmap-years-restore EMAIL IDS IDS`` (each a comma-separated list) moves them forward again.
 
+- ``thresholds-bare EMAIL`` (the thresholds page): everything the athlete set taken away, and the load worked out
+  without it: the page then has first values to suggest. Prints what was taken away, as JSON (made-up values).
+  ``thresholds-restore EMAIL JSON`` puts exactly that back (and takes away what the check set).
+- ``threshold-facts EMAIL``: what the page must show, as JSON: the values stored (key, value, day), and how many
+  suggestions each list has.
+
 Every value is made up.
 """
 
@@ -98,6 +104,7 @@ from trailden_web.training import (
     records,
     records_read,
     store,
+    thresholds,
 )
 from trailden_web.training.codes import RECORDS_LEFT_OUT
 from trailden_web.training.codes import ConnectionKind
@@ -106,14 +113,17 @@ from trailden_web.training.madeup import ORIGIN
 from trailden_web.training.models import (
     Achievement,
     Activity,
+    ActivityLoad,
     ActivityRoute,
     ActivitySource,
     BestEffort,
+    Dismissal,
     FitnessRecomputeMark,
     LoadRecomputeMark,
     MetricSnapshot,
     RecordsRecomputeMark,
     SourceConnection,
+    ThresholdEntry,
 )
 
 # The version the "outdated" mode writes on the fitness rows: another engine's, made up. The
@@ -543,6 +553,48 @@ def heatmap_years_restore(athlete: Athlete, back1: list[int], back2: list[int]) 
             activity.save(update_fields=["start_time"])
 
 
+def _loads_again(athlete: Athlete) -> None:
+    """The load of every workout from the thresholds as they are now, and what follows from it."""
+    clear(athlete)
+    LoadRecomputeMark.objects.create(athlete=athlete, since=thresholds.FROM_THE_START)
+    with transaction.atomic():
+        jobs.recompute_load.defer(athlete_id=athlete.pk)
+    work(athlete)
+
+
+ENTRY_FIELDS = ("key", "value", "valid_from", "basis", "confidence", "suggestion_made_at", "back_dated")
+
+
+def thresholds_bare(athlete: Athlete) -> list[dict[str, object]]:
+    taken = [{name: value.isoformat() if isinstance(value, datetime) else value for name, value in row.items()}
+             for row in ThresholdEntry.objects.of(athlete).order_by("id").values(*ENTRY_FIELDS)]
+    ThresholdEntry.objects.of(athlete).delete()
+    Dismissal.objects.of(athlete).delete()
+    _loads_again(athlete)
+    return taken
+
+
+def thresholds_restore(athlete: Athlete, rows: list[dict[str, object]]) -> None:
+    ThresholdEntry.objects.of(athlete).delete()
+    Dismissal.objects.of(athlete).delete()
+    for row in rows:
+        ThresholdEntry.objects.create(athlete=athlete, **row)
+    _loads_again(athlete)
+
+
+def threshold_facts(athlete: Athlete) -> dict[str, object]:
+    now = timezone.now()
+    home = days.home_zone_of(athlete)
+    return {
+        "stored": [[row.key, row.value, row.valid_from.astimezone(home).date().isoformat()]
+                   for row in ThresholdEntry.objects.of(athlete).order_by("valid_from", "key")],
+        "open": [s.key for s in thresholds.open_suggestions(athlete, now)],
+        "steps": len(thresholds.import_steps(athlete)),
+        "swims": sorted(set(ActivityLoad.objects.of(athlete).filter(family="swim", activity__has_file=True)
+                            .values_list("picked_method", flat=True))),
+    }
+
+
 def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
@@ -586,6 +638,12 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(heatmap_years(athlete)))
     elif mode == "heatmap-years-restore":
         heatmap_years_restore(athlete, *([int(value) for value in part.split(",") if value] for part in rest))
+    elif mode == "thresholds-bare":
+        print(json.dumps(thresholds_bare(athlete)))
+    elif mode == "thresholds-restore":
+        thresholds_restore(athlete, json.loads(rest[0]))
+    elif mode == "threshold-facts":
+        print(json.dumps(threshold_facts(athlete)))
     else:
         raise SystemExit(f"unknown mode {mode}")
 

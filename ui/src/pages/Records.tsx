@@ -37,7 +37,7 @@ import { duration, formatDay, formatMonth, km, metres, points } from '../format/
 import { CHECK_REASONS, CHECK_REASONS_SHORT, checkNotice, checkedRecordText, clocksValue, effortName, placeText } from '../records'
 import { SPORTS, type Sport } from '../sport'
 import { saveProblemText } from './editFields'
-import { Problem } from './Problem'
+import { Problem, SaveProblem } from './Problem'
 
 /** The sport of a totals scope (`sport:run`), or null for all sports. */
 function sportOfScope(scope: string): Sport | null {
@@ -158,7 +158,7 @@ function CheckSection({ sport }: { sport: Sport | null }) {
         </Text>
       )}
       {choose.isError && (
-        <div className="mt-3"><Problem error={choose.error} what={saveProblemText(choose.error)} /></div>
+        <div className="mt-3"><SaveProblem error={choose.error} what={saveProblemText(choose.error)} again="the button" typed={false} /></div>
       )}
       {notice === 'pending' && (
         <Text className="mt-3" data-check-pending="">

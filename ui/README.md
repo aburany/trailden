@@ -292,6 +292,14 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
     biggest answer (1,000 lines, 198,000 points) 111 to 115 ms; MapLibre's own see-through lines with the same answer 93
     to 128 ms. Of it the page's own work is 3 ms a frame. Drawing each piece as an instance of one rectangle took ten times
     as long: the vertices read the points from a picture instead.
+- **The thresholds page** (`src/pages/Thresholds.tsx`, `/thresholds`; linked from the settings and the form chart):
+  today's suggestions, a card for each sport with what is in force, where it came from and what it is for, its history,
+  and the steps of the past. **Nothing is chosen beforehand and there is no "accept all"**: each suggestion has its own
+  "Accept" and "Not now", with the workouts it rests on and every warning next to them. A first value of today counts for
+  the whole past, so it says when the steps of the past have other values. `ThresholdForm.tsx` is the form for one
+  sport: a pace is typed as `4:35`; a threshold heart rate over its max is said while it is typed (`clashOf`); what the
+  server refuses is shown at its field. All words and the reading of typed text are in `thresholdText.ts` (pure,
+  tested); the calls in `src/api/thresholds.ts`. After a change every page's data is asked for again.
 - **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
   load, a Python test reads the build). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
@@ -329,8 +337,13 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   once a page shows an answer, asking for it again (when a recompute ends, at a window focus) never reloads the tab.
   When it fails, the page stays and says so (`RefreshProblem` in `src/pages/Problem.tsx`, with "Try again"; the records
   and the form chart show their `Problem` next to what they had). Only a page without an answer shows an error in its
-  place. So an expired login is said on a page that is open and reloads at the next page. **While the edit form is
-  open, no question reloads the tab** (`holdReloads` in `api/client.ts`), a first one neither; a save still does.
+  place. So an expired login is said on a page that is open and reloads at the next page. **While a form is
+  open, no question reloads the tab** (`holdReloads` in `api/client.ts`), a first one neither.
+  **A save never reloads the page** (any call that changes something): when it doesn't get through (a tunnel's error
+  page, an expired login, no network) it fails with `ServerUnreachable`, and `SaveProblem` in `src/pages/Problem.tsx`
+  says that nothing was saved and that what is typed is still there. For an expired login it links to a new tab to log
+  in; Save then works in the old one. What is typed is kept in the open page only, never in the address or the browser's
+  storage. "Not saved" is also said when the answer got lost after the server had saved: saving again changes nothing.
 - `src/boot.ts`: the first module `main.tsx` imports, so the reload guards are installed before the router reads
   the address and before any page file is asked for.
 - `src/lazyPage.ts`: **the one way to load a page (or part of one) from a chunk of its own** (a vitest test holds
@@ -616,6 +629,19 @@ The page fixes (S2 to S5, C1, C3, C4), at both sizes (steps `workouts years`, `e
 - the calendar's choices don't move the address, lose the focus, or don't open a month without workouts;
 - a page whose data is asked for again when a recompute ends, all calls answered with an HTML 502, reloads, goes
   away or says nothing; or an open edit form loses its text; or "Try again" doesn't take the notice away.
+
+The thresholds page and the saves (steps `thresholds`, `saves that fail`; screenshots `thresholds*`, `save-failed-*`).
+The fixture takes the athlete's thresholds away first (`thresholds-bare`) and puts them back at the end. It fails when:
+
+- the page can't be reached from the settings or the form chart, shows other suggestions than the server has, has
+  anything to tick or an "accept all", or a max heart rate shown without its warning, or a suggestion without a workout;
+- accepting one stores more than that one, or "Not now" stores a value;
+- an empty form, a pace such as `4.35`, a value out of range or a threshold heart rate over its max isn't refused at its
+  place; a value for all past workouts, a slip for a day and its removal don't show; or a max that a threshold needs goes;
+- the page doesn't say "updating" after a change, or no swim's load comes from its pace after a critical swim speed;
+- **a save of any of the three forms** (a workout's edit, the home zone, the thresholds) that is answered with an HTML 502,
+  with a 401 or not at all loads the page again, loses the text, says nothing, or leaves something in the address or the
+  browser's storage; or Save doesn't work afterwards.
 
 `TRAILDEN_PYTHON`, when set, is the Python the check starts every process with (default the repo's `.venv`):
 on a box whose own Python is slowed by something outside it, a copy of the same Python over the same packages.

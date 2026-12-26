@@ -3,13 +3,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../catalyst/button'
 import { Description, ErrorMessage, Field, Label } from '../catalyst/fieldset'
-import { Heading } from '../catalyst/heading'
+import { Heading, Subheading } from '../catalyst/heading'
 import { Input } from '../catalyst/input'
-import { Text } from '../catalyst/text'
-import { ApiError } from '../api/client'
+import { Text, TextLink } from '../catalyst/text'
+import { ApiError, holdReloads } from '../api/client'
 import { useMe, useSetHomeZone } from '../api/me'
 import { formatDay } from '../format/units'
-import { Problem, RefreshProblem } from './Problem'
+import { Problem, RefreshProblem, SaveProblem } from './Problem'
 
 const MESSAGES: Record<string, string> = {
   zone_refused: 'That is not a time zone name, such as Europe/Budapest.',
@@ -35,6 +35,9 @@ export default function Settings() {
   useEffect(() => {
     if (stored !== undefined) setZone(stored)
   }, [stored])
+
+  const typing = stored !== undefined && zone !== '' && zone.trim() !== stored
+  useEffect(() => (typing ? holdReloads() : undefined), [typing])
 
   if (me.isPending) return <Text>Loading…</Text>
   if (me.data === undefined) return <Problem error={me.error} retry={() => void me.refetch()} />
@@ -75,6 +78,7 @@ export default function Settings() {
             <option key={name} value={name} />
           ))}
         </datalist>
+        {save.isError && error === null && <SaveProblem error={save.error} />}
         <div className="flex items-center gap-4">
           <Button type="submit" disabled={save.isPending}>
             Save
@@ -84,9 +88,15 @@ export default function Settings() {
               Saved: {save.data.home_zone}, where today is {formatDay(save.data.today)}.
             </Text>
           )}
-          {save.isError && !(save.error instanceof ApiError) && <Problem error={save.error} />}
         </div>
       </form>
+      <section className="mt-12 max-w-md">
+        <Subheading>Thresholds</Subheading>
+        <Text className="mt-2">
+          Your threshold pace and power and your heart rates: what the load of every workout is worked out with.
+        </Text>
+        <Text className="mt-2"><TextLink href="/thresholds" data-to-thresholds="">Set your thresholds</TextLink></Text>
+      </section>
     </>
   )
 }
