@@ -70,6 +70,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``thresholds-bare EMAIL`` (the thresholds page): everything the athlete set taken away, and the load worked out
   without it: the page then has first values to suggest. Prints what was taken away, as JSON (made-up values).
   ``thresholds-restore EMAIL JSON`` puts exactly that back (and takes away what the check set).
+- ``resting-files EMAIL unread|reading|read``: how far the files are read for the resting heart rate the watch
+  wrote (``watch_values``).
 - ``threshold-facts EMAIL``: what the page must show, as JSON: the values stored (key, value, day), and how many
   suggestions each list has.
 - ``garmin-sync EMAIL STATE``: the Garmin sync's row as the worker would leave it (nothing here ever asks Garmin):
@@ -116,6 +118,7 @@ from trailden_web.training import (
     records_read,
     store,
     thresholds,
+    watch_values,
     weight,
 )
 from trailden_web.training.codes import RECORDS_LEFT_OUT
@@ -135,6 +138,7 @@ from trailden_web.training.models import (
     GarminSyncItem,
     LoadRecomputeMark,
     MetricSnapshot,
+    RawFile,
     RecordsRecomputeMark,
     SourceConnection,
     ThresholdEntry,
@@ -607,7 +611,28 @@ def threshold_facts(athlete: Athlete) -> dict[str, object]:
         "steps": len(thresholds.import_steps(athlete)),
         "swims": sorted(set(ActivityLoad.objects.of(athlete).filter(family="swim", activity__has_file=True)
                             .values_list("picked_method", flat=True))),
+        "heart": _heart(athlete),
     }
+
+
+def _heart(athlete: Athlete) -> dict[str, object]:
+    """The loads that come from heart rate (how many, their points together), and the others' points."""
+    rows = list(ActivityLoad.objects.of(athlete).values_list("picked_method", "picked_points"))
+    points = [p or 0.0 for method, p in rows if method == "heart_rate"]
+    return {"workouts": len(points), "points": round(sum(points), 3),
+            "others": round(sum(p or 0.0 for method, p in rows if method != "heart_rate"), 3)}
+
+
+def resting_files(athlete: Athlete, state: str) -> None:
+    """The files as an older release left them (``unread``), the same with the update's recompute on its way
+    (``reading``), or all read for what the watch wrote (``read``)."""
+    clear(athlete)
+    if state == "read":
+        watch_values.read_missing(athlete.pk)
+        return
+    RawFile.objects.of(athlete).update(watch_values_read=False, fit_resting_hr=None)
+    if state == "reading":
+        jobs.recompute_stale.defer(athlete_id=athlete.pk)
 
 
 def garmin_sync_as(athlete: Athlete, state: str) -> None:
@@ -720,6 +745,8 @@ def main(mode: str, email: str, *rest: str) -> None:
         thresholds_restore(athlete, json.loads(rest[0]))
     elif mode == "garmin-sync":
         garmin_sync_as(athlete, rest[0])
+    elif mode == "resting-files":
+        resting_files(athlete, rest[0])
     elif mode == "threshold-facts":
         print(json.dumps(threshold_facts(athlete)))
     elif mode == "weight-facts":

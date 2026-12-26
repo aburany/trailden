@@ -20,12 +20,26 @@ from test_api_workout_page import holding_the_lock
 from test_training_entered import hand_workout, make
 from training_helpers import ORIGIN, T0, days, pool_swim, queued, ride, run, run_jobs, store_and_process
 
-from trailden_engine.load import estimates, suggestions
+from trailden_engine.load import estimates, resting, suggestions
 from trailden_engine.load.thresholds import ALL_KEYS
 from trailden_engine.testing.synth import Leg, Scenario, to_fit
-from trailden_web.api.schemas import ThresholdBasis, ThresholdConfidence, ThresholdKey, ThresholdWarning
+from trailden_web.api.schemas import (
+    RestingFiles,
+    ThresholdBasis,
+    ThresholdConfidence,
+    ThresholdKey,
+    ThresholdWarning,
+)
 from trailden_web.core.models import Athlete
-from trailden_web.training import files, history, processing, recompute, thresholds, thresholds_read
+from trailden_web.training import (
+    files,
+    history,
+    processing,
+    recompute,
+    thresholds,
+    thresholds_read,
+    watch_values,
+)
 from trailden_web.training.codes import CONFIDENCES
 from trailden_web.training.days import set_home_zone
 from trailden_web.training.jobs import RECOMPUTE_LOAD_TASK
@@ -550,12 +564,15 @@ def test_another_athletes_workouts_make_no_suggestion(api: ApiClient, owner: Ath
 def test_the_contracts_words_are_the_engines() -> None:
     """Every warning and basis a suggestion can carry has a word in the contract."""
     never = {estimates.WARN_NO_HARD_EFFORT, estimates.WARN_NOT_ESTABLISHED, estimates.WARN_SWIM_RESTS}
-    engines = {value for name, value in vars(estimates).items() if name.startswith("WARN_")} - never
+    engines = {value for module in (estimates, resting) for name, value in vars(module).items()
+               if name.startswith("WARN_")} - never
     assert {w.value for w in ThresholdWarning} == engines | {suggestions.WARN_WITH_MAX,
                                                              thresholds_read.WARN_FIRST_MAX}
-    bases = {value for name, value in vars(estimates).items() if name.startswith("BASIS_")}
+    bases = {value for module in (estimates, resting) for name, value in vars(module).items()
+             if name.startswith("BASIS_")}
     assert {b.value for b in ThresholdBasis} == bases - {estimates.BASIS_CSS_FIT}  # never above low
     assert {c.value for c in ThresholdConfidence} == set(CONFIDENCES)
+    assert [f.value for f in RestingFiles] == [f.value for f in watch_values.FilesRead]
     assert set(thresholds.LIMITS) == set(ALL_KEYS)
 
 
@@ -705,7 +722,9 @@ def test_a_change_waits_a_few_seconds_for_the_lock_then_says_busy(
 @pytest.mark.django_db
 def test_the_queries_of_the_page(api: ApiClient, owner: Athlete) -> None:
     """The same number whatever there is: the sign-in's, the home zone and the entries; for a list of
-    suggestions the curves, the history, the dismissals and the workouts they rest on."""
+    suggestions the curves, the history, the dismissals, the workouts they rest on, whether every file was
+    looked at for the resting heart rate (asked for the answer, and where the list is made) and what the watch
+    wrote."""
     thresholds.type_in(owner, EARLY, {"ride.ftp": 250.0})
     hard_rides(owner)
 
@@ -720,7 +739,7 @@ def test_the_queries_of_the_page(api: ApiClient, owner: Athlete) -> None:
     store_and_process(owner, *(ride(T0 - days(n * 30), hard_watts=250 + n) for n in range(1, 6)))
     after = (count("thresholds"), count("thresholds/offers", offers="open"),
              count("thresholds/offers", offers="steps"))
-    assert before == after == (3, 8, 8)
+    assert before == after == (3, 11, 11)
 
 
 @pytest.mark.django_db

@@ -1014,6 +1014,7 @@ def test_suggestions_are_strict_json_round_trip_and_hold_nothing_of_the_file() -
         "basis",
         "warnings",
         "evidence",
+        "days",
         "engine_version",
     }
     assert set(offer.to_dict()["evidence"][0]) == {"start", "family", "numbers", "hard", "notes"}

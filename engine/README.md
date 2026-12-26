@@ -644,12 +644,13 @@ load = compute_load(prepared, thresholds_at(history, prepared.start), settings, 
 # a workout without a recording (entered by hand): its rating, else its time alone
 load = load_from_duration(start, family, seconds, settings, policy, rpe=...)
 
-open_now = suggest(all_curves, history, as_of, home=home)   # what the activities say now: one per value at most
-steps = suggest_history(all_curves, history, home=home)     # at an import: the steps of the past
+open_now = suggest(all_curves, history, as_of, home=home, resting=readings)   # what the activities say now
+steps = suggest_history(all_curves, history, home=home, resting=readings)     # at an import: the steps of the past
 history = accept(history, *chosen)                          # only now does a load change
 ```
 
-`home` is my home time zone (a named zone, e.g. `ZoneInfo("Europe/Budapest")`): the weeks of the suggestions
+`readings` are the resting heart rates my watch wrote into my files (`WatchReading`, "The resting heart rate"
+below); without them that one value gets no suggestion. `home` is my home time zone (a named zone, e.g. `ZoneInfo("Europe/Budapest")`): the weeks of the suggestions
 are mine. It has no default.
 
 ### The scale (named in the plan)
@@ -873,7 +874,7 @@ The values, and the rule by which the activities of one window are turned into a
 | `ride.max_hr`, `run.max_hr` | the **second highest** 5-second mean heart rate (cleaned, lock-free) of the last 365 days, over activities of that group (the highest when there are fewer than three). One wild peak can't set the maximum, and neither can one true maximum. **The same workout imported twice counts twice: duplicates must be removed upstream** (the import step's job) | **our choice**, "robust observed maximum" is named in the plan | `robust_max_5s_hr` |
 | `ride.threshold_hr`, `run.threshold_hr` | 95 % of the best 20-minute heart rate (cleaned, lock-free) of the last 90 days | Friel's LTHR test is the mean heart rate of the last 20 minutes of a 30-minute effort, as recalled; the 0.95 on a 20-minute best is a **guess**, by analogy with FTP | `best_20min_hr_x095` |
 | `swim.*_hr`, `other.*_hr` (hiking, skiing, rowing, ...) | cannot be found from their own activities, and are never estimated. **When a set is looked up**, they take the run values **in force**, or the ride values if there is no run one, one level less sure; max heart rate takes the higher of run and ride. A value typed in for the group itself wins; a copy that does not fit it (the threshold must be under the max) is left out | **our choice**; the note `copied_from_run` / `copied_from_ride` says so | the source's |
-| `athlete.resting_hr` | **one value for the athlete**, not one per group: **typed in only for now** (later the sleep mat). Until then an assumed 60 bpm, `assumed_default`, low confidence | the 60 is a **guess** | `manual` / `assumed_default` |
+| `athlete.resting_hr` | **one value for the athlete**, not one per group: typed in, or a suggestion made from what my watch wrote (below, "The resting heart rate"). Until then an assumed 60 bpm, `assumed_default`, low confidence | the 60 is a **guess** | `manual` / `assumed_default` |
 
 Heart-rate thresholds are kept per group (`run`, `ride`, `swim`, `other`): running and cycling heart rates differ.
 
@@ -976,7 +977,7 @@ speeds) or bpm (heart rates); `made_at`; the `valid_from` an accepted entry gets
 - **Shown when it matters:** the proposal is at least medium, and it is the **first value** of its key or a
   **rise of at least 2 %** (power, speeds) **or 2 bpm** over the value in force (the noise rule). A weekly
   wobble is not a suggestion.
-- **A lower value is never suggested.** It would have to come from "hard efforts that fall short", and the
+- **A lower value is never suggested** (the resting heart rate is the one exception: below). It would have to come from "hard efforts that fall short", and the
   hard-effort rule can't tell those from ordinary easy training: measured on the reviewers' shapes with a
   season's values in force, it would offer a lower FTP or critical speed 1.5 to 4.3 times a year for
   auto-pause rides and runs, one long hot ride, steady sessions at 85 % of max, rides without a strap, and
@@ -996,6 +997,47 @@ speeds) or bpm (heart rates); `made_at`; the `valid_from` an accepted entry gets
 - **Dismissals.** `Dismissal(key, value, at)`: for **90 days** from `at` (the plan's snooze time), nothing
   **within 5 % of that value (5 bpm for heart rates)** is suggested for that key: the band in which two
   estimates count as agreeing. `at` is the moment I dismissed it.
+
+**The resting heart rate** (`resting.py`; batch 5, every number our choice). A Garmin watch writes its own
+resting heart rate into every workout file (`user_profile.resting_heart_rate`). The FIT reader gives it as
+`Activity.watch_resting_hr`: **25 to 120 bpm, else none** (0 and 255 mean "not known" in a FIT file, and no one
+rests outside that), and none when a file holds two different ones. It is the watch's number of that day, **not
+something measured in the workout**: it goes into no summary, load, curve or record. GPX and TCX have none.
+
+- **The value is the middle one (the median) of the days with a number in the 42 days before a Monday**, one
+  number a day, in whole beats, from 5 such days on. One odd file, or a week ill, doesn't move it.
+- **It is shown as a first value, or when it is 5 bpm or more away from the value in force, up or down.** The
+  other values only rise, because easy training looks like lost fitness; this one is measured at rest, so a
+  higher number is as true as a lower one.
+- **High confidence from 14 days on, medium below that** (warning `few_days`).
+- **A watch that hardly changes its number** (fewer than 3 different ones in its last 365 days) may be writing a
+  setting. Its number is offered as a first value only, with the warning `watch_hardly_changes`; never against a
+  value in force, not when it is the guess of 60 itself, and not at all next to a watch that does measure.
+- **Two watches worn in the 42 days** (3 days or more each) that are 5 bpm or more apart: the warning
+  `watches_differ`, and to replace a value in force both must be 5 bpm away from it on the same side.
+- **A long gap** proposes nothing until 5 days are there again; the value in force stays.
+- **Its evidence is the days and their numbers** (`Suggestion.days`), not workouts.
+
+*Why these numbers.* Tried on made-up five-year histories with a known truth (flat; with a season; getting
+fitter; with an injury; day-to-day noise, bad nights and wrong files in all; 12 of each). "Error" is how far the
+value in force is from the truth on an average day, all steps accepted:
+
+| Window, smallest change | Error | Steps a year (flat, season, fitter, injury) |
+|---|---|---|
+| none: the guess of 60 | 9.0 bpm | 0 |
+| 42 days, 2 bpm | 1.1 bpm | 2.7, 5.2, 5.1, 5.6 |
+| 42 days, 3 bpm | 1.3 bpm | 0.7, 2.9, 2.8, 3.1 |
+| **42 days, 5 bpm** | **1.7 bpm** | **0.2, 0.4, 1.2, 1.2** |
+| 28 days, 5 bpm | 1.6 bpm | 0.2, 0.5, 1.4, 1.4 |
+| 90 days, 5 bpm | 1.7 bpm | 0.2, 0.3, 0.8, 0.8 |
+
+So 5 bpm costs 0.6 bpm of accuracy against 2, and saves four questions a year; one bpm is about 1 to 1.5 % of an
+easy hour's points. *What a value changes*, worked by hand (an hour at 120, threshold 160, max 190): 33.23 points
+with the guess of 60, 36.77 with 50. At the threshold heart rate it makes no difference; below it a lower resting
+heart rate gives more points.
+
+**No engine version was bumped for it**: no stored number is different until a value is accepted, and the loads
+from then on are worked out again by accepting it, as for every value.
 
 **Accepting.** `accept(history, *suggestions)` returns a new history in which each suggestion is an entry
 (an entry already there for the same value and instant is replaced).
@@ -1097,7 +1139,7 @@ local day (step 5b) did not slow this down: see "Fitness, fatigue and form", "Sp
 ### Guesses
 
 Every number with no source: the fallback points per hour; "an hour at RPE 7 is threshold"; an assumed resting
-heart rate of 60; all the cleaning limits (also the 600 s of the cadence lock); **the top speed of every sport
+heart rate of 60; when the watch's own is believed (25 to 120 bpm; 42 days, 5 of them, 5 bpm; "hardly changes"); all the cleaning limits (also the 600 s of the cadence lock); **the top speed of every sport
 family, the 30 seconds that make a stretch "sustained", 3 m/s for an altitude step, and 0.8 m/s for 30
 seconds as the climb no one does on foot**; the 5 seconds a hole may have to be filled; "a pool length counted
 in one jump was swum at the pace of the others"; the 0.95 factors for critical speed and for the threshold

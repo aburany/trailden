@@ -825,7 +825,7 @@ class ThresholdSource(StrEnum):
     ACCEPTED = "accepted"
     COPIED_FROM_RUN = "copied_from_run"  # a heart rate of swims or other sports: the run's
     COPIED_FROM_RIDE = "copied_from_ride"
-    ASSUMED = "assumed"  # the resting heart rate until one is typed in
+    ASSUMED = "assumed"  # the resting heart rate until one is typed in or accepted
 
 
 class ThresholdInForce(Schema):
@@ -894,6 +894,15 @@ class ThresholdRemoveIn(Schema):
     value: Annotated[Finite, Field(gt=0, strict=True)]
 
 
+class RestingFiles(StrEnum):
+    """How far the files are read for the resting heart rate the watch wrote. Only ``read`` gives a suggestion
+    for that value: half of the files could name another."""
+
+    READ = "read"
+    READING = "reading"  # a recompute of this athlete waits or runs (after the update that brought this)
+    UNREAD = "unread"  # some are left and nothing reads them now: the next update does
+
+
 class ThresholdOffers(StrEnum):
     """The two lists of suggestions (``thresholds.Offers``)."""
 
@@ -937,6 +946,9 @@ class ThresholdWarning(StrEnum):
     CADENCE_LOCK_NEARBY = "cadence_lock_nearby"
     GPX_ALTITUDE = "gpx_altitude"
     ACCEPT_WITH_MAX_HR = "accept_with_max_hr"
+    FEW_DAYS = "few_days"  # a resting heart rate from fewer than two weeks of days
+    WATCH_HARDLY_CHANGES = "watch_hardly_changes"  # it may be a setting of the watch, not a measurement
+    WATCHES_DIFFER = "watches_differ"  # two watches worn in that time don't agree
 
 
 class ThresholdBasis(StrEnum):
@@ -947,6 +959,7 @@ class ThresholdBasis(StrEnum):
     BEST_20MIN_SPEED = "best_20min_speed_x095"
     BEST_20MIN_HR = "best_20min_hr_x095"
     MAX_5S_HR = "robust_max_5s_hr"
+    WATCH_RESTING_HR = "median_watch_resting_hr"  # the middle one of the watch's own numbers, one a day
 
 
 class ThresholdEvidence(Schema):
@@ -968,6 +981,20 @@ class ThresholdEvidence(Schema):
     best_20min_speed_mps: float | None
 
 
+class ThresholdDay(Schema):
+    """A day a suggested resting heart rate rests on, with what the watch wrote that day."""
+
+    day: date
+    bpm: float
+
+
+class ThresholdReworks(Schema):
+    """Workouts of a sport whose load comes from heart rate, so changes with the resting one."""
+
+    sport: Sport
+    workouts: int
+
+
 class ThresholdOffer(Schema):
     """A suggestion. It changes nothing until he accepts it."""
 
@@ -984,12 +1011,17 @@ class ThresholdOffer(Schema):
     warnings: list[ThresholdWarning]
     needs: ThresholdOfferRef | None  # the max heart rate of the same list it is accepted with
     fits: bool  # False: it can't be accepted now (not under his max heart rate)
-    evidence: list[ThresholdEvidence]  # the most telling first
+    evidence: list[ThresholdEvidence]  # the most telling first; empty for the resting heart rate
+    days: list[ThresholdDay]  # the resting heart rate's: every day it rests on, oldest first; else empty
+    # The resting heart rate's: the workouts whose load accepting it works out again, most first (empty: none
+    # has its load from heart rate). null for every other value.
+    reworks: list[ThresholdReworks] | None
 
 
 class ThresholdOfferList(Schema):
     offers: ThresholdOffers
     items: list[ThresholdOffer]  # ``open``: at most one a key; ``steps``: oldest first
+    resting_hr_files: RestingFiles
 
 
 # --- the Garmin sync (session 1.6) -------------------------------------------------------------------------

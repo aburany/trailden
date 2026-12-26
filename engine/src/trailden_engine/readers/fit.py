@@ -199,6 +199,7 @@ def read_fit_messages(messages: dict[str, list[dict[str, Any]]]) -> ReaderOutput
         pool_length_m=pool_length_m(sessions),
         pool_unit=_pool_unit(sessions),
         session_count=len(sessions),
+        watch_resting_hr=watch_resting_hr(messages.get("user_profile_mesgs") or []),
     )
 
 
@@ -285,6 +286,23 @@ def _offset_seconds(utc: object, local: object) -> int | None:
         return None
     utc_fit = epoch(utc) - FIT_EPOCH_S
     return local - int(utc_fit) if utc_fit.is_integer() else None
+
+
+# The watch's own resting heart rate (``user_profile.resting_heart_rate``, a whole number up to 254) is taken
+# only in this range, both ends in: under the lowest ever recorded is no heart at rest (0 is what a watch may
+# write for "not known"), and over it nobody goes training.
+RESTING_HR_MIN, RESTING_HR_MAX = 25, 120
+
+
+def watch_resting_hr(profiles: Iterable[Mapping[str, Any]]) -> int | None:
+    """The resting heart rate the watch wrote into the file (its ``user_profile`` messages), in whole beats
+    per minute; None: none in the range above. It is the watch's number of that day, or one typed into the
+    watch: nothing this workout measured (``load.resting`` says what may be made of it). Several messages
+    (chained files) must agree, or nothing is trusted."""
+    found = {int(value) for profile in profiles
+             if (value := number(profile.get("resting_heart_rate"))) is not None
+             and value.is_integer() and RESTING_HR_MIN <= value <= RESTING_HR_MAX}
+    return found.pop() if len(found) == 1 else None
 
 
 def _first_number(message: Mapping[str, Any], *names: str) -> float | None:

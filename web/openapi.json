@@ -5768,6 +5768,16 @@
         "title": "ThresholdOffers",
         "type": "string"
       },
+      "RestingFiles": {
+        "description": "How far the files are read for the resting heart rate the watch wrote. Only ``read`` gives a suggestion\nfor that value: half of the files could name another.",
+        "enum": [
+          "read",
+          "reading",
+          "unread"
+        ],
+        "title": "RestingFiles",
+        "type": "string"
+      },
       "ThresholdBasis": {
         "description": "How a suggested value was worked out (the engine's ``BASIS_*`` of a suggestion).",
         "enum": [
@@ -5775,10 +5785,31 @@
           "critical_speed_2param_3to20min",
           "best_20min_speed_x095",
           "best_20min_hr_x095",
-          "robust_max_5s_hr"
+          "robust_max_5s_hr",
+          "median_watch_resting_hr"
         ],
         "title": "ThresholdBasis",
         "type": "string"
+      },
+      "ThresholdDay": {
+        "description": "A day a suggested resting heart rate rests on, with what the watch wrote that day.",
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "bpm": {
+            "title": "Bpm",
+            "type": "number"
+          }
+        },
+        "required": [
+          "day",
+          "bpm"
+        ],
+        "title": "ThresholdDay",
+        "type": "object"
       },
       "ThresholdEvidence": {
         "description": "A workout a suggestion rests on, with the numbers that count (null: not of this workout, or not what\nthis value rests on).",
@@ -6015,6 +6046,27 @@
             },
             "title": "Evidence",
             "type": "array"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/ThresholdDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "reworks": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ThresholdReworks"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reworks"
           }
         },
         "required": [
@@ -6031,7 +6083,9 @@
           "warnings",
           "needs",
           "fits",
-          "evidence"
+          "evidence",
+          "days",
+          "reworks"
         ],
         "title": "ThresholdOffer",
         "type": "object"
@@ -6047,11 +6101,15 @@
             },
             "title": "Items",
             "type": "array"
+          },
+          "resting_hr_files": {
+            "$ref": "#/components/schemas/RestingFiles"
           }
         },
         "required": [
           "offers",
-          "items"
+          "items",
+          "resting_hr_files"
         ],
         "title": "ThresholdOfferList",
         "type": "object"
@@ -6082,6 +6140,24 @@
         "title": "ThresholdOfferRef",
         "type": "object"
       },
+      "ThresholdReworks": {
+        "description": "Workouts of a sport whose load comes from heart rate, so changes with the resting one.",
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sport",
+          "workouts"
+        ],
+        "title": "ThresholdReworks",
+        "type": "object"
+      },
       "ThresholdWarning": {
         "description": "What to look at before accepting (the engine's ``WARN_*`` that a suggestion can carry, and ours).",
         "enum": [
@@ -6091,7 +6167,10 @@
           "short_hr_window",
           "cadence_lock_nearby",
           "gpx_altitude",
-          "accept_with_max_hr"
+          "accept_with_max_hr",
+          "few_days",
+          "watch_hardly_changes",
+          "watches_differ"
         ],
         "title": "ThresholdWarning",
         "type": "string"

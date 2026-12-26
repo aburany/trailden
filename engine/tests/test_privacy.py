@@ -49,7 +49,9 @@ OFFSET_S = 13 * 3600 + 45 * 60
 LOCAL_TIMESTAMP = int(START.timestamp()) + 1260 - 631_065_600 + OFFSET_S  # the end, on the local clock
 MARKERS = ["987650123", "ZZMARKERZZ", "47.1234", "19.6543", "2031", "1999", "4321", str(OFFSET_S), "13:45",
            str(LOCAL_TIMESTAMP)]
-NUMBER_MARKERS = ["825"]  # the offset in minutes: looked for as a whole number only (counts are numbers too)
+RESTING_HR = 113  # what the watch wrote as his resting heart rate: health data
+# The offset in minutes and the resting heart rate: looked for as whole numbers only (counts are numbers too).
+NUMBER_MARKERS = ["825", str(RESTING_HR)]
 
 SCENARIO = Scenario(
     (Leg(600, 3.0, heart_rate=150, power=1999, cadence=85, climb_m=12), Pause(60), Leg(600, 3.0, power=1999)),
@@ -59,6 +61,7 @@ SCENARIO = Scenario(
     serial_number=987650123,
     product_name="ZZMARKERZZ",
     utc_offset_s=OFFSET_S,
+    resting_hr=RESTING_HR,
 )
 FILES = {"fit": to_fit(SCENARIO), "gpx": to_gpx(SCENARIO), "tcx": to_tcx(SCENARIO)}
 
@@ -109,6 +112,7 @@ def test_markers_really_are_in_the_files() -> None:
     assert activity.summary.start_time.year == 2031
     assert activity.summary.max_power == 1999
     assert activity.utc_offset_min == 825
+    assert activity.watch_resting_hr == RESTING_HR
     assert LOCAL_TIMESTAMP.to_bytes(4, "little") in FILES["fit"]
     assert b"2031-07-15" in FILES["gpx"]
     assert b"47.1234" in FILES["gpx"]

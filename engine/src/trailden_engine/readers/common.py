@@ -60,6 +60,8 @@ class ReaderOutput:
     pool_unit: str | None = None
     # FIT only: how many ``session`` messages the file has (0: another format, or none).
     session_count: int = 0
+    # FIT only: the resting heart rate the watch wrote into the file (``readers.fit.watch_resting_hr``).
+    watch_resting_hr: int | None = None
 
 
 def number(value: object) -> float | None:

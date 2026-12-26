@@ -244,6 +244,10 @@ class Activity:
     # workout belongs to (``days.py``). None when the file has none: GPX and TCX never do, and many FIT files
     # don't. A hint at where the athlete was: never in a report meant for pasting.
     utc_offset_min: int | None = None
+    # The resting heart rate the watch wrote into the file, in beats per minute (``readers.fit``): the watch's
+    # number of that day, not measured in this workout. None: GPX, TCX, and a FIT file without one. Health
+    # data: never in a log line or a report.
+    watch_resting_hr: int | None = None
 
     def __repr__(self) -> str:  # never a value, a time, an offset or the device: the positions are among them
         streams, track = self.streams, self.track

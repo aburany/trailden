@@ -25,6 +25,10 @@ still made. A refusal is a ``ThresholdRefused`` with a fixed code, and nothing i
 Suggestions are made for the athlete's own weeks: Monday 00:00 in his home time zone, each workout on its
 local day (``days.home_zone_of``, and the offset stored on the activity). The offset is taken from the
 ``Activity`` row, never from the stored curves: rows written before step 5b don't hold it.
+
+The resting heart rate is suggested from what his watch wrote into his files (``watch_values.readings``), not
+from the curves. While files are still to be read for it (after the update that brought it) there is no
+suggestion for that one value: half of the files could name another.
 """
 
 from __future__ import annotations
@@ -39,7 +43,14 @@ from django.db.models import Min
 
 from trailden_engine.errors import EngineError
 from trailden_engine.load import Dismissal as EngineDismissal
-from trailden_engine.load import Suggestion, ThresholdHistory, build_history, suggest, suggest_history
+from trailden_engine.load import (
+    Suggestion,
+    ThresholdHistory,
+    WatchReading,
+    build_history,
+    suggest,
+    suggest_history,
+)
 from trailden_engine.load import ThresholdEntry as EngineEntry
 from trailden_engine.load import accept as engine_accept
 from trailden_engine.load.codes import HR_GROUPS
@@ -54,7 +65,7 @@ from trailden_engine.load.thresholds import (
     hr_key,
 )
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, history, jobs, locks, processing, recompute
+from trailden_web.training import days, history, jobs, locks, processing, recompute, watch_values
 from trailden_web.training.models import Activity, ActivityCurves, Dismissal, ThresholdEntry
 
 # "All my past workouts": before any workout there can be (a file's time is after it in every format).
@@ -148,18 +159,25 @@ def stored_curves(athlete: Athlete) -> list[EngineCurves]:
             for row in rows]
 
 
+def watch_readings(athlete: Athlete) -> list[WatchReading]:
+    """The resting heart rates his watch wrote, or none while files are still to be read for them."""
+    return [] if watch_values.unread(athlete).exists() else watch_values.readings(athlete)
+
+
 def open_suggestions(athlete: Athlete, as_of: datetime) -> tuple[Suggestion, ...]:
     """What the activities suggest at ``as_of`` (the engine's ``suggest``), the dismissals left out. Weeks
     are the athlete's own: they start on Monday at 00:00 in his home zone."""
     return suggest(stored_curves(athlete), history.history_for(athlete), as_of,
-                   history.dismissals_of(athlete), home=days.home_zone_of(athlete))
+                   history.dismissals_of(athlete), home=days.home_zone_of(athlete),
+                   resting=watch_readings(athlete))
 
 
 def import_steps(athlete: Athlete) -> tuple[Suggestion, ...]:
     """For an import of the past: every step the weekly suggestions would have made (``suggest_history``),
     on the athlete's own Mondays."""
     return suggest_history(stored_curves(athlete), history.history_for(athlete),
-                           history.dismissals_of(athlete), home=days.home_zone_of(athlete))
+                           history.dismissals_of(athlete), home=days.home_zone_of(athlete),
+                           resting=watch_readings(athlete))
 
 
 def set_values(athlete: Athlete, values: Mapping[str, float], day: date | None, *,

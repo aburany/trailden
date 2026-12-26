@@ -13,6 +13,10 @@ and only ``accept`` puts its value into the history. The rules (all our choice):
 - **What is shown.** A proposal becomes a suggestion when it is at least medium (the window shows a hard
   effort near it), and it is the **first value** of its key or a **rise** of at least 2 % (2 bpm) over the
   value in force. A lower value is never suggested: the athlete types it in.
+- **The resting heart rate is the exception** (``resting.py``): its proposals come from what his watch wrote
+  into the files (``resting``, a reading per file), not from the efforts, and one that is 5 bpm away from the
+  value in force is suggested whether it is higher **or lower**. Everything else here holds for it too. Its
+  suggestion rests on days (``Suggestion.days``), not on workouts.
 - **Threshold under max.** A threshold heart rate is suggested only if it can be accepted: under the max
   heart rate in force, or under the max suggested with it (``accept_with_max_hr``: accept the two together).
 - **At most one open suggestion per key.** ``suggest`` returns what is open now: one per key at most.
@@ -50,6 +54,14 @@ from trailden_engine.load.estimates import (
     start_of_day,
     week_candidates,
 )
+from trailden_engine.load.resting import (
+    BASIS_RESTING_HR,
+    CHANGE_BPM,
+    DayValue,
+    RestingCandidate,
+    RestingDays,
+    WatchReading,
+)
 from trailden_engine.load.serial import (
     expect,
     finite,
@@ -69,6 +81,7 @@ from trailden_engine.load.serial import (
 from trailden_engine.load.thresholds import (
     ALL_KEYS,
     BASIS_ACCEPTED,
+    KEY_RESTING_HR,
     SuggestionRef,
     ThresholdEntry,
     ThresholdHistory,
@@ -82,14 +95,26 @@ UNIT_PERCENT = "percent"
 UNIT_BPM = "bpm"
 WEEK = timedelta(days=7)
 
+AnyCandidate = Candidate | RestingCandidate
+
 
 def _is_hr(key: str) -> bool:
     return key.endswith("_hr")
 
 
 def _noise(key: str, value: float, s: ThresholdSettings) -> float:
-    """The change that matters for a value: 2 bpm for a heart rate, else 2 % of it."""
+    """The change that matters for a value: 2 bpm for a heart rate (5 for the resting one), else 2 % of it."""
+    if key == KEY_RESTING_HR:
+        return CHANGE_BPM
     return s.noise_bpm if _is_hr(key) else s.noise_fraction * value
+
+
+def _matters(key: str, c: AnyCandidate, in_force: float, s: ThresholdSettings) -> bool:
+    """Whether a proposal is worth showing against the value in force: a rise that matters, and for the
+    resting heart rate a fall that does too."""
+    if isinstance(c, RestingCandidate):
+        return c.replaces(in_force)
+    return c.value >= in_force + _noise(key, in_force, s)
 
 
 @dataclass(frozen=True)
@@ -107,7 +132,8 @@ class Suggestion:
     confidence: Confidence  # medium or high: a low estimate is never suggested
     basis: str  # the estimator's rule (estimates.BASIS_*)
     warnings: tuple[str, ...]  # estimates.WARN_*, WARN_WITH_MAX
-    evidence: tuple[Evidence, ...]  # the activities it rests on
+    evidence: tuple[Evidence, ...]  # the activities it rests on (none for the resting heart rate)
+    days: tuple[DayValue, ...] = ()  # the resting heart rate's: the days it rests on, oldest first
     engine_version: str = ENGINE_VERSION
 
     def __post_init__(self) -> None:
@@ -119,6 +145,7 @@ class Suggestion:
                and isinstance(self.confidence, Confidence) and self.confidence is not Confidence.LOW
                and isinstance(self.basis, str) and is_text_tuple(self.warnings)
                and isinstance(self.evidence, tuple) and all(isinstance(e, Evidence) for e in self.evidence)
+               and isinstance(self.days, tuple) and all(isinstance(d, DayValue) for d in self.days)
                and isinstance(self.engine_version, str), Stage.THRESHOLDS)
 
     @property
@@ -132,7 +159,8 @@ class Suggestion:
             "change": finite(self.change), "change_unit": self.change_unit, "made_at": iso(self.made_at),
             "valid_from": iso(self.valid_from), "back_dated": bool(self.back_dated),
             "confidence": self.confidence.value, "basis": self.basis, "warnings": list(self.warnings),
-            "evidence": [e.to_dict() for e in self.evidence], "engine_version": self.engine_version,
+            "evidence": [e.to_dict() for e in self.evidence], "days": [d.to_dict() for d in self.days],
+            "engine_version": self.engine_version,
         }
 
     @staticmethod
@@ -147,6 +175,7 @@ class Suggestion:
             confidence=Confidence(req_str(data["confidence"])), basis=req_str(data["basis"]),
             warnings=tuple(req_str(w) for w in data["warnings"]),
             evidence=tuple(Evidence.from_dict(e) for e in data["evidence"]),
+            days=tuple(DayValue.from_dict(d) for d in data["days"]),
             engine_version=req_str(data["engine_version"]))
 
 
@@ -196,7 +225,7 @@ class _Pick:
     """One key's proposal that would be shown on one Monday."""
 
     key: str
-    candidate: Candidate
+    candidate: AnyCandidate
     replaces: ThresholdEntry | None  # the entry in force (None: a first value)
     made_at: datetime
     valid_from: datetime
@@ -225,7 +254,16 @@ def _place(history: ThresholdHistory, pick: _Pick, first_start: datetime,
     return False
 
 
-def _decide(candidates: Mapping[str, Candidate], moment: datetime, history: ThresholdHistory,
+def _candidates(table: Table, resting: RestingDays, monday: date, moment: datetime,
+                history: ThresholdHistory, s: ThresholdSettings) -> dict[str, AnyCandidate]:
+    """Every key's proposal of one Monday (``moment``: its 00:00 at home)."""
+    out: dict[str, AnyCandidate] = {**week_candidates(table, moment, history.stored_at(moment), s)}
+    if (found := resting.candidate(monday, history.assumed_resting_hr)) is not None:
+        out[KEY_RESTING_HR] = found
+    return out
+
+
+def _decide(candidates: Mapping[str, AnyCandidate], moment: datetime, history: ThresholdHistory,
             first_start: datetime, dismissed: Sequence[Dismissal], s: ThresholdSettings) -> dict[str, _Pick]:
     """Which of one Monday's candidates would be shown against ``history`` (the module text)."""
     picks: dict[str, _Pick] = {}
@@ -233,8 +271,8 @@ def _decide(candidates: Mapping[str, Candidate], moment: datetime, history: Thre
         if c.confidence is Confidence.LOW or _dismissed(key, c.value, moment, dismissed, s):
             continue
         entry = history.entry_at(key, moment)
-        if entry is not None and c.value < entry.value + _noise(key, entry.value, s):
-            continue  # not a rise that matters. A lower value is never suggested
+        if entry is not None and not _matters(key, c, entry.value, s):
+            continue
         picks[key] = _Pick(key, c, entry, moment, moment, False)
     _settle(picks, history, first_start)
     return picks
@@ -245,7 +283,7 @@ def _settle(picks: dict[str, _Pick], history: ThresholdHistory, first_start: dat
     heart rate stays under the max heart rate, in force or suggested with it. Of a max and a threshold that
     don't fit together, the max is kept."""
     for pick in picks.values():
-        if not _is_hr(pick.key):
+        if not _is_hr(pick.key) or pick.key == KEY_RESTING_HR:  # nothing to fit under
             _place(history, pick, first_start)
     for group in ESTIMATED_HR_GROUPS:
         max_key, thr_key = hr_key(group, "max_hr"), hr_key(group, "threshold_hr")
@@ -266,8 +304,14 @@ def _settle(picks: dict[str, _Pick], history: ThresholdHistory, first_start: dat
 
 
 def _suggestion(table: Table, pick: _Pick) -> Suggestion:
-    estimate = estimate_of(table, pick.key, pick.candidate)
     in_force = pick.replaces.value if pick.replaces is not None else None
+    if isinstance(c := pick.candidate, RestingCandidate):
+        return Suggestion(
+            key=pick.key, value=c.value, in_force=in_force,
+            change=None if in_force is None else c.value - in_force, change_unit=UNIT_BPM,
+            made_at=pick.made_at, valid_from=pick.valid_from, back_dated=pick.back_dated,
+            confidence=c.confidence, basis=BASIS_RESTING_HR, warnings=c.warnings, evidence=(), days=c.days)
+    estimate = estimate_of(table, pick.key, c)
     hr = _is_hr(pick.key)
     change: float | None = None
     if in_force is not None:
@@ -281,12 +325,13 @@ def _suggestion(table: Table, pick: _Pick) -> Suggestion:
 
 
 def _checked(curves: Sequence[ActivityCurves], history: ThresholdHistory, dismissed: Sequence[Dismissal],
-             settings: ThresholdSettings | None, home: tzinfo) -> tuple[Table, ThresholdSettings]:
+             settings: ThresholdSettings | None, home: tzinfo, resting: Sequence[WatchReading],
+             ) -> tuple[Table, RestingDays, ThresholdSettings]:
     expect(isinstance(history, ThresholdHistory) and isinstance(dismissed, (list, tuple))
            and all(isinstance(d, Dismissal) for d in dismissed)
            and (settings is None or isinstance(settings, ThresholdSettings))
            and isinstance(home, tzinfo), Stage.THRESHOLDS)
-    return Table(ordered_curves(curves), home), settings or ThresholdSettings()
+    return Table(ordered_curves(curves), home), RestingDays(resting, home), settings or ThresholdSettings()
 
 
 @guard(Stage.THRESHOLDS)
@@ -298,11 +343,14 @@ def suggest(
     settings: ThresholdSettings | None = None,
     *,
     home: tzinfo,
+    resting: Sequence[WatchReading] = (),
 ) -> tuple[Suggestion, ...]:
     """The suggestions that are open at ``as_of``: at most one per key, in the order of ``ALL_KEYS``.
 
     ``home`` is the athlete's home time zone (a named zone such as ``ZoneInfo("Europe/Budapest")``): weeks
     start on Monday at 00:00 there, and a workout belongs to the week of its local day (the module text).
+    ``resting``: the resting heart rates his watch wrote into his files (``resting.py``); none: no suggestion
+    for that value.
 
     The proposal is that of the last Monday at or before ``as_of``, against the values in force then. To
     date it, the Mondays of the last year are replayed: a suggestion keeps the first Monday of the unbroken
@@ -311,7 +359,7 @@ def suggest(
     (A year is as far back as a date goes: a suggestion open for longer moves its date along.)
     Dismissals are applied last, at ``as_of``. A key whose value the athlete set after that last Monday gets
     no suggestion until the next one: he has just decided it."""
-    table, s = _checked(curves, history, dismissed, settings, home)
+    table, rests, s = _checked(curves, history, dismissed, settings, home, resting)
     now = require_aware(as_of, Stage.THRESHOLDS)
     if table.first_start is None or table.days is None:
         return ()
@@ -324,8 +372,8 @@ def suggest(
     picks: dict[str, _Pick] = {}
     while monday <= last:
         moment = start_of_day(monday, home)
-        picks = _decide(week_candidates(table, moment, history.stored_at(moment), s), moment, history,
-                        first_start, (), s)
+        picks = _decide(_candidates(table, rests, monday, moment, history, s), moment, history, first_start,
+                        (), s)
         for key in [k for k in running if k not in picks]:
             del running[key]
         for key, pick in picks.items():
@@ -353,19 +401,22 @@ def suggest_history(
     settings: ThresholdSettings | None = None,
     *,
     home: tzinfo,
+    resting: Sequence[WatchReading] = (),
 ) -> tuple[Suggestion, ...]:
     """For an import of past activities: every step the weekly suggestions would have made, oldest first.
 
-    ``home`` is the athlete's home time zone, as for ``suggest``.
+    ``home`` is the athlete's home time zone and ``resting`` his watch's readings, as for ``suggest``.
 
     Every Monday from the first activity on is visited. Its proposals are what ``suggest`` would propose that
     week: their values, confidence, warnings and evidence come from that week's windows and from ``history``
     (what the athlete really set) only. A step is **listed** when it is a first value or a rise of at least
     2 % (2 bpm) over the previous listed step of its key, or over an entry of ``history`` that started later.
-    That comparison is the only thing a listed step is used for.
+    That comparison is the only thing a listed step is used for. (The resting heart rate: a change of 5 bpm,
+    up or down.)
 
     **A listed step shows the week that supported it best.** While the following weeks propose a value that
-    is not under the listed one and less than 2 % (2 bpm) over it (no new step), the first of them that is
+    is not under the listed one and less than 2 % (2 bpm) over it (no new step; for the resting heart rate
+    less than 5 bpm away on either side, and still 5 bpm from the step before), the first of them that is
     better supported (surer, or with fewer warnings) takes the step's place, whole: value, confidence,
     warnings and evidence of that one week. The step keeps its dates. So a first value found in a week with
     one hard effort does not carry ``single_activity`` for ever when the next weeks confirm it.
@@ -373,7 +424,7 @@ def suggest_history(
     Each step stands by itself: ``accept`` takes any subset. A step the athlete does not want is passed back
     in ``dismissed`` (with its ``made_at`` as ``at``); the walk then leaves it out for the 90 days after it,
     and the steps it was hiding are listed."""
-    table, s = _checked(curves, history, dismissed, settings, home)
+    table, rests, s = _checked(curves, history, dismissed, settings, home, resting)
     if table.first_start is None or table.days is None:
         return ()
     first_start, last_day = table.first_start, table.days[-1]
@@ -383,15 +434,19 @@ def suggest_history(
     monday = _first_monday_after(table.days[0])
     while True:
         moment = start_of_day(monday, home)
-        candidates = week_candidates(table, moment, history.stored_at(moment), s)
+        candidates = _candidates(table, rests, monday, moment, history, s)
         for key, (index, original, shown) in list(running.items()):
             c = candidates.get(key)
             if c is None or abs(c.value - original) >= _noise(key, original, s):
                 del running[key]  # the run of this step is over: a change that matters is another step
                 continue
             was = shown.candidate
-            if c.confidence is Confidence.LOW or c.value < was.value or c.rank() <= was.rank():
+            if c.confidence is Confidence.LOW or c.rank() <= was.rank():
                 continue
+            if c.value < was.value and key != KEY_RESTING_HR:
+                continue
+            if shown.replaces is not None and not _matters(key, c, shown.replaces.value, s):
+                continue  # (only a resting heart rate can: the others don't come back down here)
             if _dismissed(key, c.value, moment, dismissed, s):
                 continue
             better = replace(shown, candidate=c)

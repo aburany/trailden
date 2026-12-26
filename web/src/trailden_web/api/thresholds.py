@@ -2,7 +2,8 @@
 
 - ``GET thresholds``: every key, its value in force today and its history. Fast: the entries only.
 - ``GET thresholds/offers``: one list of suggestions (``open`` or ``steps``). It reads the curves of the
-  workouts, so the page asks for it apart.
+  workouts, so the page asks for it apart. The resting heart rate's comes from what the watch wrote into the
+  files: it says which days it rests on and which workouts' load would change.
 - ``POST thresholds/entries``: values typed in, in force from a day (or for all his past workouts).
 - ``POST thresholds/remove``: one value taken back, named with the value he saw.
 - ``POST thresholds/accept`` and ``POST thresholds/dismiss``: one suggestion (with the max heart rate it
@@ -28,10 +29,12 @@ from ninja import Router, Status
 from trailden_web import clock
 from trailden_web.api.core import NOT_FOUND, ApiError, as_known, athlete, log_unknown
 from trailden_web.api.schemas import (
+    RestingFiles,
     Sport,
     ThresholdAcceptIn,
     ThresholdBasis,
     ThresholdConfidence,
+    ThresholdDay,
     ThresholdDismissIn,
     ThresholdEvidence,
     ThresholdInForce,
@@ -41,6 +44,7 @@ from trailden_web.api.schemas import (
     ThresholdOfferRef,
     ThresholdOffers,
     ThresholdRemoveIn,
+    ThresholdReworks,
     Thresholds,
     ThresholdSource,
     ThresholdStored,
@@ -67,9 +71,10 @@ def thresholds_page(request: HttpRequest) -> Thresholds:
 def threshold_offers(request: HttpRequest, offers: ThresholdOffers) -> ThresholdOfferList:
     """One list of suggestions, made from the workouts as they are now."""
     found = thresholds_read.offered(athlete(request), Offers(offers.value), clock.now())
-    unknown = sum(as_known(ThresholdWarning, w) is None for o in found for w in o.warnings)
+    unknown = sum(as_known(ThresholdWarning, w) is None for o in found.offers for w in o.warnings)
     log_unknown("threshold_offers", "warning", unknown)
-    return ThresholdOfferList(offers=offers, items=[_offer(o) for o in found])
+    return ThresholdOfferList(offers=offers, items=[_offer(o) for o in found.offers],
+                              resting_hr_files=RestingFiles(found.resting_hr_files.value))
 
 
 @router.post("/thresholds/entries", operation_id="set_thresholds",
@@ -166,7 +171,11 @@ def _offer(found: thresholds_read.Offer) -> ThresholdOffer:
         warnings=[w for word in found.warnings if (w := as_known(ThresholdWarning, word)) is not None],
         needs=None if needs is None else ThresholdOfferRef(
             key=ThresholdKey(needs.key), made_at=needs.made_at, value=needs.value),
-        fits=found.fits, evidence=[_evidence(e) for e in found.evidence])
+        fits=found.fits, evidence=[_evidence(e) for e in found.evidence],
+        days=[ThresholdDay(day=d.day, bpm=d.bpm) for d in s.days],
+        reworks=None if found.reworks is None else [
+            ThresholdReworks(sport=as_known(Sport, sport) or Sport.OTHER, workouts=n)
+            for sport, n in found.reworks])
 
 
 def _evidence(found: thresholds_read.EvidenceView) -> ThresholdEvidence:

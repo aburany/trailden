@@ -4,9 +4,10 @@
 // suggestion's reasons and warnings.
 import { ApiError } from '../api/client'
 import type {
-  ThresholdEvidence, ThresholdInForce, ThresholdKey, ThresholdOffer, ThresholdStored, ThresholdValues, ThresholdWarning,
+  ThresholdEvidence, ThresholdInForce, ThresholdKey, ThresholdOffer, ThresholdOfferList, ThresholdStored, ThresholdValues, ThresholdWarning,
 } from '../api/thresholds'
 import { duration, formatDay, pace, type Day, type PacePer } from '../format/units'
+import { SPORTS } from '../sport'
 
 type Unit = { kind: 'pace'; per: PacePer } | { kind: 'number'; unit: string }
 export type KeyInfo = { label: string; unit: Unit; use: string }
@@ -36,7 +37,7 @@ export const KEYS: Record<ThresholdKey, KeyInfo> = {
     use: `The load of a hike, a ski tour or a row comes from your heart rate. ${COPY} Without one: a fixed number of points an hour.` },
   'other.max_hr': { label: 'Max heart rate', unit: BPM, use: `It goes with the threshold heart rate. ${COPY}` },
   'athlete.resting_hr': { label: 'Resting heart rate', unit: BPM,
-    use: 'Your heart rate when you wake up. It is part of every load that comes from heart rate, in all sports. Until you type in yours, the app uses a guess.' },
+    use: 'Your heart rate when you wake up. It is part of every load that comes from heart rate, in all sports. Until you type in yours or accept a suggestion, the app uses a guess.' },
 }
 
 export type Group = { id: string; label: string; keys: ThresholdKey[] }
@@ -126,7 +127,7 @@ export function sourceText(found: ThresholdInForce): string {
     case 'accepted': return `A suggestion you accepted, ${from}`
     case 'copied_from_run': return `The same as for running, ${from}`
     case 'copied_from_ride': return `The same as for cycling, ${from}`
-    case 'assumed': return 'A guess, until you type in yours'
+    case 'assumed': return 'A guess, until you type in yours or accept a suggestion'
   }
 }
 
@@ -225,6 +226,9 @@ export const WARNINGS: Record<ThresholdWarning, string> = {
   short_hr_window: 'A workout it rests on has less than 20 minutes of heart rate without a pause.',
   cadence_lock_nearby: 'In a run of that time the watch counted steps instead of heartbeats. That run is left out, but look at the others.',
   gpx_altitude: 'The hills of a run it rests on come from GPS height, which makes its pace look faster than it was.',
+  few_days: 'It rests on fewer than two weeks of days. More days would make it surer.',
+  watch_hardly_changes: 'Your watch saved nearly the same number all year. That may be a setting in the watch, not something it measured.',
+  watches_differ: 'You wore two watches in that time, and they don\'t agree.',
   accept_with_max_hr: 'It fits only under the max heart rate suggested with it: the two are accepted together.',
 }
 
@@ -236,7 +240,61 @@ export function basisText(offer: ThresholdOffer): string {
     case 'best_20min_speed_x095': return '95 % of the speed of your fastest 20 minutes, hills counted'
     case 'best_20min_hr_x095': return '95 % of your highest 20 minutes of heart rate'
     case 'robust_max_5s_hr': return 'the second highest peak of your workouts of a year'
+    case 'median_watch_resting_hr': return 'the middle one of the resting heart rates your watch saved with your workouts, one a day'
     default: return 'from your workouts'
+  }
+}
+
+/** What a suggested value would take the place of: his own, or for the resting heart rate the app's guess (which
+ * counts while none is set). */
+export function insteadText({ key, in_force: now, step_before: step }: Pick<ThresholdOffer, 'key' | 'in_force' | 'step_before'>, keys: ThresholdValues[]): string {
+  const guess = guessOf(key, keys)
+  const old = now !== null ? `instead of your ${valueText(key, now)}`
+    : guess !== null ? `a first value, instead of the app's guess of ${valueText(key, guess)}` : 'a first value: none is set'
+  return step !== null && step !== now ? `${old}, after ${valueText(key, step)} in the step before` : old
+}
+
+/** The app's guess for a value of which none is set today (the resting heart rate only), or null. */
+function guessOf(key: ThresholdKey, keys: ThresholdValues[]): number | null {
+  const now = keys.find((found) => found.key === key)?.in_force ?? null
+  return now?.source === 'assumed' ? now.value : null
+}
+
+/** Said by a first value of today, when the steps of the past have others: which to start with. Accepting it takes the
+ * smaller steps off their list; a resting heart rate goes both ways, so its steps stay there. */
+export function hidesText(key: ThresholdKey): string {
+  const there = 'Further down, "From your past workouts" has the values of your earlier time. To have your older workouts judged by those, start there'
+  return key === 'athlete.resting_hr' ? `${there}, from the top.` : `${there}: accepting this one takes them off that list.`
+}
+
+/** The days a suggested resting heart rate rests on: "9 days, Mon 2 Mar 2026 to Tue 10 Mar 2026: 49 to 52 bpm". */
+export function daysText(days: ThresholdOffer['days']): string {
+  const [first, last] = [days[0], days.at(-1)]
+  if (first === undefined || last === undefined) return ''
+  const beats = days.map(({ bpm }) => Math.round(bpm))
+  const [low, high] = [Math.min(...beats), Math.max(...beats)]
+  return `${days.length} days, ${formatDay(first.day)} to ${formatDay(last.day)}: ${low === high ? low : `${low} to ${high}`} bpm`
+}
+
+/** Which workouts' load accepting a resting heart rate changes, and which way. null: nothing to say (another value).
+ * Which way: against the value of today, or the app's guess; a lower one gives more points for the same heart rate,
+ * mostly for the easy workouts (at the threshold heart rate it makes no difference). */
+export function reworksText(offer: Pick<ThresholdOffer, 'key' | 'value' | 'in_force' | 'reworks'>, keys: ThresholdValues[]): string | null {
+  if (offer.reworks === null) return null
+  const total = offer.reworks.reduce((sum, { workouts }) => sum + workouts, 0)
+  if (total === 0) return 'No workout of that time has its load from heart rate, so no load changes now.'
+  const sports = offer.reworks.map(({ sport, workouts }) => `${SPORTS[sport].label.toLowerCase()} ${workouts}`).join(', ')
+  const old = offer.in_force ?? guessOf(offer.key, keys)
+  const way = old === null || old === offer.value ? '' : ` The easy ones get ${offer.value < old ? 'more' : 'fewer'} points than now, the hard ones hardly change.`
+  return `Accepting it works out the load of ${total === 1 ? '1 workout' : `${total} workouts`} again: the ones whose load comes from heart rate (${sports}).${way} Every other workout keeps its load.`
+}
+
+/** Why there is no suggestion for the resting heart rate yet, while files are still to be read for it. */
+export function filesText(files: ThresholdOfferList['resting_hr_files']): string | null {
+  switch (files) {
+    case 'read': return null
+    case 'reading': return 'The app is still reading your files for the resting heart rate your watch saved in them. A suggestion for it can only come after that.'
+    case 'unread': return 'Some of your files are not read yet for the resting heart rate your watch saved in them, so there is no suggestion for it. The next update of the app reads them.'
   }
 }
 

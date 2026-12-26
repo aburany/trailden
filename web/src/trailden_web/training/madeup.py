@@ -49,6 +49,11 @@ from an app) records Budapest's offset. **A trip**: nine days from 10 % of the s
 too), in New York. The same clock times are read there, the runs are at 23:15 (jet lag, so their local day is
 the day before in UTC and in Budapest), and the watch's files record New York's offset. GPX, TCX and the
 indoor rides record no offset anywhere, as in real life: their day comes from the home zone.
+
+**His resting heart rate** (batch 5): the watch writes one into every file it makes (the same files that
+carry an offset), from a generator of its own: about 56 at the start, down to 50 by the end of the hard block,
+a beat or two off on any day, and now and then a bad night's ten too high. He types none in, so the load
+counts with the app's guess until he accepts the suggestion that these make.
 """
 
 from __future__ import annotations
@@ -84,12 +89,16 @@ if TYPE_CHECKING:
 
 EASY_BLOCK = (0.30, 0.45)
 HARD_BLOCK = (0.60, 0.80)
-# The thresholds the made-up athlete types in on the first day (typed in, never suggestions).
+# The thresholds the made-up athlete types in on the first day (typed in, never suggestions). No resting heart
+# rate: that is the watch's to suggest.
 FIRST_THRESHOLDS: dict[str, float] = {
     "ride.ftp": 250.0, "ride.max_hr": 188.0, "ride.threshold_hr": 165.0,
     "run.critical_speed": 3.6, "run.max_hr": 192.0, "run.threshold_hr": 172.0,
-    "swim.css": 1.15, "athlete.resting_hr": 50.0,
+    "swim.css": 1.15,
 }
+# The resting heart rate his watch writes: from the first number on the first day down to the second.
+RESTING_HR = (56.0, 50.0)
+RESTING_BAD_NIGHT = 10  # beats too high, one day in about twenty
 # After the hard block the rider types in a higher FTP.
 FTP_AFTER_HARD_BLOCK = 262.0
 DEFAULT_START = date(2025, 12, 1)  # a Monday
@@ -251,8 +260,19 @@ def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START, days: int = DEFA
                 picks = random.Random(f"made-up route {seed} {day}")  # noqa: S311 (made-up routes)
                 scenario = _along(scenario, left.pop(_fitting(left, _distance(scenario), picks)))
             scenario = _recorded(scenario, family, fmt, abroad=day in away)
+            if scenario.utc_offset_s is not None:  # a file of the watch
+                scenario = replace(scenario, resting_hr=resting_hr_of(day, days, seed))
             out.append(PlannedWorkout(day, family, fmt, gzipped, scenario, variant))
     return out
+
+
+def resting_hr_of(day: int, days: int, seed: int) -> int:
+    """What the watch writes as his resting heart rate that day (see the module's text)."""
+    rng = random.Random(f"made-up resting {seed} {day}")  # noqa: S311 (made-up data, not a secret)
+    first, last = RESTING_HR
+    fitter = min(1.0, day / (HARD_BLOCK[1] * days))
+    bad_night = RESTING_BAD_NIGHT if rng.random() < 0.05 else 0
+    return round(first + (last - first) * fitter + rng.gauss(0.0, 1.2)) + bad_night
 
 
 def _distance(scenario: Scenario) -> float:

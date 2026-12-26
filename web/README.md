@@ -508,7 +508,7 @@ argument. A test sets it with the `clock_at` fixture.
 | `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused` |
 | `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`); `records_to_check`; `pending`, `outdated`. Takes nothing |
 | `GET /api/v1/thresholds` (`thresholds`) | the thresholds page (below): `today`, `keys` (each `key`, `in_force`: null or its `value`, `source` (`typed`, `accepted`, a copy of another sport's, or the guess for the resting heart rate) and since when; and `entries`, its history, oldest first, each with an `id`) |
-| `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, and whether it `fits` |
+| `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, whether it `fits`, the `days` it rests on (the resting heart rate's only) and `reworks` (the same: how many workouts of each sport get another load when it is accepted; null for the others); `resting_hr_files`: `read`, `reading` or `unread` (below, "Thresholds") |
 | `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `beats_not_whole` (half a heart beat), `repeated_key`, `day_refused`, `threshold_not_under_max`; a `since` that is not a `YYYY-MM-DD` text: 422 |
 | `POST /api/v1/thresholds/remove` (`remove_threshold`) | a value taken back: takes `{"id": 7, "value": 250}`, the value he saw with it (in the body, so it is in no address); answers the page. 409 `entry_changed` when that entry holds another value now (a value typed again for the same day keeps its id); 409 `max_needed` for a max a threshold heart rate counts with; another athlete's: 404 |
 | `POST /api/v1/thresholds/accept` (`accept_threshold`) | one suggestion, or a threshold heart rate with the max it needs, never more (422 `one_at_a_time`): takes `{"offers": "open", "accept": [{"key", "made_at", "value"}]}`; answers the page. 409 `suggestion_gone` when the list no longer makes it with that value |
@@ -985,7 +985,7 @@ code to check) (named in the plan).
 |---|---|
 | `SourceConnection` | where files come from: `made_up`, `file_upload`, `strava_archive`, `garmin_export`, `garmin_api` (named in the plan). One per kind per athlete (our choice) |
 | `ImportBatch` | one import: its connection, status (`storing`, `processing`, `done`), start and finish time, and a report (named in the plan). The report holds counts and fixed codes only: `received`, `new`, `duplicate`, `processed`, `failed`, `waiting`, and `errors` (code -> count) (our choice of keys) |
-| `RawFile` | one file as it came: sha256 (one per athlete), size, format, gzipped, the stored path (relative to `TRAILDEN_DATA_DIR`), the source's own id, the FIT file_id (type, maker, product, serial number, time created), status (`waiting`, `processed`, `failed`) and error code, and the engine version that gave the outcome (named in the plan, apart from the version: our choice). **`read_start`, `read_elapsed_s`, `read_family`, `read_distance_m`** (importer part 4a): what the engine read of this file itself, kept because a file that is not its workout's primary has its own reading nowhere else (see "The merge") |
+| `RawFile` | one file as it came: sha256 (one per athlete), size, format, gzipped, the stored path (relative to `TRAILDEN_DATA_DIR`), the source's own id, the FIT file_id (type, maker, product, serial number, time created), status (`waiting`, `processed`, `failed`) and error code, and the engine version that gave the outcome (named in the plan, apart from the version: our choice). **`fit_resting_hr`** (batch 5): the resting heart rate the watch wrote into the file, and `watch_values_read`: whether the file was looked at for it (see "Thresholds"). **`read_start`, `read_elapsed_s`, `read_family`, `read_distance_m`** (importer part 4a): what the engine read of this file itself, kept because a file that is not its workout's primary has its own reading nowhere else (see "The merge") |
 | `FileOrigin` | which sources hold a stored file's content: one row per file and connection (importer part 4a, our choice of table). A file is stored once, by whichever import brought it first, so its batch and source id are that import's; this says which exports hold it, whatever the order. **The source of a file, for the merge, is read here** (see "The merge") |
 | `Activity` | the canonical record (named in the plan): start (UTC), the offset from UTC the watch recorded (`utc_offset_min`, often none: see "Which day a workout belongs to"), sport, sub sport, family, indoor, the engine's summary, the path of its streams, `engine_version`. **`has_file`** (importer part 2): false for a workout without a file, entered by hand: no streams (`streams_path` empty), no samples, no positions, its times as its list gave them (either may be missing, never both). See "Workouts without a file" |
 | `ActivitySource` | a raw file of the activity (named in the plan), one row per file: the same recording from two sources is one workout with two files (importer part 4a). **`primary`**: the one file the workout's values and streams come from, exactly one per workout that has files (the database says so: a partial unique index for "at most one", a constraint trigger checked at the commit for "at least one"); `fields`: the parts it gave (`start_time`, `sport`, `indoor`, `summary`, `streams` for the primary, none for another file; the part names are our choice); **`tier`**: why the file is in this workout (`alone`, `same_file_id`). A raw file gives at most one activity |
@@ -1182,6 +1182,24 @@ does the next change, also one that touches no workout itself. An
 activity whose streams file can't be read (say, after a restore of the database alone) loses
 its outdated load row, and a version recompute job is saved **with that part** that reads its raw file again, streams
 and all.
+
+**The resting heart rate** (batch 5; `watch_values.py`). Garmin watches write one into every FIT file. It is a fact of
+the file, so it is stored with the file (`RawFile.fit_resting_hr`), next to the serial number that says which watch;
+an upload, an import and the Garmin sync all go through `processing`, so all give it. Our choices:
+
+- **Files stored before v0.5.0 are read once more, for this value alone** (`read_missing`, the last part of every
+  version recompute, so of every update). It writes the two columns of the file's row and nothing else: no load, curve,
+  record or day is worked out again, and no engine version is bumped, so **every page stays right while it runs**. A file that
+  is gone or refused counts as looked at, without a value; a disk that can't be read stops it, and the next update goes
+  on. The recompute's line then ends in `watch_values=N`. Cost: 87 ms a file on the dev box (111 files of 1.2 hours each in 9.6 s), so about a minute and a half for 900 workouts and their second copies (some 1,100 files), in the worker, one file at a time
+- **Until every file is read there is no suggestion for this value** (half of the files could name another one).
+  `resting_hr_files` says `reading` (a recompute of the athlete waits or runs; the page asks again every half minute) or
+  `unread` (nothing reads them now: the next update does), and the page says so.
+- **Whose load changes is said before he accepts it** (`Offer.reworks`): the workouts whose load is worked out from heart
+  rate now, from the day the value would count until his next value. No other load changes.
+- It is health data: never in a log line, an error or a report (`test_training_watch_values.py`, and the engine's `test_privacy.py`).
+- Migration 0017 adds the two columns. The database's own default for `watch_values_read` is false, so the release
+  before it can still store files on this database; they are read at the next update.
 
 **What the page does** (`set_values`, `remove_entry`, `offers`, `accept_offers`, `dismiss_offer`), and our choices in it:
 
@@ -2354,6 +2372,9 @@ stay what they were): every Monday, through the real path of a source's list (`e
 `made_up`): a gym session with a rating in even weeks, a walk without one (a distance, some climbing) in the weeks
 after them, a circuit with a rating and no distance in the weeks before. A year has 53 (27 gym sessions, 13 walks,
 13 circuits); the command prints how many (`entered=N`).
+**His resting heart rate** (batch 5): the watch's FIT files carry one, from about 56 down to 50 by the end of the hard
+block, with a bad night's ten too high now and then (a generator of its own). He types none in, so the thresholds page
+shows the guess of 60 and the suggestion that takes its place.
 
 It refuses: unless the settings allow made-up data (`TRAILDEN_MADE_UP_DATA_ALLOWED`, only in
 `settings_dev`), and always under the production settings or with the production data folder; an email outside

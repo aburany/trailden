@@ -1669,6 +1669,10 @@ def test_the_part_4b_migrations_on_rows_as_part_4a_left_them() -> None:
                                                   activity=simple, tier="entered_pair", entered=stored)
         executor = MigrationExecutor(connection)
         executor.migrate([after])
+        # And on to the newest: what is read below goes through today's models, which name every column of
+        # today (0017 added two to the raw files); the later migrations only add.
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes("training"))
         who = Athlete.objects.get(pk=athlete.pk)
         samples = dict(RawFile.objects.of(who).values_list("id", "read_samples"))
         assert samples == {primary.pk: 1234, second.pk: None}
@@ -1732,6 +1736,10 @@ def test_the_migration_fills_in_what_was_stored_before_the_merge() -> None:
             athlete=athlete, connection=strava_kind, source_id="3", activity=simple, perceived_exertion=4.0)
         executor = MigrationExecutor(connection)
         executor.migrate([after])
+        # And on to the newest: what is read below goes through today's models, which name every column of
+        # today (0017 added two to the raw files); the later migrations only add.
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes("training"))
         who = Athlete.objects.get(pk=athlete.pk)
         assert merge_store.sources_of(who.pk, [raw.pk, waiting.pk]) == {
             raw.pk: ["made_up", "strava_archive"], waiting.pk: ["made_up"]}

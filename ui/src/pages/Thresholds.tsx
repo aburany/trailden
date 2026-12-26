@@ -29,7 +29,8 @@ import { SPORTS } from '../sport'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
 import { ThresholdForm } from './ThresholdForm'
 import {
-  GROUPS, KEYS, WARNINGS, basisText, changeProblemText, evidenceText, groupOf, longLabel, replacedBy, sinceText, sourceText, valueText,
+  GROUPS, KEYS, WARNINGS, basisText, changeProblemText, daysText, evidenceText, filesText, groupOf, hidesText, insteadText, longLabel, replacedBy,
+  reworksText, sinceText, sourceText, valueText,
   type Group,
 } from './thresholdText'
 
@@ -124,10 +125,27 @@ function Evidence({ offer }: { offer: ThresholdOffer }) {
   )
 }
 
-function Offer({ offer, offers, replaces, hidesSteps, busy, onAccept, onDismiss, onType }: {
-  offer: ThresholdOffer; offers: ThresholdOffers; replaces: ThresholdStored | null; hidesSteps: boolean; busy: boolean; onAccept: () => void; onDismiss: () => void; onType: () => void
+/** The days a suggested resting heart rate rests on: in one line, and each of them on request. */
+function Days({ offer }: { offer: ThresholdOffer }) {
+  return (
+    <details className="mt-1" data-days={offer.days.length}>
+      <summary className="cursor-pointer text-sm/6 text-zinc-700 tabular-nums underline decoration-zinc-950/20 dark:text-zinc-300 dark:decoration-white/20">
+        {daysText(offer.days)}
+      </summary>
+      <ul className="mt-1 gap-x-8 text-sm/6 text-zinc-700 tabular-nums sm:columns-2 lg:columns-3 dark:text-zinc-300">
+        {offer.days.map(({ day, bpm }) => (
+          <li key={day}>{formatDay(day)}<span className="text-zinc-500 dark:text-zinc-400">: {Math.round(bpm)} bpm</span></li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
+function Offer({ offer, offers, values, replaces, hidesSteps, busy, onAccept, onDismiss, onType }: {
+  offer: ThresholdOffer; offers: ThresholdOffers; values: ThresholdValues[]; replaces: ThresholdStored | null; hidesSteps: boolean; busy: boolean; onAccept: () => void; onDismiss: () => void; onType: () => void
 }) {
-  const { key, in_force: now, step_before: step, needs } = offer
+  const { key, needs } = offer
+  const reworks = reworksText(offer, values)
   return (
     <li className={CARD} data-offer={key} data-offer-made={offer.made_on}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -139,10 +157,7 @@ function Offer({ offer, offers, replaces, hidesSteps, busy, onAccept, onDismiss,
       <p className="mt-1 text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">
         <span className="text-lg/7 font-semibold text-zinc-950 dark:text-white" data-offer-value="">{valueText(key, offer.value)}</span>
         {' '}
-        <span data-offer-old="">
-          {now !== null ? `instead of your ${valueText(key, now)}` : 'a first value: none is set'}
-          {step !== null && step !== now && `, after ${valueText(key, step)} in the step before`}
-        </span>
+        <span data-offer-old="">{insteadText(offer, values)}</span>
       </p>
       <p className="text-sm/6 text-zinc-700 dark:text-zinc-300">
         {offer.back_dated
@@ -152,14 +167,14 @@ function Offer({ offer, offers, replaces, hidesSteps, busy, onAccept, onDismiss,
           <span data-replaces=""> It takes the place of the {valueText(key, replaces.value)} you typed in for that day.</span>
         )}
       </p>
+      {reworks !== null && <p className="text-sm/6 text-zinc-700 dark:text-zinc-300" data-reworks="">{reworks}</p>}
       {hidesSteps && (
         <p className="text-sm/6 text-zinc-700 dark:text-zinc-300" data-hides-steps="">
-          Further down, &quot;From your past workouts&quot; has the values of your earlier time. To have your older
-          workouts judged by those, start there: accepting this one takes them off that list.
+          {hidesText(key)}
         </p>
       )}
       <p className={`mt-2 ${SMALL}`}>Worked out as {basisText(offer)}:</p>
-      <Evidence offer={offer} />
+      {offer.days.length > 0 ? <Days offer={offer} /> : <Evidence offer={offer} />}
       {offer.warnings.length > 0 && (
         <ul className="mt-3 space-y-1 text-sm/6 text-amber-800 dark:text-amber-300">
           {offer.warnings.map((warning) => (
@@ -206,7 +221,7 @@ function OfferList({ found, offers, values, asking, onDone, onType }: {
       )}
       <ul className="mt-4 space-y-4" data-offers={offers} data-offers-count={found.items.length}>
         {shown.map((offer) => (
-          <Offer key={`${offer.key} ${offer.made_at} ${offer.value}`} offer={offer} offers={offers} busy={change.isPending || asking}
+          <Offer key={`${offer.key} ${offer.made_at} ${offer.value}`} offer={offer} offers={offers} values={values} busy={change.isPending || asking}
             replaces={replacedBy(offer, values)}
             hidesSteps={offers === 'open' && offer.back_dated && steps.some((step) => step.key === offer.key && step.value !== offer.value)}
             onType={() => onType(groupOf(offer.key))}
@@ -226,13 +241,16 @@ function OfferList({ found, offers, values, asking, onDone, onType }: {
 function OpenSuggestions({ values, onDone, onType }: { values: ThresholdValues[]; onDone: (said: string) => void; onType: (group: Group) => void }) {
   const query = useThresholdOffers('open')
   const found = query.data
+  const files = found === undefined ? null : filesText(found.resting_hr_files)
   return (
     <section className="mt-10" aria-labelledby="open-heading">
       <Subheading id="open-heading">Suggestions</Subheading>
       <Text className="mt-1 max-w-3xl">
         What your workouts of the last three months say (of a year for a max heart rate). They can be wrong: look at the
-        reasons first. Nothing changes until you accept one, and a lower value is never suggested.
+        reasons first. Nothing changes until you accept one. A lower value is never suggested, except for your resting
+        heart rate: your watch saves one with every workout, and it goes both ways.
       </Text>
+      {files !== null && <Text className="mt-4 max-w-3xl" data-resting-files={found?.resting_hr_files}>{files}</Text>}
       {found === undefined ? (query.isError
         ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
         : <Text className="mt-4">Looking through your workouts…</Text>)

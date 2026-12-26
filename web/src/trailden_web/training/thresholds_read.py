@@ -7,13 +7,19 @@ suggestions (what is suggested now, and what his past would have suggested).
   workouts, so the page asks for it apart from ``overview`` (``web/README.md`` has the times).
 
 **What is in force is the engine's word** (``history.thresholds_at``): a swim's heart rates are copies of the
-run's (or the ride's) until he sets them, and the resting heart rate is a guess until he types his own.
+run's (or the ride's) until he sets them, and the resting heart rate is a guess until he sets his own.
+
+**The resting heart rate counts in every load that comes from heart rate**, whatever the sport, so its
+suggestions say which workouts those are (``Offer.reworks``): the ones whose load is worked out from heart
+rate now, from the day the value would count until his next value starts. No other workout's load changes by
+accepting it.
 
 Days are in the athlete's home zone. Nothing here is written, and nothing goes into a log line.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, tzinfo
@@ -21,19 +27,20 @@ from enum import StrEnum
 
 from trailden_engine.days import local_day
 from trailden_engine.load import Suggestion, ThresholdHistory, build_history, thresholds_at
-from trailden_engine.load.codes import HR_GROUPS, Confidence
+from trailden_engine.load.codes import HR_GROUPS, Confidence, Method
 from trailden_engine.load.estimates import Evidence
 from trailden_engine.load.thresholds import (
     ALL_KEYS,
     BASIS_ASSUMED,
     BASIS_MANUAL,
+    KEY_RESTING_HR,
     NOTE_COPIED_FROM_RIDE,
     NOTE_COPIED_FROM_RUN,
     hr_key,
 )
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, history, thresholds
-from trailden_web.training.models import Activity, ThresholdEntry
+from trailden_web.training import days, history, thresholds, watch_values
+from trailden_web.training.models import Activity, ActivityLoad, ThresholdEntry
 from trailden_web.training.thresholds import FROM_THE_START, OfferRef, Offers
 
 # Our own warning, next to the engine's: a first max heart rate is the highest one recorded, which may be well
@@ -48,7 +55,7 @@ class Source(StrEnum):
     ACCEPTED = "accepted"
     COPIED_FROM_RUN = "copied_from_run"  # a heart rate of swims or other sports: the run's
     COPIED_FROM_RIDE = "copied_from_ride"
-    ASSUMED = "assumed"  # the resting heart rate until he types one
+    ASSUMED = "assumed"  # the resting heart rate until he types one in or accepts one
 
 
 @dataclass(frozen=True)
@@ -108,6 +115,7 @@ class Offer:
     needs: OfferRef | None  # the max heart rate of the same list it must be accepted with
     fits: bool  # False: it can't be accepted as things are (its threshold would not be under its max)
     evidence: tuple[EvidenceView, ...]
+    reworks: tuple[tuple[str, int], ...] | None  # sports and workouts whose load changes; None: not said
 
 
 def _day(moment: datetime, home: tzinfo) -> date | None:
@@ -150,17 +158,42 @@ def _in_force(known: ThresholdHistory, key: str, now: datetime, home: tzinfo) ->
     return InForce(found.value, source, found.confidence, since, entry is not None and entry.back_dated)
 
 
-def offered(athlete: Athlete, which: Offers, now: datetime) -> tuple[Offer, ...]:
+@dataclass(frozen=True)
+class Offered:
+    offers: tuple[Offer, ...]
+    resting_hr_files: watch_values.FilesRead  # until ``READ`` there is no suggestion for that value
+
+
+def offered(athlete: Athlete, which: Offers, now: datetime) -> Offered:
     """One list of suggestions: the open ones in the engine's order of keys, the steps oldest first."""
+    read = watch_values.state(athlete)  # first: read to the end meanwhile, the list is only the fuller one
     home = days.home_zone_of(athlete)
     made = thresholds.offers(athlete, which, now)
     known = history.history_for(athlete)
     workouts = _workouts_of(athlete, made)
-    return tuple(_offer(s, which, made, known, workouts, now, home) for s in made)
+    by_heart = _by_heart_rate(athlete) if any(s.key == KEY_RESTING_HR for s in made) else []
+    return Offered(tuple(_offer(s, which, made, known, workouts, by_heart, now, home) for s in made), read)
+
+
+def _by_heart_rate(athlete: Athlete) -> list[tuple[datetime, str]]:
+    """The start and sport of every workout whose load comes from heart rate. One query."""
+    return list(ActivityLoad.objects.of(athlete).filter(picked_method=Method.HEART_RATE.value)
+                .values_list("activity__start_time", "family"))
+
+
+def _reworks(s: Suggestion, known: ThresholdHistory,
+             by_heart: Sequence[tuple[datetime, str]]) -> tuple[tuple[str, int], ...]:
+    """Those the suggested resting heart rate would count for, by sport, most workouts first."""
+    until = min((e.valid_from for e in known.entries if e.key == s.key and e.valid_from > s.valid_from),
+                default=None)
+    counts = Counter(family for start, family in by_heart
+                     if start >= s.valid_from and (until is None or start < until))
+    return tuple(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
 def _offer(s: Suggestion, which: Offers, made: Sequence[Suggestion], known: ThresholdHistory,
-           workouts: dict[tuple[datetime, str], Activity], now: datetime, home: tzinfo) -> Offer:
+           workouts: dict[tuple[datetime, str], Activity], by_heart: Sequence[tuple[datetime, str]],
+           now: datetime, home: tzinfo) -> Offer:
     entry = known.entry_at(s.key, now if which is Offers.OPEN else s.valid_from)
     first_max = s.key.endswith(".max_hr") and entry is None
     needs, fits = _needs(s, made, known)
@@ -169,7 +202,8 @@ def _offer(s: Suggestion, which: Offers, made: Sequence[Suggestion], known: Thre
         step_before=s.in_force if which is Offers.STEPS else None,
         since=s.valid_from.astimezone(home).date(), made_on=s.made_at.astimezone(home).date(),
         warnings=(*s.warnings, WARN_FIRST_MAX) if first_max else s.warnings,
-        needs=needs, fits=fits, evidence=tuple(_evidence(e, workouts, home) for e in s.evidence))
+        needs=needs, fits=fits, evidence=tuple(_evidence(e, workouts, home) for e in s.evidence),
+        reworks=_reworks(s, known, by_heart) if s.key == KEY_RESTING_HR else None)
 
 
 def _needs(s: Suggestion, made: Sequence[Suggestion],
@@ -203,5 +237,5 @@ def _evidence(e: Evidence, workouts: dict[tuple[datetime, str], Activity], home:
     return EvidenceView(None if row is None else row.pk, local_day(e.start, offset, home), e)
 
 
-__all__ = ["WARN_FIRST_MAX", "EvidenceView", "InForce", "KeyValues", "Offer", "Overview",
+__all__ = ["WARN_FIRST_MAX", "EvidenceView", "InForce", "KeyValues", "Offer", "Offered", "Overview",
            "Source", "StoredValue", "offered", "overview"]

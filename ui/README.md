@@ -320,7 +320,10 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   server refuses is shown at its field. All words and the reading of typed text are in `thresholdText.ts` (pure,
   tested); the calls in `src/api/thresholds.ts`. A removal names the value he saw: when the entry holds another one now,
   nothing goes and the list is asked again. A suggestion says when it would replace a value typed for that day.
-  After a change every page's data is asked for again.
+  After a change every page's data is asked for again. **The resting heart rate's suggestion** rests on days, not on
+  workouts: one line says how many, from when to when and between which numbers, and opens to all of them. It names the
+  app's guess when that is what it replaces, and says how many workouts of each sport get another load and which way,
+  before "Accept". While the files are still read for it (`resting_hr_files`) a line says so.
 - **The Garmin sync** (`src/pages/GarminSync.tsx`, a part of Settings with its own question): the switch, "Sync now", how the
   last run went, what to do about a refused key, the workouts that didn't come. All words are in `garminSyncText.ts` (pure,
   tested: every code of the API has some). `src/api/garminSync.ts` asks every 3 seconds during a run, every 10 while one is
@@ -672,7 +675,11 @@ The thresholds page and the saves (steps `thresholds`, `saves that fail`; screen
 The fixture takes the athlete's thresholds away first (`thresholds-bare`) and puts them back at the end. It fails when:
 
 - the page can't be reached from the settings or the form chart, shows other suggestions than the server has, has
-  anything to tick or an "accept all", or a max heart rate shown without its warning, or a suggestion without a workout;
+  anything to tick or an "accept all", or a max heart rate shown without its warning, or a suggestion without a workout (the
+  resting heart rate: without its days);
+- a resting heart rate is suggested while files are still to be read for it, or that isn't said; the suggestion doesn't
+  name the guess, its days or how many loads change; or accepting it changes another load, or none
+  (screenshots `thresholds-resting*`);
 - accepting one stores more than that one, or "Not now" stores a value;
 - a removal without an answer closes the dialog or says nothing (screenshot `thresholds-remove-failed`);
 - an empty form, a pace such as `4.35`, a value out of range or a threshold heart rate over its max isn't refused at its

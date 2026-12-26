@@ -1033,13 +1033,14 @@ async function thresholdsPage(page, size, screens) {
     if (/accept all/i.test(await text(page.locator('main')))) throw new Error('there is an "accept all"')
     await says(card('ride.ftp'), 'Not set', 'the FTP')
     await says(card('athlete.resting_hr'), 'A guess', 'the resting heart rate')
-    // Every first max heart rate says that it may be too low, in both lists; every suggestion has a link to why.
+    // Every first max heart rate says that it may be too low, in both lists; every suggestion has a link to why (the
+    // resting heart rate: its days).
     const unsaid = await page.evaluate(() => [...document.querySelectorAll('[data-offer$=".max_hr"]')]
       .filter((offer) => offer.querySelector('[data-warning="first_max_hr"]') === null).length)
     const maxes = await page.locator('[data-offer$=".max_hr"]').count()
     if (maxes === 0 || unsaid !== 0) throw new Error(`${unsaid} of ${maxes} max heart rates without the warning`)
     const unlinked = await page.evaluate(() => [...document.querySelectorAll('[data-offer]')]
-      .filter((offer) => offer.querySelector('a[data-evidence]') === null).length)
+      .filter((offer) => offer.querySelector(offer.dataset.offer === 'athlete.resting_hr' ? '[data-days] li' : 'a[data-evidence]') === null).length)
     if (unlinked !== 0) throw new Error(`${unlinked} suggestions without a workout to look at`)
     // A value of today that would take the place of the smaller ones of the past says so.
     await seen(page, '[data-offers="open"] [data-offer="ride.ftp"] [data-hides-steps]', 'the steps it would hide, said')
@@ -1102,6 +1103,7 @@ async function thresholdsPage(page, size, screens) {
     await says(card('run.max_hr'), '192 bpm', 'the max heart rate')
     await says(card('swim.max_hr'), 'The same as for running', 'the swim\'s max')
     await updated()
+    await restingHeartRate(page, size, screens, { facts, card, says, text, updated })
     // The threshold swim pace moves the swims' load.
     if (facts().swims.includes('swim_pace')) throw new Error('a swim\'s load came from its pace with no threshold pace')
     await page.locator('[data-change="swim"]').click()
@@ -1148,6 +1150,58 @@ async function thresholdsPage(page, size, screens) {
     expected = []
     fixture('thresholds-restore', taken)
   }
+}
+
+/** The resting heart rate his watch saved (batch 5): no suggestion while files are still to be read for it, and why
+ * said; then one that names the guess it would replace, its days and whose load it changes; nothing changed by
+ * showing it, and exactly those loads changed by accepting it. The heart rates are set (typed in just before). */
+async function restingHeartRate(page, size, screens, { facts, card, says, text, updated }) {
+  const offer = page.locator('[data-offers="open"] [data-offer="athlete.resting_hr"]')
+  await offer.waitFor()
+  try {
+    for (const state of ['unread', 'reading']) {
+      fixture('resting-files', state)
+      await go(page, '/thresholds')
+      await seen(page, `[data-resting-files="${state}"]`, `the files of the watch: ${state}, said`)
+      if ((await offer.count()) !== 0) throw new Error(`a resting heart rate suggested while the files are ${state}`)
+      await noSidewaysScroll(page, `the thresholds page, files ${state}`)
+      await shot(page, screens, size, `thresholds-resting-${state}`)
+    }
+  } finally {
+    fixture('resting-files', 'read')
+  }
+  // While they are read the page asks by itself, every half minute (once is enough to see it).
+  if (size === 'desktop') await offer.waitFor({ timeout: 40_000 })
+  else {
+    await go(page, '/thresholds')
+    await offer.waitFor()
+  }
+  await seen(page, '[data-resting-files]', 'nothing more to say about the files', { state: 'detached' })
+  const before = facts().heart
+  if (before.workouts === 0 ) throw new Error(`the loads from heart rate: ${JSON.stringify(before)}`)
+  const value = await offer.locator('[data-offer-value]').innerText()
+  await says(offer.locator('[data-offer-old]'), 'instead of the app\'s guess of 60 bpm', 'what it would replace')
+  await says(offer.locator('[data-reworks]'), `the load of ${before.workouts} workouts again`, 'whose load changes')
+  await says(offer.locator('[data-reworks]'), 'The easy ones get more points', 'which way')
+  const days = Number(await offer.locator('[data-days]').getAttribute('data-days'))
+  await says(offer.locator('[data-days] summary'), `${days} days, `, 'its days')
+  await offer.locator('[data-days] summary').click()
+  if ((await offer.locator('[data-days] li').count()) !== days || days < 5) throw new Error(`${days} days said, others listed`)
+  await noSidewaysScroll(page, 'the days of a resting heart rate')
+  await offer.scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'thresholds-resting')
+  await offer.locator('[data-accept]').click()
+  await seen(page, '[data-threshold="athlete.resting_hr"][data-source="accepted"]', 'the resting heart rate in force')
+  await offer.waitFor({ state: 'detached' })
+  await says(card('athlete.resting_hr'), value, 'the accepted resting heart rate')
+  if (/A guess/.test(await text(card('athlete.resting_hr').locator('[data-from]')))) throw new Error('still called a guess')
+  await updated()
+  const after = facts().heart
+  if (after.workouts !== before.workouts || !(after.points > before.points)) throw new Error(`the loads: ${JSON.stringify([before, after])}`)
+  if (after.others !== before.others) throw new Error('a load that doesn\'t come from heart rate changed')
+  await card('athlete.resting_hr').scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'thresholds-resting-accepted')
+  notes.push(`${size}: the resting heart rate: suggested from ${days} days, ${before.workouts} loads changed by accepting it`)
 }
 
 /** Page fixes, C4: something waits while a page is open, it clears, the page asks for its data again and the server
@@ -3734,5 +3788,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
 }

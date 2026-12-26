@@ -3,9 +3,9 @@
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, ServerUnreachable, rememberCsrfToken } from './client'
-import { FRESHNESS } from './freshness'
+import { FRESHNESS, POLL_STALLED_MS } from './freshness'
 import {
-  THRESHOLDS, THRESHOLD_OFFERS, afterChange, afterChangeSettled, sendChange, type ThresholdOffer, type Thresholds,
+  THRESHOLDS, THRESHOLD_OFFERS, afterChange, afterChangeSettled, offersPollInterval, sendChange, type ThresholdOffer, type Thresholds,
 } from './thresholds'
 
 const offer = {
@@ -71,4 +71,12 @@ describe('after a change', () => {
       expect(asked).not.toHaveBeenCalled()
     }
   })
+})
+
+it('asks a list again only while files are still read for the resting heart rate', () => {
+  const list = { offers: 'open' as const, items: [] }
+  expect(offersPollInterval({ ...list, resting_hr_files: 'reading' })).toBe(POLL_STALLED_MS)
+  expect(offersPollInterval({ ...list, resting_hr_files: 'read' })).toBe(false)
+  expect(offersPollInterval({ ...list, resting_hr_files: 'unread' })).toBe(false) // nothing reads them before the next update
+  expect(offersPollInterval(undefined)).toBe(false)
 })

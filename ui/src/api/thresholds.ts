@@ -8,7 +8,7 @@
 // workout.ts), so the frame says "updating" and asks every page's data again when it is done.
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ApiError, request } from './client'
-import { FRESHNESS, ask, askBeside, type Freshness } from './freshness'
+import { FRESHNESS, POLL_STALLED_MS, ask, askBeside, type Freshness } from './freshness'
 import type { components } from './openapi'
 
 export type Thresholds = components['schemas']['Thresholds']
@@ -29,6 +29,12 @@ export const THRESHOLD_OFFERS = 'threshold-offers'
 
 export const thresholdsQuery = { queryKey: [THRESHOLDS], queryFn: ask<Thresholds>('/api/v1/thresholds') }
 
+/** How often a list of suggestions is asked again: every half minute while the app still reads the files for the
+ * resting heart rate his watch saved (after the update that brought it), else never. */
+export function offersPollInterval(found: ThresholdOfferList | undefined): number | false {
+  return found?.resting_hr_files === 'reading' ? POLL_STALLED_MS : false
+}
+
 export function thresholdOffersQuery(offers: ThresholdOffers) {
   return {
     queryKey: [THRESHOLD_OFFERS, offers],
@@ -41,7 +47,10 @@ export function useThresholds() {
 }
 
 export function useThresholdOffers(offers: ThresholdOffers) {
-  return useQuery(thresholdOffersQuery(offers))
+  return useQuery({
+    ...thresholdOffersQuery(offers),
+    refetchInterval: (query: { state: { data: ThresholdOfferList | undefined } }) => offersPollInterval(query.state.data),
+  })
 }
 
 /** The open suggestions, for Home's note: asked once Home shows its answer (`enabled`), beside the page. The

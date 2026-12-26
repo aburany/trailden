@@ -48,6 +48,10 @@ engine read that is in no workout (it left a workout and its own was never made)
 rule that is not stored as such, and files stored in one workout that the rule puts apart
 (``merge_store.files_wanting_reading``; review of part 4a, M1 and S2).
 
+**The watch's resting heart rate** of files read before the app took it (release v0.5.0) is read last,
+from the kept files, and nothing else of them changes (``watch_values``): no engine version is bumped for it,
+so no page's numbers are out of date meanwhile.
+
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
 
@@ -67,7 +71,17 @@ from procrastinate.exceptions import AlreadyEnqueued
 from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import files, fitness, history, locks, merge_store, processing, records, routes
+from trailden_web.training import (
+    files,
+    fitness,
+    history,
+    locks,
+    merge_store,
+    processing,
+    records,
+    routes,
+    watch_values,
+)
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.models import (
     Activity,
@@ -94,6 +108,7 @@ class Counts:
     retried: int = 0  # raw files without an activity that were read again
     failed: int = 0  # files refused or failing (nothing of theirs changed)
     errors: dict[str, int] = field(default_factory=dict)
+    watch_values: int = 0  # files read once more for what the watch wrote into them, and for nothing else
 
     def add_error(self, code: str) -> None:
         self.failed += 1
@@ -101,7 +116,9 @@ class Counts:
 
     def line(self) -> str:
         errors = ", ".join(f"{code}={n}" for code, n in sorted(self.errors.items())) or "none"
-        return f"activities={self.activities} retried={self.retried} failed={self.failed} errors={errors}"
+        looked = f" watch_values={self.watch_values}" if self.watch_values else ""
+        return (f"activities={self.activities} retried={self.retried} failed={self.failed} errors={errors}"
+                f"{looked}")
 
 
 def mark_from(athlete: Athlete, since: datetime) -> bool:
@@ -342,6 +359,8 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
     # ``everything``. The activities read again above marked them already.
     fitness.mark_if_outdated(athlete_id, everything=everything)
     records.mark_if_outdated(athlete_id, everything=everything)
+    # Last: it changes no number, and takes a while the first time.
+    counts.watch_values = watch_values.read_missing(athlete_id)
     LOGGER.info("recompute: %s", counts.line())
     return counts
 

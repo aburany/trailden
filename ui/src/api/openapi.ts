@@ -1769,11 +1769,31 @@ export interface components {
          */
         ThresholdOffers: "open" | "steps";
         /**
+         * RestingFiles
+         * @description How far the files are read for the resting heart rate the watch wrote. Only ``read`` gives a suggestion
+         *     for that value: half of the files could name another.
+         * @enum {string}
+         */
+        RestingFiles: "read" | "reading" | "unread";
+        /**
          * ThresholdBasis
          * @description How a suggested value was worked out (the engine's ``BASIS_*`` of a suggestion).
          * @enum {string}
          */
-        ThresholdBasis: "best_20min_power_x095" | "critical_speed_2param_3to20min" | "best_20min_speed_x095" | "best_20min_hr_x095" | "robust_max_5s_hr";
+        ThresholdBasis: "best_20min_power_x095" | "critical_speed_2param_3to20min" | "best_20min_speed_x095" | "best_20min_hr_x095" | "robust_max_5s_hr" | "median_watch_resting_hr";
+        /**
+         * ThresholdDay
+         * @description A day a suggested resting heart rate rests on, with what the watch wrote that day.
+         */
+        ThresholdDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Bpm */
+            bpm: number;
+        };
         /**
          * ThresholdEvidence
          * @description A workout a suggestion rests on, with the numbers that count (null: not of this workout, or not what
@@ -1847,12 +1867,17 @@ export interface components {
             fits: boolean;
             /** Evidence */
             evidence: components["schemas"]["ThresholdEvidence"][];
+            /** Days */
+            days: components["schemas"]["ThresholdDay"][];
+            /** Reworks */
+            reworks: components["schemas"]["ThresholdReworks"][] | null;
         };
         /** ThresholdOfferList */
         ThresholdOfferList: {
             offers: components["schemas"]["ThresholdOffers"];
             /** Items */
             items: components["schemas"]["ThresholdOffer"][];
+            resting_hr_files: components["schemas"]["RestingFiles"];
         };
         /**
          * ThresholdOfferRef
@@ -1869,11 +1894,20 @@ export interface components {
             value: number;
         };
         /**
+         * ThresholdReworks
+         * @description Workouts of a sport whose load comes from heart rate, so changes with the resting one.
+         */
+        ThresholdReworks: {
+            sport: components["schemas"]["Sport"];
+            /** Workouts */
+            workouts: number;
+        };
+        /**
          * ThresholdWarning
          * @description What to look at before accepting (the engine's ``WARN_*`` that a suggestion can carry, and ours).
          * @enum {string}
          */
-        ThresholdWarning: "first_max_hr" | "single_activity" | "possible_hr_spike" | "short_hr_window" | "cadence_lock_nearby" | "gpx_altitude" | "accept_with_max_hr";
+        ThresholdWarning: "first_max_hr" | "single_activity" | "possible_hr_spike" | "short_hr_window" | "cadence_lock_nearby" | "gpx_altitude" | "accept_with_max_hr" | "few_days" | "watch_hardly_changes" | "watches_differ";
         /** ThresholdValueIn */
         ThresholdValueIn: {
             key: components["schemas"]["ThresholdKey"];

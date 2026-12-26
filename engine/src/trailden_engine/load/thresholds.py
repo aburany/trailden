@@ -19,7 +19,8 @@ Nothing the estimator works out ever enters a history by itself: estimates are s
 - In every group the threshold heart rate is below the max heart rate, at every instant. Entries that break
   this are refused (``invalid_input``): type in, or accept, the two values together.
 - Swim and "other" heart rates need no entries: ``thresholds_at`` takes them from the run and ride values in
-  force at that moment. The resting heart rate is typed in, else an assumed default.
+  force at that moment. The resting heart rate is typed in or an accepted suggestion (from what his watch
+  wrote into the files: ``resting.py``), else an assumed default.
 """
 
 from __future__ import annotations
@@ -68,7 +69,7 @@ ALL_KEYS: tuple[str, ...] = (KEY_FTP, KEY_CRITICAL_SPEED, KEY_CSS, KEY_RESTING_H
 
 BASIS_MANUAL = "manual"  # typed in
 BASIS_ACCEPTED = "accepted_suggestion"  # an estimate the athlete accepted
-BASIS_ASSUMED = "assumed_default"  # the resting heart rate until one is typed in
+BASIS_ASSUMED = "assumed_default"  # the resting heart rate until one is set
 ENTRY_BASES: tuple[str, ...] = (BASIS_MANUAL, BASIS_ACCEPTED)
 
 NOTE_BACK_DATED = "back_dated"  # a first value: suggested later, and dated back to the first activity
@@ -92,7 +93,7 @@ class ThresholdSettings:
     standout_power: float = 1.30  # the best 20 minutes were 30 % over the rest of the ride
     standout_speed: float = 1.10  # the best 3 to 20 minutes were 10 % faster than the rest of the run
     snooze_days: int = 90  # a dismissed suggestion is not made again for this long
-    assumed_resting_hr: float = 60.0  # a guess: used until a resting heart rate is entered by hand
+    assumed_resting_hr: float = 60.0  # a guess: used until he types a resting heart rate in or accepts one
 
     def __post_init__(self) -> None:
         ints = (self.window_days, self.max_hr_window_days, self.snooze_days)

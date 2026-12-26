@@ -163,6 +163,9 @@ class Scenario:
     length_times_s: tuple[float, ...] | None = None
     length_stamp_late_s: int = 0
     lengths_without: tuple[str, ...] = ()
+    # FIT only: the resting heart rate the watch writes into its user_profile message (any number up to 255:
+    # tests write broken ones too). None: no such message, as before.
+    resting_hr: int | None = None
 
 
 def pool_lengths(count: int, pool_m: float, seconds: int, *, rest_every: int = 0, rest_s: int = 0,
@@ -320,6 +323,8 @@ def to_fit(scenario: Scenario) -> bytes:
     if scenario.product_name:
         file_id["product_name"] = scenario.product_name
     encoder.write_mesg(file_id)
+    if scenario.resting_hr is not None:
+        encoder.write_mesg({"mesg_num": mesg["USER_PROFILE"], "resting_heart_rate": scenario.resting_hr})
 
     events = built.timer if scenario.timer_events else []
     pending = list(events)

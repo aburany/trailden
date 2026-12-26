@@ -385,6 +385,8 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> tuple[bool, bo
     raw.read_family = engine.sport_family
     raw.read_distance_m = _finite(engine.summary.distance_m)
     raw.read_samples = int(engine.summary.sample_count)
+    raw.fit_resting_hr = engine.watch_resting_hr
+    raw.watch_values_read = True
     raw.status = RawFileStatus.PROCESSED.value
     raw.error_code = ""
     raw.engine_version = ENGINE_VERSION

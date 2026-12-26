@@ -11,7 +11,7 @@ from trailden_engine.loading import LoadedFile, load_bytes, load_path
 from trailden_engine.model import Activity, FileIdentity, PoolSwim, SourceFormat, Streams1Hz, Summary
 from trailden_engine.pool import distance_m, spread
 from trailden_engine.readers.common import ReaderOutput
-from trailden_engine.readers.fit import read_fit, read_fit_messages
+from trailden_engine.readers.fit import decode_fit, read_fit, read_fit_messages, watch_resting_hr
 from trailden_engine.readers.gpx import read_gpx
 from trailden_engine.readers.tcx import read_tcx
 from trailden_engine.resample import to_1hz
@@ -43,6 +43,23 @@ def read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]]
         raise
     except Exception as exc:
         raise EngineError(ErrorCode.INTERNAL, Stage.SUMMARY, cause=exc) from exc
+
+
+def read_watch_resting_hr(source: bytes, sha256: str) -> int | None:
+    """Only the resting heart rate the watch wrote into a workout file (``Activity.watch_resting_hr``): for a
+    file that was read before the engine took it, when nothing else of it is wanted again. ``sha256`` is the
+    content's the caller means. Raises ``EngineError`` only."""
+    try:
+        loaded = load_bytes(source)
+        if loaded.sha256 != sha256:
+            raise EngineError(ErrorCode.INVALID_INPUT, Stage.LOAD)
+        if loaded.format is not SourceFormat.FIT:
+            return None
+        return watch_resting_hr(decode_fit(loaded.data).get("user_profile_mesgs") or [])
+    except EngineError:
+        raise
+    except Exception as exc:
+        raise EngineError(ErrorCode.INTERNAL, Stage.FIT, cause=exc) from exc
 
 
 def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]]] | None = None) -> Activity:
@@ -81,6 +98,7 @@ def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]
         device_totals=out.device_totals,
         engine_version=ENGINE_VERSION,
         utc_offset_min=out.utc_offset_min,
+        watch_resting_hr=out.watch_resting_hr,
     )
 
 

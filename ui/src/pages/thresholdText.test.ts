@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api/client'
 import type { ThresholdKey, ThresholdStored, ThresholdValues } from '../api/thresholds'
 import {
-  CHANGE_PROBLEMS, GROUPS, KEYS, changeProblemText, clashText, effectText, evidenceText, exampleText, limitsText, nextAfter,
-  refusals, replacedBy, sinceText, sourceText, typedValue, valueText,
+  CHANGE_PROBLEMS, GROUPS, KEYS, changeProblemText, clashText, daysText, effectText, evidenceText, exampleText, filesText, hidesText, insteadText,
+  limitsText, nextAfter, refusals, replacedBy, reworksText, sinceText, sourceText, typedValue, valueText,
 } from './thresholdText'
 
 function stored(value: number, since: string | null, id = 1): ThresholdStored {
@@ -67,7 +67,7 @@ describe('where a value came from', () => {
     expect(sourceText({ ...now, source: 'typed', since: null })).toBe('Typed in, for all your past workouts')
     expect(sourceText({ ...now, source: 'accepted', back_dated: true })).toBe('A suggestion you accepted, from your first workout, Tue 10 Mar 2026')
     expect(sourceText({ ...now, source: 'copied_from_run' })).toBe('The same as for running, from Tue 10 Mar 2026')
-    expect(sourceText({ ...now, source: 'assumed', since: null })).toBe('A guess, until you type in yours')
+    expect(sourceText({ ...now, source: 'assumed', since: null })).toBe('A guess, until you type in yours or accept a suggestion')
     expect(sinceText(null)).toBe('for all your past workouts')
   })
 })
@@ -151,5 +151,49 @@ describe('a suggestion on top of a value he typed', () => {
 
   it('names the one of the same day, which it replaces', () => {
     expect([at('2026-03-09'), at('2026-03-10'), at('2026-03-16'), at('2026-03-09', true)]).toEqual([260, null, null, null])
+  })
+})
+
+describe('a suggested resting heart rate', () => {
+  const key = 'athlete.resting_hr' as const
+  const guess: ThresholdValues[] = [{ ...values(key), in_force: { value: 60, source: 'assumed', confidence: 'low', since: null, back_dated: false } }]
+  const own: ThresholdValues[] = [{ ...values(key, stored(48, null)), in_force: { value: 48, source: 'typed', confidence: 'high', since: null, back_dated: false } }]
+  const hikes = [{ sport: 'walk_hike' as const, workouts: 10 }, { sport: 'run' as const, workouts: 1 }]
+
+  it('takes the place of the app\'s guess, or of his own', () => {
+    expect(insteadText({ key, in_force: null, step_before: null }, guess)).toBe('a first value, instead of the app\'s guess of 60 bpm')
+    expect(insteadText({ key, in_force: 48, step_before: null }, own)).toBe('instead of your 48 bpm')
+    expect(insteadText({ key, in_force: null, step_before: 56 }, guess))
+      .toBe('a first value, instead of the app\'s guess of 60 bpm, after 56 bpm in the step before')
+    expect(insteadText({ key: 'ride.ftp', in_force: null, step_before: null }, [values('ride.ftp')])).toBe('a first value: none is set')
+  })
+
+  it('says how many days it rests on and what they hold', () => {
+    expect(daysText([{ day: '2026-03-02', bpm: 52 }, { day: '2026-03-03', bpm: 49 }, { day: '2026-03-10', bpm: 51 }]))
+      .toBe('3 days, Mon 2 Mar 2026 to Tue 10 Mar 2026: 49 to 52 bpm')
+    expect(daysText([{ day: '2026-03-02', bpm: 50 }, { day: '2026-03-03', bpm: 50 }])).toBe('2 days, Mon 2 Mar 2026 to Tue 3 Mar 2026: 50 bpm')
+    expect(daysText([])).toBe('')
+  })
+
+  it('says whose load changes, and which way', () => {
+    expect(reworksText({ key, value: 51, in_force: null, reworks: hikes }, guess)).toBe('Accepting it works out the load of 11 workouts again: '
+      + 'the ones whose load comes from heart rate (walk or hike 10, run 1). The easy ones get more points than now, the hard ones hardly change. '
+      + 'Every other workout keeps its load.')
+    expect(reworksText({ key, value: 54, in_force: 48, reworks: [{ sport: 'run', workouts: 1 }] }, own)).toBe('Accepting it works out the load of '
+      + '1 workout again: the ones whose load comes from heart rate (run 1). The easy ones get fewer points than now, the hard ones hardly change. '
+      + 'Every other workout keeps its load.')
+    expect(reworksText({ key, value: 51, in_force: null, reworks: [] }, guess)).toBe('No workout of that time has its load from heart rate, so no load changes now.')
+    expect(reworksText({ key: 'ride.ftp', value: 260, in_force: 250, reworks: null }, [])).toBeNull()
+  })
+
+  it('doesn\'t claim that it takes the steps of the past away: they can be higher', () => {
+    expect(hidesText(key)).toMatch(/start there, from the top\.$/)
+    expect(hidesText('ride.ftp')).toMatch(/takes them off that list\.$/)
+  })
+
+  it('says why it is not there yet', () => {
+    expect(filesText('read')).toBeNull()
+    expect(filesText('reading')).toContain('still reading')
+    expect(filesText('unread')).toContain('next update')
   })
 })

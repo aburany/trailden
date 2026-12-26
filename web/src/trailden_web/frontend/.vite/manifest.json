@@ -32,8 +32,8 @@
       "_jsx-runtime-DApVmHJR.js"
     ]
   },
-  "_dialog-6zn74MwC.js": {
-    "file": "assets/dialog-6zn74MwC.js",
+  "_dialog-Cwsw31EA.js": {
+    "file": "assets/dialog-Cwsw31EA.js",
     "name": "dialog",
     "imports": [
       "_Problem-CcWtOJJe.js",
@@ -42,14 +42,14 @@
       "index.html"
     ]
   },
-  "_editFields-CuJilCH3.js": {
-    "file": "assets/editFields-CuJilCH3.js",
+  "_editFields-BvZqJaTJ.js": {
+    "file": "assets/editFields-BvZqJaTJ.js",
     "name": "editFields",
     "imports": [
       "_freshness-CDvaP06P.js",
       "_Problem-CcWtOJJe.js",
       "index.html",
-      "_workouts-iopMqWj2.js"
+      "_workouts-CVcRuWYP.js"
     ]
   },
   "_fieldset-KfwMcBO_.js": {
@@ -79,8 +79,8 @@
       "_Problem-CcWtOJJe.js"
     ]
   },
-  "_heatmap-C14utdWA.js": {
-    "file": "assets/heatmap-C14utdWA.js",
+  "_heatmap-BbhyD-BP.js": {
+    "file": "assets/heatmap-BbhyD-BP.js",
     "name": "heatmap",
     "imports": [
       "_freshness-CDvaP06P.js",
@@ -138,16 +138,16 @@
       "_jsx-runtime-DApVmHJR.js"
     ]
   },
-  "_workouts-iopMqWj2.js": {
-    "file": "assets/workouts-iopMqWj2.js",
+  "_workouts-CVcRuWYP.js": {
+    "file": "assets/workouts-CVcRuWYP.js",
     "name": "workouts",
     "imports": [
       "_freshness-CDvaP06P.js",
-      "_heatmap-C14utdWA.js"
+      "_heatmap-BbhyD-BP.js"
     ]
   },
   "index.html": {
-    "file": "assets/index-DUgRuV03.js",
+    "file": "assets/index-Hcxr8G3F.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -170,7 +170,7 @@
       "src/pages/Weight.tsx"
     ],
     "css": [
-      "assets/index-CTnJAJ4p.css"
+      "assets/index-Dn_ISaww.css"
     ]
   },
   "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs": {
@@ -178,7 +178,7 @@
     "src": "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs"
   },
   "src/chart/FitnessChart.tsx": {
-    "file": "assets/FitnessChart-cZ0ATtm8.js",
+    "file": "assets/FitnessChart-DjZ8118z.js",
     "name": "FitnessChart",
     "src": "src/chart/FitnessChart.tsx",
     "isDynamicEntry": true,
@@ -190,7 +190,7 @@
     ]
   },
   "src/chart/WeightChart.tsx": {
-    "file": "assets/WeightChart-7_6ipy95.js",
+    "file": "assets/WeightChart-Cphkgdcn.js",
     "name": "WeightChart",
     "src": "src/chart/WeightChart.tsx",
     "isDynamicEntry": true,
@@ -203,21 +203,21 @@
     ]
   },
   "src/chart/WorkoutCharts.tsx": {
-    "file": "assets/WorkoutCharts-MuGHf_5R.js",
+    "file": "assets/WorkoutCharts-COqEsUcS.js",
     "name": "WorkoutCharts",
     "src": "src/chart/WorkoutCharts.tsx",
     "isDynamicEntry": true,
     "imports": [
       "_rolldown-runtime-BWaJ3C7D.js",
       "_jsx-runtime-DApVmHJR.js",
-      "_editFields-CuJilCH3.js",
+      "_editFields-BvZqJaTJ.js",
       "_Problem-CcWtOJJe.js",
       "index.html",
       "_setup-FXC-K7BL.js"
     ]
   },
   "src/map/HeatmapMap.tsx": {
-    "file": "assets/HeatmapMap-DcrVvWz0.js",
+    "file": "assets/HeatmapMap-YBF-JHlF.js",
     "name": "HeatmapMap",
     "src": "src/map/HeatmapMap.tsx",
     "isDynamicEntry": true,
@@ -225,7 +225,7 @@
       "_rolldown-runtime-BWaJ3C7D.js",
       "_setup-bYVZr6Sa.js",
       "_jsx-runtime-DApVmHJR.js",
-      "_heatmap-C14utdWA.js",
+      "_heatmap-BbhyD-BP.js",
       "src/pages/Heatmap.tsx"
     ]
   },
@@ -241,7 +241,7 @@
     ]
   },
   "src/pages/Calendar.tsx": {
-    "file": "assets/Calendar-Dcr8OGHm.js",
+    "file": "assets/Calendar-B6BeOnwz.js",
     "name": "Calendar",
     "src": "src/pages/Calendar.tsx",
     "isDynamicEntry": true,
@@ -251,7 +251,7 @@
       "_Problem-CcWtOJJe.js",
       "_freshness-CDvaP06P.js",
       "index.html",
-      "_workouts-iopMqWj2.js",
+      "_workouts-CVcRuWYP.js",
       "_ChevronLeftIcon-D96OM0z7.js",
       "_ChevronRightIcon-C-VeLWUs.js",
       "_heading-D3XYIEf2.js",
@@ -259,7 +259,7 @@
     ]
   },
   "src/pages/Fitness.tsx": {
-    "file": "assets/Fitness-C7bEY-Zf.js",
+    "file": "assets/Fitness-DD05dIEC.js",
     "name": "Fitness",
     "src": "src/pages/Fitness.tsx",
     "isDynamicEntry": true,
@@ -282,7 +282,7 @@
     ]
   },
   "src/pages/Heatmap.tsx": {
-    "file": "assets/Heatmap-DbSOeuEi.js",
+    "file": "assets/Heatmap-BTbhBuvb.js",
     "name": "Heatmap",
     "src": "src/pages/Heatmap.tsx",
     "isDynamicEntry": true,
@@ -291,7 +291,7 @@
       "index.html",
       "_jsx-runtime-DApVmHJR.js",
       "_Problem-CcWtOJJe.js",
-      "_heatmap-C14utdWA.js",
+      "_heatmap-BbhyD-BP.js",
       "_fieldset-KfwMcBO_.js",
       "_heading-D3XYIEf2.js",
       "_select-BKphhkji.js"
@@ -301,7 +301,7 @@
     ]
   },
   "src/pages/Records.tsx": {
-    "file": "assets/Records-CqO6HeOs.js",
+    "file": "assets/Records-DHLzGwAk.js",
     "name": "Records",
     "src": "src/pages/Records.tsx",
     "isDynamicEntry": true,
@@ -309,7 +309,7 @@
       "index.html",
       "_Problem-CcWtOJJe.js",
       "_freshness-CDvaP06P.js",
-      "_editFields-CuJilCH3.js",
+      "_editFields-BvZqJaTJ.js",
       "_button-group-CMs3d6dp.js",
       "_fieldset-KfwMcBO_.js",
       "_heading-D3XYIEf2.js",
@@ -319,7 +319,7 @@
     ]
   },
   "src/pages/Thresholds.tsx": {
-    "file": "assets/Thresholds-C9UEj7SO.js",
+    "file": "assets/Thresholds-D7ITvEuA.js",
     "name": "Thresholds",
     "src": "src/pages/Thresholds.tsx",
     "isDynamicEntry": true,
@@ -330,12 +330,12 @@
       "index.html",
       "_Problem-CcWtOJJe.js",
       "_heading-D3XYIEf2.js",
-      "_dialog-6zn74MwC.js",
+      "_dialog-Cwsw31EA.js",
       "_fieldset-KfwMcBO_.js"
     ]
   },
   "src/pages/Weight.tsx": {
-    "file": "assets/Weight-C0bl3V0c.js",
+    "file": "assets/Weight-A0owGJOQ.js",
     "name": "Weight",
     "src": "src/pages/Weight.tsx",
     "isDynamicEntry": true,
@@ -346,7 +346,7 @@
       "_Problem-CcWtOJJe.js",
       "_freshness-CDvaP06P.js",
       "_button-group-CMs3d6dp.js",
-      "_dialog-6zn74MwC.js",
+      "_dialog-Cwsw31EA.js",
       "_fieldset-KfwMcBO_.js",
       "_heading-D3XYIEf2.js"
     ],
@@ -355,7 +355,7 @@
     ]
   },
   "src/pages/Workout.tsx": {
-    "file": "assets/Workout-DRIaZp4p.js",
+    "file": "assets/Workout-Cl3NF0G1.js",
     "name": "Workout",
     "src": "src/pages/Workout.tsx",
     "isDynamicEntry": true,
@@ -366,10 +366,10 @@
       "_jsx-runtime-DApVmHJR.js",
       "_Problem-CcWtOJJe.js",
       "_freshness-CDvaP06P.js",
-      "_editFields-CuJilCH3.js",
+      "_editFields-BvZqJaTJ.js",
       "_fieldset-KfwMcBO_.js",
       "_heading-D3XYIEf2.js",
-      "_dialog-6zn74MwC.js",
+      "_dialog-Cwsw31EA.js",
       "_select-BKphhkji.js"
     ],
     "dynamicImports": [
@@ -378,7 +378,7 @@
     ]
   },
   "src/pages/Workouts.tsx": {
-    "file": "assets/Workouts-Dsqq1IkP.js",
+    "file": "assets/Workouts-Dmeeo0Hd.js",
     "name": "Workouts",
     "src": "src/pages/Workouts.tsx",
     "isDynamicEntry": true,
@@ -388,7 +388,7 @@
       "_ChevronRightIcon-C-VeLWUs.js",
       "index.html",
       "_Problem-CcWtOJJe.js",
-      "_workouts-iopMqWj2.js",
+      "_workouts-CVcRuWYP.js",
       "_fieldset-KfwMcBO_.js",
       "_heading-D3XYIEf2.js",
       "_select-BKphhkji.js"

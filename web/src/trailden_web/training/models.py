@@ -24,6 +24,7 @@ from django.utils import timezone
 
 from trailden_engine.days import MAX_OFFSET_MIN, MIN_OFFSET_MIN, OFFSET_STEP_MIN
 from trailden_engine.load.codes import Method
+from trailden_engine.readers.fit import RESTING_HR_MAX, RESTING_HR_MIN
 from trailden_web.core.models import Athlete
 from trailden_web.training.codes import (
     CONFIDENCES,
@@ -162,6 +163,13 @@ class RawFile(models.Model):
     read_family = models.CharField(max_length=16, blank=True)
     read_distance_m = models.FloatField(null=True, blank=True)
     read_samples = models.IntegerField(null=True, blank=True)
+    # The resting heart rate the watch wrote into this file (the engine's ``watch_resting_hr``, whole beats a
+    # minute): the watch's number of that day, not measured in the workout. Health data: never logged or in a
+    # report. ``watch_values_read``: whether the file was looked at for it (False: read by a release before
+    # v0.5.0; ``watch_values`` reads those once more). The database's own default is False too, so an older
+    # release can still store files on a database that has the column.
+    fit_resting_hr = models.SmallIntegerField(null=True, blank=True)
+    watch_values_read = models.BooleanField(default=False, db_default=False)
     status = models.CharField(max_length=16, choices=choices(tuple(s.value for s in RawFileStatus)),
                               default=RawFileStatus.WAITING.value)
     error_code = models.CharField(max_length=40, blank=True, choices=choices(ERROR_CODES))
@@ -191,6 +199,10 @@ class RawFile(models.Model):
                 name="training_rawfile_failed_has_code"),
             models.CheckConstraint(condition=Q(stored_path__isnull=True) | _relative_path("stored_path"),
                                    name="training_rawfile_path_relative"),
+            models.CheckConstraint(
+                condition=Q(fit_resting_hr__isnull=True)
+                | (Q(fit_resting_hr__gte=RESTING_HR_MIN) & Q(fit_resting_hr__lte=RESTING_HR_MAX)),
+                name="training_rawfile_resting_hr_range"),
         ]
         indexes = [  # noqa: RUF012 (Django reads this list; it is never changed)
             models.Index(fields=["athlete", "status"], name="training_rawfile_status"),

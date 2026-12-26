@@ -1550,6 +1550,19 @@ stores your word on a workout's records ("Leave out", "It's fine") in a new colu
   default lets it write its edits), but it knows nothing of your choices, so its records count every workout
   again and its merge treats a workout that carries only a choice as unedited.
 
+**The update to v0.5.0 reads your FIT files once more** (your resting heart rate, as your watch saved it): the `recompute`
+step saves the job, and the worker does it after the update. For about 900 workouts that takes a minute or two (longer on a slow disk). Every page shows the right numbers
+meanwhile; only the suggestion for your resting heart rate waits, and the Thresholds page says so. Nothing changes until you
+accept it there.
+
+**Back from v0.5.0 to an older release**: the value is kept in two new columns of the stored files.
+
+- A `rolled_back` update, or going back by hand with the pre-update dump: the database is as it was before the update.
+- Going back by hand without that dump: the older release runs on the database as it is. To take the columns away too, run
+  `ops/manage.sh migrate training 0016 --noinput` first, still on v0.5.0. Nothing of yours is lost: the values are read
+  from the kept files again at the next update. **A resting heart rate you accepted stays**, as every value you set: remove
+  it on the Thresholds page if you don't want it.
+
 ### If an update was cut off
 
 A restart of the container, `systemctl stop trailden-update`, the unit's two-hour limit or a kill for memory ends
