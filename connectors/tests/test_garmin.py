@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from trailden_connectors import download as garmin_download
 from trailden_connectors import garmin_check
 from trailden_connectors.errors import ConnectorError, ErrorCode
 from trailden_connectors.garmin import BASE_URL, DOWNLOAD_PATH, SEARCH_PATH, TOKEN_PATH, GarminClient
@@ -221,7 +222,7 @@ def test_failures_are_reported_by_code_only(name: str, tmp_path: Path,
 @pytest.mark.parametrize("download", [
     b"BODYMARKER not a file",
     b"PK\x03\x04 BODYMARKER broken zip",
-    zipped({f"ZZNAMEZZ_{i}.fit": b"x" for i in range(garmin_check.MAX_MEMBERS + 1)}),
+    zipped({f"ZZNAMEZZ_{i}.fit": b"x" for i in range(garmin_download.MAX_MEMBERS + 1)}),
     zipped({"ZZNAMEZZ.txt": b"BODYMARKER"}),
 ])
 def test_odd_downloads_never_leak(download: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -340,3 +341,28 @@ def test_an_unusable_key_is_refused_before_any_call(key: str) -> None:
 
 def test_redirects_are_never_followed() -> None:
     assert _NoRedirects().redirect_request(None, None, 302, "Found", {}, "https://elsewhere/") is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("stage", ["token", "list", "download"])
+def test_a_refusal_carries_the_wait_garmin_asked_for(stage: str) -> None:
+    fake = FakeGarmin()
+    fake.plan = {stage: [Response(429, b"", retry_after=900)]}
+    client = GarminClient(KEY, transport=fake, clock=lambda: NOW)
+
+    def ask() -> None:
+        client.search_activities()
+        client.download_activity(ACTIVITY_ID)
+
+    with pytest.raises(ConnectorError) as caught:
+        ask()
+    assert (caught.value.code, caught.value.retry_after) == (ErrorCode.RATE_LIMITED, 900)
+
+
+@pytest.mark.parametrize(("name", "number"), [
+    ("55554444333_ACTIVITY.fit", 55554444333), ("folder/123.fit", 123), ("../7_x.fit", 7),
+    ("ZZNAMEZZ_123.fit", None), ("0123.fit", None), ("12345678901234567890.fit", None), ("123", None),
+    ("123_/x.fit", None),
+])
+def test_only_the_leading_id_of_a_members_name_is_kept(name: str, number: int | None) -> None:
+    _kind, files = garmin_download.unpack(zipped({name: b"x"}))
+    assert [f.number for f in files] == [number]

@@ -71,7 +71,7 @@ class GarminClient:
         reply = self._send("POST", TOKEN_PATH, {"Accept": "*/*", "Authorization": f"ApiKey {self._key}"},
                            stage="token", max_bytes=MAX_TOKEN_BYTES)
         if reply.status != 200:
-            raise status_error(reply.status, stage="token")
+            raise status_error(reply.status, stage="token", retry_after=reply.retry_after)
         try:
             token = reply.body.decode("ascii").strip()
         except UnicodeDecodeError:
@@ -153,7 +153,7 @@ class GarminClient:
             if reply.status == 204:
                 return b""
             if reply.status != 401 or attempt == 2:
-                raise status_error(reply.status, stage=stage)
+                raise status_error(reply.status, stage=stage, retry_after=reply.retry_after)
         raise AssertionError("unreachable")
 
     def _send(self, method: str, path: str, headers: Mapping[str, str], *, stage: str,

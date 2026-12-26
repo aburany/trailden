@@ -29,12 +29,13 @@ class ErrorCode(StrEnum):
 
 class ConnectorError(Exception):
     def __init__(self, code: ErrorCode, *, stage: str, status: int | None = None,
-                 cause: BaseException | None = None) -> None:
+                 cause: BaseException | None = None, retry_after: int | None = None) -> None:
         if not stage.isidentifier():
             raise TypeError("stage must be a fixed identifier from our own code")
         self.code = code
         self.stage = stage
         self.status = status if type(status) is int else None
+        self.retry_after = retry_after if type(retry_after) is int else None  # seconds; not in the text
         self.cause_type = type(cause).__name__ if cause is not None else None
         super().__init__(self._text())
 
@@ -51,7 +52,7 @@ class ConnectorError(Exception):
                 "cause_type": self.cause_type}
 
 
-def status_error(status: int, *, stage: str) -> ConnectorError:
+def status_error(status: int, *, stage: str, retry_after: int | None = None) -> ConnectorError:
     """The error for a refused HTTP request, by status number only."""
     if status == 401 and stage == "token":
         code = ErrorCode.KEY_REJECTED
@@ -67,4 +68,4 @@ def status_error(status: int, *, stage: str) -> ConnectorError:
         code = ErrorCode.UNAVAILABLE
     else:
         code = ErrorCode.HTTP_ERROR
-    return ConnectorError(code, stage=stage, status=status)
+    return ConnectorError(code, stage=stage, status=status, retry_after=retry_after)

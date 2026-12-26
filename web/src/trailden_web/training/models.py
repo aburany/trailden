@@ -35,12 +35,15 @@ from trailden_web.training.codes import (
     RECORDS_AS_THEY_ARE,
     RECORDS_CHOICES,
     SPORT_FAMILIES,
+    SYNC_ITEM_CODES,
     THRESHOLD_BASES,
     THRESHOLD_KEYS,
     TIER_ALONE,
     BatchStatus,
     ConnectionKind,
     RawFileStatus,
+    SyncItemStatus,
+    SyncResult,
     choices,
 )
 from trailden_web.training.zones import (
@@ -846,3 +849,77 @@ class MetricSnapshot(models.Model):
 
     def __str__(self) -> str:
         return f"MetricSnapshot {self.pk}"
+
+
+class GarminSync(models.Model):
+    """The Garmin sync of one athlete (``garmin_sync``): his switch, when it may ask Garmin again, how far it
+    has come and how the last run ended. All of it is here, not in the worker's memory, so a wait Garmin asked
+    for holds over a restart. Counts, times and fixed codes only: nothing of a workout.
+
+    Garmin's key belongs to one person, so at most one athlete has it on (the constraint)."""
+
+    athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
+    enabled = models.BooleanField(default=False)
+    asked_at = models.DateTimeField(null=True, blank=True)  # "Sync now" pressed, not begun yet
+    started_at = models.DateTimeField(null=True, blank=True)  # a run is on (or was killed: an old time)
+    next_at = models.DateTimeField(null=True, blank=True)  # the next regular run (None: at once)
+    # No request before this, not even on "Sync now": Garmin refused us, or said how long to wait.
+    hold_until = models.DateTimeField(null=True, blank=True)
+    refusals = models.PositiveSmallIntegerField(default=0)  # in a row: the wait grows with them
+    outages = models.PositiveSmallIntegerField(default=0)  # in a row: no answer, or a failing one
+    window_from = models.DateField(null=True, blank=True)  # catching up from this day (None: up to date)
+    synced_to = models.DateField(null=True, blank=True)  # the day of the last complete run
+    looked_back_on = models.DateField(null=True, blank=True)  # the day of the last longer look back
+    units_backed = models.BooleanField(default=False)  # files showed that the list is in seconds and metres
+    last_run_at = models.DateTimeField(null=True, blank=True)
+    last_ok_at = models.DateTimeField(null=True, blank=True)
+    failing_since = models.DateTimeField(null=True, blank=True)
+    result = models.CharField(max_length=32, blank=True, choices=choices(tuple(r.value for r in SyncResult)))
+    counts = models.JSONField(default=dict)  # SYNC_COUNTS of the last run
+    came_total = models.PositiveIntegerField(default=0)  # workouts that came since it was first turned on
+    key_mark = models.CharField(max_length=16, blank=True)  # tells a replaced key from the refused one
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["enabled"], condition=Q(enabled=True),
+                                    name="training_garminsync_one_on"),
+            models.CheckConstraint(condition=Q(result__in=[r.value for r in SyncResult]),
+                                   name="training_garminsync_result_known"),
+        ]
+
+    def __str__(self) -> str:
+        return f"GarminSync {self.pk}"
+
+
+class GarminSyncItem(models.Model):
+    """A workout in Garmin's list that didn't simply come in: its download failed, or it has no recording. The
+    row goes when the workout comes. It keeps what the import needs to try again without asking for the list:
+    the start, the title (the rule of ``names``) and, for a workout without a file, the list's own values
+    (``entered.to_stored``)."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    source_id = models.CharField(max_length=200)  # Garmin's id (never logged)
+    status = models.CharField(max_length=16, choices=choices(tuple(s.value for s in SyncItemStatus)))
+    code = models.CharField(max_length=32, choices=choices(SYNC_ITEM_CODES))
+    tries = models.PositiveSmallIntegerField(default=0)
+    next_try_at = models.DateTimeField(null=True, blank=True)
+    start_time = models.DateTimeField(null=True, blank=True)  # as Garmin's list says it (None: unreadable)
+    name = models.TextField(blank=True)
+    entered = models.JSONField(null=True, blank=True)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "source_id"], name="training_syncitem_one_per_id"),
+            models.CheckConstraint(condition=Q(status__in=[s.value for s in SyncItemStatus]),
+                                   name="training_syncitem_status_known"),
+            models.CheckConstraint(condition=Q(code__in=list(SYNC_ITEM_CODES)),
+                                   name="training_syncitem_code_known"),
+        ]
+
+    def __str__(self) -> str:
+        return f"GarminSyncItem {self.pk}"  # never Garmin's id or the title: they would end up in logs

@@ -17,7 +17,8 @@ def test_the_heartbeat_task_is_registered_and_periodic() -> None:
     app.perform_import_paths()  # what the worker does at start: imports PROCRASTINATE_IMPORT_PATHS
     assert jobs.HEARTBEAT_TASK in app.tasks
     periodic = app.periodic_registry.periodic_tasks
-    assert [(task.task.name, task.cron) for task in periodic.values()] == [(jobs.HEARTBEAT_TASK, "* * * * *")]
+    assert sorted((task.task.name, task.cron) for task in periodic.values()) == [
+        ("trailden.garmin_sync", "*/5 * * * *"), (jobs.HEARTBEAT_TASK, "* * * * *")]
 
 
 def test_nothing_else_is_searched_for_tasks() -> None:
@@ -25,7 +26,8 @@ def test_nothing_else_is_searched_for_tasks() -> None:
 
     assert settings.PROCRASTINATE_IMPORT_PATHS == ["trailden_web.jobs"]
     assert not settings.PROCRASTINATE_AUTODISCOVER_MODULE_NAME
-    assert settings.PROCRASTINATE_WORKER_DEFAULTS == {"delete_jobs": "successful"}
+    assert settings.PROCRASTINATE_WORKER_DEFAULTS == {"delete_jobs": "successful",
+                                                      "shutdown_graceful_timeout": 5}
 
 
 @pytest.mark.django_db

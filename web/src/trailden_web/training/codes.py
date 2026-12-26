@@ -86,3 +86,65 @@ SPORT_FAMILIES: tuple[str, ...] = FAMILIES
 def choices(values: tuple[str, ...]) -> list[tuple[str, str]]:
     """Django choices from fixed words: the stored value is the label."""
     return [(value, value) for value in values]
+
+
+class SyncResult(StrEnum):
+    """How a Garmin sync run ended (``GarminSync.result``). The words after ``INTERNAL`` are the connector's
+    own codes (``trailden_connectors.errors.ErrorCode``; a test holds them equal)."""
+
+    NEVER = ""  # no run yet
+    OK = "ok"  # everything up to today was looked at
+    MORE = "more"  # fine so far; the next run, minutes later, goes on
+    STOPPED = "stopped"  # the worker was stopped, or the sync turned off, halfway
+    INTERNAL = "internal_error"  # our own fault: the log has the error's class name
+    NO_KEY = "no_key"
+    KEY_REJECTED = "key_rejected"
+    TOKEN_REJECTED = "token_rejected"  # noqa: S105 (a result code)
+    FORBIDDEN = "forbidden"
+    RATE_LIMITED = "rate_limited"
+    NOT_FOUND = "not_found"
+    UNAVAILABLE = "service_unavailable"
+    HTTP_ERROR = "http_error"
+    NETWORK = "network_error"
+    BAD_TOKEN = "bad_token"  # noqa: S105 (a result code)
+    BAD_RESPONSE = "bad_response"
+    RESPONSE_TOO_LARGE = "response_too_large"
+    DOWNLOAD_NOT_A_FILE = "download_not_a_file"
+    DOWNLOAD_TOO_LARGE = "download_too_large"
+
+
+# Garmin said no to the key or to us: the sync waits, and longer each time (``garmin_sync``).
+SYNC_KEY_REFUSED: tuple[str, ...] = (SyncResult.KEY_REJECTED.value, SyncResult.TOKEN_REJECTED.value,
+                                     SyncResult.FORBIDDEN.value)
+SYNC_REFUSED: tuple[str, ...] = (*SYNC_KEY_REFUSED, SyncResult.RATE_LIMITED.value)
+SYNC_FINE: tuple[str, ...] = (SyncResult.NEVER.value, SyncResult.OK.value, SyncResult.MORE.value,
+                              SyncResult.STOPPED.value)
+
+# What a run counted (``GarminSync.counts``).
+SYNC_COUNTS: tuple[str, ...] = (
+    "listed",  # workouts in Garmin's list, in the days it looked at
+    "came",  # new files stored
+    "had",  # downloaded, and the same file was here already (from another source)
+    "unread",  # stored, but the engine can't read the file (yet)
+    "simple",  # came as a workout without a file
+    "failed",  # didn't come this time
+)
+
+
+class SyncItemStatus(StrEnum):
+    """What is known of a workout in Garmin's list that didn't simply come in (``GarminSyncItem``)."""
+
+    RETRY = "retry"  # it is tried again (``next_try_at``)
+    GIVEN_UP = "given_up"  # tried several times: listed on the settings page, tried once more on "Sync now"
+    NO_FILE = "no_file"  # Garmin has no recording of it (entered by hand): counted
+
+
+# Why (``GarminSyncItem.code``): the connector's codes for a download, and our own.
+ITEM_NOT_THE_WORKOUT = "not_the_workout"  # the file Garmin sent is of another workout
+ITEM_NO_WORKOUT_FILE = "no_workout_file"  # the download holds no workout file
+ITEM_BY_HAND = "by_hand"  # Garmin's list marks it as entered by hand
+ITEM_NO_SAMPLES = "no_samples"  # its file holds no recording
+SYNC_ITEM_CODES: tuple[str, ...] = (
+    *(code.value for code in SyncResult if code not in (SyncResult.NEVER, SyncResult.OK, SyncResult.MORE,
+                                                        SyncResult.STOPPED, SyncResult.NO_KEY)),
+    ITEM_NOT_THE_WORKOUT, ITEM_NO_WORKOUT_FILE, ITEM_BY_HAND, ITEM_NO_SAMPLES)

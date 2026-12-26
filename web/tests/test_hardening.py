@@ -162,7 +162,7 @@ def test_the_transport_turns_a_cut_short_reply_into_a_connector_error(
         def __exit__(self, *args: object) -> None:
             return None
 
-        def read(self, size: int) -> bytes:
+        def read1(self, size: int) -> bytes:
             raise http.client.IncompleteRead(b"x")
 
     class Opener:

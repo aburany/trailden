@@ -69,9 +69,11 @@ def test_write_secret_replaces_only_its_own_line(tmp_path: Path) -> None:
     assert not list(tmp_path.glob(".secrets.*"))
 
 
-def set_secret(stdin: str, conf: Path) -> subprocess.CompletedProcess[str]:
+def set_secret(stdin: str, conf: Path, systemctl: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """``systemctl``: a stand-in. Without one the script calls none (never this machine's)."""
+    stand_in = {} if systemctl is None else {"TRAINING_SYSTEMCTL": str(systemctl)}
     return subprocess.run([str(OPS / "set-secret.sh"), "garmin"], input=stdin,  # noqa: S603
-                          env={**os.environ, "TRAINING_CONF_DIR": str(conf)},
+                          env={**os.environ, "TRAINING_CONF_DIR": str(conf), **stand_in},
                           capture_output=True, text=True, check=False)
 
 
@@ -88,6 +90,29 @@ def test_set_secret_refuses_without_showing_it(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "KEYMARKER" not in result.stdout + result.stderr
     assert not (tmp_path / "secrets.env").exists()
+
+
+@pytest.mark.parametrize(("active", "restarts", "asked", "code", "said"), [
+    (0, 0, ["is-active --quiet trailden-worker.service", "restart trailden-worker.service"], 0,
+     "started again with the new key"),
+    (3, 0, ["is-active --quiet trailden-worker.service"], 0, "The worker is not running"),
+    (0, 1, ["is-active --quiet trailden-worker.service", "restart trailden-worker.service"], 1,
+     "the key is saved, but the worker did not start again"),
+])
+def test_a_new_garmin_key_starts_the_worker_again(tmp_path: Path, active: int, restarts: int,
+                                                  asked: list[str], code: int, said: str) -> None:
+    """The worker reads the key when it starts: a new one must not wait for the next update. The key is never
+    in what systemctl is given."""
+    stand_in = tmp_path / "systemctl"
+    stand_in.write_text(f'#!/bin/bash\necho "$*" >> "{tmp_path}/asked"\n'
+                        f'[[ $1 == is-active ]] && exit {active}\nexit {restarts}\n')
+    stand_in.chmod(0o755)
+    result = set_secret("KEYMARKER-0123456789\n", tmp_path, stand_in)
+    assert result.returncode == code
+    assert said in result.stdout + result.stderr
+    assert "KEYMARKER" not in result.stdout + result.stderr
+    assert (tmp_path / "asked").read_text().splitlines() == asked
+    assert "KEYMARKER-0123456789" in (tmp_path / "secrets.env").read_text()
 
 
 def test_set_secret_can_be_skipped(tmp_path: Path) -> None:

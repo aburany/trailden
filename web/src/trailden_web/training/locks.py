@@ -33,6 +33,7 @@ from django.db import OperationalError, connection, transaction
 # The first of the two keys: which kind of lock. Any two fixed numbers no other code of this database uses.
 FILE_LOCK = 74_656_001
 ATHLETE_LOCK = 74_656_002
+SYNC_LOCK = 74_656_003  # one Garmin sync at a time (``garmin_sync``; tried, never waited for)
 # PostgreSQL's code for a lock not had within ``lock_timeout`` (lock_not_available).
 LOCK_NOT_AVAILABLE = "55P03"
 

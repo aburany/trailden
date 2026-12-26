@@ -13,6 +13,8 @@
 // cell. The extras come from scripts/browser_fixture.py; a second server signs in an athlete without workouts
 // for the empty states.
 //
+// The Garmin sync's part of the settings (session 1.6): its states, played by the fixture; no call leaves the box.
+//
 // Step 7b's workout page: a run with its route, the run with a car drive (its dimmed stretch drawn, read from
 // what the map rendered), the virtual ride (indoors, with a route), a pool swim and a strength session (no
 // map at all), a pending workout (no numbers), a name with markup, an address with no workout, and a route that
@@ -1174,6 +1176,83 @@ async function refreshThatFails(page, size, screens) {
     await waiting(path, shown)
     await ended(path, shown, problem)
     if (path === '/workouts') await shot(page, screens, size, 'refresh-failed-workouts')
+  }
+}
+
+/** The Garmin sync on the page Settings (the worker's side is played by the fixture: nothing asks Garmin): off,
+ * turned on, a run seen to begin and to end with every other question asked again, "Sync now" and a refusal of it, a
+ * refused key with what to do, workouts that didn't come, and a switch whose call doesn't get through. */
+async function garminSync(page, size, screens) {
+  const as = (state) => fixture('garmin-sync', state)
+  const PART = '[data-garmin-sync]'
+  const part = page.locator(PART)
+  const state = (word, what) => seen(page, `${PART} [data-sync-state="${word}"]`, what)
+  const says = async (wanted, what) => {
+    const found = (await part.innerText()).replace(/\s+/g, ' ')
+    if (!found.includes(wanted)) throw new Error(`${what}: "${wanted}" is not in "${found.slice(0, 400)}"`)
+  }
+  const show = async (name) => {
+    await noSidewaysScroll(page, name)
+    await part.scrollIntoViewIfNeeded()
+    await shot(page, screens, size, name)
+  }
+  try {
+    as('none')
+    await go(page, '/settings')
+    await state('off', 'the sync, off at first')
+    if ((await part.locator('[data-sync-now]').count()) !== 0) throw new Error('"Sync now" while it is off')
+    await show('garmin-sync-off')
+    await part.locator('[data-sync-switch]').click()
+    await state('on', 'the sync turned on')
+    await says('The first sync starts in a moment.', 'just turned on')
+    as('running')
+    await state('running', 'the run seen to begin')
+    if (!(await part.locator('[data-sync-now]').isDisabled())) throw new Error('"Sync now" can be pressed during a run')
+    const again = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/v1/me', { timeout: 30_000 })
+    as('done')
+    await seen(page, `${PART} [data-sync-last="ok"]`, 'the run seen to end')
+    await again // the other questions of the page
+    await says('It went well. 2 new workouts.', 'the run that ended')
+    await says('14 workouts have come this way so far.', 'the total')
+    await show('garmin-sync-on')
+    // "Sync now", and one that is refused (a run ended a moment ago, behind the page's back).
+    await part.locator('[data-sync-now]').click()
+    await state('asked', '"Sync now" asked for')
+    as('done')
+    await go(page, '/settings')
+    await state('on', 'the sync again')
+    as('justnow')
+    try {
+      expected = [{ status: 409, path: '/api/v1/garmin-sync/run' }]
+      await part.locator('[data-sync-now]').click()
+      await seen(page, `${PART} [data-problem-code="sync_too_soon"]`, '"Sync now" refused')
+      await says('less than five minutes ago', 'the refusal')
+    } finally {
+      expected = []
+    }
+    for (const how of Object.keys(FAILURES)) {
+      await saveThatFails(page, how, () => part.locator('[data-sync-switch]').click(),
+        async () => (await part.locator('[data-sync-switch]').getAttribute('aria-checked')) === 'true', 'the Garmin switch')
+    }
+    // The key refused: what to do, and Garmin left alone.
+    as('refused')
+    await go(page, '/settings')
+    await seen(page, `${PART} [data-sync-last="key_rejected"] [data-sync-problem]`, 'the refused key said')
+    await says('ops/set-secret.sh garmin', 'what to do about the key')
+    if (!(await part.locator('[data-sync-now]').isDisabled())) throw new Error('"Sync now" can be pressed during a wait')
+    await show('garmin-sync-refused')
+    as('missed')
+    await go(page, '/settings')
+    await seen(page, `${PART} [data-sync-missed]`, 'the workouts that did not come')
+    if ((await part.locator('[data-sync-missed]').count()) !== 3) throw new Error('not the three given-up workouts')
+    await markupIsText(page, part, 'a workout that did not come')
+    await says('2 workouts have no recording at Garmin', 'the workouts without a recording')
+    await show('garmin-sync-missed')
+    await part.locator('[data-sync-switch]').click()
+    await state('off', 'the sync turned off')
+  } finally {
+    as('none')
+    fixture('clear')
   }
 }
 
@@ -2901,6 +2980,7 @@ async function walk(browser, base, size, screens) {
     await shot(page, screens, size, 'settings')
     fixture('clear') // a zone change marks the fitness rows: the later pages' notice stays out of the way
   })
+  await step('garmin sync', () => garminSync(page, size, screens))
   await step('saves that fail', () => savesThatFail(page, size, screens))
   await step('thresholds', () => thresholdsPage(page, size, screens))
   for (const name of PLACEHOLDERS) {

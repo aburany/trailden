@@ -306,7 +306,7 @@ def _read_all(path: Path) -> bytes:
         return handle.read(MAX_INPUT_BYTES + 1)
 
 
-def _activity_facts(data: bytes, peek: FileIdPeek | None) -> ActivityFacts:
+def activity_facts(data: bytes, peek: FileIdPeek | None) -> ActivityFacts:
     """``peek``: what the quick look said (None: it couldn't tell, the full decoder found the type)."""
     peeked = ((peek.serial_number, peek.time_created.timestamp())
               if peek is not None and peek.serial_number and peek.time_created is not None else None)
@@ -359,7 +359,7 @@ def _classify(file: FitFile, analysis: Analysis) -> ActivityFacts | None:
             data = _read_all(file.path)
         except OSError:
             return ActivityFacts("", "file_unreadable", None, None, None, None)
-        return _activity_facts(data, peek)
+        return activity_facts(data, peek)
     # The quick look couldn't tell: the full decoder decides (a capped size, as the inventory).
     if size > FIT_MAX_BYTES:
         analysis.full_decode["too_large"] += 1
@@ -379,7 +379,7 @@ def _classify(file: FitFile, analysis: Analysis) -> ActivityFacts | None:
         return None
     analysis.full_decode["ok"] += 1
     analysis.types[type_label_of(kind)] += 1
-    return _activity_facts(data, None) if kind == "activity" else None
+    return activity_facts(data, None) if kind == "activity" else None
 
 
 def _contents(files: list[tuple[FitFile, ActivityFacts]]) -> list[Content]:

@@ -505,6 +505,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/garmin-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Garmin Sync */
+        get: operations["garmin_sync"];
+        /** Set Garmin Sync */
+        put: operations["set_garmin_sync"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/garmin-sync/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Garmin Sync */
+        post: operations["run_garmin_sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1745,6 +1780,85 @@ export interface components {
         ThresholdDismissIn: {
             offers: components["schemas"]["ThresholdOffers"];
             dismiss: components["schemas"]["ThresholdOfferRef"];
+        };
+        /**
+         * GarminSync
+         * @description The Garmin sync. Every moment is on the home zone's clock, with its offset.
+         */
+        GarminSync: {
+            /** Enabled */
+            enabled: boolean;
+            /** Running */
+            running: boolean;
+            /** Asked */
+            asked: boolean;
+            result: components["schemas"]["GarminSyncResult"] | null;
+            /** Last Run */
+            last_run: string | null;
+            /** Last Ok */
+            last_ok: string | null;
+            /** Failing Since */
+            failing_since: string | null;
+            /** Next Run */
+            next_run: string | null;
+            /** Hold Until */
+            hold_until: string | null;
+            counts: components["schemas"]["GarminSyncCounts"];
+            /** Came Total */
+            came_total: number;
+            /** Retrying */
+            retrying: number;
+            /** Given Up */
+            given_up: number;
+            /** No File */
+            no_file: number;
+            /** Missed */
+            missed: components["schemas"]["GarminSyncMissed"][];
+        };
+        /**
+         * GarminSyncCounts
+         * @description What the last run did (``training.codes.SYNC_COUNTS``).
+         */
+        GarminSyncCounts: {
+            /** Listed */
+            listed: number;
+            /** Came */
+            came: number;
+            /** Had */
+            had: number;
+            /** Unread */
+            unread: number;
+            /** Simple */
+            simple: number;
+            /** Failed */
+            failed: number;
+        };
+        /** GarminSyncMissed */
+        GarminSyncMissed: {
+            /** Id */
+            id: number;
+            /** Local Start */
+            local_start: string | null;
+            /** Name */
+            name: string | null;
+            reason: components["schemas"]["GarminSyncReason"] | null;
+        };
+        /**
+         * GarminSyncReason
+         * @description Why a workout didn't come (``training.codes.SYNC_ITEM_CODES``; a test holds the two equal).
+         * @enum {string}
+         */
+        GarminSyncReason: "internal_error" | "key_rejected" | "token_rejected" | "forbidden" | "rate_limited" | "not_found" | "service_unavailable" | "http_error" | "network_error" | "bad_token" | "bad_response" | "response_too_large" | "download_not_a_file" | "download_too_large" | "not_the_workout" | "no_workout_file" | "by_hand" | "no_samples";
+        /**
+         * GarminSyncResult
+         * @description How the last run ended (``training.codes.SyncResult``; a test holds the two equal).
+         * @enum {string}
+         */
+        GarminSyncResult: "" | "ok" | "more" | "stopped" | "internal_error" | "no_key" | "key_rejected" | "token_rejected" | "forbidden" | "rate_limited" | "not_found" | "service_unavailable" | "http_error" | "network_error" | "bad_token" | "bad_response" | "response_too_large" | "download_not_a_file" | "download_too_large";
+        /** GarminSyncIn */
+        GarminSyncIn: {
+            /** Enabled */
+            enabled: boolean;
         };
     };
     responses: never;
@@ -3047,6 +3161,151 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    garmin_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GarminSync"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    set_garmin_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GarminSyncIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GarminSync"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    run_garmin_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GarminSync"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

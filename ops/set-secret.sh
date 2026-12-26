@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Type a secret on the NAS. It is stored where only root can read it, and is never printed, logged or put on
 # a command line.
-#   ops/set-secret.sh garmin    the Garmin Personal API key  -> /etc/training/secrets.env
+#   ops/set-secret.sh garmin    the Garmin Personal API key  -> /etc/training/secrets.env; a worker that runs is
+#                               started again, because it reads the key when it starts
 #   ops/set-secret.sh tunnel    the Cloudflare tunnel token  -> /etc/training/tunnel-token, a file of its own:
 #                               the web app reads secrets.env and must never see the tunnel token
 set -euo pipefail
@@ -56,4 +57,16 @@ unset value
 ok "$label saved ($length characters)"
 if [[ $1 == tunnel ]]; then
     echo "Next: run ops/bootstrap.sh again. It starts the tunnel, and again whenever the token has changed."
+    exit 0
+fi
+# (Tests set TRAINING_CONF_DIR and a stand-in for systemctl; on the NAS neither is ever set.)
+control=systemctl
+[[ -z ${TRAINING_CONF_DIR:-} ]] || control=${TRAINING_SYSTEMCTL:-true}
+if ! "$control" is-active --quiet trailden-worker.service </dev/null; then
+    echo "The worker is not running. It reads the new key when it starts."
+elif "$control" restart trailden-worker.service </dev/null; then
+    ok "worker started again with the new key (the page Settings shows how the Garmin sync goes)"
+else
+    failed "worker" "the key is saved, but the worker did not start again. Run: systemctl restart trailden-worker.service"
+    exit 1
 fi

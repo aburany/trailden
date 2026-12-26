@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from trailden_web.training.codes import SYNC_COUNTS, SyncResult
+
 # A worker that did nothing for this long is "stale". The heartbeat job runs once a minute.
 WORKER_STALE_MINUTES = 5
 # Less free space than this on the data folder is a problem (bootstrap wants 5 GB on the disk too).
@@ -92,6 +94,7 @@ class Check(StrEnum):
     WORKER = "worker"
     JOBS = "jobs"
     DISK = "disk"
+    GARMIN = "garmin"
 
 
 class Problem(StrEnum):
@@ -124,6 +127,9 @@ class Problem(StrEnum):
     UPDATE_ROLLBACK_FAILED = "update_rollback_failed"
     # A request from the buttons has waited UPDATE_REQUEST_STUCK_MINUTES or more while no update runs.
     UPDATE_REQUEST_STUCK = "update_request_stuck"
+    # The Garmin sync is on and has failed for more than a day (``garmin_sync_state.FAILING_AFTER``). Off is
+    # not a problem.
+    GARMIN_SYNC_FAILING = "garmin_sync_failing"
 
 
 class Tunnel(StrEnum):
@@ -163,6 +169,33 @@ class UpdateResult:
     to_tag: str  # a release tag, or "none"
     step: str
     restored: bool
+
+
+@dataclass(frozen=True)
+class GarminReading:
+    """The Garmin sync that is on: counts and a fixed code, nothing of a workout."""
+
+    minutes_ago: int | None  # since the last run ended; None: none yet
+    result: str  # one of ``SyncResult``
+    counts: tuple[tuple[str, int], ...]  # ``SYNC_COUNTS`` of the last run
+    given_up: int  # workouts tried several times that didn't come
+    failing: bool  # for more than a day
+
+
+OFF = "off"
+
+
+def safe_garmin(raw: object) -> GarminReading | str:
+    """The sync's reading re-checked on its way out: "off", or fixed words and whole numbers, or "unknown"."""
+    if isinstance(raw, str) and raw == OFF:
+        return OFF
+    results = {result.value for result in SyncResult}
+    if not isinstance(raw, GarminReading) or not isinstance(raw.result, str) or raw.result not in results:
+        return UNKNOWN
+    found = dict(raw.counts)
+    return GarminReading(_count(raw.minutes_ago), raw.result,
+                         tuple((name, _count(found.get(name)) or 0) for name in SYNC_COUNTS),
+                         _count(raw.given_up) or 0, raw.failing is True)
 
 
 # What a state file's reading can be: the checked contents, "never" (no file) or "unknown" (anything else).
@@ -237,6 +270,8 @@ class Status:
     # Whether the built pages are whole (serving.frontend_problems finds nothing). Anything but True is the
     # problem "build_incomplete".
     build_complete: bool = True
+    # The Garmin sync that is on, or "off".
+    garmin: GarminReading | str = OFF
 
 
 def _is_count(value: object) -> bool:
@@ -295,6 +330,10 @@ def problems(status: Status) -> tuple[Problem, ...]:
         found.append(Problem.UPDATE_ROLLBACK_FAILED)
     if _request_stuck(status):
         found.append(Problem.UPDATE_REQUEST_STUCK)
+    # A reading that failed is no problem of its own: the database's or the migrations' line says why.
+    garmin = safe_garmin(status.garmin)
+    if isinstance(garmin, GarminReading) and garmin.failing and Check.GARMIN not in unreadable:
+        found.append(Problem.GARMIN_SYNC_FAILING)
     return tuple(found)
 
 
@@ -354,7 +393,8 @@ def _time(now: datetime) -> str:
 REPORT_KEYS = (
     "status", "version", "release", "time_utc", "database", "migrations_unapplied", "worker_last_seen",
     "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel", "update_available",
-    "last_update", "last_check_age", "last_backup", "backups_kept", "last_restore_test", "problems",
+    "last_update", "last_check_age", "last_backup", "backups_kept", "last_restore_test",
+    "garmin_sync", "garmin_last_run", "problems",
 )
 REPORT_TITLE = "Trailden status report"
 
@@ -382,6 +422,19 @@ def _last_update_word(status: Status) -> str:
     return result.outcome if isinstance(result, UpdateResult) else result
 
 
+def _garmin(status: Status) -> tuple[str, str]:
+    """The sync's two lines: when it ran and how that ended, and what that run counted."""
+    found = safe_garmin(status.garmin)
+    if status.database_ok is not True or Check.GARMIN in status.unreadable or found == UNKNOWN:
+        return UNKNOWN, UNKNOWN
+    if not isinstance(found, GarminReading):
+        return OFF, NONE
+    if found.minutes_ago is None:
+        return NEVER, NONE
+    counts = ", ".join(f"{name} {count}" for name, count in (*found.counts, ("given_up", found.given_up)))
+    return f"{found.minutes_ago} min ago ({found.result or NEVER})", counts
+
+
 def report_fields(status: Status) -> tuple[tuple[str, str], ...]:
     """The report's fields as (key, value), exactly ``REPORT_KEYS``, every value re-checked here."""
     found = problems(status)
@@ -392,6 +445,7 @@ def report_fields(status: Status) -> tuple[tuple[str, str], ...]:
         seen = UNKNOWN
     else:
         seen = "never" if minutes is None else f"{minutes} min ago"
+    garmin_sync, garmin_last_run = _garmin(status)
     fields = (
         ("status", "ok" if not found else "not ok"),
         ("version", safe_version(status.version)),
@@ -415,6 +469,7 @@ def report_fields(status: Status) -> tuple[tuple[str, str], ...]:
         ("backups_kept", _number(status.backups_kept)),
         ("last_restore_test", _age(status.last_restore_test, RESTORE_TEST_OUTCOMES, unit_minutes=1440,
                                    unit="d", with_outcome=True)),
+        ("garmin_sync", garmin_sync), ("garmin_last_run", garmin_last_run),
         ("problems", ", ".join(p.value for p in found) if found else "none"),
     )
     assert tuple(key for key, _ in fields) == REPORT_KEYS  # a slip here must fail loudly
@@ -454,6 +509,7 @@ def page_rows(status: Status) -> tuple[Row, ...]:
                         Problem.BACKUP_STALE},
         "backups_kept": {Problem.BACKUPS_NONE, Problem.BACKUPS_UNREADABLE},
         "last_restore_test": {Problem.RESTORE_TEST_FAILED, Problem.RESTORE_TEST_STALE},
+        "garmin_sync": {Problem.GARMIN_SYNC_FAILING},
     }
     labels = (
         ("version", "Version"), ("release", "Release"), ("time_utc", "Time now (UTC)"),
@@ -462,7 +518,8 @@ def page_rows(status: Status) -> tuple[Row, ...]:
         ("jobs_failed", "Jobs failed"), ("data_free_gb", "Free space on the data folder (GB)"),
         ("login_configured", "Login fully configured"), ("tunnel", "Tunnel (web address)"),
         ("last_backup", "Last backup"), ("backups_kept", "Backups kept"),
-        ("last_restore_test", "Last restore test"),
+        ("last_restore_test", "Last restore test"), ("garmin_sync", "Garmin sync"),
+        ("garmin_last_run", "Garmin sync, last run"),
     )
     return tuple(Row(label, fields[key], not (bad.get(key, set()) & found)) for key, label in labels)
 

@@ -974,3 +974,97 @@ class ThresholdOffer(Schema):
 class ThresholdOfferList(Schema):
     offers: ThresholdOffers
     items: list[ThresholdOffer]  # ``open``: at most one a key; ``steps``: oldest first
+
+
+# --- the Garmin sync (session 1.6) -------------------------------------------------------------------------
+
+
+class GarminSyncResult(StrEnum):
+    """How the last run ended (``training.codes.SyncResult``; a test holds the two equal)."""
+
+    NEVER = ""  # no run yet
+    OK = "ok"
+    MORE = "more"  # fine so far: the next run, minutes later, goes on
+    STOPPED = "stopped"  # the worker was stopped halfway, or the sync turned off
+    INTERNAL = "internal_error"
+    NO_KEY = "no_key"
+    KEY_REJECTED = "key_rejected"
+    TOKEN_REJECTED = "token_rejected"  # noqa: S105 (a result code)
+    FORBIDDEN = "forbidden"
+    RATE_LIMITED = "rate_limited"
+    NOT_FOUND = "not_found"
+    UNAVAILABLE = "service_unavailable"
+    HTTP_ERROR = "http_error"
+    NETWORK = "network_error"
+    BAD_TOKEN = "bad_token"  # noqa: S105 (a result code)
+    BAD_RESPONSE = "bad_response"
+    RESPONSE_TOO_LARGE = "response_too_large"
+    DOWNLOAD_NOT_A_FILE = "download_not_a_file"
+    DOWNLOAD_TOO_LARGE = "download_too_large"
+
+
+class GarminSyncReason(StrEnum):
+    """Why a workout didn't come (``training.codes.SYNC_ITEM_CODES``; a test holds the two equal)."""
+
+    INTERNAL = "internal_error"
+    KEY_REJECTED = "key_rejected"
+    TOKEN_REJECTED = "token_rejected"  # noqa: S105 (a reason code)
+    FORBIDDEN = "forbidden"
+    RATE_LIMITED = "rate_limited"
+    NOT_FOUND = "not_found"
+    UNAVAILABLE = "service_unavailable"
+    HTTP_ERROR = "http_error"
+    NETWORK = "network_error"
+    BAD_TOKEN = "bad_token"  # noqa: S105 (a reason code)
+    BAD_RESPONSE = "bad_response"
+    RESPONSE_TOO_LARGE = "response_too_large"
+    DOWNLOAD_NOT_A_FILE = "download_not_a_file"
+    DOWNLOAD_TOO_LARGE = "download_too_large"
+    NOT_THE_WORKOUT = "not_the_workout"
+    NO_WORKOUT_FILE = "no_workout_file"
+    BY_HAND = "by_hand"
+    NO_SAMPLES = "no_samples"
+
+
+class GarminSyncCounts(Schema):
+    """What the last run did (``training.codes.SYNC_COUNTS``)."""
+
+    listed: int  # workouts in Garmin's list, in the days it looked at
+    came: int
+    had: int  # downloaded, and the same file was here already
+    unread: int  # stored, but the engine can't read the file
+    simple: int  # came as a workout without a file
+    failed: int
+
+
+class GarminSyncMissed(Schema):
+    id: int
+    local_start: datetime | None  # on the home zone's clock, with its offset
+    name: str | None
+    reason: GarminSyncReason | None
+
+
+class GarminSync(Schema):
+    """The Garmin sync. Every moment is on the home zone's clock, with its offset."""
+
+    enabled: bool
+    running: bool
+    asked: bool  # asked for, and the worker hasn't begun
+    result: GarminSyncResult | None  # None: a word this release doesn't know
+    last_run: datetime | None
+    last_ok: datetime | None
+    failing_since: datetime | None
+    next_run: datetime | None  # None: off, or as soon as the worker looks
+    hold_until: datetime | None  # Garmin made us wait until then: "Sync now" is refused
+    counts: GarminSyncCounts
+    came_total: int  # workouts that came since the sync was first turned on
+    retrying: int  # workouts that didn't come and are tried again
+    given_up: int  # tried several times: "Sync now" tries them once more
+    no_file: int  # workouts without a recording that are only counted
+    missed: list[GarminSyncMissed]  # the given-up ones, newest first (at most 20)
+
+
+class GarminSyncIn(Schema):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(strict=True)

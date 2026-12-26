@@ -282,6 +282,8 @@ last_check_age: 3 h ago
 last_backup: 5 h ago (ok)
 backups_kept: 15
 last_restore_test: 2 d ago (ok)
+garmin_sync: 12 min ago (ok)
+garmin_last_run: listed 9, came 2, had 0, unread 0, simple 0, failed 0, given_up 0
 problems: worker_never_seen, login_not_configured
 ```
 
@@ -295,10 +297,13 @@ What the report may contain is fixed in code (`report.py`, one pure function, `b
 - `problems`: codes from a fixed list (`database_down`, `migrations_pending`, `worker_never_seen`,
   `worker_stale`, `jobs_failed`, `disk_low`, `build_incomplete`, `login_not_configured`, `tunnel_not_running`,
   `backup_never_ran`, `backup_failed`, `backup_stale`, `backups_none`, `restore_test_failed`,
-  `restore_test_stale`, `update_rollback_failed`, `update_request_stuck`, and the `..._unreadable` ones);
+  `restore_test_stale`, `update_rollback_failed`, `update_request_stuck`, `garmin_sync_failing`, and the `..._unreadable` ones);
 - the new fields' values: `update_available` is `none`, `unknown` or a release tag; `last_update` is `never`,
   `unknown` or one of the update outcome words; `last_check_age`, `last_backup` and `last_restore_test` are `never`,
-  `unknown` or an age (`5 h ago`, with the outcome word in brackets for the last two).
+  `unknown` or an age (`5 h ago`, with the outcome word in brackets for the last two);
+- the Garmin sync: `garmin_sync` is `off`, `never`, `unknown` or an age with one of the fixed result codes, and
+  `garmin_last_run` is `none`, `unknown` or seven counts. It is a problem only when it is on and has failed for more than
+  a day (`garmin_sync_state.FAILING_AFTER`).
 
 It never contains an email, a name, a file name, a path, raw error text or any value measured from the data.
 Measuring (`status.py`) turns every failure into a code: when a reading fails, the log gets the name of
@@ -379,6 +384,10 @@ Procrastinate keeps its job queue in the same PostgreSQL database (its tables ar
   minute doesn't fill the table. A failed job stays, and the status page counts it.
 - When a worker starts it also queues the heartbeat of the minute that just passed, so the page shows
   "0 min ago" a moment after the start. A tick that was missed while no worker ran is not made up.
+- **When it is stopped** (SIGTERM: an update, a restart) it takes no new job and waits for the one that runs. After 5
+  seconds (`shutdown_graceful_timeout`) that job is told so (`context.should_abort()`); only the Garmin sync asks, and ends
+  before its next request. Every other job runs to its end, as long as the unit's `TimeoutStopSec` allows. This holds for
+  plain functions, which all our tasks are: an `async def` task would be cancelled in the middle.
 - `trailden-web procrastinate worker --one-shot` works through the queue and stops (the tests use it).
 
 ## The API
@@ -480,6 +489,9 @@ argument. A test sets it with the `clock_at` fixture.
 | `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `repeated_key`, `day_refused`, `threshold_not_under_max` |
 | `DELETE /api/v1/thresholds/entries/{entry_id}` (`remove_threshold`) | a value taken back; answers the page. 409 `max_needed` for a max a threshold heart rate counts with; another athlete's: 404 |
 | `POST /api/v1/thresholds/accept` (`accept_threshold`) | one suggestion, or a threshold heart rate with the max it needs, never more (422 `one_at_a_time`): takes `{"offers": "open", "accept": [{"key", "made_at", "value"}]}`; answers the page. 409 `suggestion_gone` when the list no longer makes it with that value |
+| `GET /api/v1/garmin-sync` (`garmin_sync`) | the Garmin sync (Settings): `enabled`, `running`, `asked`, the last run (`last_run`, `result`, `counts`), `next_run`, `hold_until`, and the given-up workouts (`missed`, at most 20). Never asks Garmin |
+| `PUT /api/v1/garmin-sync` (`set_garmin_sync`) | on or off: takes `{"enabled": true}`; answers as the GET does. 409 `sync_taken`: another athlete has it on |
+| `POST /api/v1/garmin-sync/run` (`run_garmin_sync`) | "Sync now": saves a job, answers as the GET does. 409 `sync_off`, `sync_running`, `sync_waiting` (Garmin is left alone until `hold_until`), `sync_too_soon` (within five minutes of the last run) |
 | `POST /api/v1/thresholds/dismiss` (`dismiss_threshold`) | "Not now": takes `{"offers": .., "dismiss": {..}}`; 204 |
 | `GET /api/v1/workouts?offset=&limit=&year=` (`workouts`) | one page of the list, newest first: `items` (each a `Workout`, below), `offset`, `limit`, `next_offset` (null on the last page), and (page fixes, S5) `year` (the year asked for; null: every year), `total` (the workouts listed on all the pages) and `years` (every year with workouts, newest first, whatever year was asked for). `activities_read.page` as it is. `year` 1900 to 9998: the workouts whose local day is in it. `offset` 0 to 1,000,000, `limit` 1 to 200 (default 50); anything else is a 422 on that query field |
 | `GET /api/v1/calendar?month=YYYY-MM` (`calendar`) | a month as six weeks, built by the server: `month` (the month answered), `today` (the athlete's), `prev` and `next` (`"2026-10"`; null past 1900 and 9998), `weeks` (six: `start`, its Monday; `days`, Monday to Sunday, each `day`, `in_month` and its `workouts`; `totals`). Without `month`: the month of the athlete's today. A month that isn't one: 422 `string_pattern_mismatch`; a year outside 1900 to 9998: 422 `month_refused` |
@@ -1854,6 +1866,30 @@ go in together**; the real path (`garmin.import_for_real`) is called by the real
   internal_error (<class>)`. The file names hold Ákos' e-mail address: none is ever printed, logged or raised. A
   leak test plants markers in file and folder names, names, ids, type words, times and files, and reads the output
   of both modes (with the compare) and the log at DEBUG.
+
+### The Garmin sync (session 1.6)
+
+`training/garmin_sync.py` is the run, and its docstring the whole rule: when, what it asks, what it believes, how it waits.
+`garmin_sync_state.py` is the web side (the switch, "Sync now", what the pages read); `importers/garmin_api.py` reads one entry of
+Garmin's list. Two tables (migration 0015, new tables only: the older release runs on the new database, and going back
+drops them but none of the workouts):
+
+- `GarminSync`, one row per athlete: on or off, when the next run is due, until when Garmin is left alone, how far the days
+  are fetched, the last run's result and counts. All state is here, so a restart of the worker changes nothing. At most
+  one athlete can have it on (a constraint: the key is one person's).
+- `GarminSyncItem`: a workout that didn't come (tried again, or given up) or has no recording. The row goes when it comes.
+
+**The key stays with the worker.** Only the worker (and `garmin_sync --look`) loads the Garmin client; the web process
+drops `GARMIN_API_KEY` from its environment as it starts (`wsgi.py`) and never imports the client (a test loads it in a
+fresh process). The client's address is fixed in the code. Of Garmin's list nine fields are read, by name; the entry
+itself, which holds the owner's name and pictures, is never stored or logged.
+
+The jobs: `trailden.garmin_sync` every five minutes (is a run due? mostly not), and `trailden.garmin_sync_now` when it is turned
+on or "Sync now" is pressed. A job that runs twice, or again after its worker was killed, does nothing the second time: the
+row says that no run is due, and an advisory lock (`locks.SYNC_LOCK`) keeps two apart.
+
+The tests talk to a made-up Garmin over a real connection on this machine (`tests/training/fake_garmin.py`: its own
+certificate, tokens that expire, page limits, answers that are late, cut off, too large or wrong).
 
 ### The merge: one workout from two sources, and the same workout twice in one (importer parts 4a and 4b)
 

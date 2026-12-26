@@ -126,7 +126,8 @@ def test_the_database_refuses_a_row_that_mixes_two_athletes(athlete: Athlete, ot
 # --- every query names an athlete (a check of the code itself) ----------------------------------------------
 
 # The only calls that may leave the athlete out: the list of athletes itself, and the Athlete table.
-UNSCOPED_ALLOWED = {("recompute.py", "athletes_with_data")}
+# (``switched_on``: whose Garmin sync is on, for the worker's job and the status page. An id, no more.)
+UNSCOPED_ALLOWED = {("recompute.py", "athletes_with_data"), ("garmin_sync_state.py", "switched_on")}
 # Tables that belong to no athlete (the athletes themselves, the worker's heartbeat, Procrastinate's jobs).
 NOT_AN_ATHLETES = {"Athlete", "WorkerHeartbeat", "ProcrastinateJob"}
 

@@ -9,8 +9,11 @@ from pathlib import Path
 from pytest_django.fixtures import Settings
 
 from trailden_web.report import REPORT_KEYS, REPORT_TITLE, Problem
+from trailden_web.training.codes import SYNC_COUNTS, SyncResult
 
 _CODES = "|".join(problem.value for problem in Problem)
+_RESULTS = "|".join(result.value for result in SyncResult if result.value)
+_COUNTS = ", ".join(rf"{name} [0-9]+" for name in (*SYNC_COUNTS, "given_up"))
 
 # The shape each value must have, whatever the input. A leak test checks real reports against it too.
 VALUE_SHAPES = {
@@ -34,6 +37,8 @@ VALUE_SHAPES = {
     "backups_kept": r"unknown|[0-9]+",
     "last_restore_test": (r"never|unknown|[0-9]+ d ago "
                           r"\((?:ok|count_mismatch|restore_failed|no_backup|no_space)\)"),
+    "garmin_sync": rf"off|never|unknown|[0-9]+ min ago \((?:never|{_RESULTS})\)",
+    "garmin_last_run": rf"none|unknown|{_COUNTS}",
     "problems": rf"none|(?:{_CODES})(?:, (?:{_CODES}))*",
 }
 

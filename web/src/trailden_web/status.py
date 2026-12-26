@@ -26,7 +26,17 @@ from procrastinate.contrib.django.models import ProcrastinateJob
 from trailden_web import serving, statefiles
 from trailden_web.access import config_from_settings
 from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
-from trailden_web.report import UNKNOWN, Check, Status, Tunnel, safe_release, safe_version
+from trailden_web.report import (
+    OFF,
+    UNKNOWN,
+    Check,
+    GarminReading,
+    Status,
+    Tunnel,
+    safe_release,
+    safe_version,
+)
+from trailden_web.training import garmin_sync_state
 
 LOGGER = logging.getLogger("trailden_web.status")
 
@@ -150,6 +160,14 @@ def _job_counts() -> tuple[int, int]:
     return int(counts.get("todo", 0)), int(counts.get("failed", 0))
 
 
+def _garmin(now: datetime) -> GarminReading | str:
+    found = garmin_sync_state.status(now)
+    if not found.enabled:
+        return OFF
+    minutes = None if found.last_run is None else max(0, int((now - found.last_run).total_seconds() // 60))
+    return GarminReading(minutes, found.result, found.counts, found.missed, found.failing)
+
+
 def _free_gb(folder: Path) -> int:
     return shutil.disk_usage(folder).free // GB
 
@@ -172,12 +190,14 @@ def collect_status(*, now: datetime | None = None) -> Status:
     worker: int | None = None
     queued: int | None = None
     failed: int | None = None
+    garmin: GarminReading | str | None = None
     if database_ok:
         migrations = _probe(Check.MIGRATIONS, unreadable, _unapplied_migrations)
         worker = _probe(Check.WORKER, unreadable, lambda: _worker_minutes_ago(now))
         counts = _probe(Check.JOBS, unreadable, _job_counts)
         if counts is not None:
             queued, failed = counts
+        garmin = _probe(Check.GARMIN, unreadable, lambda: _garmin(now))
     free = _probe(Check.DISK, unreadable, lambda: _free_gb(Path(settings.TRAILDEN_DATA_DIR)),
                   in_database=False)
     update_check = statefiles.read_update_check(Path(settings.TRAILDEN_UPDATE_CHECK_FILE), now=now)
@@ -210,4 +230,5 @@ def collect_status(*, now: datetime | None = None) -> Status:
         last_restore_test=statefiles.read_restore_test_result(Path(settings.TRAILDEN_RESTORE_TEST_FILE),
                                                               now=now),
         build_complete=read_build(),
+        garmin=UNKNOWN if garmin is None else garmin,
     )

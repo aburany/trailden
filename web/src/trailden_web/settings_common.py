@@ -19,8 +19,11 @@ INSTALLED_APPS = ["procrastinate.contrib.django", "trailden_web.core", "trailden
 # trailden_web.jobs by itself. No automatic search for "tasks" modules: one place, named here.
 PROCRASTINATE_IMPORT_PATHS = ["trailden_web.jobs"]
 PROCRASTINATE_AUTODISCOVER_MODULE_NAME = ""
-# A finished job is deleted, a failed one stays (the status page counts them).
-PROCRASTINATE_WORKER_DEFAULTS = {"delete_jobs": "successful"}
+# A finished job is deleted, a failed one stays (the status page counts them). When the worker is stopped, a
+# job still running after 5 seconds is told so (``should_abort``): the Garmin sync then ends before its next
+# request. The other jobs don't ask, and are waited for as before (the unit's TimeoutStopSec is the limit). An
+# ``async def`` task would be cancelled in the middle instead: we have none.
+PROCRASTINATE_WORKER_DEFAULTS = {"delete_jobs": "successful", "shutdown_graceful_timeout": 5}
 
 # The login check is first: nothing else runs for a request before it has been checked. Then the origin check
 # (every unsafe request), then our headers (headers.py: the two content policies, no-store by default), then

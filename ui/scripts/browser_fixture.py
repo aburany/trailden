@@ -72,6 +72,10 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   ``thresholds-restore EMAIL JSON`` puts exactly that back (and takes away what the check set).
 - ``threshold-facts EMAIL``: what the page must show, as JSON: the values stored (key, value, day), and how many
   suggestions each list has.
+- ``garmin-sync EMAIL STATE``: the Garmin sync's row as the worker would leave it (nothing here ever asks Garmin):
+  ``none`` (never turned on), ``running``, ``done`` (a run ten minutes ago that brought two workouts), ``justnow``
+  (the same, a moment ago), ``refused`` (the key), ``missed`` (given-up workouts, one named with markup, one very
+  long, and ones without a recording).
 
 Every value is made up.
 """
@@ -119,6 +123,8 @@ from trailden_web.training.models import (
     BestEffort,
     Dismissal,
     FitnessRecomputeMark,
+    GarminSync,
+    GarminSyncItem,
     LoadRecomputeMark,
     MetricSnapshot,
     RecordsRecomputeMark,
@@ -595,6 +601,33 @@ def threshold_facts(athlete: Athlete) -> dict[str, object]:
     }
 
 
+def garmin_sync_as(athlete: Athlete, state: str) -> None:
+    now = timezone.now()
+    GarminSyncItem.objects.of(athlete).delete()
+    if state == "none":
+        GarminSync.objects.of(athlete).delete()
+    else:
+        ran = now if state == "justnow" else now - timedelta(minutes=10)
+        row: dict[str, object] = {
+            "enabled": True, "asked_at": None, "started_at": None, "last_run_at": ran, "last_ok_at": ran,
+            "result": "ok", "next_at": now + timedelta(minutes=50), "hold_until": None, "failing_since": None,
+            "counts": {"listed": 9, "came": 2, "had": 0, "unread": 0, "simple": 0, "failed": 0},
+            "came_total": 14}
+        if state == "running":
+            row["started_at"] = now
+        if state == "refused":
+            row |= {"result": "key_rejected", "failing_since": now - timedelta(days=2), "counts": {},
+                    "hold_until": now + timedelta(hours=8), "next_at": now + timedelta(hours=8)}
+        GarminSync.objects.of(athlete).update_or_create(athlete=athlete, defaults=row)
+    if state == "missed":
+        for number, (name, status, code) in enumerate((
+                (MARKUP_NAME, "given_up", "not_found"), (LONG_NAME, "given_up", "network_error"),
+                ("", "given_up", "not_the_workout"), ("", "retry", "service_unavailable"),
+                ("", "no_file", "by_hand"), ("", "no_file", "no_samples"))):
+            GarminSyncItem.objects.create(athlete=athlete, source_id=str(900 + number), name=name, status=status,
+                                          code=code, tries=5, start_time=now - timedelta(days=number + 1))
+
+
 def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
@@ -642,6 +675,8 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(thresholds_bare(athlete)))
     elif mode == "thresholds-restore":
         thresholds_restore(athlete, json.loads(rest[0]))
+    elif mode == "garmin-sync":
+        garmin_sync_as(athlete, rest[0])
     elif mode == "threshold-facts":
         print(json.dumps(threshold_facts(athlete)))
     else:

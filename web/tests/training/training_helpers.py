@@ -11,6 +11,7 @@ import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -161,7 +162,8 @@ def run_jobs() -> int:
             if row is None:
                 return count
             cursor.execute("DELETE FROM procrastinate_jobs WHERE id = %s", [row[0]])
-        app.tasks[row[1]](**_args(row[2]))
+        task = app.tasks[row[1]]
+        task(*([SimpleNamespace(should_abort=lambda: False)] if task.pass_context else []), **_args(row[2]))
         count += 1
 
 

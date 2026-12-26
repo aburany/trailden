@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from status_helpers import assert_shapes, parse_report, plant_state
 from trailden_web import status as status_module
 from trailden_web.core.models import Athlete
 from trailden_web.status import read_build as real_read_build  # conftest replaces it for every test
+from trailden_web.training.models import GarminSync, GarminSyncItem
 
 MARKERS = (
     "leak-marker-athlete@example.invalid",
@@ -40,6 +42,8 @@ MARKERS = (
     "MARKER-systemctl",
     "MARKER-update-text",
     "MARKER-backup-file",
+    "MARKER-garmin-title",
+    "88887777666",
 )
 
 
@@ -71,7 +75,13 @@ def planted(tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch)
         (state / name).write_text("MARKER-update-text\n/etc/training/secrets.env\n")
     for name in ("MARKER-backup-file.dump", "MARKER-backup-file", "trailden-MARKER-backup-file.dump"):
         (settings.TRAILDEN_BACKUP_DIR / name).write_bytes(b"MARKER-backup-file")
-    Athlete.objects.create(email="leak-marker-athlete@example.invalid")
+    athlete = Athlete.objects.create(email="leak-marker-athlete@example.invalid")
+    # The Garmin sync fails for two days, and a workout with a title and an id didn't come.
+    GarminSync.objects.create(athlete=athlete, enabled=True, result="key_rejected", counts={"MARKER-args": 1},
+                              last_run_at=datetime.now(UTC),
+                              failing_since=datetime.now(UTC) - timedelta(days=2))
+    GarminSyncItem.objects.create(athlete=athlete, source_id="88887777666", name="MARKER-garmin-title",
+                                  status="given_up", code="not_found", start_time=datetime.now(UTC))
     with connection.cursor() as cursor:
         for status in ("failed", "todo"):
             cursor.execute(
@@ -103,6 +113,9 @@ def test_the_page_and_the_command_show_none_of_it(client: Client, signed_in: dic
     assert values["tunnel"] == "running"
     assert (values["update_available"], values["last_update"], values["last_check_age"]) == (
         "unknown", "unknown", "unknown")  # hostile text in the files read as "unknown", never as itself
+    assert values["garmin_sync"] == "0 min ago (key_rejected)"
+    assert values["garmin_last_run"].endswith("given_up 1")
+    assert "garmin_sync_failing" in values["problems"]
     # The one real name is counted; the others are not, and none is shown.
     assert values["backups_kept"] == "1"
     # The report inside the page is the same text.

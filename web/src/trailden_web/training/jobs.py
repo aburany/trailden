@@ -13,9 +13,17 @@ from __future__ import annotations
 
 import logging
 
+from procrastinate import JobContext
 from procrastinate.contrib.django import app
 
-from trailden_web.training import fitness, merge_store, processing, recompute, records
+from trailden_web.training import (
+    fitness,
+    garmin_sync_state,
+    merge_store,
+    processing,
+    recompute,
+    records,
+)
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -26,6 +34,8 @@ RECOMPUTE_LOAD_TASK = "trailden.recompute_load"
 RECOMPUTE_TASK = "trailden.recompute"
 RECOMPUTE_FITNESS_TASK = fitness.RECOMPUTE_FITNESS_TASK
 RECOMPUTE_RECORDS_TASK = records.RECOMPUTE_RECORDS_TASK
+GARMIN_SYNC_TASK = "trailden.garmin_sync"
+GARMIN_SYNC_NOW_TASK = garmin_sync_state.SYNC_NOW_TASK
 INTERNAL = "internal_error"
 
 
@@ -117,4 +127,31 @@ def recompute_records(athlete_id: int) -> None:
         records.recompute_marked(athlete_id)
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("recompute_records failed: %s", type(exc).__name__)
+        raise JobFailed(INTERNAL) from None
+
+
+@app.periodic(cron="*/5 * * * *")
+@app.task(name=GARMIN_SYNC_TASK, queueing_lock=GARMIN_SYNC_TASK, pass_context=True)
+def garmin_sync(context: JobContext, timestamp: int) -> None:
+    """Every five minutes: does a Garmin sync have to run (``garmin_sync``)? Mostly not: a few small queries.
+    Garmin itself is asked once an hour. ``timestamp`` is the scheduled time."""
+    # Here, not at the top: only the worker loads the Garmin client, never the web process.
+    from trailden_web.training import garmin_sync as sync
+
+    try:
+        sync.run_all(context.should_abort)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("garmin_sync failed: %s", type(exc).__name__)
+        raise JobFailed(INTERNAL) from None
+
+
+@app.task(name=GARMIN_SYNC_NOW_TASK, pass_context=True)
+def garmin_sync_now(context: JobContext, athlete_id: int) -> None:
+    """The sync was turned on, or "Sync now" was pressed (``garmin_sync_state``)."""
+    from trailden_web.training import garmin_sync as sync
+
+    try:
+        sync.run(athlete_id, context.should_abort)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("garmin_sync_now failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None

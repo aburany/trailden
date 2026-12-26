@@ -16,6 +16,7 @@ from trailden_web.report import (
     REPORT_KEYS,
     WORKER_STALE_MINUTES,
     Check,
+    GarminReading,
     Problem,
     Stamped,
     Status,
@@ -68,6 +69,8 @@ def test_a_healthy_report() -> None:
         "last_backup: 5 h ago (ok)\n"
         "backups_kept: 15\n"
         "last_restore_test: 2 d ago (ok)\n"
+        "garmin_sync: off\n"
+        "garmin_last_run: none\n"
         "problems: none\n"
     )
 
@@ -78,7 +81,7 @@ def test_the_report_keys_are_fixed() -> None:
         "status", "version", "release", "time_utc", "database", "migrations_unapplied",
         "worker_last_seen", "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel",
         "update_available", "last_update", "last_check_age", "last_backup", "backups_kept",
-        "last_restore_test",
+        "last_restore_test", "garmin_sync", "garmin_last_run",
         "problems")
 
 
@@ -107,6 +110,9 @@ def test_the_report_keys_are_fixed() -> None:
      (Problem.MIGRATIONS_UNREADABLE,)),
     ({"unreadable": frozenset({Check.DISK}), "data_free_gb": None}, (Problem.DISK_UNREADABLE,)),
     ({"build_complete": False}, (Problem.BUILD_INCOMPLETE,)),
+    ({"garmin": GarminReading(5, "rate_limited", (), 3, failing=False)}, ()),  # not for a day yet
+    ({"garmin": GarminReading(5, "key_rejected", (), 0, failing=True)}, (Problem.GARMIN_SYNC_FAILING,)),
+    ({"garmin": "unknown", "unreadable": frozenset({Check.GARMIN})}, ()),
     ({"build_complete": None}, (Problem.BUILD_INCOMPLETE,)),  # anything but True: garbage is not "whole"
     ({"build_complete": False, "database_ok": False, "migrations_unapplied": None, "worker_minutes_ago": None,
       "jobs_queued": None, "jobs_failed": None},
@@ -114,6 +120,22 @@ def test_the_report_keys_are_fixed() -> None:
 ])
 def test_problems(changes: dict[str, Any], expected: tuple[Problem, ...]) -> None:
     assert problems(healthy(**changes)) == expected
+
+
+@pytest.mark.parametrize(("garmin", "sync", "last_run"), [
+    ("off", "off", "none"),
+    (GarminReading(None, "", (), 0, failing=False), "never", "none"),
+    (GarminReading(12, "ok", (("listed", 9), ("came", 2)), 1, failing=False), "12 min ago (ok)",
+     "listed 9, came 2, had 0, unread 0, simple 0, failed 0, given_up 1"),
+    (GarminReading(12, "MARKER", (), 0, failing=False), "unknown", "unknown"),
+    (GarminReading(3, "ok", (("MARKER", 9), ("came", "MARKER")), -4, failing=False), "3 min ago (ok)",  # type: ignore[arg-type]
+     "listed 0, came 0, had 0, unread 0, simple 0, failed 0, given_up 0"),
+    (None, "unknown", "unknown"), ("MARKER", "unknown", "unknown"),
+])
+def test_the_garmin_lines_say_counts_and_fixed_words_only(garmin: Any, sync: str, last_run: str) -> None:
+    values = lines(healthy(garmin=garmin))
+    assert_shapes(values)
+    assert (values["garmin_sync"], values["garmin_last_run"]) == (sync, last_run)
 
 
 def test_a_broken_build_is_named_by_its_code_only() -> None:
@@ -194,7 +216,7 @@ def test_the_page_rows_follow_the_report() -> None:
     assert rows["Version"].value == "0.1.2"
     assert rows["Tunnel (web address)"].value == "running"
     assert rows["Tunnel (web address)"].good is True
-    assert len(rows) == 14  # the three backup rows were added to the original 11
+    assert len(rows) == 16  # the original 11, three for the backups, two for the Garmin sync
 
 
 def test_a_tunnel_that_is_not_running_is_marked_on_the_page_and_in_the_report() -> None:

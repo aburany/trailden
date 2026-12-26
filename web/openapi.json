@@ -1892,6 +1892,170 @@
           "required": true
         }
       }
+    },
+    "/api/v1/garmin-sync": {
+      "get": {
+        "operationId": "garmin_sync",
+        "summary": "Garmin Sync",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GarminSync"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "garmin-sync"
+        ]
+      },
+      "put": {
+        "operationId": "set_garmin_sync",
+        "summary": "Set Garmin Sync",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GarminSync"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "garmin-sync"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GarminSyncIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/v1/garmin-sync/run": {
+      "post": {
+        "operationId": "run_garmin_sync",
+        "summary": "Run Garmin Sync",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GarminSync"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "garmin-sync"
+        ]
+      }
     }
   },
   "components": {
@@ -5589,6 +5753,291 @@
           "dismiss"
         ],
         "title": "ThresholdDismissIn",
+        "type": "object"
+      },
+      "GarminSync": {
+        "description": "The Garmin sync. Every moment is on the home zone's clock, with its offset.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          },
+          "asked": {
+            "title": "Asked",
+            "type": "boolean"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GarminSyncResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run"
+          },
+          "last_ok": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ok"
+          },
+          "failing_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failing Since"
+          },
+          "next_run": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run"
+          },
+          "hold_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Until"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/GarminSyncCounts"
+          },
+          "came_total": {
+            "title": "Came Total",
+            "type": "integer"
+          },
+          "retrying": {
+            "title": "Retrying",
+            "type": "integer"
+          },
+          "given_up": {
+            "title": "Given Up",
+            "type": "integer"
+          },
+          "no_file": {
+            "title": "No File",
+            "type": "integer"
+          },
+          "missed": {
+            "items": {
+              "$ref": "#/components/schemas/GarminSyncMissed"
+            },
+            "title": "Missed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "running",
+          "asked",
+          "result",
+          "last_run",
+          "last_ok",
+          "failing_since",
+          "next_run",
+          "hold_until",
+          "counts",
+          "came_total",
+          "retrying",
+          "given_up",
+          "no_file",
+          "missed"
+        ],
+        "title": "GarminSync",
+        "type": "object"
+      },
+      "GarminSyncCounts": {
+        "description": "What the last run did (``training.codes.SYNC_COUNTS``).",
+        "properties": {
+          "listed": {
+            "title": "Listed",
+            "type": "integer"
+          },
+          "came": {
+            "title": "Came",
+            "type": "integer"
+          },
+          "had": {
+            "title": "Had",
+            "type": "integer"
+          },
+          "unread": {
+            "title": "Unread",
+            "type": "integer"
+          },
+          "simple": {
+            "title": "Simple",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "listed",
+          "came",
+          "had",
+          "unread",
+          "simple",
+          "failed"
+        ],
+        "title": "GarminSyncCounts",
+        "type": "object"
+      },
+      "GarminSyncMissed": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "local_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Start"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GarminSyncReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "local_start",
+          "name",
+          "reason"
+        ],
+        "title": "GarminSyncMissed",
+        "type": "object"
+      },
+      "GarminSyncReason": {
+        "description": "Why a workout didn't come (``training.codes.SYNC_ITEM_CODES``; a test holds the two equal).",
+        "enum": [
+          "internal_error",
+          "key_rejected",
+          "token_rejected",
+          "forbidden",
+          "rate_limited",
+          "not_found",
+          "service_unavailable",
+          "http_error",
+          "network_error",
+          "bad_token",
+          "bad_response",
+          "response_too_large",
+          "download_not_a_file",
+          "download_too_large",
+          "not_the_workout",
+          "no_workout_file",
+          "by_hand",
+          "no_samples"
+        ],
+        "title": "GarminSyncReason",
+        "type": "string"
+      },
+      "GarminSyncResult": {
+        "description": "How the last run ended (``training.codes.SyncResult``; a test holds the two equal).",
+        "enum": [
+          "",
+          "ok",
+          "more",
+          "stopped",
+          "internal_error",
+          "no_key",
+          "key_rejected",
+          "token_rejected",
+          "forbidden",
+          "rate_limited",
+          "not_found",
+          "service_unavailable",
+          "http_error",
+          "network_error",
+          "bad_token",
+          "bad_response",
+          "response_too_large",
+          "download_not_a_file",
+          "download_too_large"
+        ],
+        "title": "GarminSyncResult",
+        "type": "string"
+      },
+      "GarminSyncIn": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "GarminSyncIn",
         "type": "object"
       }
     }

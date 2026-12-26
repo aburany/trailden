@@ -147,7 +147,9 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "thresholds", "get"), (API + "thresholds/offers", "get"),
                      (API + "thresholds/entries", "post"),
                      (API + "thresholds/entries/{entry_id}", "delete"),
-                     (API + "thresholds/accept", "post"), (API + "thresholds/dismiss", "post")}
+                     (API + "thresholds/accept", "post"), (API + "thresholds/dismiss", "post"),
+                         (API + "garmin-sync", "get"), (API + "garmin-sync", "put"),
+                         (API + "garmin-sync/run", "post")}
 
 
 def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> None:

@@ -8,19 +8,18 @@ the output is safe to paste.
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import os
 import re
 import time
-import zipfile
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from trailden_connectors.download import Member, unpack
 from trailden_connectors.errors import ConnectorError, ErrorCode
-from trailden_connectors.garmin import MAX_DOWNLOAD_BYTES, GarminClient
+from trailden_connectors.garmin import GarminClient
 from trailden_connectors.http import Transport, urllib_transport
 from trailden_engine.errors import EngineError
 from trailden_engine.loading import LoadedFile, load_bytes
@@ -31,11 +30,8 @@ from trailden_engine.structure import describe
 KEY_VARIABLE = "GARMIN_API_KEY"
 TOKEN_CACHE_NAME = "garmin-token.json"  # noqa: S105 (a file name)
 LIST_LIMIT = 20  # Garmin's own examples use 20; the maximum isn't published
-MAX_MEMBERS = 20
-MAX_UNPACKED_BYTES = 4 * MAX_DOWNLOAD_BYTES
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
-_EXTENSION = re.compile(r"\.([A-Za-z0-9]{1,8})$")
 
 HINTS = {
     ErrorCode.NO_KEY: "No key. On the NAS, run: ops/set-secret.sh garmin",
@@ -114,41 +110,16 @@ def _download_and_judge(client: GarminClient, summary: dict[str, Any], out: Out,
     activity_id = summary.get("activityId")
     if type(activity_id) is not int:
         raise ConnectorError(ErrorCode.BAD_RESPONSE, stage="list")
-    kind, files = _unpack(client.download_activity(activity_id))
-    out(f"download: ok, {kind} with {len(files)} file(s): {', '.join(ext for ext, _ in files) or '-'}")
+    kind, files = unpack(client.download_activity(activity_id))
+    out(f"download: ok, {kind} with {len(files)} file(s): {', '.join(f.extension for f in files) or '-'}")
     return _judge(files, out, details=details)
 
 
-def _unpack(body: bytes) -> tuple[str, list[tuple[str, bytes]]]:
-    """The files in Garmin's download. Member names are never used, except for their extension."""
-    if body[:4] != b"PK\x03\x04":
-        return "a single file", [("(no name)", body)]
-    files: list[tuple[str, bytes]] = []
-    total = 0
-    try:
-        with zipfile.ZipFile(io.BytesIO(body)) as archive:
-            members = [info for info in archive.infolist() if not info.is_dir()]
-            if len(members) > MAX_MEMBERS:
-                raise ConnectorError(ErrorCode.DOWNLOAD_TOO_LARGE, stage="unpack")
-            for info in members:
-                with archive.open(info) as handle:
-                    data = handle.read(MAX_DOWNLOAD_BYTES + 1)
-                total += len(data)
-                if len(data) > MAX_DOWNLOAD_BYTES or total > MAX_UNPACKED_BYTES:
-                    raise ConnectorError(ErrorCode.DOWNLOAD_TOO_LARGE, stage="unpack")
-                files.append((_extension(info.filename), data))
-    except ConnectorError:
-        raise
-    except Exception as exc:  # noqa: BLE001 (deliberate) BadZipFile, encrypted or unsupported members, zlib errors...
-        raise ConnectorError(ErrorCode.DOWNLOAD_NOT_A_FILE, stage="unpack", cause=exc) from None
-    return "a ZIP", files
-
-
-def _judge(files: list[tuple[str, bytes]], out: Out, *, details: bool) -> int:
+def _judge(files: list[Member], out: Out, *, details: bool) -> int:
     workout: LoadedFile | None = None
-    for _, data in files:
+    for member in files:
         try:
-            workout = load_bytes(data)
+            workout = load_bytes(member.data)
             break
         except EngineError:
             continue
@@ -201,11 +172,6 @@ def _sport(summary: dict[str, Any]) -> str:
     kind = summary.get("activityType")
     key = kind.get("typeKey") if isinstance(kind, dict) else None
     return _plain(key) if isinstance(key, str) else "(unknown)"
-
-
-def _extension(name: str) -> str:
-    match = _EXTENSION.search(name)
-    return match.group(1).lower() if match else "(none)"
 
 
 if __name__ == "__main__":
