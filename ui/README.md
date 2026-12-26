@@ -324,6 +324,9 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   workouts: one line says how many, from when to when and between which numbers, and opens to all of them. It names the
   app's guess when that is what it replaces, and says how many workouts of each sport get another load and which way,
   before "Accept". While the files are still read for it (`resting_hr_files`) a line says so.
+  **What a press answers is said where the press was** (`Answer`): above the list it was in, or in the sport's card for a
+  value typed in or removed, brought into view and with the keyboard focus. A button that waits is `aria-disabled`, not
+  `disabled`, which would drop the focus. With nothing open, the top says how many wait in the list of the past.
 - **The Garmin sync** (`src/pages/GarminSync.tsx`, a part of Settings with its own question): the switch, "Sync now", how the
   last run went, what to do about a refused key, the workouts that didn't come. All words are in `garminSyncText.ts` (pure,
   tested: every code of the API has some). `src/api/garminSync.ts` asks every 3 seconds during a run, every 10 while one is
@@ -671,7 +674,7 @@ The page fixes (S2 to S5, C1, C3, C4), at both sizes (steps `workouts years`, `e
 - a page whose data is asked for again when a recompute ends, all calls answered with an HTML 502, reloads, goes
   away or says nothing; or an open edit form loses its text; or "Try again" doesn't take the notice away.
 
-The thresholds page and the saves (steps `thresholds`, `saves that fail`; screenshots `thresholds*`, `save-failed-*`).
+The thresholds page and the saves (steps `thresholds`, `threshold answers`, `saves that fail`; screenshots `thresholds*`, `save-failed-*`).
 The fixture takes the athlete's thresholds away first (`thresholds-bare`) and puts them back at the end. It fails when:
 
 - the page can't be reached from the settings or the form chart, shows other suggestions than the server has, has
@@ -681,6 +684,9 @@ The fixture takes the athlete's thresholds away first (`thresholds-bare`) and pu
   name the guess, its days or how many loads change; or accepting it changes another load, or none
   (screenshots `thresholds-resting*`);
 - accepting one stores more than that one, or "Not now" stores a value;
+- what a press answers ("Accept", "Not now", in both lists; a value typed in, one removed; a press that doesn't get
+  through) is out of view or without the keyboard focus, also when the list is empty after it; or "nothing new" doesn't
+  say what waits further down (screenshots `thresholds-answer-*`, `thresholds-nothing-new`);
 - a removal without an answer closes the dialog or says nothing (screenshot `thresholds-remove-failed`);
 - an empty form, a pace such as `4.35`, a value out of range or a threshold heart rate over its max isn't refused at its
   place; a value for all past workouts, a slip for a day and its removal don't show; or a max that a threshold needs goes;

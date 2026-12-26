@@ -260,6 +260,12 @@ function guessOf(key: ThresholdKey, keys: ThresholdValues[]): number | null {
   return now?.source === 'assumed' ? now.value : null
 }
 
+/** Under "Suggestions", when there is none: what still waits in the list of the past further down is said too. */
+export function nothingText(steps: number): string {
+  if (steps === 0) return 'Nothing to suggest now. The app looks again every Monday.'
+  return `Nothing new now. ${steps === 1 ? 'One from your past workouts is' : `${steps} from your past workouts are`} further down. The app looks again every Monday.`
+}
+
 /** Said by a first value of today, when the steps of the past have others: which to start with. Accepting it takes the
  * smaller steps off their list; a resting heart rate goes both ways, so its steps stay there. */
 export function hidesText(key: ThresholdKey): string {

@@ -1152,6 +1152,95 @@ async function thresholdsPage(page, size, screens) {
   }
 }
 
+/** What a press on the thresholds page answers (review B: B3, B11, B12), with the keyboard: it is said where the press
+ * was, in view, and has the keyboard focus, so Tab goes on from there. In both lists for "Accept" and "Not now", for
+ * a value typed in and one removed, and for a press that doesn't get through; also when the list is empty after it.
+ * And "nothing now" at the top names what waits further down. */
+async function thresholdAnswers(page, size, screens) {
+  const facts = () => JSON.parse(fixture('threshold-facts').trim().split('\n').at(-1))
+  const taken = fixture('thresholds-bare').trim().split('\n').at(-1)
+  const problems = []
+  const holds = async (selector, what) => {
+    await seen(page, selector, what)
+    await page.waitForTimeout(700) // the list asked again, and the frame's notice in
+    const found = await page.evaluate((wanted) => {
+      const line = document.querySelector(wanted)
+      const { top, bottom } = line.getBoundingClientRect()
+      return { focused: document.activeElement === line, inView: top >= 0 && bottom <= innerHeight, at: Math.round(top),
+        on: document.activeElement?.tagName }
+    }, selector)
+    if (!found.inView) problems.push(`${what}: not in view (${found.at} px)`)
+    if (!found.focused) problems.push(`${what}: without the keyboard focus (on ${found.on})`)
+  }
+  const press = async (button) => {
+    await button.focus()
+    await page.keyboard.press('Enter')
+  }
+  const list = (offers) => page.locator(`[data-offers="${offers}"]`)
+  const said = (where) => `[data-said="${where}"]`
+  try {
+    await go(page, '/thresholds')
+    await seen(page, '[data-offers="steps"] [data-offer]', 'the steps of the past')
+    // The past, at the bottom of the page: a press that doesn't get through, then the same again.
+    const accept = list('steps').locator('[data-accept]:not([disabled])').nth(1)
+    await saveThatFails(page, 'unreachable', () => press(accept), async () => true, 'a step of the past')
+    await holds('[data-answer="steps"]', 'the failed "Accept" in the past list')
+    await press(accept)
+    await holds(said('steps'), '"Accept" in the past list')
+    await shotHere(page, screens, size, 'thresholds-answer-past')
+    await page.keyboard.press('Tab')
+    if (!(await page.evaluate(() => document.activeElement?.closest('[data-past-steps]') !== null))) problems.push('Tab after it leaves the past list')
+    await press(list('steps').locator('[data-dismiss]').first())
+    await holds(said('steps'), '"Not now" in the past list')
+    // The open ones.
+    await press(list('open').locator('[data-accept]:not([disabled])').last())
+    await holds(said('open'), '"Accept" in the open list')
+    await shotHere(page, screens, size, 'thresholds-answer-open')
+    while ((await list('open').getAttribute('data-offers-count')) !== '0') {
+      const left = await list('open').getAttribute('data-offers-count')
+      await press(list('open').locator('[data-dismiss]').first())
+      await page.locator(`[data-offers="open"]:not([data-offers-count="${left}"])`).waitFor()
+    }
+    await holds(said('open'), 'the last "Not now" in the open list')
+    const { steps } = facts()
+    const nothing = (await list('open').innerText()).replace(/\s+/g, ' ')
+    const wanted = steps === 0 ? 'Nothing to suggest now' : steps === 1 ? 'One from your past workouts is further down' : `${steps} from your past workouts are further down`
+    if (!nothing.includes(wanted)) problems.push(`nothing open, ${steps} steps further down: "${nothing}"`)
+    await shotHere(page, screens, size, 'thresholds-nothing-new')
+    // A value typed in, and one removed: in their card.
+    await press(page.locator('[data-change="other"]'))
+    await page.locator('input[name="other.max_hr"]').fill('188')
+    await page.keyboard.press('Enter')
+    await holds(said('other'), 'a value typed in')
+    await shotHere(page, screens, size, 'thresholds-answer-typed')
+    const card = page.locator('[data-threshold="other.max_hr"]')
+    await card.locator('summary').click()
+    await press(card.locator('[data-remove]').first())
+    await page.locator('[data-remove-confirm]').waitFor()
+    await press(page.locator('[data-remove-confirm]'))
+    await holds(said('other'), 'a value removed')
+    // The last step of the past: the list is empty after it, its answer isn't gone with it.
+    if (steps > 0) {
+      const none = (route) => route.fulfill({ json: { offers: 'steps', items: [], resting_hr_files: 'read' } })
+      const asked = (url) => url.pathname === '/api/v1/thresholds/offers' && url.searchParams.get('offers') === 'steps'
+      const button = list('steps').locator('[data-dismiss]').first()
+      await page.route(asked, none)
+      await press(button)
+      await seen(page, '[data-offers="steps"][data-offers-count="0"]', 'the past list, empty')
+      await holds(said('steps'), 'the last "Not now" in the past list')
+      await page.unroute(asked, none)
+    }
+    await noSidewaysScroll(page, 'the answers of the thresholds page')
+    if (problems.length > 0) throw new Error(problems.join('; '))
+    notes.push(`${size}: thresholds: every answer in view and focused where the press was`)
+  } catch (error) {
+    if (problems.length === 0 || error.message.startsWith(problems[0])) throw error
+    throw new Error([...problems, error.message].join('; ')) // what was found before the walk stopped
+  } finally {
+    fixture('thresholds-restore', taken)
+  }
+}
+
 /** The resting heart rate his watch saved (batch 5): no suggestion while files are still to be read for it, and why
  * said; then one that names the guess it would replace, its days and whose load it changes; nothing changed by
  * showing it, and exactly those loads changed by accepting it. The heart rates are set (typed in just before). */
@@ -3446,6 +3535,7 @@ async function walk(browser, base, size, screens) {
   await step('garmin sync', () => garminSync(page, size, screens))
   await step('saves that fail', () => savesThatFail(page, size, screens))
   await step('thresholds', () => thresholdsPage(page, size, screens))
+  await step('threshold answers', () => thresholdAnswers(page, size, screens))
   await step('weight', () => weightPage(page, size, screens))
   await step('withings', () => withingsSection(page, size, screens))
   for (const name of PLACEHOLDERS) {
@@ -3788,5 +3878,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
 }

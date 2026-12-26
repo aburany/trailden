@@ -5,7 +5,7 @@ import { ApiError } from '../api/client'
 import type { ThresholdKey, ThresholdStored, ThresholdValues } from '../api/thresholds'
 import {
   CHANGE_PROBLEMS, GROUPS, KEYS, changeProblemText, clashText, daysText, effectText, evidenceText, exampleText, filesText, hidesText, insteadText,
-  limitsText, nextAfter, refusals, replacedBy, reworksText, sinceText, sourceText, typedValue, valueText,
+  limitsText, nextAfter, nothingText, refusals, replacedBy, reworksText, sinceText, sourceText, typedValue, valueText,
 } from './thresholdText'
 
 function stored(value: number, since: string | null, id = 1): ThresholdStored {
@@ -152,6 +152,12 @@ describe('a suggestion on top of a value he typed', () => {
   it('names the one of the same day, which it replaces', () => {
     expect([at('2026-03-09'), at('2026-03-10'), at('2026-03-16'), at('2026-03-09', true)]).toEqual([260, null, null, null])
   })
+})
+
+it('nothing new names what waits further down', () => {
+  expect(nothingText(0)).toBe('Nothing to suggest now. The app looks again every Monday.')
+  expect(nothingText(1)).toBe('Nothing new now. One from your past workouts is further down. The app looks again every Monday.')
+  expect(nothingText(9)).toBe('Nothing new now. 9 from your past workouts are further down. The app looks again every Monday.')
 })
 
 describe('a suggested resting heart rate', () => {

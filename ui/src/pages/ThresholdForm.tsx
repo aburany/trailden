@@ -50,6 +50,7 @@ export function ThresholdForm({ group, page, firstWorkout, onClose, onSaved }: {
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    if (save.isPending) return
     setChecked(true)
     save.reset()
     if (wrong.length > 0 || typed.length === 0 || (from === 'day' && day === '')) return
@@ -126,7 +127,7 @@ export function ThresholdForm({ group, page, firstWorkout, onClose, onSaved }: {
         </DialogBody>
         <DialogActions>
           <Button plain onClick={onClose}>Cancel</Button>
-          <Button type="submit" disabled={save.isPending} data-thresholds-save="">Save</Button>
+          <Button type="submit" className="aria-disabled:opacity-50" aria-disabled={save.isPending} data-thresholds-save="">Save</Button>
         </DialogActions>
       </form>
     </Dialog>

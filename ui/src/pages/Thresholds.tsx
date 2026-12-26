@@ -8,10 +8,14 @@
 //   history with a "Remove" for a typing mistake, and "Change" (ThresholdForm.tsx).
 // - From your past workouts: what the app would have suggested over the years, oldest first.
 //
+// **What a press answers is said where the press was** (review B: on a phone the top of the page is screens away): in the
+// list, or in the card of the sport for a value typed in or removed. The line gets the keyboard focus (`Answer`), so it
+// is in view, is read aloud, and Tab goes on from there.
+//
 // After a change the load, fitness and form are worked out again; the frame's notice says so, and every page's data
 // is asked again when it is done (api/thresholds.ts).
 import { ExclamationTriangleIcon } from '@heroicons/react/16/solid'
-import { useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../api/client'
 import { useMe } from '../api/me'
 import {
@@ -29,7 +33,7 @@ import { SPORTS } from '../sport'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
 import { ThresholdForm } from './ThresholdForm'
 import {
-  GROUPS, KEYS, WARNINGS, basisText, changeProblemText, daysText, evidenceText, filesText, groupOf, hidesText, insteadText, longLabel, replacedBy,
+  GROUPS, KEYS, WARNINGS, basisText, changeProblemText, daysText, evidenceText, filesText, groupOf, hidesText, insteadText, longLabel, nothingText, replacedBy,
   reworksText, sinceText, sourceText, valueText,
   type Group,
 } from './thresholdText'
@@ -37,6 +41,42 @@ import {
 const CARD = 'rounded-lg px-4 py-4 ring-1 ring-zinc-950/10 sm:px-6 dark:ring-white/10'
 const SMALL = 'text-sm/6 text-zinc-500 dark:text-zinc-400'
 const STEPS_SHOWN = 5
+
+const BUSY = 'aria-disabled:opacity-50' // a button that waits is not `disabled`: that would drop the keyboard focus
+
+/** What the last press answered, and where it is said: in one of the two lists, or in a card (its group's id). */
+type Said = { where: string; text: string; press: number }
+
+/** An answer to a press: brought into view, with the keyboard focus. `settled`: once what follows from the press is on
+ * the page too (the list made again), it is brought into view once more, unless he has moved on meanwhile. */
+function Answer({ settled, children, ...rest }: { settled: boolean; children: ReactNode; 'data-said'?: string; 'data-answer'?: string }) {
+  const line = useRef<HTMLDivElement>(null)
+  const shown = useRef(false)
+  useEffect(() => {
+    // In the next frame: a dialog that closes gives the focus back to its button first.
+    const frame = requestAnimationFrame(() => {
+      if (line.current === null || (shown.current && document.activeElement !== line.current)) return
+      shown.current = true
+      line.current.focus({ preventScroll: true })
+      const { top, bottom } = line.current.getBoundingClientRect()
+      // Out of sight or at the very edge: near the top, so that what follows it (the next one, the card) shows too.
+      if (top < 40 || bottom > window.innerHeight - 120) line.current.scrollIntoView({ block: 'start' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [settled])
+  return <div ref={line} tabIndex={-1} className="mt-4 scroll-mt-20 rounded-lg outline-hidden" {...rest}>{children}</div>
+}
+
+function SaidLine({ said, where, settled }: { said: Said | null; where: string; settled: boolean }) {
+  if (said?.where !== where) return null
+  return (
+    <Answer key={said.press} settled={settled} data-said={where}>
+      <p className="rounded-lg bg-green-50 px-4 py-3 text-sm/6 text-green-900 ring-1 ring-green-600/20 dark:bg-green-400/10 dark:text-green-200 dark:ring-green-400/20">
+        {said.text}
+      </p>
+    </Answer>
+  )
+}
 
 /** One stored value, with "Remove". */
 function Entry({ id, entry, onRemove }: { id: ThresholdKey; entry: ThresholdStored; onRemove: () => void }) {
@@ -95,8 +135,8 @@ function RemoveAlert({ id, entry, onClose, onDone }: { id: ThresholdKey; entry: 
       {change.isError && <div className="mt-4"><SaveProblem error={change.error} what={changeProblemText(change.error)} shows="the list behind this window shows" /></div>}
       <AlertActions>
         <Button plain onClick={onClose}>Cancel</Button>
-        <Button color="red" disabled={change.isPending || changed} data-remove-confirm=""
-          onClick={() => change.mutate({ kind: 'remove', id: entry.id, value: entry.value }, { onSuccess: onDone })}>
+        <Button color="red" className={BUSY} disabled={changed} aria-disabled={change.isPending} data-remove-confirm=""
+          onClick={() => { if (!change.isPending) change.mutate({ kind: 'remove', id: entry.id, value: entry.value }, { onSuccess: onDone }) }}>
           Remove
         </Button>
       </AlertActions>
@@ -194,11 +234,11 @@ function Offer({ offer, offers, values, replaces, hidesSteps, busy, onAccept, on
         </p>
       )}
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Button disabled={busy || !offer.fits} onClick={onAccept} data-accept={key}>
+        <Button className={BUSY} disabled={!offer.fits} aria-disabled={busy} onClick={busy ? undefined : onAccept} data-accept={key}>
           {needs === null ? 'Accept' : `Accept with the max of ${valueText(needs.key, needs.value)}`}
         </Button>
-        <Button outline disabled={busy} onClick={onDismiss} data-dismiss={key}>Not now</Button>
-        {offers === 'open' && <Button outline disabled={busy} onClick={onType}>Type in my own</Button>}
+        <Button outline className={BUSY} aria-disabled={busy} onClick={busy ? undefined : onDismiss} data-dismiss={key}>Not now</Button>
+        {offers === 'open' && <Button outline className={BUSY} aria-disabled={busy} onClick={busy ? undefined : onType}>Type in my own</Button>}
       </div>
     </li>
   )
@@ -217,7 +257,9 @@ function OfferList({ found, offers, values, asking, onDone, onType }: {
   return (
     <>
       {change.isError && (
-        <div className="mt-4"><SaveProblem error={change.error} what={changeProblemText(change.error)} shows="this list and your values show" /></div>
+        <Answer key={change.submittedAt} settled={!asking} data-answer={offers}>
+          <SaveProblem error={change.error} what={changeProblemText(change.error)} shows="this list and your values show" />
+        </Answer>
       )}
       <ul className="mt-4 space-y-4" data-offers={offers} data-offers-count={found.items.length}>
         {shown.map((offer) => (
@@ -238,10 +280,12 @@ function OfferList({ found, offers, values, asking, onDone, onType }: {
   )
 }
 
-function OpenSuggestions({ values, onDone, onType }: { values: ThresholdValues[]; onDone: (said: string) => void; onType: (group: Group) => void }) {
+function OpenSuggestions({ said, values, onDone, onType }: { said: Said | null; values: ThresholdValues[]; onDone: (said: string) => void; onType: (group: Group) => void }) {
   const query = useThresholdOffers('open')
   const found = query.data
   const files = found === undefined ? null : filesText(found.resting_hr_files)
+  const steps = useThresholdOffers('steps')
+  const asking = found === undefined || (found.items.length === 0 && steps.isPending) // what "nothing now" says needs both
   return (
     <section className="mt-10" aria-labelledby="open-heading">
       <Subheading id="open-heading">Suggestions</Subheading>
@@ -251,35 +295,39 @@ function OpenSuggestions({ values, onDone, onType }: { values: ThresholdValues[]
         heart rate: your watch saves one with every workout, and it goes both ways.
       </Text>
       {files !== null && <Text className="mt-4 max-w-3xl" data-resting-files={found?.resting_hr_files}>{files}</Text>}
-      {found === undefined ? (query.isError
+      <SaidLine said={said} where="open" settled={!query.isFetching} />
+      {asking ? (found === undefined && query.isError
         ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
         : <Text className="mt-4">Looking through your workouts…</Text>)
-        : found.items.length === 0 ? <Text className="mt-4" data-offers="open" data-offers-count={0}>Nothing to suggest now. The app looks again every Monday.</Text>
+        : found.items.length === 0 ? <Text className="mt-4" data-offers="open" data-offers-count={0}>{nothingText(steps.data?.items.length ?? 0)}</Text>
           : <OfferList found={found} offers="open" values={values} asking={query.isFetching} onDone={onDone} onType={onType} />}
     </section>
   )
 }
 
-function PastSteps({ values, onDone, onType }: { values: ThresholdValues[]; onDone: (said: string) => void; onType: (group: Group) => void }) {
+function PastSteps({ said, values, onDone, onType }: { said: Said | null; values: ThresholdValues[]; onDone: (said: string) => void; onType: (group: Group) => void }) {
   const query = useThresholdOffers('steps')
   const found = query.data
   if (found === undefined && !query.isError) return null
-  if (found?.items.length === 0) return null
+  const none = found?.items.length === 0
+  if (none && said?.where !== 'steps') return null // the answer to the press that emptied it stays
   return (
-    <section className="mt-12" aria-labelledby="steps-heading">
+    <section className="mt-12" aria-labelledby="steps-heading" data-past-steps="">
       <Subheading id="steps-heading">From your past workouts</Subheading>
       <Text className="mt-1 max-w-3xl">
         What the app would have suggested over the years, oldest first. Each one counts from its own time, so your older
         workouts are judged by what you could do then. Go from the top, one by one, and accept only those you believe:
         the list is worked out again after each, and a threshold heart rate shows up once its max is set.
       </Text>
+      <SaidLine said={said} where="steps" settled={!query.isFetching} />
       {found === undefined ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
+        : none ? <Text className="mt-4" data-offers="steps" data-offers-count={0}>Nothing is left in this list.</Text>
         : <OfferList found={found} offers="steps" values={values} asking={query.isFetching} onDone={onDone} onType={onType} />}
     </section>
   )
 }
 
-function Values({ page, onChange, onRemove }: { page: Thresholds; onChange: (group: Group) => void; onRemove: (key: ThresholdKey, entry: ThresholdStored) => void }) {
+function Values({ said, page, onChange, onRemove }: { said: Said | null; page: Thresholds; onChange: (group: Group) => void; onRemove: (key: ThresholdKey, entry: ThresholdStored) => void }) {
   return (
     <section className="mt-10" aria-labelledby="values-heading">
       <Subheading id="values-heading">Your values today</Subheading>
@@ -290,7 +338,8 @@ function Values({ page, onChange, onRemove }: { page: Thresholds; onChange: (gro
               <h2 className="text-base/7 font-semibold text-zinc-950 dark:text-white">{group.label}</h2>
               <Button outline onClick={() => onChange(group)} data-change={group.id} aria-label={`Change, ${group.label.toLowerCase()}`}>Change</Button>
             </div>
-            <ul className="divide-y divide-zinc-950/5 dark:divide-white/5">
+            <SaidLine said={said} where={group.id} settled />
+            <ul className={`divide-y divide-zinc-950/5 dark:divide-white/5 ${said?.where === group.id ? 'mt-4' : ''}`}>
               {group.keys.map((key) => {
                 const found = page.keys.find((item) => item.key === key)
                 return found === undefined ? null : <Value key={key} found={found} onRemove={(entry) => onRemove(key, entry)} />
@@ -308,7 +357,8 @@ export default function ThresholdsPage() {
   const page = useThresholds()
   const [form, setForm] = useState<Group | null>(null)
   const [removing, setRemoving] = useState<{ key: ThresholdKey; entry: ThresholdStored } | null>(null)
-  const [said, setSaid] = useState<string | null>(null)
+  const [said, setSaid] = useState<Said | null>(null)
+  const say = (where: string) => (text: string) => setSaid((last) => ({ where, text, press: (last?.press ?? 0) + 1 }))
   const type = (group: Group) => {
     setSaid(null)
     setForm(group)
@@ -322,27 +372,20 @@ export default function ThresholdsPage() {
         What you can hold for a long time, and your heart rates. The load of every workout is worked out against them, and
         fitness and form from the load. A value changes only when you type it in or accept a suggestion.
       </Text>
-      <div role="status">
-        {said !== null && (
-          <p className="mt-6 rounded-lg bg-green-50 px-4 py-3 text-sm/6 text-green-900 ring-1 ring-green-600/20 dark:bg-green-400/10 dark:text-green-200 dark:ring-green-400/20" data-said="">
-            {said}
-          </p>
-        )}
-      </div>
       {found === undefined ? (page.isError
         ? <div className="mt-8"><Problem error={page.error} retry={() => void page.refetch()} /></div>
         : <Text className="mt-8">Loading…</Text>) : (
         <>
-          <OpenSuggestions values={found.keys} onDone={setSaid} onType={type} />
-          <Values page={found} onChange={type} onRemove={(key, entry) => { setSaid(null); setRemoving({ key, entry }) }} />
-          <PastSteps values={found.keys} onDone={setSaid} onType={type} />
+          <OpenSuggestions said={said} values={found.keys} onDone={say('open')} onType={type} />
+          <Values said={said} page={found} onChange={type} onRemove={(key, entry) => { setSaid(null); setRemoving({ key, entry }) }} />
+          <PastSteps said={said} values={found.keys} onDone={say('steps')} onType={type} />
           {form !== null && (
             <ThresholdForm group={form} page={found} firstWorkout={me.data?.first_workout_day ?? null}
-              onClose={() => setForm(null)} onSaved={() => { setForm(null); setSaid('Saved. The load, fitness and form are worked out again.') }} />
+              onClose={() => setForm(null)} onSaved={() => { setForm(null); say(form.id)('Saved. The load, fitness and form are worked out again.') }} />
           )}
           {removing !== null && (
             <RemoveAlert id={removing.key} entry={removing.entry} onClose={() => setRemoving(null)}
-              onDone={() => { setRemoving(null); setSaid('Removed. The load, fitness and form are worked out again.') }} />
+              onDone={() => { setRemoving(null); say(groupOf(removing.key).id)('Removed. The load, fitness and form are worked out again.') }} />
           )}
         </>
       )}
