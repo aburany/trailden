@@ -494,3 +494,44 @@ def plan_entered(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
             out.append(EnteredPlanned(day, "Circuit", _start(when, 17, jitter[1]), "other", "Workout",
                                       seconds, seconds, None, None, 7.0))
     return out
+
+
+# --- weights (session 1.9) ---------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PlannedWeight:
+    """A made-up weight: from the scale (``at``, UTC) or typed in for a day (``at`` None)."""
+
+    day: date
+    at: datetime | None
+    kilograms: float
+
+
+def plan_weights(seed: int, start: date, days: int) -> list[PlannedWeight]:
+    """Made-up weights over the span, from a generator of their own (the workouts stay what they were): a slow
+    wave over each year with a day's noise on it, on about five mornings a week. Some mornings have a second
+    one a few minutes later, some days one in the evening too. There are gaps: a week without a weight every
+    few months, one of about seven weeks each year, and none in the first tenth of the span. About one day in
+    fifty was typed in instead."""
+    rng = random.Random(f"weights-{seed}")  # noqa: S311 (made-up data, not a secret)
+    home = ZoneInfo("Europe/Budapest")
+    out: list[PlannedWeight] = []
+    for n in range(days // 10, days):
+        day = start + timedelta(days=n)
+        in_year = n % 365
+        value = 74.0 + 2.6 * math.cos(2 * math.pi * n / 365) - 1.4 * n / 1825 + rng.gauss(0, 0.45)
+        skipped = rng.random() > 0.72
+        if 200 <= in_year < 249 or n % 97 < 8 or skipped:
+            continue
+        if rng.random() < 0.02:
+            out.append(PlannedWeight(day, None, round(value, 1)))
+            continue
+        morning = datetime.combine(day, time(6, 30), tzinfo=home) + timedelta(minutes=rng.randrange(90))
+        out.append(PlannedWeight(day, morning.astimezone(UTC), round(value, 2)))
+        if rng.random() < 0.08:
+            out.append(PlannedWeight(day, (morning + timedelta(minutes=4)).astimezone(UTC),
+                                     round(value + 0.1, 2)))
+        if rng.random() < 0.08:
+            out.append(PlannedWeight(day, (morning + timedelta(hours=14)).astimezone(UTC),
+                                     round(value + 0.9, 2)))
+    return out

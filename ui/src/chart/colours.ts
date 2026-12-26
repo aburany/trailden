@@ -10,3 +10,9 @@ export const COLOURS = {
   chosen: '#3f3f46', // zinc-700: the chosen day's line
   building: '#a1a1aa', // zinc-400: the legend's sample of a line still building up
 } as const
+
+// The weight chart's (session 1.9): two colours that say nothing about good or bad.
+export const WEIGHT_COLOURS = {
+  smoothed: '#2563eb', // blue-600
+  day: '#a1a1aa', // zinc-400: a dot, one day's weight
+} as const

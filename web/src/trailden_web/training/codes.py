@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from trailden_connectors.errors import ErrorCode as ConnectorCode
 from trailden_engine.errors import ErrorCode
 from trailden_engine.load.codes import FAMILIES, Confidence
 from trailden_engine.load.thresholds import ALL_KEYS, ENTRY_BASES
@@ -81,6 +82,34 @@ THRESHOLD_KEYS: tuple[str, ...] = ALL_KEYS
 THRESHOLD_BASES: tuple[str, ...] = ENTRY_BASES
 CONFIDENCES: tuple[str, ...] = tuple(c.value for c in Confidence)
 SPORT_FAMILIES: tuple[str, ...] = FAMILIES
+
+
+class WeightSource(StrEnum):
+    WITHINGS = "withings"  # his scale, through Withings
+    TYPED = "typed"  # typed in on the page "Weight": his own word
+
+
+# How the last fetch of his weights ended (``WithingsLink.result``): our words, then the connector's codes.
+WITHINGS_NOTHING_YET = ""
+WITHINGS_OK = "ok"
+WITHINGS_RUNNING = "running"  # in the status report only: a fetch is going on
+WITHINGS_STOPPED = "stopped"  # the worker was stopped in the middle: it goes on when it is back
+WITHINGS_LOGIN_LOST = "login_lost"  # the login's file is gone or unreadable: he connects again
+WITHINGS_LOGIN_NOT_SAVED = "login_not_saved"  # a new login could not be written to the disk
+WITHINGS_CUT_OFF = "cut_off"  # the fetch never ended: the worker was killed in the middle
+WITHINGS_NOT_BELIEVED = "list_not_believed"  # most of the weights we have are missing from the list
+WITHINGS_INTERNAL = "internal_error"
+WITHINGS_RESULTS: tuple[str, ...] = (
+    WITHINGS_NOTHING_YET, WITHINGS_OK, WITHINGS_RUNNING, WITHINGS_STOPPED, WITHINGS_LOGIN_LOST,
+    WITHINGS_LOGIN_NOT_SAVED, WITHINGS_CUT_OFF, WITHINGS_NOT_BELIEVED, WITHINGS_INTERNAL,
+    *(code.value for code in ConnectorCode))
+
+
+# What a fetch counts (``WithingsLink.counts``): numbers only. The last one is no count: the status number in
+# the answer that ended it, Withings' own word for what was wrong.
+# ``empty``: listed without a weight (what may be left of a deleted one): in the report only.
+WITHINGS_COUNTS: tuple[str, ...] = ("new", "changed", "removed", "doubtful", "others", "odd", "empty",
+                                    "not_believed", "withings_status")
 
 
 def choices(values: tuple[str, ...]) -> list[tuple[str, str]]:

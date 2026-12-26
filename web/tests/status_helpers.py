@@ -39,6 +39,8 @@ VALUE_SHAPES = {
                           r"\((?:ok|count_mismatch|restore_failed|no_backup|no_space)\)"),
     "garmin_sync": rf"off|never|unknown|[0-9]+ min ago \((?:never|{_RESULTS})\)",
     "garmin_last_run": rf"none|unknown|{_COUNTS}",
+    "withings": r"off|never|unknown|[0-9]+ min ago \([a-z_]{1,32}\)",
+    "withings_last_fetch": r"none|unknown|[a-z_]{1,16} [0-9]+(?:, [a-z_]{1,16} [0-9]+){0,8}",
     "problems": rf"none|(?:{_CODES})(?:, (?:{_CODES}))*",
 }
 

@@ -101,6 +101,12 @@
 // open suggestions are counted as their pages count them, linked, and the page stays when the suggestions can't be had;
 // the small line is plain SVG (no chart library is loaded for Home), says the day under the pointer and leads to the
 // Fitness page; four weeks of days with today marked; pending and older maths said; no workout yet; also in the dark.
+// The weight page (session 1.9): the last weight, the changes and the chart (dots and pieces of the line) as the reader
+// has them; three months and all from the address; one typed in (a word and 5 kg refused, no save lost), corrected and
+// removed; and the empty page. The Withings part of Settings in each state: connecting goes to Withings' sign-in page
+// (answered here) and back through the server's own address, a forged answer said and taken out of the address, a word
+// it doesn't know not said, one that came twice changing nothing; "Fetch now" asked again until it ends; disconnecting asks
+// about the weights and says whether Withings knows; and Home's note when it doesn't work.
 //
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles] [--only STEP,STEP]
 //
@@ -384,6 +390,7 @@ async function watch(context, base, where) {
     if (url.origin !== origin) return
     if (response.status() === 204) noContent.add(response.request())
     if (response.status() < 400) {
+      if (response.status() >= 300) return // a redirect shows nothing (the way back from Withings)
       if (response.request().resourceType() === 'document') policyChecks.push(checkPolicy(response, where, 'the shell'))
       else if (url.pathname.endsWith('.mjs')) policyChecks.push(checkPolicy(response, where, 'the map worker'))
       return
@@ -1200,6 +1207,7 @@ async function refreshThatFails(page, size, screens) {
     ['/fitness', '[data-chart="ready"]', '[data-problem]'],
     ['/settings', 'input[name="home_zone"]', NOTICE],
     ['/thresholds', '[data-threshold="ride.ftp"]', NOTICE],
+    ['/weight', '[data-last]', NOTICE],
   ]) {
     await waiting(path, shown)
     await ended(path, shown, problem)
@@ -1293,6 +1301,187 @@ async function garminSync(page, size, screens) {
     as('none')
     fixture('clear')
   }
+}
+
+/** The page "Weight" (session 1.9). */
+async function weightPage(page, size, screens) {
+  const facts = () => JSON.parse(fixture('weight-facts').trim().split('\n').at(-1))
+  fixture('weight-gone')
+  const before = facts()
+  const last = async () => [await page.locator('[data-last]').getAttribute('data-last'), await page.locator('[data-last]').innerText()]
+  const drawn = async (what) => {
+    await seen(page, '[data-chart="ready"]', `the weight chart, ${what}`)
+    return [Number(await page.locator('[data-chart="ready"]').getAttribute('data-days')), Number(await page.locator('[data-chart="ready"]').getAttribute('data-lines'))]
+  }
+  await go(page, '/')
+  await seen(page, '[data-home="week"]', 'home')
+  await navigateInApp(page, '/weight?range=all')
+  const all = await drawn('all')
+  if (all.join() !== [before.days, before.lines].join()) throw new Error(`the chart drew ${all}, not ${before.days} days in ${before.lines} lines`)
+  if ((await last()).join() !== [before.last_day, `${before.last.toFixed(1)} kg`].join()) throw new Error(`the last weight: ${await last()}`)
+  for (const [i, key] of ['four-weeks', 'a-year'].entries()) {
+    const said = await page.locator(`[data-change="${key}"] dd`).innerText()
+    const change = before.changes[i]
+    const right = change === null ? said === 'No weight around then'
+      : change[1] === 0 ? said.startsWith('The same') : said.startsWith(`${Math.abs(change[1]).toFixed(1)} kg ${change[1] > 0 ? 'more' : 'less'} than on`)
+    if (!right) throw new Error(`the change ${key}: "${said}", not ${JSON.stringify(change)}`)
+  }
+  await noSidewaysScroll(page, 'the weight page')
+  await shot(page, screens, size, 'weight-all')
+  await page.locator('[data-ranges] [data-choice="3m"]').click()
+  await page.locator('[data-weight-page="3m"]').waitFor()
+  if (new URL(page.url()).search !== '?range=3m') throw new Error(`the range went to ${page.url()}`)
+  await page.waitForFunction((n) => Number(document.querySelector('[data-chart="ready"]')?.dataset.days ?? n) < n, before.days)
+  // Typing one in.
+  const open = () => page.locator('[data-type-weight]').click()
+  const form = page.locator('[data-form="weight"]')
+  const field = form.locator('input[name="kilograms"]')
+  const save = () => form.locator('[data-weight-save]').click()
+  await open()
+  await field.fill('heavy')
+  await save()
+  await seen(page, '[data-refused="kilograms"]', 'a word refused')
+  await field.fill('5')
+  expected = [{ status: 422, path: '/api/v1/weight/typed' }]
+  try {
+    await save()
+    await form.getByText('A weight from 20 to 400 kg.').waitFor()
+  } finally {
+    await page.waitForTimeout(300)
+    expected = []
+  }
+  await shotHere(page, screens, size, 'weight-form-refused')
+  await field.fill('71,4')
+  for (const how of Object.keys(FAILURES)) {
+    await saveThatFails(page, how, save, async () => (await field.inputValue()) === '71,4', 'the weight form')
+  }
+  await save()
+  await form.waitFor({ state: 'detached' })
+  if ((await last()).join() !== [before.today, '71.4 kg'].join()) throw new Error(`after typing one in: ${await last()}`)
+  await page.locator(`[data-correct="${before.today}"]`).click()
+  if ((await field.inputValue()) !== '71.4') throw new Error('the form to correct does not have the weight')
+  await field.fill('70.9')
+  await save()
+  await form.waitFor({ state: 'detached' })
+  if ((await last())[1] !== '70.9 kg') throw new Error(`after correcting it: ${await last()}`)
+  await noSidewaysScroll(page, 'the weight page with one typed in')
+  await shot(page, screens, size, 'weight')
+  await page.locator(`[data-remove="${before.today}"]`).click()
+  await shotHere(page, screens, size, 'weight-remove')
+  await page.locator('[data-remove-confirm]').click()
+  await page.locator(`[data-typed-day="${before.today}"]`).waitFor({ state: 'detached' })
+  if (JSON.stringify(facts()) !== JSON.stringify(before)) throw new Error('something is left of the weight typed in')
+  // The first look: one weight, today's. And a last one that is weeks old: the end of the chart is empty, not cut off.
+  const back = (days) => new Date(Date.parse(before.today) - days * 864e5).toISOString().slice(0, 10)
+  for (const [name, days] of [['one', [0]], ['gap', [80, 78, 77, 74, 71, 70]]]) {
+    const listed = days.map(back)
+    const kilograms = days.map((_, i) => 71.4 + (i % 3) / 5)
+    await page.route('**/api/v1/weight', (route) => route.fulfill({ json: { today: before.today, days: listed, kilograms,
+      smoothed: kilograms, line_starts: [listed[0]], typed: name === 'one' ? listed : [], four_weeks: null, a_year: null } }))
+    try {
+      for (const range of name === 'one' ? ['year', 'all'] : ['3m']) {
+        await go(page, `/weight?range=${range}`)
+        const got = await drawn(`${name}, ${range}`)
+        if (got.join() !== [days.length, 1].join()) throw new Error(`the chart of ${name}: ${got}`)
+        await noSidewaysScroll(page, `the weight page, ${name}`)
+        await shot(page, screens, size, `weight-${name}-${range}`)
+      }
+    } finally {
+      await page.unroute('**/api/v1/weight')
+    }
+  }
+}
+
+/** The Withings part of the Settings page (session 1.9). */
+async function withingsSection(page, size, screens) {
+  const section = page.locator('section[data-withings]')
+  const scale = facts('weight-facts')
+  const open = async (state, path = '/settings') => {
+    fixture('withings', state)
+    await go(page, path)
+    await seen(page, `section[data-withings="${['off', 'kept'].includes(state) ? 'off' : 'connected'}"]`, `the Withings part, ${state}`)
+  }
+  const picture = async (name) => {
+    await section.scrollIntoViewIfNeeded()
+    if (screens) await section.screenshot({ path: join(screens, `${size}-withings-${name}.png`) })
+  }
+  // To Withings and back. Its sign-in page is answered here; the way back is the server's own address, and this
+  // answer is a forged one: the server says "late", and Settings says it once.
+  await open('off')
+  await seen(page, '[data-withings-asks]', 'what the sign-in asks for')
+  await picture('off')
+  const asked = []
+  const back = `${new URL(page.url()).origin}/withings/return?state=forged&code=made-up`
+  await page.route('**/api/v1/withings/connect', (route) => route.fulfill({
+    json: { url: 'https://account.withings.com/oauth2_user/authorize2?state=made-up' } }))
+  await page.route('https://account.withings.com/**', (route) => {
+    asked.push(new URL(route.request().url()).pathname)
+    return route.fulfill({ contentType: 'text/html',
+      body: `<!doctype html><title>Withings</title><a id="yes" href="${back.replace('&', '&amp;')}">Allow</a>` })
+  })
+  try {
+    await page.locator('[data-withings-connect]').click()
+    await page.waitForURL('https://account.withings.com/**')
+    await page.locator('#yes').click()
+    await seen(page, '[data-withings-ending="late"]', 'the forged answer said')
+  } finally {
+    await page.unroute('**/api/v1/withings/connect')
+    await page.unroute('https://account.withings.com/**')
+  }
+  if (asked.join() !== '/oauth2_user/authorize2') throw new Error(`asked at Withings: ${asked}`)
+  await page.waitForFunction(() => window.location.search === '')
+  if (new URL(page.url()).pathname !== '/settings') throw new Error(`back at ${page.url()}`)
+  await picture('late')
+  await go(page, '/settings?withings=<b>x</b>')
+  await seen(page, 'section[data-withings="off"]', 'Settings with a word it does not know')
+  if ((await page.locator('[data-withings-ending]').count()) !== 0) throw new Error('a word it does not know was said')
+  // Connected: how it goes.
+  await open('running', '/settings?withings=connected')
+  await seen(page, '[data-withings-ending="connected"]', 'the good ending')
+  if (!(await page.locator('[data-withings-run]').isDisabled())) throw new Error('"Fetch now" can be pressed while a fetch runs')
+  await picture('running')
+  fixture('withings', 'ok') // the worker is done: the page finds out by itself
+  await page.locator('[data-withings-last]').getByText('2 new, 1 corrected. 1 measurement was left out').waitFor({ timeout: 15_000 })
+  if ((await page.locator('[data-withings-ending]').count()) !== 0) throw new Error('the news of the sign-in stayed')
+  await picture('ok')
+  await noSidewaysScroll(page, 'the settings with Withings')
+  // An answer that came twice, next to a connection that works.
+  await open('ok', '/settings?withings=late')
+  await page.locator('[data-withings-ending="late"]').getByText('you are still connected').waitFor()
+  if ((await section.innerText()).includes('Not connected')) throw new Error('"Not connected" next to a connection that works')
+  await picture('late-connected')
+  for (const [state, code] of [['waiting', 'rate_limited'], ['refused', 'token_rejected']]) {
+    await open(state)
+    await seen(page, `[data-withings-trouble="${code}"]`, `the trouble ${code}`)
+    const said = await page.locator('[data-withings-last]').innerText()
+    if (!/Last fetched .+\. Last tried .+\./.test(said)) throw new Error(`a try that failed: "${said}"`)
+    await picture(state)
+  }
+  if ((await section.innerText()).includes('Connected.')) throw new Error('"Connected" next to a login that is over')
+  if ((await page.locator('[data-withings-connect]').innerText()) !== 'Connect again') throw new Error('a login that is over offers no new sign-in')
+  // Disconnect: the weights stay unless he says so (this check only looks: the weights are the other steps').
+  await page.locator('[data-withings-disconnect]').click()
+  const keep = page.locator('[data-keep="yes"]')
+  await keep.waitFor()
+  if ((await keep.getAttribute('aria-checked')) !== 'true') throw new Error('keeping the weights is not what is chosen first')
+  await shotHere(page, screens, size, 'withings-disconnect')
+  await page.locator('[data-withings-forget]').click()
+  await seen(page, '[data-withings-kept]', 'disconnected, the weights kept')
+  // This connection has no login's file, so Withings can't be told (and the check's server asks nobody).
+  await seen(page, '[data-withings-told="not_told"]', 'that Withings was not told')
+  if ((await page.locator('[data-withings-ending]').count()) !== 0) throw new Error('the sign-in is still news after a disconnect')
+  if (JSON.stringify(facts('weight-facts')) !== JSON.stringify(scale)) throw new Error('a disconnect that keeps the weights changed them')
+  await picture('kept')
+  // Home says that it doesn't work, and leads here; nothing when it does.
+  fixture('withings', 'refused')
+  await go(page, '/')
+  await page.locator('[data-note="withings"] a[href="/settings"]').waitFor()
+  await shot(page, screens, size, 'home-withings-note')
+  fixture('withings', 'off')
+}
+
+function facts(mode) {
+  return JSON.parse(fixture(mode).trim().split('\n').at(-1))
 }
 
 /** Page fixes, S5: the list by year, its first and last page (two workouts moved back a year for it). */
@@ -3203,6 +3392,8 @@ async function walk(browser, base, size, screens) {
   await step('garmin sync', () => garminSync(page, size, screens))
   await step('saves that fail', () => savesThatFail(page, size, screens))
   await step('thresholds', () => thresholdsPage(page, size, screens))
+  await step('weight', () => weightPage(page, size, screens))
+  await step('withings', () => withingsSection(page, size, screens))
   for (const name of PLACEHOLDERS) {
     await step(name, async () => {
       await go(page, `/${name}`)
@@ -3367,6 +3558,10 @@ async function noWorkouts(browser, base, screens) {
       await page.locator('[data-change="run"]').click()
       await page.locator('[data-form="thresholds"]').waitFor()
       await shotHere(page, screens, size, 'thresholds-empty')
+      await go(page, '/weight')
+      await page.locator('[data-empty="weight"]').waitFor()
+      if ((await page.locator('[data-chart]').count()) !== 0) throw new Error('a chart without a weight')
+      await shot(page, screens, size, 'weight-empty')
     } catch (error) {
       fail(where, error.message.split('\n')[0])
     }
@@ -3453,6 +3648,8 @@ async function main() {
       TRAILDEN_DB_HOST: socket, TRAILDEN_DB_NAME: 'postgres', TRAILDEN_DB_USER: 'trailden',
       TRAILDEN_DATA_DIR: join(work, 'data'), TRAILDEN_RESULT_DIR: join(work, 'results'),
       TRAILDEN_STATE_DIR: join(work, 'state'),
+      // Made up: so that Settings offers "Connect Withings". Nothing is ever asked with them.
+      WITHINGS_CLIENT_ID: 'made-up-client-id', WITHINGS_CLIENT_SECRET: 'made-up-client-secret',
     }
     fixtureEnv = env
     appPolicy = readAppPolicy(env)
@@ -3537,5 +3734,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; and every form\'s text kept, with no reload, when its save doesn\'t get through')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
 }

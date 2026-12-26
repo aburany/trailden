@@ -13,6 +13,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `restore.sh <dump>` | Replaces the live database with a dump that `backup.sh` made. For a disaster: see "After a disaster" (`--unlisted`). |
 | `set-secret.sh garmin` | Asks for the Garmin key (hidden) and stores it, then starts the worker again if it runs (it reads the key only when it starts). Run again to replace the key: that is all there is to do. While an update or a setup runs it asks nothing and saves nothing, and says so: try again a few minutes later. |
 | `set-secret.sh tunnel` | Asks for the Cloudflare tunnel token (hidden) and stores it in a file of its own. Run again to replace it, then run `bootstrap.sh` again. |
+| `set-secret.sh withings` | Asks for the client id and the client secret of your Withings developer app (both hidden), stores both or neither, and restarts the web app and the worker. Not while an update or a setup runs, like the Garmin key. See "Weight from Withings". |
 | `set-config.sh access` | Asks for your Cloudflare team name, the Access application's AUD tag and your email (not secret, so they show as you type; nothing is printed back), checks them with the app's own rules, saves them in `app.env` and restarts the web app. |
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
@@ -30,7 +31,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/usr/local/bin/uv` | uv, pinned version, checked against its sha256 before use | root |
 | `/etc/training/deploy_key` | the container's read-only GitHub deploy key | root, 600 |
 | `/etc/training/known_hosts` | GitHub's published host key | root |
-| `/etc/training/secrets.env` | secrets, as `NAME='value'` lines (the Garmin key, the app's secret key) | root, 600 |
+| `/etc/training/secrets.env` | secrets, as `NAME='value'` lines (the Garmin key, the app's secret key, the Withings client id and secret) | root, 600 |
 | `/etc/training/app.env` | settings that are not secret, as `NAME='value'` lines (the allowed host names; the three Cloudflare Access values, written by `set-config.sh access`) | root, 600 |
 | `/etc/training/tunnel-token` | the Cloudflare tunnel token and nothing else: no `NAME=`, no quotes, no line end. Not in `secrets.env`, so the web app never sees it | root, 600 |
 | `/etc/training/tunnel-token.sha256` | the sha256 of the token file the tunnel was last started with, so a changed token restarts it. Never printed | root, 600 |
@@ -45,6 +46,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/var/lib/trailden-state/update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result` | what the scripts tell the status page, as `key=value` lines of fixed words (see "What the status page reads") | root, 644 |
 | `/var/lib/trailden-state/backups` | the **manifest**: one line for each dump `backup.sh` made (name, size, sha256, kind, time). Only a dump listed here, whose sha256 still matches, is restored, tested or rotated away. It lives on the container's own disk, so it is lost with the container (see "After a disaster") | root, 644 |
 | `/var/lib/training` | the app user's home: state such as the Garmin token cache | training, 700 |
+| `/var/lib/training/withings-login-<N>.json`, `.lock` | the Withings login (its two tokens), written by the app itself every few hours. In no backup, on purpose: when it is lost, connect again in Settings | training, 600 |
 | `/var/lib/training/update-request` | the one line the status page's buttons leave for root: `check` or `update vN.N.N`. The only file in the app's home that root looks at: it reads it without blocking (a plain file, at most 64 bytes) and deletes it as soon as it is read. Files an older release kept in the app's home (`release`, `update-result` and the others above) are removed by `bootstrap.sh` and never read | training, 640 |
 | `/srv/training/data/backups` | the database dumps, `trailden-<UTC time>.dump`. Written by the app user: it is the one user known to reach the dataset. Nothing in it is believed unless the manifest lists it | training, 750 (files 640) |
 | `/var/log/training-update.log`, `/var/log/training-backup.log` | the tools' own output for `update.sh`, and for `backup.sh`, `restore.sh` and `restore-test.sh` (never printed) | root, 600 |
@@ -395,6 +397,51 @@ Later:
   a problem), `not set up` (no unit yet) or `unknown` (systemd could not be asked). It says whether the service is up, not
   whether Cloudflare accepted it.
 
+## Weight from Withings
+
+Only if you want the scale's weights by themselves: the page "Weight" also works with weights you type in.
+
+1. **Make the free developer app** (once). At https://developer.withings.com sign in with your Withings account, open the Developer
+   Dashboard and create an application for the **public API** (free, no contract, their European servers). It asks for a name and a
+   description (anything, for example "Trailden", personal use) and for the return address, also called callback or redirect URI. That one must be
+   exactly:
+
+   `https://trailden.wolfsden.zone/withings/return`
+
+   We could not see the form without an account, so its fields may be named a little differently. If it refuses the address because it
+   "can't be reached" (Cloudflare Access answers in the app's place), stop there and tell Claude: nothing is broken.
+2. It shows a **client id** and a **client secret** (perhaps called consumer secret).
+3. **On the NAS:** `ops/set-secret.sh withings`. Paste the two when asked; nothing shows on the screen. Safe to paste into the chat: what it
+   prints (two lengths, two restarts).
+4. **Try them, before anything of yours is asked for:** `ops/manage.sh withings_check`. It reads Withings' own demo account (made-up data) and
+   stores nothing. All it prints is counts and fixed words: **paste it into the chat, also when it went well**, because it answers things
+   Withings' pages leave open. It ends with `OK. Next: ...`, or with `FAILED at ...` and what to do.
+5. **In the app:** Settings, "Connect Withings". **Look whose Withings account it is** before you allow anything: if somebody else in the house
+   is signed in there in this browser, their weights would come in as yours. (It happened? Disconnect, choose to delete the weights, sign out at
+   Withings, connect again.) It asks for two permissions: your measurements, and your activity (sleep is part of it). The app reads weight only; the
+   second one is for the sleep page that comes later, and weight works without it. Don't stay on the page for long.
+   You come back to Settings, and the whole history is fetched. After that the app asks every six hours, or when you press "Fetch now".
+
+Withings keeps who weighed how: weighings it isn't sure are yours are left out and counted. Say in the Withings app that one is yours and
+it comes with the next fetch. One you delete there goes here after two fetches in a row without it. Weights that another app hands to
+Withings (Apple Health, for example) are in its list too, and come along.
+
+**If it fails**, paste these two. Neither holds a weight, a name or a key:
+
+```
+/opt/training/app/ops/manage.sh status-report
+journalctl -u trailden-web -u trailden-worker --since -2h --no-pager | grep -i withings
+```
+
+- **New client secret at Withings:** step 3 again, both values. The connection stays.
+- **Disconnect** in Settings forgets the login, asks whether to keep the scale's weights, and tells Withings to take the permission back. When
+  Withings can't be told, the page says so: then the Withings app, your profile, the apps that are linked. It ends this app's access as a whole: a
+  second copy of the app with the same client id would have to connect again too.
+- **After a dump was restored** (`ops/restore.sh`): the login is not in it. A dump from before you connected: the app deletes the login's file by
+  itself within five minutes; connect again. A newer one goes on as it was.
+- **Going back to a release from before this one** (an update that is rolled back by hand): the older app runs on the newer database and
+  leaves the weights alone. Only a restore of an older dump loses what was typed in since; the scale's weights are fetched again.
+
 ## What the status page reads
 
 Root writes small files in `/var/lib/trailden-state` and the web app only reads them. The folder is root's own: the app user can read
@@ -418,7 +465,8 @@ reads as `never`; anything else that is wrong reads as `unknown`. Nothing of a f
 `updated_with_warning` the optional step that failed, `recompute`, `tunnel_package` or `tunnel`); `restored` says whether the
 database was put back from the dump. `rollback_failed` with the step `none` is an update that was **cut off** (the
 container was restarted, or `update.sh` was stopped or killed): nothing was rolled back. See "If an update was cut off". The status report (`ops/manage.sh status-report`) has the lines
-`update_available`, `last_update`, `last_check_age`, `last_backup`, `backups_kept` and `last_restore_test` (and two for the Garmin sync, see "The Garmin sync"). These are
+`update_available`, `last_update`, `last_check_age`, `last_backup`, `backups_kept` and `last_restore_test` (and two for the Garmin sync and
+two for Withings, which come from the database: see "The Garmin sync" and "Weight from Withings"). These are
 problems: a backup that never ran, failed, can't be read or is more than 36 hours old; no dump in the folder; a restore
 test that failed or is more than 45 days old; an update whose rollback failed, or that was cut off. A restore test that
 has never run is not (the first one runs on the first of the month).
@@ -1380,7 +1428,8 @@ The container is gone or its disk is broken, but the NAS dataset `/srv/training/
    person has to: `--unlisted` can't be combined with `--yes`), stops the web app, the worker and the tunnel,
    replaces the database with the dump, runs `migrate` (the dump may be older than the code), starts everything again and
    checks the web app answers.
-5. Type the secrets again: `ops/set-secret.sh garmin`, `ops/set-secret.sh tunnel`, then `ops/bootstrap.sh`.
+5. Type the secrets again: `ops/set-secret.sh garmin`, `ops/set-secret.sh tunnel`, then `ops/bootstrap.sh`. If you use Withings:
+   `ops/set-secret.sh withings`, `ops/manage.sh withings_check`, then Settings, "Connect again".
 6. The Access settings again: `ops/set-config.sh access`. If you made a new tunnel, the route in the Cloudflare dashboard
    has to point at it (see "Web address").
 7. `ops/manage.sh status-report` and `ops/restore-test.sh --fresh`.

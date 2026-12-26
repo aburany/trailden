@@ -76,7 +76,7 @@ def csrf_failure(request: HttpRequest, reason: str = "") -> HttpResponse:
 # The first part of a path the pages' own routes may never use (web/README.md, "The built pages"): the server
 # answers those. A path under one of them that no route matched is a 404, never the shell: a script that asks
 # for a chunk an update removed must get an error, not a page.
-RESERVED = ("status", "healthz", "api", "assets")
+RESERVED = ("status", "healthz", "api", "assets", "withings")
 
 
 def _not_found(api: bool) -> HttpResponse:

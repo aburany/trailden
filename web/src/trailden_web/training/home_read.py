@@ -49,6 +49,7 @@ from trailden_web.training import (
     garmin_sync_state,
     records,
     records_read,
+    withings_state,
 )
 from trailden_web.training.activities_read import Workout
 from trailden_web.training.calendar_read import WeekTotals
@@ -122,6 +123,7 @@ class Home:
     records_more: int  # the workouts with records of those days not in ``records``
     records_to_check: int  # the workouts the records page lists under "Check these records"
     sync_failing: bool  # the Garmin sync is on and has failed for more than a day
+    withings_failing: bool  # Withings is connected and its fetches have failed for more than a day
     streaks: StreaksNow
     squares: tuple[Day, ...]  # whole weeks, Monday to Sunday, oldest first; days after today included
     pending: bool
@@ -149,11 +151,13 @@ def home(athlete: Athlete | int, *, now: datetime) -> Home:
                             for held in suspect.records if held.reasons)
     listed, more = _record_workouts(athlete, records_read.records_since(athlete, since), looks_wrong, zone)
     streaks = records_read.streaks(athlete, now=now)
+    athlete_id = athlete if isinstance(athlete, int) else athlete.pk
     return Home(
         today=today, week=_week(by_week, this, today, activities_read.first_day(athlete, home=zone)),
         fitness=chart, latest=latest, records_since=since, records=listed, records_more=more,
         records_to_check=len(check.suspects),
-        sync_failing=garmin_sync_state.failing(athlete if isinstance(athlete, int) else athlete.pk, now),
+        sync_failing=garmin_sync_state.failing(athlete_id, now),
+        withings_failing=withings_state.failing(athlete_id, now),
         streaks=streaks, squares=_squares(by_week, this),
         pending=chart.pending or streaks.freshness.pending,
         outdated=chart.outdated or streaks.freshness.outdated)

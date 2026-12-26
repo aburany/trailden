@@ -19,6 +19,7 @@ from trailden_web.report import (
     Status,
     Tunnel,
     UpdateResult,
+    WithingsReading,
     ago,
     build_report,
     is_newer,
@@ -52,6 +53,7 @@ def healthy(**changes: Any) -> Status:
         last_backup=Stamped(300, "ok"),
         backups_kept=15,
         last_restore_test=Stamped(3 * 1440, "ok"),
+        withings=WithingsReading(0),
     )
     return replace(base, **changes)
 

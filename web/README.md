@@ -172,7 +172,8 @@ the header twice (review 3, A6); the other paths answer 403 before any `Host` ch
 | `TRAILDEN_DATA_DIR`            | Where the app's files live: the workout files (see "Workouts") and the backups. Never created by the app | `/srv/training/data` |
 | `TRAILDEN_RESULT_DIR`          | The folder only root can write, where `ops/` leaves its small result files (`update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`, and the backup manifest `backups`). The app only reads them | `/var/lib/trailden-state` |
 | `TRAILDEN_RELEASE_FILE`        | One line with the release tag, written by `ops/bootstrap.sh`          | `<TRAILDEN_RESULT_DIR>/release` |
-| `TRAILDEN_STATE_DIR`           | The app's own folder: where the update buttons write their request (`update-request`), the only file the app writes there for `ops/` | `/var/lib/training` |
+| `TRAILDEN_STATE_DIR`           | The app's own folder: where the update buttons write their request (`update-request`), the only file the app writes there for `ops/`, and where the Withings login is kept (`withings-login-<athlete>.json`; see "Weight from Withings") | `/var/lib/training` |
+| `WITHINGS_CLIENT_ID`, `WITHINGS_CLIENT_SECRET` | The developer app at Withings, typed in with `ops/set-secret.sh withings`. Without both, "Connect Withings" isn't offered | not set |
 
 The backups are read from `TRAILDEN_DATA_DIR/backups` (counted only, by exact file name, and only the dumps that the manifest in
 `TRAILDEN_RESULT_DIR` lists: a file anybody else put in the folder is no backup).
@@ -251,6 +252,7 @@ server-rendered HTML, no JavaScript. It shows:
 | Last backup | how long ago the last `ops/backup.sh` ran and how it ended, e.g. `5 h ago (ok)`; `never` is a problem, so is a failed one or one older than 36 hours |
 | Backups kept | how many dumps are in `TRAILDEN_DATA_DIR/backups` and in the manifest (only names of exactly the shape `backup.sh` writes are counted; none is shown). None is a problem |
 | Last restore test | `3 d ago (ok)`. `never` is not a problem (the first one runs on the first of the month); a failed one, or one older than 45 days, is |
+| Weights from Withings, What the last fetch of weights did | `off`, `never` or `12 min ago (ok)`, and what it counted (never a weight). No good fetch for a day while connected is a problem |
 
 Below the table is the **Updates** box: the release running, the newest release the last check found, when that check ran, how
 the last update ended (in words), and two buttons. See "Update buttons" below.
@@ -284,6 +286,8 @@ backups_kept: 15
 last_restore_test: 2 d ago (ok)
 garmin_sync: 12 min ago (ok)
 garmin_last_run: listed 9, came 2, had 0, unread 0, simple 0, failed 0, given_up 0
+withings: 12 min ago (ok)
+withings_last_fetch: new 2
 problems: worker_never_seen, login_not_configured
 ```
 
@@ -297,7 +301,7 @@ What the report may contain is fixed in code (`report.py`, one pure function, `b
 - `problems`: codes from a fixed list (`database_down`, `migrations_pending`, `worker_never_seen`,
   `worker_stale`, `jobs_failed`, `disk_low`, `build_incomplete`, `login_not_configured`, `tunnel_not_running`,
   `backup_never_ran`, `backup_failed`, `backup_stale`, `backups_none`, `restore_test_failed`,
-  `restore_test_stale`, `update_rollback_failed`, `update_request_stuck`, `garmin_sync_failing`, and the `..._unreadable` ones);
+  `restore_test_stale`, `update_rollback_failed`, `update_request_stuck`, `garmin_sync_failing`, `withings_failing`, and the `..._unreadable` ones);
 - the new fields' values: `update_available` is `none`, `unknown` or a release tag; `last_update` is `never`,
   `unknown` or one of the update outcome words; `last_check_age`, `last_backup` and `last_restore_test` are `never`,
   `unknown` or an age (`5 h ago`, with the outcome word in brackets for the last two);
@@ -2200,6 +2204,113 @@ workouts, the fill touches no row.
 **Not built** (Ákos, 9 Dec: later, with the Garmin auto-sync): a review page, a stored "these are one / keep
 apart", undo of an automatic join, joining what the fuzzy rule finds between the exports, a file and an entry of
 one export. The dry run keeps counting them.
+
+### Weight from Withings (session 1.9)
+
+His weights: from his Withings scale, or typed in. **Weight only.** Code: `connectors/` (`form.py`, `withings.py`,
+`withings_login.py`), `trailden_engine/weight.py`, and here `training/weight.py` (the store), `training/withings_state.py` (the
+connection, web side), `training/withings_sync.py` (the fetch, worker side), `withings_return.py`, `api/weight.py`, `api/withings.py`.
+Setting it up on the NAS: `ops/README.md`, "Weight from Withings".
+
+**What it builds on.** The API reference (`https://developer.withings.com/api-reference/`) and pages under
+`https://developer.withings.com/developer-guide/v3/integration-guide/public-health-data-api/`, read on 26 Dec 2026:
+
+| Fact | Page |
+|---|---|
+| He is sent to `https://account.withings.com/oauth2_user/authorize2`; `user.metrics` is the permission that holds weight; the code he comes back with lives **30 seconds**; `state` comes back | `get-access/oauth-authorization-url/` |
+| Tokens at `https://wbsapi.withings.net/v2/oauth2`: the access token lives 3 hours, the refresh token a year; each renewal gives a new refresh token. **The old one stops working 8 hours later, or as soon as the new access token is used** | `get-access/access-and-refresh-tokens-no-recover/` |
+| Token calls are signed: HMAC-SHA256 with the client secret over the values and a number for one use (`/v2/signature`), so the secret is never sent | `get-access/sign-your-requests/` |
+| The list: `https://wbsapi.withings.net/measure`, `action=getmeas`; `lastupdate` gives what was created or changed since; `more` and `offset` when there is more; a weight is `value` times 10 to the power of `unit` | `data-api/fetch-data-example/`, reference |
+| Whose a measurement is (`attrib`): 0 and 8 his, 7 confirmed by him, 2 typed in by him; 1 "may belong to other users", 4 typed in at sign-up ("may not be accurate"). `category` 1: real, 2: a goal | reference |
+| "Every time a measure is created, updated or **deleted**, the corresponding measure group is **updated**" | reference |
+| `status` in a 200 answer: 0 good; 100-102, 200, 401 authentication failed; 214, 277, 2553, 2555 unauthorized; some 150 numbers "Invalid params: check your **tokens** and your params"; 522 timeout; 601 too many; the others "an error occurred" | reference |
+| `revoke` takes the permission back: every login this client id has for him | reference |
+| `getdemoaccess` gives a login for a demo account with made-up data | reference |
+
+**Not said there, and so not relied on:** what a list asked for without dates holds (we always ask with dates); whether a deleted weighing
+leaves the list or stays as a group without a weight (both are read as deleted). **Still a guess until his first connect:** how a wrong
+code or a dead refresh token is refused (any "invalid params" in the token calls counts as that), and that "no" on their page comes back
+with `state` and without `code`. A wrong guess can't store a wrong weight: an answer of another shape is a `bad_response`, an entry that
+can't be read is counted and left out, a weight whose `attrib` isn't one of his is counted and left out, and a status number we don't
+know ends the fetch and is in the report (`withings_status`).
+
+**`trailden-web withings_check`** (on the NAS `ops/manage.sh withings_check`) tries the id, the secret, the signature and the list on the demo
+account, before anything of his: counts and fixed words only, nothing stored, no database.
+
+**Two permissions are asked for:** `user.metrics` (weight) and `user.activity`, which holds sleep. Nothing reads sleep yet: it is asked for now so that
+session 2.8 needs no second sign-in (his decision; the page says so). The answer's `scope` says what he gave: without `user.metrics` the
+sign-in ends as `no_weight`; without `user.activity` everything here works.
+
+**The sign-in.** "Connect Withings" (`POST withings/connect`) makes a random `state`, stores its hash with ten minutes to live, and
+answers the address to send him to. He comes back to `/withings/return`, behind the login like every page: the `state` must be his, is taken
+once whatever happens next, and the code is exchanged at once. Then he is sent on to `/settings?withings=<one fixed word>`, whatever goes
+wrong (an error page would leave the code in the address bar). The return
+address is `https://` + the first allowed host + `/withings/return`; development has none, so it says `no_return_address`.
+
+**The login** (both tokens) is a file of the app user, `withings-login-<athlete>.json` in `TRAILDEN_STATE_DIR` (0600). Not in the database, whose
+dumps are the backups, and in no backup. A renewed login is flushed to a second file and put in place in one step, and **used only
+after that**: at every moment the disk holds a login that works. The file and the row carry the same random `mark`, new for every
+connect, so a fetch that began before a disconnect can write neither weights nor a login. File lost: `login_lost`, he connects again;
+nothing else is lost. A renewal begins the end of the old login, so the disk is tried out first (`login_not_saved`: Withings wasn't asked).
+The five-minute look deletes a file that belongs to no connection (a dump from before the sign-in was restored).
+
+**Disconnecting** forgets the login here and, when he says so, the scale's weights, in one transaction. Only then is Withings asked to
+take the permission back: one try, two calls of 5 seconds at most. `at_withings` in the answer: `told`, `not_told` (the page says how to do it
+there) or `nothing` (there was no connection). Not done at "Connect again": it would end the new login too.
+
+**The fetch** (`withings_sync`). `trailden.withings_look` looks every five minutes; a connection is due every six hours, or after "Fetch now"
+(`trailden.withings_fetch`). One at a time for an athlete: a database lock, which a killed worker gives back. It reads what changed since the last
+good one (a day of overlap), then the whole list of the last 60 days, because a deleted weighing is only seen by being missing; at first,
+once a week, while a weight waits for a second list and when the 60 days lack too much (below) the whole history, by its dates. Weighings are matched by Withings' own id, so nothing
+doubles, also when a job runs twice.
+
+- **Only what is his:** measurements marked as his for sure; the doubtful ones (`doubtful`: perhaps somebody else in the house) and those marked
+  otherwise (`others`) are counted and left out. So is what can't be read, or is outside 20 to 400 kg (`odd`): that entry alone, and a
+  weight we have of it stays as it was.
+- **Missing from a list is weak evidence.** A weight goes only when two complete lists, an hour or more apart, lack it (`missing_since`). An
+  empty list deletes nothing and moves no mark ("changed since" stays where it was). Nor does a list that lacks more than two weights and
+  more than half of ours. When the last 60 days lack that much, the whole history is read at once: three of five gone is odd, three of four
+  hundred is a clean-up. When that isn't believable either, the fetch fails with `list_not_believed`, `not_believed` counts them, and the page
+  says what to do if he deleted them himself. A list with an entry without an id tells nothing about what is missing.
+- **A group without a weight** (`empty`, in the report only) counts as not listed. One whose weight is there but can't be read (`odd`) counts
+  as listed.
+- **A try is on record as failed (`cut_off`) before its first request**, and put right when it ends. So a worker that is killed at the same
+  point each time is said on the page, waits longer each time and becomes a problem after a day. A worker that is stopped (an update, a
+  restart) is no failure: it hears of it after 5 seconds, ends the fetch after the call it waits for (`stopped`), and goes on 10 minutes
+  later. One call takes 20 seconds at most, a renewal two; systemd waits 60 before it kills, which would be a `cut_off`.
+- **Waits after a failure**, in the database: 1, 2, 4, 8, 16, 24 hours after a refusal (longer if Withings says so, a week at most); 1, 2, 4, 6
+  hours when it can't be reached or one fetch takes more than 200 seconds; after a cut-off the first wait is 10 minutes. "Fetch now" may try
+  at once, except after "too many requests".
+- **A clock that was wrong once** can't stop it: a next fetch or a wait more than 8 days away counts as due, a moment of the future is as if
+  there were none.
+- **Another Withings account** can't be connected while weights of the first one are kept.
+
+**The store.** `BodyMeasurement`: the moment in UTC, kilograms to the gram, the source and its id; for a typed one the day. The day of a scale's
+weight is worked out when it is read, in the home zone. A day has one weight: the one he typed in, else the scale's first of that day.
+`WithingsLink`, one row per athlete: the state of the connection, no token. `trailden_engine.weight` makes the line: the average of the day and
+the six before it, broken after 14 days without a weight; the changes compare the last day of the line with the day nearest to four weeks
+(3 days either way) and to a year (14 days) before it.
+
+**The API** (`GET` answers are for his page only; no answer holds a token or an id of Withings'):
+
+| Call | What |
+|---|---|
+| `GET weight` | all days with their weight and the line, where the line begins again, what he typed in, both changes |
+| `PUT weight/typed`, `DELETE weight/typed?day=` | one typed in (or corrected), one removed. 422 `day_refused` (after today, before 1970), `value_out_of_range`; 404 when there is none |
+| `GET withings` | connected or not, how the last fetch went, how long it waits after a failure, how many of the scale's weights are stored |
+| `POST withings/connect`, `withings/run`, `withings/disconnect` | 409 with the reason: `no_key`, `no_return_address`, `not_connected`, `running`, `waiting`, `too_soon`, `login_file` |
+
+**A weight is a measured value: never in a log, a report or an error.** The status report has two lines: `withings: 12 min ago (ok)` (or
+`off`, `never`) and `withings_last_fetch: new 2, doubtful 1`. A connection with no good fetch for a day is the problem
+`withings_failing`; `withings_state.failing(athlete_id, now)` says the same for one athlete, with one query (`withings_failing` in `GET home`: "Withings doesn't work").
+
+**Tests:** `connectors/tests/test_withings.py`, `engine/tests/test_weight.py`, and in `tests/training/` `test_withings_sync.py`, `test_api_weight.py`,
+`test_api_withings.py`, `test_withings_check.py`, `test_withings_worker.py` (a real worker, stopped) and `test_withings_weeks.py` (weeks of faults, kills
+and deletions: what is stored must be the truth), against a made-up Withings (`fake_withings.py`) that signs, pages, renews and refuses. The server's address is fixed in
+the code: no setting or variable points the app at another one. `made_up_athlete` plans weights too.
+
+**Sleep (session 2.8)** needs `user.activity`, which the sign-in asks for already; the login, the renewal, the waits and the section in
+Settings are the same. If he left it out, the sleep call will be refused, and he connects again.
 
 ### The made-up athlete
 

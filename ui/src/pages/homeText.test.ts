@@ -84,10 +84,10 @@ describe('the streak and the notes', () => {
   })
 
   it('has a note only for what there is', () => {
-    expect(homeNotes({ recordsToCheck: 0, syncFailing: false })).toEqual([])
-    expect(homeNotes({ recordsToCheck: 1, syncFailing: false })).toEqual([{ key: 'records-check', href: '/records', text: 'Records of 1 workout' }])
-    expect(homeNotes({ recordsToCheck: 1, syncFailing: true }).map((note) => [note.href, note.text])).toEqual([
-      ['/settings', 'The Garmin sync doesn’t work'], ['/records', 'Records of 1 workout']])
+    expect(homeNotes({ recordsToCheck: 0, syncFailing: false, withingsFailing: false })).toEqual([])
+    expect(homeNotes({ recordsToCheck: 1, syncFailing: false, withingsFailing: false })).toEqual([{ key: 'records-check', href: '/records', text: 'Records of 1 workout' }])
+    expect(homeNotes({ recordsToCheck: 1, syncFailing: true, withingsFailing: true }).map((note) => [note.href, note.text])).toEqual([
+      ['/settings', 'The Garmin sync doesn’t work'], ['/settings', 'Withings doesn’t work'], ['/records', 'Records of 1 workout']])
     expect(lateNote(0)).toBeNull()
     expect(lateNote(2)).toEqual({ key: 'threshold-offers', href: '/thresholds', text: '2 threshold suggestions' })
   })

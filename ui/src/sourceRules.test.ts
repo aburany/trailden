@@ -40,9 +40,9 @@ describe('the pages\' code', () => {
   it('loads a page file only through lazyPage.ts', async () => {
     const files = await sources()
     expect(using(files, /\blazy\s*\(/)).toEqual(['lazyPage.ts'])
-    // The app's pages, the workout page's map and charts, the form chart and the heatmap's map (MapLibre and
+    // The app's pages, the workout page's map and charts, the form chart, the weight's chart and the heatmap's map (MapLibre and
     // ECharts in chunks of their own).
-    expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/)).toEqual(['App.tsx', 'pages/Fitness.tsx', 'pages/Heatmap.tsx', 'pages/Workout.tsx'])
+    expect(using(files, /\blazyPage\s*\(\s*\(\)\s*=>\s*import\(/)).toEqual(['App.tsx', 'pages/Fitness.tsx', 'pages/Heatmap.tsx', 'pages/Weight.tsx', 'pages/Workout.tsx'])
   })
 
   // Review of 7c, C1: every observer of a query keeps its own poll timer, so only the frame (useFreshness, in

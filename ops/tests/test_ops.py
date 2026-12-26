@@ -170,10 +170,82 @@ def test_set_secret_can_be_skipped(tmp_path: Path) -> None:
     assert not (tmp_path / "secrets.env").exists()
 
 
+def set_withings(stdin: str, tmp_path: Path, stopped: str = "none", broken: str = "none"
+                 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """The script with a stand-in systemctl: what it answers, and what it asked of systemctl."""
+    said = tmp_path / "systemctl.log"
+    stand_in = tmp_path / "systemctl"
+    stand_in.write_text(f"""#!/bin/bash
+echo "$*" >>'{said}'
+[[ "$1 $*" != "is-active "*"{stopped}" && "$1 $*" != "restart "*"{broken}" ]]
+""")
+    stand_in.chmod(0o700)
+    result = subprocess.run([str(OPS / "set-secret.sh"), "withings"], input=stdin,  # noqa: S603
+                            env={**os.environ, "TRAINING_CONF_DIR": str(tmp_path / "conf"),
+                                 "TRAINING_LOCK_DIR": str(tmp_path / "locks"),
+                                 "TRAINING_SYSTEMCTL": str(stand_in)},
+                            capture_output=True, text=True, check=False)
+    return result, said.read_text().splitlines() if said.exists() else []
+
+
+def test_set_withings_saves_both_without_showing_them(tmp_path: Path) -> None:
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "conf/secrets.env").write_text("OTHER='keep'\n")
+    result, asked = set_withings("  IDMARKER-0123456789 \nSECRETMARKER-0123456789\n", tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "MARKER" not in result.stdout + result.stderr
+    secrets = tmp_path / "conf/secrets.env"
+    assert secrets.read_text() == ("OTHER='keep'\nWITHINGS_CLIENT_ID='IDMARKER-0123456789'\n"
+                                   "WITHINGS_CLIENT_SECRET='SECRETMARKER-0123456789'\n")
+    assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
+    assert asked == ["is-active --quiet trailden-web", "restart trailden-web",
+                     "is-active --quiet trailden-worker", "restart trailden-worker"]
+    assert "trailden-web restarted" in result.stdout
+
+
+@pytest.mark.parametrize(("stdin", "code", "said"), [
+    ("\n", 3, "client id: skipped"),
+    ("IDMARKER-0123456789\n\n", 3, "client secret: skipped"),
+    ("IDMARKER-0123456789\nSECRETMARKER with spaces\n", 1, "nothing saved"),
+    ("IDMARKER-0123456789\nIDMARKER-0123456789\n", 1, "same as the client id"),
+])
+def test_set_withings_saves_both_or_nothing(stdin: str, code: int, said: str, tmp_path: Path) -> None:
+    result, asked = set_withings(stdin, tmp_path)
+    assert result.returncode == code
+    assert said in result.stdout
+    assert "MARKER" not in result.stdout + result.stderr
+    assert not (tmp_path / "conf/secrets.env").exists()
+    assert asked == []
+
+
+def test_withings_values_are_refused_while_an_update_runs(tmp_path: Path) -> None:
+    both = "IDMARKER-0123456789\nSECRETMARKER-0123456789\n"
+    with lock_in(tmp_path / "locks"):
+        result, asked = set_withings(both, tmp_path)
+        assert result.returncode == 75
+        assert result.stdout == ("Withings: an update or a setup is running, nothing saved. Try again when "
+                                 "it is done, in a few minutes\n")
+        assert "paste it" not in result.stderr
+        assert not (tmp_path / "conf/secrets.env").exists()
+        assert asked == []
+    assert set_withings(both, tmp_path)[0].returncode == 0
+
+
+def test_set_withings_restarts_only_what_runs(tmp_path: Path) -> None:
+    both = "IDMARKER-0123456789\nSECRETMARKER-0123456789\n"
+    result, asked = set_withings(both, tmp_path, stopped="trailden-worker")
+    assert result.returncode == 0
+    assert "restart trailden-worker" not in asked
+    result, _ = set_withings(both, tmp_path, broken="trailden-web")
+    assert result.returncode == 1
+    assert "trailden-web didn't restart" in result.stdout
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="checks the refusal for non-root users")
 @pytest.mark.parametrize(("script", "argument"), [
     ("bootstrap.sh", "--preflight"), ("garmin-check.sh", "--preflight"), ("manage.sh", "--preflight"),
     ("set-config.sh", "access"), ("set-secret.sh", "tunnel"), ("set-secret.sh", "garmin"),
+    ("set-secret.sh", "withings"),
     ("bootstrap.sh", "--non-interactive"), ("backup.sh", "--before-update"),
     ("restore.sh", "trailden-x.dump"),
     ("restore-test.sh", "--fresh"), ("update.sh", "--check"), ("update.sh", "--from-request"),

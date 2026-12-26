@@ -326,6 +326,15 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   tested: every code of the API has some). `src/api/garminSync.ts` asks every 3 seconds during a run, every 10 while one is
   due, else once a minute, and when a run ends every other page's data is asked again. A run that should have begun half an
   hour ago is said to be late, with a word on the page Status (the worker may be down).
+- **The weight page** (session 1.9; `src/pages/Weight.tsx`, `/weight?range=3m|all`, a year when the address says nothing): the last weight
+  and its day, the change over four weeks and a year ("0.4 kg less than on ..."), and the chart (`chart/WeightChart.tsx`): a dot a
+  day and the server's smoothed line, broken where the server says it begins again; the axis goes up to today, and shows 4 kg at least. No goal, no advice, no colour for more or less. A form to
+  type one in (a comma works), to correct and to remove it. The words, the ranges and the cut are in `weightText.ts` (pure, tested).
+- **Withings in Settings** (`src/pages/WithingsSection.tsx`, words in `withingsText.ts`, calls in `api/withings.ts`): "Connect Withings" goes only to
+  an address that begins with `https://account.withings.com/`; how the sign-in ended comes back as one word in the address, is said once and
+  taken out again; one that failed next to a connection that works only says that nothing changed. "Last fetched" is the last good one; a
+  try that failed is beside it. After a disconnect it says whether Withings was told. A running fetch is asked after every few seconds,
+  until it ends. A test reads the server's codes: each has its words.
 - **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
   load, a Python test reads the build). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
@@ -677,6 +686,18 @@ The Garmin sync (step `garmin sync`; screenshots `garmin-sync-*`; the worker's s
 Garmin). It fails when "Sync now" shows while it is off or can be pressed during a run or a wait; when the page doesn't see a
 run begin and end by itself, or doesn't ask for the rest of its data then; when a refusal, a refused key's command, a sync that is
 hours late or was cut off, or the workouts that didn't come are missing, or a title's markup isn't shown as text; or when a switch whose call fails moves.
+
+
+The weight page and the Withings part of Settings (steps `weight`, `withings`; screenshots `weight*`, `withings-*`). They fail when:
+
+- the last weight, the two changes, or the days and the pieces of the line on the chart are not the server's (`weight-facts`);
+- a word or 5 kg is not refused at its place, a save that doesn't get through loses the text, or one typed in, corrected and removed
+  isn't what the page then shows, or leaves something behind;
+- "Connect Withings" goes anywhere but Withings' sign-in page (answered by the check: nothing reaches Withings); a forged way back
+  isn't refused; its word stays in the address; or a word the page doesn't know is shown;
+- a running fetch isn't noticed when it ends; trouble isn't said, or not when the last good fetch was; an answer that came twice says "Not
+  connected" next to a connection that works; disconnecting doesn't ask about the weights, takes them when they are to be kept, or doesn't
+  say that Withings wasn't told; Home doesn't name it when it fails.
 
 `TRAILDEN_PYTHON`, when set, is the Python the check starts every process with (default the repo's `.venv`):
 on a box whose own Python is slowed by something outside it, a copy of the same Python over the same packages.

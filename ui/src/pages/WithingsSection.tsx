@@ -1,0 +1,158 @@
+// The Withings part of the Settings page (session 1.9): connect, how the last fetch went, "Fetch now", disconnect (and
+// whether the scale's weights stay). Connecting leaves the app: he signs in at Withings and comes back to
+// `/settings?withings=<word>`, which is said here once and taken out of the address. The words are in withingsText.ts.
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router'
+import { ApiError } from '../api/client'
+import { useConnect, useLinkChange, useWithings, type Withings } from '../api/withings'
+import { Alert, AlertActions, AlertBody, AlertDescription, AlertTitle } from '../catalyst/alert'
+import { Button } from '../catalyst/button'
+import { Label } from '../catalyst/fieldset'
+import { Subheading } from '../catalyst/heading'
+import { Radio, RadioField, RadioGroup } from '../catalyst/radio'
+import { Text, TextLink } from '../catalyst/text'
+import { Problem, RefreshProblem, SaveProblem } from './Problem'
+import { ENDINGS, REFUSED, TOLD, endingOf, lastText, many, momentText, resultText } from './withingsText'
+
+const NOTICE = 'mt-4 rounded-lg px-4 py-3 text-sm/6 ring-1'
+const PLAIN = `${NOTICE} bg-zinc-50 text-zinc-700 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10`
+const AMBER = `${NOTICE} bg-amber-50 text-amber-900 ring-amber-600/20 dark:bg-amber-400/10 dark:text-amber-200 dark:ring-amber-400/20`
+
+function saidNo(error: unknown): string | null {
+  return error instanceof ApiError ? REFUSED[error.code] ?? null : null
+}
+
+/** How the sign-in he comes back from ended; the word leaves the address, what it says stays until he goes on. */
+function useEnding(): string | null {
+  const [params, setParams] = useSearchParams()
+  const [ending] = useState(() => params.get('withings'))
+  useEffect(() => {
+    if (!params.has('withings')) return
+    setParams((held) => { held.delete('withings'); return held }, { replace: true })
+  }, [params, setParams])
+  return ending !== null && Object.hasOwn(ENDINGS, ending) ? ending : null
+}
+
+function Disconnect({ found, onClose, onTold }: { found: Withings; onClose: () => void; onTold: (told: string | null) => void }) {
+  const change = useLinkChange()
+  const [keep, setKeep] = useState(true)
+  const stored = found.scale_weights
+  const weights = many(stored, 'weight', 'weights')
+  return (
+    <Alert open onClose={onClose}>
+      <AlertTitle>{found.connected ? 'Disconnect Withings?' : `Delete the ${weights} of your scale?`}</AlertTitle>
+      <AlertDescription>
+        {found.connected
+          ? 'The app forgets the login, fetches nothing more, and asks Withings to take the permission back. What you typed in yourself stays.'
+          : 'What you typed in yourself stays. If you connect Withings again, they are fetched again.'}
+      </AlertDescription>
+      {found.connected && stored > 0 && (
+        <AlertBody>
+          <RadioGroup value={keep ? 'keep' : 'delete'} onChange={(value: string) => setKeep(value !== 'delete')}
+            aria-label="The weights of your scale">
+            <RadioField><Radio value="keep" data-keep="yes" /><Label>Keep the {weights} of your scale</Label></RadioField>
+            <RadioField><Radio value="delete" data-keep="no" /><Label>Delete them from the app</Label></RadioField>
+          </RadioGroup>
+        </AlertBody>
+      )}
+      {change.isError && (
+        <div className="mt-4"><SaveProblem error={change.error} what={saidNo(change.error)} shows="this page shows" /></div>
+      )}
+      <AlertActions>
+        <Button plain onClick={onClose}>Cancel</Button>
+        <Button color="red" disabled={change.isPending} data-withings-forget=""
+          onClick={() => change.mutate({ kind: 'disconnect', keepWeights: found.connected && keep }, {
+            onSuccess: (after) => { onTold(after.at_withings ?? null); onClose() },
+          })}>
+          {!found.connected ? 'Delete' : change.isPending ? 'Disconnecting…' : 'Disconnect'}
+        </Button>
+      </AlertActions>
+    </Alert>
+  )
+}
+
+export function WithingsSection() {
+  const query = useWithings()
+  const connect = useConnect()
+  const run = useLinkChange()
+  const ending = useEnding()
+  const [asking, setAsking] = useState(false)
+  const [told, setTold] = useState<string | null>(null)
+  const found = query.data
+  const trouble = found === undefined || !found.connected ? null : resultText(found.result)
+  const reconnect = found?.connected === true && ['login_lost', 'token_rejected', 'forbidden'].includes(found.result)
+  // How the sign-in ended: once it is known whether there is a connection. Connected, and the first fetch is over:
+  // no longer news. After a disconnect, that is the news.
+  const after = told !== null && found?.connected === false && Object.hasOwn(TOLD, told) ? TOLD[told] : null
+  const known = ending !== null && told === null && (found !== undefined || query.isError)
+  const news = !known || (ENDINGS[ending].good && found?.running === false) ? null
+    : endingOf(ending, found?.connected === true && !reconnect)
+  const leaving = connect.isPending || connect.isSuccess
+  const signIn = (
+    <Button disabled={leaving} onClick={() => connect.mutate()} data-withings-connect="">
+      {leaving ? 'Going to Withings…' : reconnect ? 'Connect again' : 'Connect Withings'}
+    </Button>
+  )
+  return (
+    <section id="withings" className="mt-12 max-w-md" data-withings={found === undefined ? 'loading' : found.connected ? 'connected' : 'off'}>
+      <Subheading>Weight from Withings</Subheading>
+      <Text className="mt-2">
+        The app fetches the weights of your Withings scale a few times a day, and nothing else: no heart rate, no body fat,
+        no sleep. They are on the page <TextLink href="/weight">Weight</TextLink>.
+      </Text>
+      {after !== null && <p role="status" className={after.good ? PLAIN : AMBER} data-withings-told={told ?? ''}>{after.text}</p>}
+      {news !== null && <p role="status" className={news.good ? PLAIN : AMBER} data-withings-ending={ending ?? ''}>{news.text}</p>}
+      {found === undefined && (query.isError
+        ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
+        : <Text className="mt-4">Loading…</Text>)}
+      {found !== undefined && (
+        <>
+          {query.isError && <div className="mt-4"><RefreshProblem query={query} /></div>}
+          {found.connected && (
+            <Text className="mt-4" data-withings-last="">
+              {!reconnect && <strong className="font-medium text-zinc-950 dark:text-white">Connected. </strong>}{lastText(found)}
+            </Text>
+          )}
+          {trouble !== null && !found.running && (
+            <p role="status" className={AMBER} data-withings-trouble={found.result}>
+              {trouble}
+              {found.counts.withings_status > 0 && ` (Withings' number for it: ${found.counts.withings_status}.)`}
+              {!reconnect && found.hold_until !== null && ` The app tries again ${momentText(found.hold_until)}.`}
+            </p>
+          )}
+          {!found.has_key && (
+            <Text className="mt-4" data-withings-no-key="">
+              The server has no Withings client id and secret yet: ops/README.md, &quot;Weight from Withings&quot;, says how to
+              get them.
+            </Text>
+          )}
+          {found.has_key && (!found.connected || reconnect) && (
+            <Text className="mt-4" data-withings-asks="">
+              Withings will ask you for two permissions: your measurements, which the weights are part of, and your
+              activity, which sleep is part of. The app doesn’t read sleep yet: it asks now so that you won’t have to
+              sign in again when it does. Without the second one, your weights still come.
+            </Text>
+          )}
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            {found.has_key && (!found.connected || reconnect) && signIn}
+            {found.connected && !reconnect && (
+              <Button disabled={found.running || run.isPending} onClick={() => run.mutate({ kind: 'run' })} data-withings-run="">
+                {found.running ? 'Fetching…' : 'Fetch now'}
+              </Button>
+            )}
+            {found.connected && <Button outline onClick={() => setAsking(true)} data-withings-disconnect="">Disconnect</Button>}
+          </div>
+          {!found.connected && found.scale_weights > 0 && (
+            <div className="mt-6" data-withings-kept={found.scale_weights}>
+              <Text>{many(found.scale_weights, 'weight', 'weights')} of your scale {found.scale_weights === 1 ? 'is' : 'are'} still in the app.</Text>
+              <Button outline className="mt-3" onClick={() => setAsking(true)} data-withings-disconnect="">Delete them</Button>
+            </div>
+          )}
+          {connect.isError && <div className="mt-4"><SaveProblem error={connect.error} what={saidNo(connect.error)} shows="this page shows" /></div>}
+          {run.isError && <div className="mt-4"><SaveProblem error={run.error} what={saidNo(run.error)} shows="this page shows" /></div>}
+          {asking && <Disconnect found={found} onClose={() => setAsking(false)} onTold={setTold} />}
+        </>
+      )}
+    </section>
+  )
+}

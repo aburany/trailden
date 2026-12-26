@@ -11,11 +11,12 @@ a name, a file name, a path, raw error text or any measured value from your trai
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from trailden_web.training.codes import SYNC_COUNTS, SyncResult
+from trailden_web.training.codes import SYNC_COUNTS, WITHINGS_COUNTS, WITHINGS_RESULTS, SyncResult
 
 # A worker that did nothing for this long is "stale". The heartbeat job runs once a minute.
 WORKER_STALE_MINUTES = 5
@@ -95,6 +96,7 @@ class Check(StrEnum):
     JOBS = "jobs"
     DISK = "disk"
     GARMIN = "garmin"
+    WITHINGS = "withings"
 
 
 class Problem(StrEnum):
@@ -130,6 +132,9 @@ class Problem(StrEnum):
     # The Garmin sync is on and has failed for more than a day (``garmin_sync_state.FAILING_AFTER``). Off is
     # not a problem.
     GARMIN_SYNC_FAILING = "garmin_sync_failing"
+    # No good fetch of the weights for a day or more, while Withings is connected.
+    WITHINGS_FAILING = "withings_failing"
+    WITHINGS_UNREADABLE = "withings_unreadable"
 
 
 class Tunnel(StrEnum):
@@ -196,6 +201,18 @@ def safe_garmin(raw: object) -> GarminReading | str:
     return GarminReading(_count(raw.minutes_ago), raw.result,
                          tuple((name, _count(found.get(name)) or 0) for name in SYNC_COUNTS),
                          _count(raw.given_up) or 0, raw.failing is True)
+
+
+@dataclass(frozen=True)
+class WithingsReading:
+    """The connection to Withings: how many there are, and one's last fetch. Counts and a code, never a
+    weight. (More than one: the one that has failed the longest.)"""
+
+    connected: int
+    minutes_ago: int | None = None
+    result: str = ""
+    counts: Mapping[str, int] = field(default_factory=dict)
+    failing: bool = False
 
 
 # What a state file's reading can be: the checked contents, "never" (no file) or "unknown" (anything else).
@@ -272,6 +289,7 @@ class Status:
     build_complete: bool = True
     # The Garmin sync that is on, or "off".
     garmin: GarminReading | str = OFF
+    withings: WithingsReading | None = None  # None: not readable
 
 
 def _is_count(value: object) -> bool:
@@ -334,6 +352,11 @@ def problems(status: Status) -> tuple[Problem, ...]:
     garmin = safe_garmin(status.garmin)
     if isinstance(garmin, GarminReading) and garmin.failing and Check.GARMIN not in unreadable:
         found.append(Problem.GARMIN_SYNC_FAILING)
+    if status.database_ok:
+        if not isinstance(status.withings, WithingsReading):
+            found.append(Problem.WITHINGS_UNREADABLE)
+        elif status.withings.failing is True:
+            found.append(Problem.WITHINGS_FAILING)
     return tuple(found)
 
 
@@ -394,7 +417,7 @@ REPORT_KEYS = (
     "status", "version", "release", "time_utc", "database", "migrations_unapplied", "worker_last_seen",
     "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel", "update_available",
     "last_update", "last_check_age", "last_backup", "backups_kept", "last_restore_test",
-    "garmin_sync", "garmin_last_run", "problems",
+    "garmin_sync", "garmin_last_run", "withings", "withings_last_fetch", "problems",
 )
 REPORT_TITLE = "Trailden status report"
 
@@ -435,6 +458,26 @@ def _garmin(status: Status) -> tuple[str, str]:
     return f"{found.minutes_ago} min ago ({found.result or NEVER})", counts
 
 
+def _withings(reading: object) -> str:
+    """"off" (not connected), "never" (not fetched yet), "12 min ago (ok)" or "unknown"."""
+    if not isinstance(reading, WithingsReading) or _count(reading.connected) is None:
+        return UNKNOWN
+    if _count(reading.connected) == 0:
+        return "off"
+    minutes = _count(reading.minutes_ago)
+    if minutes is None or not reading.result:
+        return NEVER
+    return f"{minutes} min ago ({reading.result if reading.result in WITHINGS_RESULTS else UNKNOWN})"
+
+
+def _withings_counts(reading: object) -> str:
+    """What the last fetch counted: "new 2, changed 0, ...", only what isn't 0; "none" or "unknown"."""
+    if not isinstance(reading, WithingsReading) or not isinstance(reading.counts, Mapping):
+        return UNKNOWN
+    counted = ((name, _count(reading.counts.get(name))) for name in WITHINGS_COUNTS)
+    return ", ".join(f"{name} {number}" for name, number in counted if number) or NONE
+
+
 def report_fields(status: Status) -> tuple[tuple[str, str], ...]:
     """The report's fields as (key, value), exactly ``REPORT_KEYS``, every value re-checked here."""
     found = problems(status)
@@ -470,6 +513,8 @@ def report_fields(status: Status) -> tuple[tuple[str, str], ...]:
         ("last_restore_test", _age(status.last_restore_test, RESTORE_TEST_OUTCOMES, unit_minutes=1440,
                                    unit="d", with_outcome=True)),
         ("garmin_sync", garmin_sync), ("garmin_last_run", garmin_last_run),
+        ("withings", _withings(status.withings if database else None)),
+        ("withings_last_fetch", _withings_counts(status.withings if database else None)),
         ("problems", ", ".join(p.value for p in found) if found else "none"),
     )
     assert tuple(key for key, _ in fields) == REPORT_KEYS  # a slip here must fail loudly
@@ -510,6 +555,7 @@ def page_rows(status: Status) -> tuple[Row, ...]:
         "backups_kept": {Problem.BACKUPS_NONE, Problem.BACKUPS_UNREADABLE},
         "last_restore_test": {Problem.RESTORE_TEST_FAILED, Problem.RESTORE_TEST_STALE},
         "garmin_sync": {Problem.GARMIN_SYNC_FAILING},
+        "withings": {Problem.WITHINGS_FAILING, Problem.WITHINGS_UNREADABLE},
     }
     labels = (
         ("version", "Version"), ("release", "Release"), ("time_utc", "Time now (UTC)"),
@@ -519,7 +565,8 @@ def page_rows(status: Status) -> tuple[Row, ...]:
         ("login_configured", "Login fully configured"), ("tunnel", "Tunnel (web address)"),
         ("last_backup", "Last backup"), ("backups_kept", "Backups kept"),
         ("last_restore_test", "Last restore test"), ("garmin_sync", "Garmin sync"),
-        ("garmin_last_run", "Garmin sync, last run"),
+        ("garmin_last_run", "Garmin sync, last run"), ("withings", "Weights from Withings"),
+        ("withings_last_fetch", "What the last fetch of weights did"),
     )
     return tuple(Row(label, fields[key], not (bad.get(key, set()) & found)) for key, label in labels)
 

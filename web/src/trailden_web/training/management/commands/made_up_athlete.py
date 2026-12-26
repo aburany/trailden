@@ -3,8 +3,9 @@
 It creates the athlete (a fixed made-up email under ``example.invalid``), types in its thresholds, builds the
 workouts with ``trailden_engine.testing.synth`` and stores them through the real store path, stores the
 workouts entered by hand (no file: ``madeup.plan_entered``) through the real path of a source's list
-(``entered.create``), then runs the real jobs (a worker that stops when the queue is empty). Every value is
-made up.
+(``entered.create``), writes its weights (``madeup.plan_weights``: as a scale would have sent them, a few
+typed in; no connection to Withings), then runs the real jobs (a worker that stops when the queue is empty).
+Every value is made up.
 
 It refuses:
 - unless the settings allow made-up data (only ``settings_dev`` does, ``TRAILDEN_MADE_UP_DATA_ALLOWED``), and
@@ -35,8 +36,8 @@ from django.db import transaction
 from trailden_web.core.models import Athlete
 from trailden_web.envconf import normalize_email
 from trailden_web.training import batches, entered, files, locks, store, thresholds
-from trailden_web.training.codes import ConnectionKind
-from trailden_web.training.models import ImportBatch, SourceConnection
+from trailden_web.training.codes import ConnectionKind, WeightSource
+from trailden_web.training.models import BodyMeasurement, ImportBatch, SourceConnection
 
 DEFAULT_EMAIL = "made-up-athlete@example.invalid"
 ALLOWED_DOMAIN = "example.invalid"
@@ -117,9 +118,17 @@ class Command(BaseCommand):
                 athlete=athlete, kind=ConnectionKind.MADE_UP.value)
             for number, planned in enumerate(by_hand, start=1):
                 entered.create(connection, f"made-up-entered-{number}", planned.name, planned.workout())
+        weights = madeup.plan_weights(int(options["seed"]), start, days)
+        BodyMeasurement.objects.of(athlete).bulk_create([
+            BodyMeasurement(athlete=athlete, source=WeightSource.TYPED.value, day=one.day,
+                            kilograms=str(one.kilograms)) if one.at is None else
+            BodyMeasurement(athlete=athlete, source=WeightSource.WITHINGS.value, source_id=number,
+                            measured_at=one.at, kilograms=str(one.kilograms))
+            for number, one in enumerate(weights, start=1)])
         # The real jobs, by a real worker that stops when the queue is empty.
         call_command("procrastinate", "worker", "--one-shot")
         report = ImportBatch.objects.of(athlete).get(pk=batch.pk).report
         counts = " ".join(f"{key}={report[key]}" for key in ("received", "new", "duplicate", "processed",
                                                               "failed", "waiting"))
-        self.stdout.write(f"made-up athlete {athlete.pk}: {counts} entered={len(by_hand)}")
+        self.stdout.write(f"made-up athlete {athlete.pk}: {counts} entered={len(by_hand)} "
+                          f"weights={len(weights)}")

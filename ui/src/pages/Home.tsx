@@ -47,7 +47,7 @@ export default function Home() {
               {home.pending ? 'they are being worked out.' : 'the next update works them out.'}
             </p>
           )}
-          <HomeNotes notes={homeNotes({ recordsToCheck: home.records_to_check, syncFailing: home.sync_failing })} late={lateNote(offers.data?.items.length ?? 0)} />
+          <HomeNotes notes={homeNotes({ recordsToCheck: home.records_to_check, syncFailing: home.sync_failing, withingsFailing: home.withings_failing })} late={lateNote(offers.data?.items.length ?? 0)} />
           <div className="grid grid-cols-1 gap-x-12 gap-y-12 lg:grid-cols-2">
             <div className="lg:col-span-2"><HomeWeek week={home.week} /></div>
             <div className="lg:col-span-2"><HomeFitness chart={home.fitness} today={home.today} /></div>

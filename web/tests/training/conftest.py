@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from pytest_django.fixtures import Settings
+from withings_world import withings_server, world  # noqa: F401 (fixtures: a made-up Withings)
 
 from trailden_web.core.models import Athlete
 

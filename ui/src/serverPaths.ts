@@ -1,7 +1,7 @@
 // The first parts of a path the server answers itself (web/src/trailden_web/views.py, RESERVED): the status
-// page, the health check, the API and the built files. A link to one of them is a plain link (a full page
+// page, the health check, the API, the built files and the address Withings sends him back to. A link to one of them is a plain link (a full page
 // load), never a client route, and no client route may start with one. A test holds this list to the server's.
-export const SERVER_PREFIXES = ['status', 'healthz', 'api', 'assets'] as const
+export const SERVER_PREFIXES = ['status', 'healthz', 'api', 'assets', 'withings'] as const
 
 export function isServerPath(href: string): boolean {
   // "?page=2" and "#lap-3": the current page, with another query or at another place (a list's paging): the

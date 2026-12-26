@@ -89,5 +89,6 @@ class Home(Schema):
     days: list[HomeDay]  # four whole weeks, Monday to Sunday, oldest first: days after today too
     records_to_check: int  # workouts under "Check these records" on the records page
     sync_failing: bool  # the Garmin sync has failed for more than a day (Settings says why)
+    withings_failing: bool  # the fetches from Withings have failed for more than a day (Settings says why)
     pending: bool  # something that will change these numbers waits for the worker
     outdated: bool  # rows of other settings or another engine version: the next update works them out again

@@ -29,7 +29,7 @@ from trailden_web.api.schemas import Sport
 from trailden_web.core.models import Athlete
 from trailden_web.training import fitness, locks, processing, records
 from trailden_web.training.codes import RECORDS_FINE, RECORDS_LEFT_OUT, SyncResult
-from trailden_web.training.models import Activity, GarminSync, RecordsRecomputeMark
+from trailden_web.training.models import Activity, GarminSync, RecordsRecomputeMark, WithingsLink
 
 FRIDAY = 95  # the season's day 95 (D0 is a Monday): "today" of these tests
 TODAY = D0 + timedelta(days=FRIDAY)
@@ -299,6 +299,27 @@ def test_a_garmin_sync_that_fails_for_over_a_day_is_named(api: ApiClient, owner:
 
 
 @pytest.mark.django_db
+def test_withings_that_fails_for_over_a_day_is_named(api: ApiClient, owner: Athlete, other_athlete: Athlete,
+                                                     clock_at: Callable[[datetime], None]) -> None:
+    clock_at(NOW)
+    assert body(api.get("home"))["withings_failing"] is False  # never connected
+    since = NOW - timedelta(days=1, minutes=1)
+    row = WithingsLink.objects.create(athlete=other_athlete, mark="made-up", result="token_rejected",
+                                      failing_since=since)
+    assert body(api.get("home"))["withings_failing"] is False  # another athlete's
+    row.delete()
+    row = WithingsLink.objects.create(athlete=owner, mark="made-up", result="token_rejected",
+                                      failing_since=since)
+    found = body(api.get("home"))
+    assert (found["withings_failing"], found["sync_failing"]) == (True, False)
+    clock_at(NOW - timedelta(minutes=2))
+    assert body(api.get("home"))["withings_failing"] is False  # not a whole day yet
+    clock_at(NOW)
+    WithingsLink.objects.filter(pk=row.pk).update(mark="")
+    assert body(api.get("home"))["withings_failing"] is False  # disconnected: nothing to look at
+
+
+@pytest.mark.django_db
 def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted: dict[int, tuple[int, str]],
                                          clock_at: Callable[[datetime], None]) -> None:
     """The most there can be: rest days to continue, records with one before them, swims with two clocks, a
@@ -314,7 +335,7 @@ def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted
 
 
 # One more pair when he left workouts out of the records (their days and the home zone).
-QUERIES = 25
+QUERIES = 26
 
 
 def test_the_endpoint_is_in_the_contract() -> None:

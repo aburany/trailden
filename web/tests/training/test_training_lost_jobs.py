@@ -475,5 +475,5 @@ def test_a_task_that_runs_twice_changes_nothing(athlete: Athlete, task: str) -> 
 def test_every_advisory_lock_has_a_number_of_its_own() -> None:
     """Two locks with one number would hold each other up: a job's and the Garmin sync's once had the same."""
     numbers = [value for name, value in vars(locks).items() if name.endswith("_LOCK")]
-    assert len(numbers) >= 3
+    assert len(numbers) >= 4
     assert len({*numbers, lost_jobs.JOB_LOCK}) == len(numbers) + 1

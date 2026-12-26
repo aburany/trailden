@@ -21,6 +21,7 @@ from trailden_web.report import (
     Stamped,
     Status,
     Tunnel,
+    WithingsReading,
     build_report,
     page_rows,
     problems,
@@ -40,7 +41,8 @@ def healthy(**changes: Any) -> Status:
                   data_free_gb=900, tunnel=Tunnel.RUNNING, update_newest="v0.3.0",
                   update_check=Stamped(180, "ok"),
                   update_result=NEVER, last_backup=Stamped(300, "ok"), backups_kept=15,
-                  last_restore_test=Stamped(2 * 24 * 60, "ok"))
+                  last_restore_test=Stamped(2 * 24 * 60, "ok"),
+                  withings=WithingsReading(1, 12, "ok", {"new": 2, "changed": 0, "doubtful": 1}))
     return replace(base, **changes)
 
 
@@ -71,6 +73,8 @@ def test_a_healthy_report() -> None:
         "last_restore_test: 2 d ago (ok)\n"
         "garmin_sync: off\n"
         "garmin_last_run: none\n"
+        "withings: 12 min ago (ok)\n"
+        "withings_last_fetch: new 2, doubtful 1\n"
         "problems: none\n"
     )
 
@@ -81,7 +85,7 @@ def test_the_report_keys_are_fixed() -> None:
         "status", "version", "release", "time_utc", "database", "migrations_unapplied",
         "worker_last_seen", "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel",
         "update_available", "last_update", "last_check_age", "last_backup", "backups_kept",
-        "last_restore_test", "garmin_sync", "garmin_last_run",
+        "last_restore_test", "garmin_sync", "garmin_last_run", "withings", "withings_last_fetch",
         "problems")
 
 
@@ -109,6 +113,10 @@ def test_the_report_keys_are_fixed() -> None:
     ({"unreadable": frozenset({Check.MIGRATIONS}), "migrations_unapplied": None},
      (Problem.MIGRATIONS_UNREADABLE,)),
     ({"unreadable": frozenset({Check.DISK}), "data_free_gb": None}, (Problem.DISK_UNREADABLE,)),
+    ({"withings": WithingsReading(0)}, ()),  # not connected: his choice, no fault
+    ({"withings": WithingsReading(1, 5, "network_error")}, ()),  # a first failure is none yet
+    ({"withings": WithingsReading(1, 5, "network_error", failing=True)}, (Problem.WITHINGS_FAILING,)),
+    ({"withings": None}, (Problem.WITHINGS_UNREADABLE,)),
     ({"build_complete": False}, (Problem.BUILD_INCOMPLETE,)),
     ({"garmin": GarminReading(5, "rate_limited", (), 3, failing=False)}, ()),  # not for a day yet
     ({"garmin": GarminReading(5, "key_rejected", (), 0, failing=True)}, (Problem.GARMIN_SYNC_FAILING,)),
@@ -216,7 +224,23 @@ def test_the_page_rows_follow_the_report() -> None:
     assert rows["Version"].value == "0.1.2"
     assert rows["Tunnel (web address)"].value == "running"
     assert rows["Tunnel (web address)"].good is True
-    assert len(rows) == 16  # the original 11, three for the backups, two for the Garmin sync
+    assert rows["Weights from Withings"].value == "12 min ago (ok)"
+    assert len(rows) == 18  # the first 11, three of the backups, two of the Garmin sync, two of Withings
+
+
+@pytest.mark.parametrize(("reading", "word", "counts"), [
+    (WithingsReading(0), "off", "none"), (WithingsReading(1), "never", "none"), (None, "unknown", "unknown"),
+    (WithingsReading(1, 90, "token_rejected", {"new": 0}, True), "90 min ago (token_rejected)", "none"),
+    (WithingsReading(1, 5, "71.4 kg", {"new": 71.4, "71.4": 3}),  # type: ignore[dict-item]
+     "5 min ago (unknown)", "none"),
+    (WithingsReading(1, 5, "ok", {"removed": 2, "not_believed": 30}), "5 min ago (ok)",
+     "removed 2, not_believed 30"),
+    ("71.4", "unknown", "unknown"),
+])
+def test_the_withings_lines_hold_ages_codes_and_counts_only(reading: Any, word: str, counts: str) -> None:
+    values = lines(healthy(withings=reading))
+    assert (values["withings"], values["withings_last_fetch"]) == (word, counts)
+    assert_shapes(values)
 
 
 def test_a_tunnel_that_is_not_running_is_marked_on_the_page_and_in_the_report() -> None:

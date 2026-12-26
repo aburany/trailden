@@ -13,6 +13,7 @@ import { formatDay } from '../format/units'
 import { AccountFacts } from './AccountFacts'
 import { GarminSyncSection } from './GarminSync'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
+import { WithingsSection } from './WithingsSection'
 
 const MESSAGES: Record<string, string> = {
   zone_refused: 'That is not a time zone name, such as Europe/Budapest.',
@@ -101,6 +102,7 @@ export default function Settings() {
         <Text className="mt-2"><TextLink href="/thresholds" data-to-thresholds="">Set your thresholds</TextLink></Text>
       </section>
       <GarminSyncSection />
+      <WithingsSection />
       <AccountFacts />
     </>
   )

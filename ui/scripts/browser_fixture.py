@@ -77,6 +77,13 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   (the same, a moment ago), ``refused`` (the key), ``late`` (the worker is down since hours), ``cutoff`` (killed twice in a
   row), ``missed`` (given-up workouts, one named with markup, one very long, and ones without a recording).
 
+- ``weight-facts EMAIL`` (session 1.9): what the page "Weight" must show, as JSON: today, the last weight and its
+  day, the days typed in, the days and the pieces of the line in all, and the two changes (made-up values).
+  ``weight-gone EMAIL``: the weights typed in for today taken away (a step that failed may have left one).
+- ``withings EMAIL STATE``: the connection to Withings as the Settings page may find it: ``off`` (never connected),
+  ``kept`` (disconnected, the scale's weights kept), ``running``, ``ok``, ``waiting`` (too many requests) or
+  ``refused`` (the login is over, with Withings' own number). No login is made: nothing could be fetched.
+
 Every value is made up.
 """
 
@@ -109,6 +116,7 @@ from trailden_web.training import (
     records_read,
     store,
     thresholds,
+    weight,
 )
 from trailden_web.training.codes import RECORDS_LEFT_OUT
 from trailden_web.training.codes import ConnectionKind
@@ -130,6 +138,7 @@ from trailden_web.training.models import (
     RecordsRecomputeMark,
     SourceConnection,
     ThresholdEntry,
+    WithingsLink,
 )
 
 # The version the "outdated" mode writes on the fitness rows: another engine's, made up. The
@@ -634,6 +643,34 @@ def garmin_sync_as(athlete: Athlete, state: str) -> None:
                                           code=code, tries=5, start_time=now - timedelta(days=number + 1))
 
 
+def weight_facts(athlete: Athlete) -> dict[str, object]:
+    found = weight.read(athlete)
+    return {"today": found.today.isoformat(), "last_day": found.days[-1].isoformat(),
+            "last": found.kilograms[-1], "typed": len(found.typed), "days": len(found.days),
+            "lines": len(found.line_starts),
+            "changes": [None if one is None else [one[0].isoformat(), round(one[1], 1)]
+                        for one in (found.four_weeks, found.a_year)]}
+
+
+def withings(athlete: Athlete, state: str) -> None:
+    now = timezone.now()
+    WithingsLink.objects.of(athlete).delete()
+    if state in ("off", "kept"):
+        return
+    row = WithingsLink(athlete=athlete, mark="made-up", connected_at=now - timedelta(days=3),
+                       last_run_at=now - timedelta(hours=2), last_ok_at=now - timedelta(hours=2),
+                       next_at=now + timedelta(hours=4), result="ok",
+                       counts={"new": 2, "changed": 1, "doubtful": 1})
+    if state == "running":
+        row.started_at = now
+    elif state in ("waiting", "refused"):
+        row.result = {"waiting": "rate_limited", "refused": "token_rejected"}[state]
+        row.hold_until = row.next_at
+        row.counts = {"withings_status": {"waiting": 601, "refused": 401}[state]}
+        row.last_ok_at = row.failing_since = now - timedelta(days=2)
+    row.save()
+
+
 def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
@@ -685,6 +722,12 @@ def main(mode: str, email: str, *rest: str) -> None:
         garmin_sync_as(athlete, rest[0])
     elif mode == "threshold-facts":
         print(json.dumps(threshold_facts(athlete)))
+    elif mode == "weight-facts":
+        print(json.dumps(weight_facts(athlete)))
+    elif mode == "weight-gone":
+        weight.remove_typed(athlete, weight.read(athlete).today)
+    elif mode == "withings":
+        withings(athlete, rest[0])
     else:
         raise SystemExit(f"unknown mode {mode}")
 

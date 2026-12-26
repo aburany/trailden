@@ -11,14 +11,16 @@ from procrastinate.contrib.django import app
 
 from trailden_web import jobs
 from trailden_web.core.models import WORKER_HEARTBEAT, WorkerHeartbeat
+from trailden_web.training.jobs import WITHINGS_LOOK_TASK
 
 
 def test_the_heartbeat_task_is_registered_and_periodic() -> None:
     app.perform_import_paths()  # what the worker does at start: imports PROCRASTINATE_IMPORT_PATHS
     assert jobs.HEARTBEAT_TASK in app.tasks
     periodic = app.periodic_registry.periodic_tasks
-    assert sorted((task.task.name, task.cron) for task in periodic.values()) == [
-        ("trailden.garmin_sync", "*/5 * * * *"), (jobs.HEARTBEAT_TASK, "* * * * *")]
+    assert {task.task.name: task.cron for task in periodic.values()} == {
+        jobs.HEARTBEAT_TASK: "* * * * *", "trailden.garmin_sync": "*/5 * * * *",
+        WITHINGS_LOOK_TASK: "*/5 * * * *"}
 
 
 def test_nothing_else_is_searched_for_tasks() -> None:

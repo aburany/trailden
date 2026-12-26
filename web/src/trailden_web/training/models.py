@@ -44,6 +44,7 @@ from trailden_web.training.codes import (
     RawFileStatus,
     SyncItemStatus,
     SyncResult,
+    WeightSource,
     choices,
 )
 from trailden_web.training.zones import (
@@ -923,3 +924,88 @@ class GarminSyncItem(models.Model):
 
     def __str__(self) -> str:
         return f"GarminSyncItem {self.pk}"  # never Garmin's id or the title: they would end up in logs
+
+
+class BodyMeasurement(models.Model):
+    """A weight (named in the plan), in kilograms to the gram. Weight only: no other body value is stored.
+
+    From his scale: ``measured_at`` in UTC and Withings' id of it, so nothing doubles. **Its local day is not
+    stored**: it is worked out when it is read, in his home zone (``training.weight``), as a workout's is.
+    Typed in: the ``day`` alone, at most one a day; for its day it wins over the scale's."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    source = models.CharField(max_length=16, choices=choices(tuple(s.value for s in WeightSource)))
+    source_id = models.BigIntegerField(null=True, blank=True)
+    measured_at = models.DateTimeField(null=True, blank=True)
+    day = models.DateField(null=True, blank=True)
+    kilograms = models.DecimalField(max_digits=6, decimal_places=3)
+    # First not found in a complete list of Withings' then. Gone only when a later list lacks it too.
+    missing_since = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "source_id"], name="training_body_one_per_source_id"),
+            models.UniqueConstraint(fields=["athlete", "day"], name="training_body_one_typed_a_day"),
+            models.CheckConstraint(
+                condition=(Q(source=WeightSource.WITHINGS.value, source_id__isnull=False,
+                             measured_at__isnull=False, day__isnull=True)
+                           | Q(source=WeightSource.TYPED.value, source_id__isnull=True,
+                               measured_at__isnull=True, day__isnull=False)),
+                name="training_body_source_shape"),
+            models.CheckConstraint(condition=Q(kilograms__gte=20) & Q(kilograms__lte=400),
+                                   name="training_body_weight_possible"),
+        ]
+
+    def __str__(self) -> str:
+        return f"BodyMeasurement {self.pk}"  # never the weight, nor its day
+
+
+class WithingsLink(models.Model):
+    """An athlete's connection to Withings: whether there is one, and how the fetching goes. At most one row.
+
+    **The login itself is not here** (the database's dumps are the backups): it is in a file of the app user
+    (``trailden_connectors.withings_login``). ``mark`` is a random word made for each connect, the same in the
+    file and here; empty: not connected. Whoever stores something for a connection checks it first, under this
+    row's lock, so a fetch that was running when he disconnected stores nothing.
+
+    ``account``: a sha256 of Withings' number for him, to tell when he signs in as someone else.
+    ``counts``: how many weights the last fetch added and left out; never a weight."""
+
+    athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
+    mark = models.CharField(max_length=64, default="", blank=True)
+    account = models.CharField(max_length=64, default="", blank=True)
+    connected_at = models.DateTimeField(null=True, blank=True)
+    # A sign-in on its way: the sha256 of the word he must come back with, once, before this moment.
+    state_hash = models.CharField(max_length=64, default="", blank=True)
+    state_until = models.DateTimeField(null=True, blank=True)
+    # What has been fetched: changes up to here, and when the whole history was last read.
+    changes_until = models.DateTimeField(null=True, blank=True)
+    whole_at = models.DateTimeField(null=True, blank=True)
+    # The fetching: when it was asked for, runs, is next, and must wait after a refusal.
+    asked_at = models.DateTimeField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    next_at = models.DateTimeField(null=True, blank=True)
+    hold_until = models.DateTimeField(null=True, blank=True)
+    refusals = models.PositiveIntegerField(default=0)
+    outages = models.PositiveIntegerField(default=0)
+    last_run_at = models.DateTimeField(null=True, blank=True)
+    last_ok_at = models.DateTimeField(null=True, blank=True)
+    failing_since = models.DateTimeField(null=True, blank=True)
+    result = models.CharField(max_length=32, default="", blank=True)  # of ``WITHINGS_RESULTS``
+    counts = models.JSONField(default=dict)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            # A code's shape, not the list: a code added later needs no migration.
+            models.CheckConstraint(condition=Q(result__regex=r"^[a-z_]*$"),
+                                   name="training_withings_result_is_a_code"),
+        ]
+
+    def __str__(self) -> str:
+        return f"WithingsLink {self.pk}"

@@ -5,12 +5,85 @@
 #                               started again, because it reads the key when it starts
 #   ops/set-secret.sh tunnel    the Cloudflare tunnel token  -> /etc/training/tunnel-token, a file of its own:
 #                               the web app reads secrets.env and must never see the tunnel token
+#   ops/set-secret.sh withings  the client id and the client secret of your Withings developer app -> secrets.env
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 # shellcheck source=ops/lib.sh
 source "$here/lib.sh"
 
+# no_update_now WAIT_SECONDS: takes the lock of an update or a setup, or says that one runs (the global `label` says what was
+# not saved). Both write secrets.env and start the services, and between the new code and its migrations none may start.
+# Looked at before anything is asked for (nothing is pasted for nothing) and held from the moment it is saved until the
+# services run again. (bootstrap.sh gives its lock back before it asks for the Garmin key.)
+no_update_now() {
+    local status=0
+    take_lock bootstrap "$1" || status=$?
+    ((status == 0)) || lock_failure "$status" "$label: an update or a setup" "nothing saved. Try again when it is done, in a few minutes"
+}
+
+# "$1 (paste it ...)": the answer goes into `value`, without the spaces and line ends that pasting brings along.
+ask_hidden() {
+    value=""
+    read -rsp "$1 (paste it, nothing is shown; Enter alone skips): " value || true
+    echo
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+}
+
+# Both values or neither: with one new and one old, Withings would refuse every sign-in.
+set_withings() {
+    local name value="" at=0
+    label="Withings"
+    no_update_now 0 || return $?
+    release_lock bootstrap
+    local -a names=(WITHINGS_CLIENT_ID WITHINGS_CLIENT_SECRET) labels=("Withings client id" "Withings client secret") values=()
+    for name in "${names[@]}"; do
+        label=${labels[at]}
+        ask_hidden "$label"
+        if [[ -z $value ]]; then
+            echo "$label: skipped, nothing saved. Later: ops/set-secret.sh withings"
+            return 3
+        fi
+        if ! valid_secret "$value"; then
+            failed "$label" "unexpected characters or length, nothing saved. Copy it again from your app's page at Withings."
+            return 1
+        fi
+        values+=("$value")
+        at=$((at + 1))
+    done
+    if [[ ${values[0]} == "${values[1]}" ]]; then
+        failed "Withings client secret" "is the same as the client id, nothing saved. Copy each from its own line."
+        return 1
+    fi
+    label="Withings"
+    no_update_now "$LOCK_WAIT" || return $?
+    for at in 0 1; do
+        if ! write_secret "${names[at]}" "${values[at]}"; then
+            failed "${labels[at]}" "can't write $SECRETS"
+            return 1
+        fi
+        ok "${labels[at]} saved (${#values[at]} characters)"
+    done
+    # The services read the file when they start. Tests never reach the real systemctl.
+    local control=systemctl unit
+    [[ -z ${TRAINING_CONF_DIR:-} ]] || control=${TRAINING_SYSTEMCTL:-true}
+    for unit in trailden-web trailden-worker; do
+        "$control" is-active --quiet "$unit" || continue
+        if ! "$control" restart "$unit"; then
+            failed "restart" "$unit didn't restart. Run: systemctl restart trailden-web trailden-worker"
+            return 1
+        fi
+        ok "$unit restarted"
+    done
+    echo 'Next: ops/manage.sh withings_check'
+}
+
 case "${1:-}" in
+    withings)
+        [[ -n ${TRAINING_CONF_DIR:-} ]] || require_root
+        set_withings || exit $?
+        exit 0
+        ;;
     garmin)
         name=GARMIN_API_KEY label="Garmin key"
         hint="Tell Claude which kinds of characters it has (not the key)."
@@ -20,30 +93,17 @@ case "${1:-}" in
         hint="The token is one long line with no spaces: paste only the token, not the install command."
         ;;
     *)
-        echo "Usage: ops/set-secret.sh garmin|tunnel"
+        echo "Usage: ops/set-secret.sh garmin|tunnel|withings"
         exit 2
         ;;
 esac
 [[ -n ${TRAINING_CONF_DIR:-} ]] || require_root
 
-# Not in the middle of an update or a setup: both write secrets.env and start the worker, and between the new code and its
-# migrations the worker must not start. Looked at before the key is asked for (nothing is pasted for nothing) and held
-# from the moment it is saved until the worker runs again. (bootstrap.sh gives its lock back before it asks for the key.)
-not_during_an_update() {
-    [[ $1 == garmin ]] || return 0
-    local status=0
-    take_lock bootstrap "$2" || status=$?
-    ((status == 0)) || { lock_failure "$status" "$label: an update or a setup" "nothing saved. Try again when it is done, in a few minutes" || exit $?; }
-}
-not_during_an_update "$1" 0
-release_lock bootstrap
-
-value=""
-read -rsp "$label (paste it, nothing is shown; Enter alone skips): " value || true
-echo
-# Pasting often brings a space or a line end along: drop them at both ends.
-value="${value#"${value%%[![:space:]]*}"}"
-value="${value%"${value##*[![:space:]]}"}"
+if [[ $1 == garmin ]]; then
+    no_update_now 0 || exit $?
+    release_lock bootstrap
+fi
+ask_hidden "$label"
 
 if [[ -z $value ]]; then
     echo "$label: skipped. Later: ops/set-secret.sh ${1}"
@@ -54,7 +114,7 @@ if ! valid_secret "$value"; then
     failed "$label" "unexpected characters or length, nothing saved. $hint"
     exit 1
 fi
-not_during_an_update "$1" "$LOCK_WAIT"
+if [[ $1 == garmin ]]; then no_update_now "$LOCK_WAIT" || exit $?; fi
 if [[ $1 == tunnel ]]; then
     if ! write_token_file "$TUNNEL_TOKEN_FILE" "$value"; then
         unset value

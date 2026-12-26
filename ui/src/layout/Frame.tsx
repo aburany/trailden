@@ -8,6 +8,7 @@ import {
   HomeIcon,
   MapIcon,
   QueueListIcon,
+  ScaleIcon,
   ServerStackIcon,
   TrophyIcon,
 } from '@heroicons/react/20/solid'
@@ -37,6 +38,7 @@ const ICONS: Record<string, typeof HomeIcon> = {
   '/fitness': ChartBarIcon,
   '/records': TrophyIcon,
   '/heatmap': MapIcon,
+  '/weight': ScaleIcon,
   '/thresholds': AdjustmentsHorizontalIcon,
   '/settings': Cog6ToothIcon,
 }

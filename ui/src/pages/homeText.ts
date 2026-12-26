@@ -97,9 +97,10 @@ export type HomeNote = { key: string; text: string; href: string }
 
 /** The notes that come with the page's answer, in the order shown. A part of the app adds its own by one more entry
  * (null: nothing to say); what it needs must be in `GET home`, or the page would move when it comes. */
-export function homeNotes({ recordsToCheck, syncFailing }: { recordsToCheck: number; syncFailing: boolean }): HomeNote[] {
+export function homeNotes({ recordsToCheck, syncFailing, withingsFailing }: { recordsToCheck: number; syncFailing: boolean; withingsFailing: boolean }): HomeNote[] {
   const found: (HomeNote | null)[] = [
     syncFailing ? { key: 'garmin-sync', href: '/settings', text: 'The Garmin sync doesn’t work' } : null,
+    withingsFailing ? { key: 'withings', href: '/settings', text: 'Withings doesn’t work' } : null,
     recordsToCheck === 0 ? null : {
       key: 'records-check', href: '/records', text: `Records of ${plural(recordsToCheck, 'workout')}`,
     },

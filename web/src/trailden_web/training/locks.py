@@ -34,6 +34,8 @@ from django.db import OperationalError, connection, transaction
 FILE_LOCK = 74_656_001
 ATHLETE_LOCK = 74_656_002
 SYNC_LOCK = 74_656_003  # one Garmin sync at a time (``garmin_sync``; tried, never waited for)
+# Held by the session of the worker that fetches an athlete's weights (``withings_sync``): never two at once.
+WITHINGS_LOCK = 74_656_004
 # PostgreSQL's code for a lock not had within ``lock_timeout`` (lock_not_available).
 LOCK_NOT_AVAILABLE = "55P03"
 
@@ -66,6 +68,23 @@ def file_lock(athlete_id: int, sha256: str) -> Iterator[None]:
     finally:
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_unlock(%s::integer, %s::integer)", [FILE_LOCK, key])
+
+
+@contextmanager
+def withings_lock(athlete_id: int) -> Iterator[bool]:
+    """True: this session holds the athlete's Withings lock for the block; False: another does. Never waits.
+    PostgreSQL gives it back when the session ends, also when the worker is killed."""
+    key = [WITHINGS_LOCK, _int4(athlete_id)]
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(%s::integer, %s::integer)", key)
+        row = cursor.fetchone()
+    mine = row is not None and row[0] is True
+    try:
+        yield mine
+    finally:
+        if mine:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(%s::integer, %s::integer)", key)
 
 
 def lock_athlete(athlete_id: int, *, wait_s: float | None = None) -> None:

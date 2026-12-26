@@ -16,7 +16,7 @@ import logging
 from procrastinate import JobContext
 from procrastinate.contrib.django import app
 
-from trailden_web import lost_jobs
+from trailden_web import clock, lost_jobs
 from trailden_web.training import (
     fitness,
     garmin_sync_state,
@@ -24,6 +24,7 @@ from trailden_web.training import (
     processing,
     recompute,
     records,
+    withings_state,
 )
 
 LOGGER = logging.getLogger("trailden_web.training")
@@ -37,6 +38,7 @@ RECOMPUTE_FITNESS_TASK = fitness.RECOMPUTE_FITNESS_TASK
 RECOMPUTE_RECORDS_TASK = records.RECOMPUTE_RECORDS_TASK
 GARMIN_SYNC_TASK = "trailden.garmin_sync"
 GARMIN_SYNC_NOW_TASK = garmin_sync_state.SYNC_NOW_TASK
+WITHINGS_LOOK_TASK = "trailden.withings_look"
 INTERNAL = "internal_error"
 
 
@@ -137,8 +139,9 @@ def recompute_records(athlete_id: int) -> None:
         raise JobFailed(INTERNAL) from None
 
 
-# The job of every five minutes does what one of these left undone, and the sync says itself how it goes.
-lost_jobs.COMES_AGAIN.update((GARMIN_SYNC_TASK, GARMIN_SYNC_NOW_TASK))
+# The jobs of every five minutes do what one of these left undone, and both parts say themselves how it goes.
+lost_jobs.COMES_AGAIN.update((GARMIN_SYNC_TASK, GARMIN_SYNC_NOW_TASK, WITHINGS_LOOK_TASK,
+                              withings_state.FETCH_TASK))
 
 
 @app.periodic(cron="*/5 * * * *")
@@ -166,3 +169,43 @@ def garmin_sync_now(context: JobContext, athlete_id: int) -> None:
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("garmin_sync_now failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None
+
+
+@app.periodic(cron="*/5 * * * *")
+@app.task(name=WITHINGS_LOOK_TASK, queueing_lock=WITHINGS_LOOK_TASK, pass_context=True)
+def withings_look(context: JobContext, timestamp: int) -> None:
+    """Every five minutes: fetch the weights of every connection that is due (``withings_sync``), and delete
+    a login's file that belongs to none."""
+    from trailden_web.training import withings_sync  # the client is loaded in the worker, when it is used
+
+    failed = False
+    try:
+        withings_state.forget_strays()
+    except Exception as exc:  # noqa: BLE001 (class name only)
+        LOGGER.error("withings: a login without a connection stays: %s", type(exc).__name__)
+        failed = True
+    for athlete_id in withings_sync.due(clock.now()):
+        if context.should_abort():
+            return
+        failed = not _withings(context, athlete_id) or failed
+    if failed:
+        raise JobFailed(INTERNAL)
+
+
+@app.task(name=withings_state.FETCH_TASK, pass_context=True)
+def withings_fetch(context: JobContext, athlete_id: int) -> None:
+    """He pressed "Fetch now", or just connected."""
+    if not _withings(context, athlete_id):
+        raise JobFailed(INTERNAL)
+
+
+def _withings(context: JobContext, athlete_id: int) -> bool:
+    """False: a failure no one expected. (One Withings gave is a result, not a failed job.)"""
+    from trailden_web.training import withings_sync
+
+    try:
+        withings_sync.run(athlete_id, context.should_abort)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("withings fetch failed: %s", type(exc).__name__)
+        return False
+    return True

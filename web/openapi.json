@@ -2097,6 +2097,399 @@
           "home"
         ]
       }
+    },
+    "/api/v1/weight": {
+      "get": {
+        "operationId": "weight",
+        "summary": "Weight Page",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Weight"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "weight"
+        ]
+      }
+    },
+    "/api/v1/weight/typed": {
+      "put": {
+        "operationId": "type_weight",
+        "summary": "Type Weight",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Weight"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "weight"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WeightIn"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "operationId": "remove_weight",
+        "summary": "Remove Weight",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "day",
+            "schema": {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+              "title": "Day",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Weight"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "weight"
+        ]
+      }
+    },
+    "/api/v1/withings": {
+      "get": {
+        "operationId": "withings",
+        "summary": "Withings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Withings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "withings"
+        ]
+      }
+    },
+    "/api/v1/withings/connect": {
+      "post": {
+        "operationId": "connect_withings",
+        "summary": "Connect Withings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WithingsConnect"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "withings"
+        ]
+      }
+    },
+    "/api/v1/withings/run": {
+      "post": {
+        "operationId": "run_withings",
+        "summary": "Run Withings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Withings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "withings"
+        ]
+      }
+    },
+    "/api/v1/withings/disconnect": {
+      "post": {
+        "operationId": "disconnect_withings",
+        "summary": "Disconnect Withings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WithingsDisconnected"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "withings"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithingsDisconnectIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
     }
   },
   "components": {
@@ -6167,6 +6560,10 @@
             "title": "Sync Failing",
             "type": "boolean"
           },
+          "withings_failing": {
+            "title": "Withings Failing",
+            "type": "boolean"
+          },
           "pending": {
             "title": "Pending",
             "type": "boolean"
@@ -6189,6 +6586,7 @@
           "days",
           "records_to_check",
           "sync_failing",
+          "withings_failing",
           "pending",
           "outdated"
         ],
@@ -6492,6 +6890,368 @@
           "usual"
         ],
         "title": "HomeWeek",
+        "type": "object"
+      },
+      "Weight": {
+        "description": "``days``, ``kilograms`` and ``smoothed`` go together, oldest first; a day without a weight is not\nthere. ``smoothed``: the average of the weights of that day and the six days before it.",
+        "properties": {
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "days": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "kilograms": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Kilograms",
+            "type": "array"
+          },
+          "smoothed": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Smoothed",
+            "type": "array"
+          },
+          "line_starts": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Line Starts",
+            "type": "array"
+          },
+          "typed": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Typed",
+            "type": "array"
+          },
+          "four_weeks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WeightChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "a_year": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WeightChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "today",
+          "days",
+          "kilograms",
+          "smoothed",
+          "line_starts",
+          "typed",
+          "four_weeks",
+          "a_year"
+        ],
+        "title": "Weight",
+        "type": "object"
+      },
+      "WeightChange": {
+        "properties": {
+          "since": {
+            "format": "date",
+            "title": "Since",
+            "type": "string"
+          },
+          "kilograms": {
+            "title": "Kilograms",
+            "type": "number"
+          }
+        },
+        "required": [
+          "since",
+          "kilograms"
+        ],
+        "title": "WeightChange",
+        "type": "object"
+      },
+      "WeightIn": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "title": "Day",
+            "type": "string"
+          },
+          "kilograms": {
+            "title": "Kilograms",
+            "type": "number"
+          }
+        },
+        "required": [
+          "day",
+          "kilograms"
+        ],
+        "title": "WeightIn",
+        "type": "object"
+      },
+      "Withings": {
+        "description": "Moments are on the clock of his home zone. ``result``: a code (``codes.WITHINGS_RESULTS``); empty: not\nfetched yet.",
+        "properties": {
+          "has_key": {
+            "title": "Has Key",
+            "type": "boolean"
+          },
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_ok_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ok At"
+          },
+          "hold_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Until"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/WithingsCounts"
+          },
+          "scale_weights": {
+            "title": "Scale Weights",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "has_key",
+          "connected",
+          "running",
+          "last_run_at",
+          "last_ok_at",
+          "hold_until",
+          "result",
+          "counts",
+          "scale_weights"
+        ],
+        "title": "Withings",
+        "type": "object"
+      },
+      "WithingsCounts": {
+        "description": "What the last fetch did: numbers of weighings, never a weight.",
+        "properties": {
+          "new": {
+            "title": "New",
+            "type": "integer"
+          },
+          "changed": {
+            "title": "Changed",
+            "type": "integer"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "integer"
+          },
+          "doubtful": {
+            "title": "Doubtful",
+            "type": "integer"
+          },
+          "others": {
+            "title": "Others",
+            "type": "integer"
+          },
+          "odd": {
+            "title": "Odd",
+            "type": "integer"
+          },
+          "not_believed": {
+            "title": "Not Believed",
+            "type": "integer"
+          },
+          "withings_status": {
+            "title": "Withings Status",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "new",
+          "changed",
+          "removed",
+          "doubtful",
+          "others",
+          "odd",
+          "not_believed",
+          "withings_status"
+        ],
+        "title": "WithingsCounts",
+        "type": "object"
+      },
+      "WithingsConnect": {
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "WithingsConnect",
+        "type": "object"
+      },
+      "Told": {
+        "description": "After a disconnect: does Withings know?",
+        "enum": [
+          "told",
+          "not_told",
+          "nothing"
+        ],
+        "title": "Told",
+        "type": "string"
+      },
+      "WithingsDisconnected": {
+        "properties": {
+          "has_key": {
+            "title": "Has Key",
+            "type": "boolean"
+          },
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_ok_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ok At"
+          },
+          "hold_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Until"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/WithingsCounts"
+          },
+          "scale_weights": {
+            "title": "Scale Weights",
+            "type": "integer"
+          },
+          "at_withings": {
+            "$ref": "#/components/schemas/Told"
+          }
+        },
+        "required": [
+          "has_key",
+          "connected",
+          "running",
+          "last_run_at",
+          "last_ok_at",
+          "hold_until",
+          "result",
+          "counts",
+          "scale_weights",
+          "at_withings"
+        ],
+        "title": "WithingsDisconnected",
+        "type": "object"
+      },
+      "WithingsDisconnectIn": {
+        "additionalProperties": false,
+        "properties": {
+          "keep_weights": {
+            "title": "Keep Weights",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "keep_weights"
+        ],
+        "title": "WithingsDisconnectIn",
         "type": "object"
       }
     }

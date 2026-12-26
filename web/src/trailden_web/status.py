@@ -33,10 +33,11 @@ from trailden_web.report import (
     GarminReading,
     Status,
     Tunnel,
+    WithingsReading,
     safe_release,
     safe_version,
 )
-from trailden_web.training import garmin_sync_state
+from trailden_web.training import garmin_sync_state, withings_state
 
 LOGGER = logging.getLogger("trailden_web.status")
 
@@ -168,6 +169,13 @@ def _garmin(now: datetime) -> GarminReading | str:
     return GarminReading(minutes, found.result, found.counts, found.missed, found.failing)
 
 
+def _withings(now: datetime) -> WithingsReading:
+    found = withings_state.status(now)
+    ran = found.last_run_at
+    minutes = None if ran is None else max(0, int((now - ran).total_seconds() // 60))
+    return WithingsReading(found.connected, minutes, found.result, found.counts, found.failing)
+
+
 def _free_gb(folder: Path) -> int:
     return shutil.disk_usage(folder).free // GB
 
@@ -191,6 +199,7 @@ def collect_status(*, now: datetime | None = None) -> Status:
     queued: int | None = None
     failed: int | None = None
     garmin: GarminReading | str | None = None
+    withings: WithingsReading | None = None
     if database_ok:
         migrations = _probe(Check.MIGRATIONS, unreadable, _unapplied_migrations)
         worker = _probe(Check.WORKER, unreadable, lambda: _worker_minutes_ago(now))
@@ -198,6 +207,7 @@ def collect_status(*, now: datetime | None = None) -> Status:
         if counts is not None:
             queued, failed = counts
         garmin = _probe(Check.GARMIN, unreadable, lambda: _garmin(now))
+        withings = _probe(Check.WITHINGS, unreadable, lambda: _withings(now))
     free = _probe(Check.DISK, unreadable, lambda: _free_gb(Path(settings.TRAILDEN_DATA_DIR)),
                   in_database=False)
     update_check = statefiles.read_update_check(Path(settings.TRAILDEN_UPDATE_CHECK_FILE), now=now)
@@ -231,4 +241,5 @@ def collect_status(*, now: datetime | None = None) -> Status:
                                                               now=now),
         build_complete=read_build(),
         garmin=UNKNOWN if garmin is None else garmin,
+        withings=withings,
     )

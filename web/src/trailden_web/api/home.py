@@ -54,6 +54,7 @@ def home(request: HttpRequest) -> Home:
         days=[HomeDay(day=d.day, workouts=d.workouts, pending=d.pending, counts=d.counts)
               for d in found.squares],
         records_to_check=found.records_to_check, sync_failing=found.sync_failing,
+        withings_failing=found.withings_failing,
         pending=found.pending, outdated=found.outdated)
 
 
