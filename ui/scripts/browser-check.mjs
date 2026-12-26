@@ -351,15 +351,26 @@ async function checkPolicy(response, where, what) {
   if (found !== appPolicy) fail(where, `${what} (${new URL(response.url()).pathname}) has the policy ${JSON.stringify(found)}, not the app policy`)
 }
 
+/** An answer to a request, or nothing when Playwright took the request back meanwhile: a step's page.unroute()
+ * passes the requests on their way through that page on by itself, to the handler below once more. Any other
+ * error stays one. */
+async function unlessPassedOn(answer) {
+  try {
+    await answer
+  } catch (error) {
+    if (!String(error?.message).includes('Route is already handled!')) throw error
+  }
+}
+
 async function watch(context, base, where) {
   const origin = new URL(base).origin
   await context.addInitScript(CSP_LISTENER)
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url())
-    if (url.origin === origin) return route.continue()
-    if (url.hostname === TILE_HOST && url.protocol === 'https:') return tileRoute(route, url)
+    if (url.origin === origin) return unlessPassedOn(route.continue())
+    if (url.hostname === TILE_HOST && url.protocol === 'https:') return unlessPassedOn(tileRoute(route, url))
     fail(where, `a request to another host: ${url.origin}`)
-    return route.abort('blockedbyclient')
+    return unlessPassedOn(route.abort('blockedbyclient'))
   })
   context.on('request', (request) => {
     const url = new URL(request.url())
