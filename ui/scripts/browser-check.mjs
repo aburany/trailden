@@ -238,8 +238,17 @@ async function lazyChunk() {
   const manifest = JSON.parse(await readFile(MANIFEST, 'utf8'))
   const entry = Object.values(manifest).find((chunk) => chunk.src === LAZY_SOURCE && chunk.isDynamicEntry)
   if (!entry) throw new Error(`the build's manifest has no lazy chunk for ${LAZY_SOURCE}`)
-  const imports = (entry.imports ?? []).map((key) => `/${manifest[key].file}`)
-  return { file: `/${entry.file}`, imports }
+  const keys = new Set() // what it imports, and what those import in turn: the reload may cancel any of them
+  const follow = (from) => {
+    for (const key of from.imports ?? []) {
+      if (!keys.has(key)) {
+        keys.add(key)
+        follow(manifest[key])
+      }
+    }
+  }
+  follow(entry)
+  return { file: `/${entry.file}`, imports: [...keys].map((key) => `/${manifest[key].file}`) }
 }
 
 /** A run killed with SIGKILL leaves its folder (and its PostgreSQL may still run): say so, never touch it. */
@@ -3459,12 +3468,15 @@ async function main() {
     })
     started.browser = browser
     for (const size of Object.keys(SIZES)) await walk(browser, base, size, screens)
+    const gone = 'page file gone' // a step of its own: --only 'page file gone' runs it
+    if (ONLY === null || ONLY.includes(gone)) {
+      await pageFileGone(browser, base, chunk, { forGood: false }, screens)
+      await pageFileGone(browser, base, chunk, { forGood: true }, screens)
+    }
     if (ONLY !== null) {
       notes.push(`only these steps ran: ${ONLY.join(', ')}`)
       return
     }
-    await pageFileGone(browser, base, chunk, { forGood: false }, screens)
-    await pageFileGone(browser, base, chunk, { forGood: true }, screens)
     const empty = await startServer(env, EMPTY_ATHLETE)
     await noWorkouts(browser, empty.base, screens)
     notes.push(`the app policy (headers.py) checked on ${[...policySeen].map(([key, n]) => `${key} x${n}`).join(', ')}`)
