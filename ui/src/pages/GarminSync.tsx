@@ -88,7 +88,7 @@ function Body({ found }: { found: GarminSync }) {
       )}
       {error !== null && (
         <div className="mt-4">
-          <SaveProblem error={error} what={what} typed={false} again={pressed === 'now' ? '"Sync now"' : 'the switch'} />
+          <SaveProblem error={error} what={what} shows={pressed === 'now' ? 'the last sync shows' : 'the switch shows'} />
         </div>
       )}
     </>

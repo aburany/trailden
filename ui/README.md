@@ -27,6 +27,25 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
 - `src/App.tsx`: the routes. `src/layout/Frame.tsx`: Catalyst's sidebar layout; `src/layout/nav.ts`: the pages
   and the step that brings each one not built yet (none left since 7c's heatmap; the placeholder stays for the
   next).
+- **Home** (`src/pages/Home.tsx`, the first dashboard: a fixed page, nothing to arrange). One question, `GET home`
+  (`api/home.ts`), asked again when the window comes back, so a tab left open overnight doesn't show yesterday. Top to
+  bottom: the notes that need him (nothing when there are none), this week next to the usual one (`HomeWeek.tsx`),
+  fitness, fatigue and form with a small line of six weeks that leads to the Fitness page (`HomeFitness.tsx`), the
+  latest workouts, the records of the last 30 days (a row per workout) and the streak with four weeks of days (all in
+  `HomeLists.tsx`, the notes too). Its words are pure functions in `homeText.ts`, tested. No word and no colour says that more is better (a source test refuses the words of risk).
+  - **The entry chunk holds it**, so it loads no chart library: the small line is plain SVG (`chart/smallLine.ts`), in the
+    Fitness page's two colours, faint and dashed while the numbers are still building up. The browser check fails when
+    Home loads ECharts or MapLibre.
+  - **A day's fitness numbers get their names and digits in one place** (`src/fitnessNumbers.ts`), for Home and the
+    Fitness page's day panel.
+  - **A note is one more entry** in `homeNotes` (`homeText.ts`): a link of a few words (one line on a phone), null when
+    there is nothing to say. What it needs must come in `GET home`.
+  - **The page never moves for the one late note** (the threshold suggestions): the gap above "This week" is always a
+    line and its space high, and the note comes into it (`HomeNotes`). The browser check holds the suggestions back and
+    compares where every part stands before and after. The suggestions are asked beside the page (`useOpenOffersBeside`, `askBeside`): a server that can't be
+    reached for them never reloads Home; there is just no note.
+  - The account's facts that were here (who is signed in, the counts, the release) are a section of Settings
+    (`AccountFacts.tsx`).
 - **The pages of step 7a** (each a lazy route: its own chunk, so the entry chunk stays small):
   - `src/pages/Workouts.tsx` (`/workouts`): the list, newest first, 25 a page; the page is in the address with
     absolute links (`/workouts?page=2`; anything that isn't a page number is page 1), and links to the first and the
@@ -399,7 +418,8 @@ The built pages run under the app policy of `web/src/trailden_web/headers.py` (`
 `scripts/browser-check.mjs` (Node, `playwright-core`, the box's headless Chromium; it never downloads a browser)
 runs the **built bundle served by Django with its real headers**: a throwaway PostgreSQL, the development
 settings with the dev login, the made-up athlete up to today, Django's development server on a free port.
-Every route at 1280×800 and 390×844: home, the workouts and the calendar (below), a workout's page (below),
+Every route at 1280×800 and 390×844: home (its numbers against the calendar, the Fitness page, the list and the
+records page; also in the dark, with older maths, and without workouts), the workouts and the calendar (below), a workout's page (below),
 settings (saves a zone, tries a wrong one, puts it back), each placeholder, a click through the navigation, a
 page that doesn't exist. (7.0's probe, `/probe`, is gone: the workout page carries the map, and the checks it
 held moved there.) It **fails** on any content-policy violation (the page's and the map worker's), any

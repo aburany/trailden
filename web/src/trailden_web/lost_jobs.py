@@ -40,8 +40,8 @@ from procrastinate.contrib.django.models import ProcrastinateJob
 
 LOGGER = logging.getLogger("trailden_web.jobs")
 
-# The first of an advisory lock's two keys (the training locks use ..001 and ..002: ``training/locks.py``).
-JOB_LOCK = 74_656_003
+# The first of an advisory lock's two keys (the training locks use ..001 to ..004: ``training/locks.py``).
+JOB_LOCK = 74_656_005
 GONE_AFTER_S = 30  # as Procrastinate's own ``stalled_worker_timeout``: three signs of life missed
 # What the pages go by (``working``). Longer: a worker asked to stop has up to 60 s for its job without a sign
 # of life, and a lost job is back in the queue within about this time. "Stuck" is for what stays so.

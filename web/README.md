@@ -232,7 +232,7 @@ Other things the settings do:
 
 ## Status page and report
 
-`GET /status` (behind the login like everything but `/healthz`, linked from the home page) is plain
+`GET /status` (behind the login like everything but `/healthz`, linked from the app's menu) is plain
 server-rendered HTML, no JavaScript. It shows:
 
 | Line | Meaning |
@@ -497,6 +497,7 @@ argument. A test sets it with the `clock_at` fixture.
 |---|---|
 | `GET /api/v1/me` (`me`) | `email`, `home_zone`, `today` (in the home zone), `first_workout_day` and `last_workout_day` (local days; null without workouts), `counts` (`workouts`, `files_waiting`, `files_failed`), `release` (`vN.N.N`, null when unknown), `csrf_token` |
 | `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused` |
+| `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`); `records_to_check`; `pending`, `outdated`. Takes nothing |
 | `GET /api/v1/thresholds` (`thresholds`) | the thresholds page (below): `today`, `keys` (each `key`, `in_force`: null or its `value`, `source` (`typed`, `accepted`, a copy of another sport's, or the guess for the resting heart rate) and since when; and `entries`, its history, oldest first, each with an `id`) |
 | `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, and whether it `fits` |
 | `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `beats_not_whole` (half a heart beat), `repeated_key`, `day_refused`, `threshold_not_under_max`; a `since` that is not a `YYYY-MM-DD` text: 422 |
@@ -595,6 +596,34 @@ Queries: the page 6 with the login's (the workout and the home zone, its records
 reader's activity, plus the streams file), the route 2, the chart 2 (and the file). The edit takes the lock,
 reads the workout and its edit, and works the rows out again only when the sport or the RPE changed; then it
 answers the page.
+
+**Home** (the first dashboard, `api/home.py`, its shapes in `api/schemas_home.py`; tests in
+`tests/training/test_api_home.py` and `test_training_home_read.py`). One call, because it is the page opened every
+morning. `home_read.home` puts the other pages' readers together and works out no number in a second way: the tests hold
+each part, to the digit, to the calendar's weeks, `GET fitness`, `GET records`, `records/check` and `GET streaks`.
+
+- **This week** is Monday to today at home, and up to a later day of the week that has a workout already (a trip east),
+  as in the calendar's week. **His usual week** is the median of the last 8 full weeks, each counted from Monday up to
+  the same weekday, each number on its own. A week off counts as 0. Weeks before his first workout don't count, nor the
+  one it falls into (unless on its Monday). Under 3 weeks there is none (`usual` null). Workouts without numbers yet are
+  counted apart, for this week and for the usual one.
+- **Records**: today's all-time records (the first of each list on the records page) whose workout was in the last 30 days,
+  today included (`records_read.records_since`), each with the best of the workouts before it. The two are compared like
+  with like, as the check of the records does it: a pool swim from its lengths on its race clock against a watch's time,
+  and no comparison when that can't be had. **One entry per workout** (one good run can set ten), at most 4, with its
+  most telling record and how many more it holds. Most telling: one that beat an earlier record before the first of its
+  list; one nobody doubts before one the records page has a reason for; one with a difference to show before one that
+  can't be compared; then the longest distance, the fastest time over a distance (the longest first), the best over a
+  duration (the longest first), the longest time, the most climbing. Workouts that beat an earlier record come before
+  those with first ones only, the newest first within each. `to_check` when the records page has a reason to doubt any
+  of the workout's; one left out is gone once the records are worked out again, as there.
+- **The days** use the streak's own rule: 10 minutes of moving time.
+- **The threshold suggestions are not in it**: working them out costs more than the rest together, so the page asks
+  `thresholds/offers` beside it, once it shows.
+
+Measured on five made-up years (1,696 workouts, the dev box, one process): 72 ms and 8 KB for the whole answer (the
+streaks 28 ms, the nine weeks 19 ms, the fitness chart 15 ms, the check 9 ms); the suggestions 222 ms. 24 queries with
+the login's at the most, whatever the history (a test pins it), and two more when workouts are left out of the records.
 
 **The form chart** (step 7c, `api/fitness.py`; tests in `tests/training/test_api_fitness.py`, on planted
 loads worked out by the real fitness recompute). Through `fitness_read` only; "today" is the athlete's, from
@@ -2310,6 +2339,10 @@ makes an entry come back as new; a year of history announces nothing and yesterd
 the records, an activity's badges, the new entries, and streaks and totals equal to the engine's over the full
 rows (weeks, months and years at their ends, a trip west, a workout without a load row). The stored best
 efforts equal stage A on a fresh read of the file (`test_training_roundtrip.py`).
+
+Home (`test_api_home.py`, `test_training_home_read.py`): every part against the page it comes from, to the digit; the
+usual week by hand (the same weekday, weeks off, the first partial week, too few weeks); a trip east, workouts without
+numbers, an empty app; the record before each new one; nothing of it in a log; its queries counted.
 
 The thresholds page (`test_api_thresholds.py`): what is in force and where it came from; a value typed for a day in the
 home zone and for all past workouts; every refusal, with nothing stored; accepting one, and a threshold heart rate with

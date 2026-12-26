@@ -168,6 +168,18 @@ class SyncStatus:
     failing: bool = False  # for more than ``FAILING_AFTER``
 
 
+def _is_failing(row: GarminSync, now: datetime) -> bool:
+    return (row.result not in SYNC_FINE and row.failing_since is not None
+            and now - row.failing_since > FAILING_AFTER)
+
+
+def failing(athlete_id: int, now: datetime) -> bool:
+    """Whether this athlete's sync is on and has failed for more than ``FAILING_AFTER`` (Home's note). One
+    query."""
+    row = GarminSync.objects.of(athlete_id).filter(enabled=True).first()
+    return row is not None and _is_failing(row, now)
+
+
 def switched_on() -> int | None:
     """The athlete whose sync is on (there is at most one: a constraint of the table)."""
     return GarminSync.objects.filter(enabled=True).values_list("athlete_id", flat=True).first()
@@ -180,9 +192,7 @@ def status(now: datetime) -> SyncStatus:
     if row is None:
         return SyncStatus(enabled=False)
     missed = GarminSyncItem.objects.of(row.athlete_id).filter(status=SyncItemStatus.GIVEN_UP.value).count()
-    failing = (row.result not in SYNC_FINE and row.failing_since is not None
-               and now - row.failing_since > FAILING_AFTER)
     known = {word.value for word in SyncResult}
     return SyncStatus(enabled=True, result=row.result if row.result in known else "",
                       last_run=row.last_run_at, counts=tuple(_counts(row.counts).items()), missed=missed,
-                      failing=failing)
+                      failing=_is_failing(row, now))

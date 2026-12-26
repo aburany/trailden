@@ -51,6 +51,7 @@ from trailden_web.training import (
     entered,
     files,
     fitness,
+    home_read,
     jobs,
     locks,
     processing,
@@ -226,6 +227,7 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         assert thresholds.remove_entry(athlete, taken.pk, taken.value)
         for which in thresholds.Offers:
             thresholds.offers(athlete, which, now)
+        home_read.home(athlete, now=now)  # the first page: his days, records and loads, none of it logged
         arguments, names = arguments + job_arguments(), names + job_names()
         call_command("procrastinate", "worker", "--one-shot")
         days.set_home_zone(athlete, SECOND_ZONE)

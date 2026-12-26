@@ -1,4 +1,5 @@
-// Settings: the home time zone, and the Garmin sync (GarminSync.tsx, a part of its own). Saving it is the first unsafe call (`PUT /api/v1/me/home-zone`, with the CSRF
+// Settings: the home time zone, the Garmin sync (GarminSync.tsx) and the account's facts (AccountFacts.tsx), each a part of
+// its own. Saving the zone is the first unsafe call (`PUT /api/v1/me/home-zone`, with the CSRF
 // token from `GET me`). A refusal shows the API's code.
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../catalyst/button'
@@ -9,6 +10,7 @@ import { Text, TextLink } from '../catalyst/text'
 import { ApiError, holdReloads } from '../api/client'
 import { useMe, useSetHomeZone } from '../api/me'
 import { formatDay } from '../format/units'
+import { AccountFacts } from './AccountFacts'
 import { GarminSyncSection } from './GarminSync'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
 
@@ -99,6 +101,7 @@ export default function Settings() {
         <Text className="mt-2"><TextLink href="/thresholds" data-to-thresholds="">Set your thresholds</TextLink></Text>
       </section>
       <GarminSyncSection />
+      <AccountFacts />
     </>
   )
 }

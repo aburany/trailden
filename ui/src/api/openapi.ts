@@ -540,6 +540,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Home
+         * @description This week next to the usual one, fitness, the latest workouts, the records of the last 30 days, the
+         *     streak, and how many records need a look.
+         */
+        get: operations["home"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1869,6 +1890,150 @@ export interface components {
         GarminSyncIn: {
             /** Enabled */
             enabled: boolean;
+        };
+        /**
+         * Home
+         * @description The first page: this week, fitness, the latest workouts, new records, the streak, what needs a look.
+         */
+        Home: {
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            week: components["schemas"]["HomeWeek"];
+            fitness: components["schemas"]["FitnessChart"];
+            /** Latest */
+            latest: components["schemas"]["Workout"][];
+            /** Records Days */
+            records_days: number;
+            /** Records */
+            records: components["schemas"]["HomeRecordWorkout"][];
+            /** Records More */
+            records_more: number;
+            streak_weeks: components["schemas"]["StreakDays"];
+            /** This Week Counts */
+            this_week_counts: boolean;
+            /** Days */
+            days: components["schemas"]["HomeDay"][];
+            /** Records To Check */
+            records_to_check: number;
+            /** Sync Failing */
+            sync_failing: boolean;
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /** HomeDay */
+        HomeDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Workouts */
+            workouts: number;
+            /** Pending */
+            pending: number;
+            /** Counts */
+            counts: boolean;
+        };
+        /**
+         * HomeRecord
+         * @description An all-time record (the best of its list today) set in the last days.
+         */
+        HomeRecord: {
+            sport: components["schemas"]["Sport"];
+            /** Effort */
+            effort: string;
+            /** Value */
+            value: number;
+            unit: components["schemas"]["RecordUnit"];
+            /** Race Clock S */
+            race_clock_s: number | null;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Before Value */
+            before_value: number | null;
+            /** Before Race Clock S */
+            before_race_clock_s: number | null;
+            /** Before Day */
+            before_day: string | null;
+            /** Compared Value */
+            compared_value: number | null;
+            /** Compared Before */
+            compared_before: number | null;
+        };
+        /**
+         * HomeRecordWorkout
+         * @description A workout of the last days and the all-time records it holds.
+         */
+        HomeRecordWorkout: {
+            workout: components["schemas"]["Workout"];
+            best: components["schemas"]["HomeRecord"];
+            /** Others */
+            others: number;
+            /** To Check */
+            to_check: boolean;
+        };
+        /** HomeSportWeek */
+        HomeSportWeek: {
+            sport: components["schemas"]["Sport"];
+            /** Workouts */
+            workouts: number;
+            /** Distance M */
+            distance_m: number;
+            /** Usual Distance M */
+            usual_distance_m: number | null;
+        };
+        /**
+         * HomeUsualWeek
+         * @description The median of the last full weeks, each from Monday up to the same weekday as this one, each number on
+         *     its own (so half a workout is possible).
+         */
+        HomeUsualWeek: {
+            /** Workouts */
+            workouts: number;
+            /** Moving S */
+            moving_s: number;
+            /** Load Points */
+            load_points: number;
+            /** Pending */
+            pending: number;
+        };
+        /** HomeWeek */
+        HomeWeek: {
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+            /**
+             * Through
+             * Format: date
+             */
+            through: string;
+            /** Workouts */
+            workouts: number;
+            /** Pending */
+            pending: number;
+            /** Distance M */
+            distance_m: number;
+            /** Moving S */
+            moving_s: number;
+            /** Load Points */
+            load_points: number;
+            /** Sports */
+            sports: components["schemas"]["HomeSportWeek"][];
+            /** Weeks */
+            weeks: number;
+            /** Weeks Needed */
+            weeks_needed: number;
+            usual: components["schemas"]["HomeUsualWeek"] | null;
         };
     };
     responses: never;
@@ -3318,6 +3483,44 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    home: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Home"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

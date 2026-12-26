@@ -2054,6 +2054,49 @@
           "garmin-sync"
         ]
       }
+    },
+    "/api/v1/home": {
+      "get": {
+        "operationId": "home",
+        "summary": "Home",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Home"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "This week next to the usual one, fitness, the latest workouts, the records of the last 30 days, the\nstreak, and how many records need a look.",
+        "tags": [
+          "home"
+        ]
+      }
     }
   },
   "components": {
@@ -6059,6 +6102,391 @@
           "enabled"
         ],
         "title": "GarminSyncIn",
+        "type": "object"
+      },
+      "Home": {
+        "description": "The first page: this week, fitness, the latest workouts, new records, the streak, what needs a look.",
+        "properties": {
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "week": {
+            "$ref": "#/components/schemas/HomeWeek"
+          },
+          "fitness": {
+            "$ref": "#/components/schemas/FitnessChart"
+          },
+          "latest": {
+            "items": {
+              "$ref": "#/components/schemas/Workout"
+            },
+            "title": "Latest",
+            "type": "array"
+          },
+          "records_days": {
+            "title": "Records Days",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/HomeRecordWorkout"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "records_more": {
+            "title": "Records More",
+            "type": "integer"
+          },
+          "streak_weeks": {
+            "$ref": "#/components/schemas/StreakDays"
+          },
+          "this_week_counts": {
+            "title": "This Week Counts",
+            "type": "boolean"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/HomeDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "records_to_check": {
+            "title": "Records To Check",
+            "type": "integer"
+          },
+          "sync_failing": {
+            "title": "Sync Failing",
+            "type": "boolean"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "today",
+          "week",
+          "fitness",
+          "latest",
+          "records_days",
+          "records",
+          "records_more",
+          "streak_weeks",
+          "this_week_counts",
+          "days",
+          "records_to_check",
+          "sync_failing",
+          "pending",
+          "outdated"
+        ],
+        "title": "Home",
+        "type": "object"
+      },
+      "HomeDay": {
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "counts": {
+            "title": "Counts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "day",
+          "workouts",
+          "pending",
+          "counts"
+        ],
+        "title": "HomeDay",
+        "type": "object"
+      },
+      "HomeRecord": {
+        "description": "An all-time record (the best of its list today) set in the last days.",
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "effort": {
+            "title": "Effort",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/RecordUnit"
+          },
+          "race_clock_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Race Clock S"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "before_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Value"
+          },
+          "before_race_clock_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Race Clock S"
+          },
+          "before_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Day"
+          },
+          "compared_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compared Value"
+          },
+          "compared_before": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compared Before"
+          }
+        },
+        "required": [
+          "sport",
+          "effort",
+          "value",
+          "unit",
+          "race_clock_s",
+          "day",
+          "before_value",
+          "before_race_clock_s",
+          "before_day",
+          "compared_value",
+          "compared_before"
+        ],
+        "title": "HomeRecord",
+        "type": "object"
+      },
+      "HomeRecordWorkout": {
+        "description": "A workout of the last days and the all-time records it holds.",
+        "properties": {
+          "workout": {
+            "$ref": "#/components/schemas/Workout"
+          },
+          "best": {
+            "$ref": "#/components/schemas/HomeRecord"
+          },
+          "others": {
+            "title": "Others",
+            "type": "integer"
+          },
+          "to_check": {
+            "title": "To Check",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "workout",
+          "best",
+          "others",
+          "to_check"
+        ],
+        "title": "HomeRecordWorkout",
+        "type": "object"
+      },
+      "HomeSportWeek": {
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "distance_m": {
+            "title": "Distance M",
+            "type": "number"
+          },
+          "usual_distance_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usual Distance M"
+          }
+        },
+        "required": [
+          "sport",
+          "workouts",
+          "distance_m",
+          "usual_distance_m"
+        ],
+        "title": "HomeSportWeek",
+        "type": "object"
+      },
+      "HomeUsualWeek": {
+        "description": "The median of the last full weeks, each from Monday up to the same weekday as this one, each number on\nits own (so half a workout is possible).",
+        "properties": {
+          "workouts": {
+            "title": "Workouts",
+            "type": "number"
+          },
+          "moving_s": {
+            "title": "Moving S",
+            "type": "number"
+          },
+          "load_points": {
+            "title": "Load Points",
+            "type": "number"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workouts",
+          "moving_s",
+          "load_points",
+          "pending"
+        ],
+        "title": "HomeUsualWeek",
+        "type": "object"
+      },
+      "HomeWeek": {
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "through": {
+            "format": "date",
+            "title": "Through",
+            "type": "string"
+          },
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "distance_m": {
+            "title": "Distance M",
+            "type": "number"
+          },
+          "moving_s": {
+            "title": "Moving S",
+            "type": "integer"
+          },
+          "load_points": {
+            "title": "Load Points",
+            "type": "number"
+          },
+          "sports": {
+            "items": {
+              "$ref": "#/components/schemas/HomeSportWeek"
+            },
+            "title": "Sports",
+            "type": "array"
+          },
+          "weeks": {
+            "title": "Weeks",
+            "type": "integer"
+          },
+          "weeks_needed": {
+            "title": "Weeks Needed",
+            "type": "integer"
+          },
+          "usual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomeUsualWeek"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "start",
+          "through",
+          "workouts",
+          "pending",
+          "distance_m",
+          "moving_s",
+          "load_points",
+          "sports",
+          "weeks",
+          "weeks_needed",
+          "usual"
+        ],
+        "title": "HomeWeek",
         "type": "object"
       }
     }

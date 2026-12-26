@@ -145,7 +145,7 @@ def records_check(request: HttpRequest) -> RecordsCheck:
         pending=found.freshness.pending, outdated=found.freshness.outdated)
 
 
-def _streak(found: Streak) -> StreakDays:
+def streak_of(found: Streak) -> StreakDays:
     return StreakDays(length=found.length, first_day=found.first_day, last_day=found.last_day)
 
 
@@ -153,8 +153,9 @@ def _streak(found: Streak) -> StreakDays:
 def streaks(request: HttpRequest) -> Streaks:
     found = records_read.streaks(athlete(request), now=clock.now())
     s = found.streaks
-    return Streaks(today=s.today, days_current=_streak(s.days_current), days_longest=_streak(s.days_longest),
-                   weeks_current=_streak(s.weeks_current), weeks_longest=_streak(s.weeks_longest),
+    return Streaks(today=s.today, days_current=streak_of(s.days_current),
+                   days_longest=streak_of(s.days_longest),
+                   weeks_current=streak_of(s.weeks_current), weeks_longest=streak_of(s.weeks_longest),
                    today_counts=s.today_counts, this_week_counts=s.this_week_counts,
                    pending=found.freshness.pending, outdated=found.freshness.outdated)
 

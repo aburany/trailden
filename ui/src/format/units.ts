@@ -113,6 +113,11 @@ export function formatDay(day: Day | null | undefined): string {
   return `${part('weekday')} ${part('day')} ${part('month')} ${part('year')}`
 }
 
+/** The weekday of a server day, in full: "2026-03-05" -> "Thursday". */
+export function weekday(day: Day): string {
+  return new Intl.DateTimeFormat(LOCALE, { timeZone: 'UTC', weekday: 'long' }).format(dayToUtcMs(day))
+}
+
 /** The athlete's clock at a workout's start, from the server's `local_start` ("2026-03-06T23:15:00-05:00"):
  * "23:15". Read from the text, never through a Date in the browser's zone. */
 export function wallClock(localStart: string): string {

@@ -7,6 +7,8 @@
   calendar's six weeks: ``calendar_read``), at most ``RANGE_MAX_DAYS`` days.
 - ``month(athlete, year, month)``: the workouts whose local day is in one calendar month (``between`` of its
   days).
+- ``latest(athlete, count, home=...)``: the newest workouts, in the list's order, and nothing else (Home).
+- ``first_day(athlete, home=...)``: the local day of the first workout, and nothing else (Home).
 - ``detail(athlete, activity_id)``: one workout, with what its file said as an extra, and whether its rows are
   out of date (step 7b: the version recompute's own rule).
 
@@ -40,6 +42,7 @@ page (the years with their counts). Nothing here writes, and nothing is logged.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
@@ -406,3 +409,32 @@ def overview(athlete: Athlete | int) -> Overview:
         found_days = days.days_of(athlete_id, near).values()
         first_day, last_day = min(found_days), max(found_days)
     return Overview(found["count"], first_day, last_day, files["waiting"], files["failed"])
+
+
+def latest(athlete: Athlete | int, count: int, *, home: tzinfo) -> tuple[Workout, ...]:
+    """The newest ``count`` workouts (1 to ``PAGE_MAX``), in ``page``'s order, in one query: without its count
+    of every year. ``home``: the athlete's home zone (``days.home_zone_of``)."""
+    if type(count) is not int or not 1 <= count <= PAGE_MAX:
+        raise ValueError(f"a count is a whole number from 1 to {PAGE_MAX}")
+    rows = _rows(_athlete_id(athlete)).order_by("-start_time", "-id")[:count]
+    return tuple(_workout(activity, home) for activity in rows)
+
+
+def some(athlete: Athlete | int, ids: Sequence[int], *, home: tzinfo) -> dict[int, Workout]:
+    """These workouts (at most ``PAGE_MAX``) by their id, in one query (none without ids). An id he doesn't
+    have is not in the answer. ``home``: the athlete's home zone."""
+    if len(ids) > PAGE_MAX:
+        raise ValueError(f"at most {PAGE_MAX} workouts")
+    if not ids:
+        return {}
+    rows = _rows(_athlete_id(athlete)).filter(pk__in=ids)
+    return {activity.pk: _workout(activity, home) for activity in rows}
+
+
+def first_day(athlete: Athlete | int, *, home: tzinfo) -> date | None:
+    """The local day of the first workout (``overview``'s ``first_day``), in one query; None: none yet."""
+    activities = Activity.objects.of(_athlete_id(athlete))
+    first = activities.order_by("start_time").values("start_time")[:1]
+    near = (activities.annotate(first=Subquery(first)).filter(start_time__lte=F("first") + MARGIN)
+            .values_list("start_time", "utc_offset_min"))
+    return min((local_day(start, offset, home) for start, offset in near), default=None)

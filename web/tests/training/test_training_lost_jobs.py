@@ -26,7 +26,7 @@ from training_helpers import T0, days, ride, run_jobs, store_all
 from trailden_web import jobs as web_jobs
 from trailden_web import lost_jobs
 from trailden_web.core.models import Athlete, WorkerHeartbeat
-from trailden_web.training import fitness, freshness_read, thresholds
+from trailden_web.training import fitness, freshness_read, locks, thresholds
 from trailden_web.training.jobs import (
     PROCESS_TASK,
     RECOMPUTE_FITNESS_TASK,
@@ -334,3 +334,10 @@ def test_a_task_that_runs_twice_changes_nothing(athlete: Athlete, task: str) -> 
         ids["raw_file_id"] = RawFile.objects.of(athlete).earliest("id").pk
     app.tasks[task](**ids)
     assert rows() == before
+
+
+def test_every_advisory_lock_has_a_number_of_its_own() -> None:
+    """Two locks with one number would hold each other up: a job's and the Garmin sync's once had the same."""
+    numbers = [value for name, value in vars(locks).items() if name.endswith("_LOCK")]
+    assert len(numbers) >= 3
+    assert len({*numbers, lost_jobs.JOB_LOCK}) == len(numbers) + 1

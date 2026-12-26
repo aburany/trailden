@@ -37,6 +37,12 @@ export function ask<T>(path: string) {
     request<T>('GET', path, undefined, asPoll(client, queryKey))
 }
 
+/** A question beside a page that stands without its answer (Home's threshold suggestions): in the background from the
+ * first one on, so a server that can't be reached never reloads the page for it. */
+export function askBeside<T>(path: string) {
+  return (): Promise<T> => request<T>('GET', path, undefined, { background: true })
+}
+
 export function fetchFreshness(options: RequestOptions = {}): Promise<Freshness> {
   return request<Freshness>('GET', '/api/v1/freshness', undefined, options)
 }

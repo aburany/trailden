@@ -1,9 +1,10 @@
 // A row of numbers with their names. Adapted from Tailwind Plus, "Stats: simple" (see NOTICE.md): the cells come
 // in as props, Catalyst's palette, and rows that wrap and fill their width (as many cells a row as fit, at least
-// 8.5rem each: two on a phone), so a count that doesn't divide leaves no empty cell.
+// 8.5rem each: two on a phone), so a count that doesn't divide leaves no empty cell. A cell may have a line under
+// its number (`note`: Home's "usually 45").
 import clsx from 'clsx'
 
-export type Stat = { name: string; value: string; key: string }
+export type Stat = { name: string; value: string; key: string; note?: string }
 
 export function Stats({ stats, className, ...data }: { stats: Stat[]; className?: string } & {
   [key: `data-${string}`]: string
@@ -22,6 +23,9 @@ export function Stats({ stats, className, ...data }: { stats: Stat[]; className?
           <dd className="mt-1 truncate text-2xl/8 font-semibold tracking-tight text-zinc-950 tabular-nums dark:text-white">
             {stat.value}
           </dd>
+          {stat.note !== undefined && (
+            <dd data-stat-note="" className="text-sm/6 text-zinc-500 tabular-nums dark:text-zinc-400">{stat.note}</dd>
+          )}
         </div>
       ))}
     </dl>

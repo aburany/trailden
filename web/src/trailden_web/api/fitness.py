@@ -110,13 +110,19 @@ def fitness_chart(request: HttpRequest, first: Day, last: Day,
     if (end - begin).days + 1 > RANGE_DAYS_MAX:
         raise ApiError(422, RANGE_REFUSED, loc=("query", "first"))
     who = athlete(request)
-    found = fitness_read.chart(who, begin, end, [scope.value], today=_today(who))
+    return chart_answer("fitness_chart", scope,
+                        fitness_read.chart(who, begin, end, [scope.value], today=_today(who)))
+
+
+def chart_answer(operation: str, scope: FitnessScope, found: fitness_read.FitnessChart) -> FitnessChart:
+    """The reader's chart of the one ``scope`` as the API says it: this page's answer and Home's
+    (``home.py``), so the two can't say a number in two ways. ``operation``: whose log lines they are."""
     line = found.lines[0]
     # Stored strings the contract no longer names (rows of an older engine) are left out, and logged.
     scopes = [known for s in found.stored_scopes if (known := as_known(FitnessScope, s)) is not None]
-    log_unknown("fitness_chart", "scope", len(found.stored_scopes) - len(scopes))
+    log_unknown(operation, "scope", len(found.stored_scopes) - len(scopes))
     reasons = [None if r is None else as_known(FormReason, r) for r in line.form_reason]
-    log_unknown("fitness_chart", "form reason",
+    log_unknown(operation, "form reason",
                 sum(r is not None and k is None for r, k in zip(line.form_reason, reasons, strict=True)))
     return FitnessChart(
         scope=scope, form_unit=_unit(scope), first=found.first, last=found.last, today=found.today,

@@ -143,7 +143,7 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "records/new", "get"), (API + "records/check", "get"), (API + "streaks", "get"),
                      (API + "totals", "get"),
                      (API + "heatmap", "get"), (API + "heatmap/detail", "post"),
-                     (API + "thresholds", "get"), (API + "thresholds/offers", "get"),
+                     (API + "thresholds", "get"), (API + "thresholds/offers", "get"), (API + "home", "get"),
                      (API + "thresholds/entries", "post"),
                      (API + "thresholds/remove", "post"),
                      (API + "thresholds/accept", "post"), (API + "thresholds/dismiss", "post"),

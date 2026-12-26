@@ -372,7 +372,7 @@ The steps, once:
    the route, which makes cloudflared check the Access token too. It is optional and not needed: the app checks the
    login itself.)
 8. **Try it.** Open `https://trailden.wolfsden.zone` in a browser. Cloudflare asks for your email and sends a code;
-   after that Trailden's home page says who you are. On the NAS, `ops/manage.sh status-report` should now say
+   after that Trailden opens, and its Settings page says who you are. On the NAS, `ops/manage.sh status-report` should now say
    `login_configured: yes` and `tunnel: running`.
 
 Later:

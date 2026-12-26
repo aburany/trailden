@@ -19,28 +19,20 @@ import { Link } from '../catalyst/link'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../catalyst/table'
 import { Text } from '../catalyst/text'
 import { formatDay, percent, pointsOne, type Day } from '../format/units'
+import { fitnessStats, formText } from '../fitnessNumbers'
 import { SPORTS } from '../sport'
 import { Problem } from './Problem'
 
 const WEIGHT_WORDS = (weight: number) => (weight === 1 ? 'in full' : `at ${weight.toLocaleString('en-GB')}`)
 
-function formText(found: FitnessDay, value: number | null | undefined): string {
-  return found.form_unit === 'percent' ? percent(value) : pointsOne(value)
-}
-
 function numbers(found: FitnessDay): Stat[] {
-  const stats: Stat[] = [
+  return [
     { key: 'load', name: 'Load', value: pointsOne(found.load?.value) },
-    { key: 'fitness', name: 'Fitness', value: pointsOne(found.fitness?.value) },
-    { key: 'fatigue', name: 'Fatigue', value: pointsOne(found.fatigue?.value) },
-    { key: 'form', name: 'Form', value: found.form?.value == null ? 'none' : formText(found, found.form.value) },
+    ...fitnessStats({
+      unit: found.form_unit, fitness: found.fitness?.value, fatigue: found.fatigue?.value, form: found.form?.value,
+      usual: found.usual === null ? undefined : found.usual.value,
+    }),
   ]
-  if (found.usual !== null) {
-    stats.push({ key: 'usual', name: 'Usual level of form', value: found.usual.value === null ? 'none' : percent(found.usual.value) })
-  } else if (found.form_unit === 'points') {
-    stats.push({ key: 'usual', name: 'Usual level of form', value: '0' })
-  }
-  return stats
 }
 
 /** Why a day's workouts don't add up to its number, by the answer's state. */
@@ -132,7 +124,7 @@ function FormAndUsual({ found, sport }: { found: FitnessDay; sport: string | nul
   const usual = found.usual
   return (
     <section className="mt-8" aria-labelledby="day-form">
-      <Subheading id="day-form">Form: {form?.value == null ? 'none' : formText(found, form.value)}</Subheading>
+      <Subheading id="day-form">Form: {form?.value == null ? 'none' : formText(found.form_unit, form.value)}</Subheading>
       {form?.explain_en && <Text className="mt-1">{form.explain_en}</Text>}
       {form !== null && form.value === null && (
         <Text className="mt-1">No form that day: {sport ?? 'the'} fitness is under {floorText(found.form_floor)}, too little to give one.</Text>

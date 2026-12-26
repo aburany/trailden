@@ -9,6 +9,8 @@
   athlete's local today.
 - ``totals(athlete, period, first, last, scope="all")``: the totals of the weeks, months or years from the
   one holding ``first`` to the one holding ``last``, for all sports or one (``sport:<family>``).
+- ``records_since(athlete, since)``: today's all-time records set on ``since`` or later, each with the record
+  it took the place of (Home).
 - For the records page (step 7c): ``records_by_family(athlete, year=None)`` (every family's records in one
   read), ``record_years(athlete)`` (which families have entries, all-time and in which years), ``is_new``
   (the rule of ``new_entries``, for one entry) and ``last_periods`` (the first days of the last weeks, months
@@ -319,6 +321,70 @@ def new_entries(athlete: Athlete | int, since: datetime | None = None, *, limit:
                               r.entry.period != PERIOD_ALL, r.entry.period,
                               effort_order(r.entry.family, r.entry.effort)))
     return NewRecords(since, tuple(found), freshness(athlete_id))
+
+
+@dataclass(frozen=True)
+class SetRecord:
+    """An all-time record (rank 1 now) and the one it took the place of."""
+
+    record: Record
+    # The best of the same list among the workouts that started earlier; None: the first of its list.
+    before: Record | None
+    # The two numbers they are compared on, like with like (``compared_values``): the record's, the earlier
+    # one's. None: no earlier one, or no verdict (a pool swim from its lengths against the watch's distance,
+    # without a race clock).
+    compared: tuple[float, float] | None
+
+
+def records_since(athlete: Athlete | int, since: date) -> tuple[SetRecord, ...]:
+    """The all-time records of today (the records page's first of each list) whose workout's local day is
+    ``since`` or later, newest day first, then by sport and in ``effort_order``. Two or three queries whatever
+    the history: today's records of those days; every all-time entry of the same lists; and, for a pool swim's
+    times, how the two workouts' distances were measured.
+
+    The record before is among the stored entries: the best of the workouts before a record was itself in the
+    best three when it was done."""
+    athlete_id = _athlete_id(athlete)
+    entries = _current(athlete_id).filter(period=PERIOD_ALL)
+    now = [record_of(row) for row in entries.filter(rank_now=1, day__gte=since)]
+    if not now:
+        return ()
+    lists = {(r.entry.family, r.entry.effort): r for r in now}
+    before: dict[tuple[str, str], Achievement] = {}
+    for row in (entries.filter(family__in=sorted({family for family, _ in lists}),
+                               effort__in=sorted({effort for _, effort in lists}))
+                .order_by("rank_now", "start", "key")):
+        holder = lists.get((row.family, row.effort))
+        if holder is not None and row.start < holder.entry.start:
+            before.setdefault((row.family, row.effort), row)
+    pairs = [(r, before.get((r.entry.family, r.entry.effort))) for r in now]
+    # Only a pool swim's times have two clocks: how each of the two was measured decides what is compared.
+    swims = {pk for r, row in pairs if row is not None and _has_clocks(r.entry)
+             for pk in (r.activity_id, row.activity_id) if pk is not None}
+    kinds = {} if not swims else {
+        pk: _kind(data) for pk, data in BestEffort.objects.of(athlete_id)
+        .filter(activity_id__in=sorted(swims)).values_list("activity_id", "data")}
+
+    def compared(record: Record, row: Achievement | None) -> tuple[float, float] | None:
+        if row is None:
+            return None
+        if not _has_clocks(record.entry):
+            return record.entry.value, row.value
+        mine, other = kinds.get(record.activity_id), kinds.get(row.activity_id or 0)
+        return compared_values(
+            (None if mine is None else mine.lengths, record.entry.value, record.entry.race_s),
+            (None if other is None else other.lengths, row.value, row.race_s))
+
+    found = [SetRecord(r, None if row is None else record_of(row), compared(r, row)) for r, row in pairs]
+    return tuple(sorted(found, key=lambda one: (
+        -one.record.entry.day.toordinal(), FAMILIES.index(one.record.entry.family)
+        if one.record.entry.family in FAMILIES else len(FAMILIES),
+        effort_order(one.record.entry.family, one.record.entry.effort))))
+
+
+def _has_clocks(entry: RecordEntry) -> bool:
+    """A swim's time over a distance: the one entry that can have two clocks (``Achievement.race_s``)."""
+    return entry.family == "swim" and effort_kind(entry.effort) == KIND_DISTANCE
 
 
 # ------------------------------------------------------------------ the check of the records

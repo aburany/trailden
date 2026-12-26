@@ -8,7 +8,7 @@
 // workout.ts), so the frame says "updating" and asks every page's data again when it is done.
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ApiError, request } from './client'
-import { FRESHNESS, ask, type Freshness } from './freshness'
+import { FRESHNESS, ask, askBeside, type Freshness } from './freshness'
 import type { components } from './openapi'
 
 export type Thresholds = components['schemas']['Thresholds']
@@ -42,6 +42,15 @@ export function useThresholds() {
 
 export function useThresholdOffers(offers: ThresholdOffers) {
   return useQuery(thresholdOffersQuery(offers))
+}
+
+/** The open suggestions, for Home's note: asked once Home shows its answer (`enabled`), beside the page. The
+ * Thresholds page holds the same answer. */
+export function useOpenOffersBeside(enabled: boolean) {
+  return useQuery({
+    queryKey: [THRESHOLD_OFFERS, 'open'], enabled, retry: false,
+    queryFn: askBeside<ThresholdOfferList>('/api/v1/thresholds/offers?offers=open'),
+  })
 }
 
 /** A change of the thresholds. Accept: one suggestion, or a threshold heart rate with the max it needs. */
