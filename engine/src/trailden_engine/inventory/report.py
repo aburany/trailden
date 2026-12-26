@@ -2,7 +2,8 @@
 
 Both renderings come from the same data, and the data holds only whole numbers, fixed words, masked path
 patterns, CSV column names that are generic words (in a header the structure rules confirmed), JSON keys that
-are generic words and Garmin's own FIT message and field names. Nothing else can get into a report.
+are generic words, Garmin's own FIT message and field names, and pieces of EDF labels that are on a fixed list
+(``edfwords.py``). Nothing else can get into a report.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import textwrap
 from dataclasses import asdict, dataclass, field
 
 LINE_WIDTH = 100
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 # The text report is cut to what can be pasted; the data (and the saved JSON) hold everything.
 TEXT_PATTERNS = 150
 TEXT_GROUPS = 60
@@ -22,7 +23,7 @@ TEXT_JSON_PATHS = 200
 @dataclass
 class ArchiveFacts:
     number: int
-    size_mb: int
+    size_mb: int  # rounded up to 1, 10, 100... when the ZIP holds a ResMed card, like every size then
     files: int
     folders: int
     unpacked_mb: int
@@ -130,6 +131,82 @@ class JsonGroup:
 
 
 @dataclass
+class EdfSignalRow:
+    position: int  # in the file, from 1
+    label: str
+    unit: str
+    rate: str
+    # What the header's ranges allow, never the ranges: "same" in every file, "differs" between files (they
+    # may be measured values), or "not_usable" in some file.
+    ranges: str
+
+
+@dataclass
+class EdfLayout:
+    files: int
+    variant: str
+    record_length: str
+    signals: list[EdfSignalRow]
+
+
+@dataclass
+class EdfEventText:
+    text: str  # from our list
+    with_a_length: str  # all, some or none of them
+
+
+@dataclass
+class EdfKind:
+    """The EDF files of one kind (the last part of their name). "all", "some" and "none" are used where a
+    number could tell something about a night."""
+
+    kind: str
+    files: int
+    crc_beside: str
+    read: int = 0
+    not_read: dict[str, int] = field(default_factory=dict)  # our error code -> files
+    records: dict[str, int] = field(default_factory=dict)  # a range of records -> files
+    data_length: dict[str, int] = field(default_factory=dict)  # against what the header says -> files
+    start_as_in_name: str = "-"
+    edf_plus_recording_field: str = "-"
+    same_start_as_a_flow_file: str = "-"
+    oximeter_values_change: str = "-"
+    event_texts: list[EdfEventText] = field(default_factory=list)
+    other_event_texts: str = "0"  # different ones, as a range
+    files_with_odd_notes: int = 0
+    files_with_notes_cut: int = 0
+    layouts: list[EdfLayout] = field(default_factory=list)
+    files_of_more_layouts: int = 0
+
+
+@dataclass
+class KindsRow:
+    kinds: list[str]  # the kinds of EDF file a night's folder holds
+    folders: int
+
+
+@dataclass
+class CardReport:
+    """The layout of a ResMed machine's SD card."""
+
+    cards: int  # places in the ZIP that look like the card's top folder
+    top_level_depth: int  # folders above it in the ZIP (the deepest one)
+    night_folders: int
+    span: str  # first to last night, as a range
+    nights: list[KindsRow]
+    several_files_of_a_kind: str  # folders with more than one file of the same kind
+    file_names_as_expected: str
+    file_date_is_folder_date: str
+    file_date_is_next_day: str
+    other_folders_in_datalog: int
+    files_in_datalog_itself: int
+    files_deeper_than_a_night: int
+    top_level: dict[str, int]  # known names -> files
+    other_top_level_files: int
+    other_top_level_folders: int
+
+
+@dataclass
 class Duplicates:
     groups: int = 0  # contents that exist more than once
     extra_files: int = 0  # files beyond the first of each
@@ -151,6 +228,8 @@ class Inventory:
     problems: dict[str, int]
     csv_files_over_group_cap: int = 0  # CSV files of shapes beyond the cap on groups: counted, not listed
     json_files_over_group_cap: int = 0
+    card: CardReport | None = None  # None: no folder looks like a ResMed card
+    edf: list[EdfKind] = field(default_factory=list)
     format_version: int = FORMAT_VERSION
 
     def to_json(self) -> str:
@@ -205,7 +284,9 @@ def _n(value: int) -> str:
     return f"{value:,}"
 
 
-def _mb(size_mb: int, files: int = 1) -> str:
+def _mb(size_mb: int, files: int = 1, *, rounded: bool = False) -> str:
+    if rounded:
+        return f"up to {_n(size_mb)} MB"
     return "<1 MB" if size_mb == 0 and files else f"{_n(size_mb)} MB"
 
 
@@ -223,9 +304,13 @@ def render_text(inventory: Inventory) -> str:
              "and JSON keys that are made only of generic English words from a fixed list (a header that is "
              "not confirmed, and any other word, shows as <cell N-M chars> or <key>).")
     text.add()
-    text.add(f"archive #{archive.number}, {_mb(archive.size_mb)}, {_n(archive.files)} files")
-    text.add(f"{_n(archive.files)} files in {_n(archive.folders)} folders, {_mb(archive.unpacked_mb)} "
-             "unpacked", indent=2)
+    rounded = inventory.card is not None
+    text.add(f"archive #{archive.number}, {_mb(archive.size_mb, rounded=rounded)}, {_n(archive.files)} files")
+    text.add(f"{_n(archive.files)} files in {_n(archive.folders)} folders, "
+             f"{_mb(archive.unpacked_mb, rounded=rounded)} unpacked", indent=2)
+    if rounded:
+        text.add("sizes are rounded up to 1, 10, 100, 1,000... MB: the size of a card's files tells how long "
+                 "it was used", indent=2)
     if archive.members is not None:
         ratio = f"{_n(archive.highest_ratio)}x" if archive.highest_ratio else "none over 64 KB"
         text.add(f"zip members seen: {_n(archive.members)}; zips inside the zip: "
@@ -245,10 +330,15 @@ def render_text(inventory: Inventory) -> str:
 
     text.heading("File types")
     for kind in inventory.types:
-        text.add(f"{kind.ending:<12} {_n(kind.files):>9} files  {_mb(kind.size_mb, kind.files):>9}", indent=2)
+        text.add(f"{kind.ending:<12} {_n(kind.files):>9} files  "
+                 f"{_mb(kind.size_mb, kind.files, rounded=rounded):>9}", indent=2)
     if inventory.other_files_look_like:
         text.add("files with no known ending look like: " + _codes(inventory.other_files_look_like), indent=2)
 
+    if inventory.card is not None:
+        _render_card(text, inventory.card)
+    if inventory.edf:
+        _render_edf(text, inventory.edf)
     _render_fit(text, inventory.fit)
     _render_xml(text, "GPX", inventory.gpx)
     _render_xml(text, "TCX", inventory.tcx)
@@ -264,6 +354,70 @@ def render_text(inventory: Inventory) -> str:
         text.heading("Files that could not be looked into (our codes, number of files)")
         text.add(_codes(inventory.problems), indent=2)
     return "\n".join(text.lines) + "\n"
+
+
+def _render_card(text: _Text, card: CardReport) -> None:
+    text.heading("ResMed card (the layout, no dates)")
+    text.add(f"places in the ZIP that look like a card: {_n(card.cards)}; folders above it: "
+             f"{_n(card.top_level_depth)}", indent=2)
+    text.add(f"DATALOG: {_n(card.night_folders)} folders named by a date; from the first to the last: "
+             f"{card.span}", indent=2)
+    if card.nights:
+        text.add("kinds of EDF file in a date's folder:", indent=2)
+        for row in card.nights:
+            text.add(f"{' + '.join(row.kinds) or 'none'}: {_n(row.folders)} folders", indent=4)
+        text.add(f"folders with several files of one kind: {card.several_files_of_a_kind}", indent=2)
+        text.add(f"file names are <8 digits>_<6 digits>_<kind>: {card.file_names_as_expected}; their date is "
+                 f"the folder's: {card.file_date_is_folder_date}, the day after: "
+                 f"{card.file_date_is_next_day}", indent=2)
+    text.add(f"in DATALOG besides: {_n(card.other_folders_in_datalog)} folders with another name, "
+             f"{_n(card.files_in_datalog_itself)} files in no folder, "
+             f"{_n(card.files_deeper_than_a_night)} files deeper down", indent=2)
+    known = ", ".join(f"{name} x{_n(count)}" for name, count in card.top_level.items())
+    text.add(f"beside DATALOG: {known or 'nothing we know'}; other files {_n(card.other_top_level_files)}, "
+             f"other folders {_n(card.other_top_level_folders)}", indent=2)
+
+
+def _render_edf(text: _Text, kinds: list[EdfKind]) -> None:
+    text.heading("EDF files (by kind)")
+    text.add("a label is shown when it is made of words from a fixed list, else <word> or <label N-M chars>; "
+             "all, some or none stand where a number could say something about a night", indent=2)
+    for kind in kinds:
+        text.add(f"{kind.kind}: {_n(kind.files)} files; read {_n(kind.read)}, not read "
+                 f"{_n(kind.files - kind.read)}; a .crc beside it: {kind.crc_beside}", indent=2)
+        if kind.not_read:
+            text.add("not read, by our code: " + _codes(kind.not_read), indent=4)
+        if not kind.read:
+            continue
+        records = ", ".join(f"{name} (x{_n(count)})" for name, count in kind.records.items())
+        text.add(f"records in a file: {records}; data against the header: {_codes(kind.data_length)}",
+                 indent=4)
+        shares = [f"{what}: {share}" for what, share in (
+            ("start in the header as in the name", kind.start_as_in_name),
+            ("recording field in EDF+ form", kind.edf_plus_recording_field),
+            ("same start in the name as a BRP file", kind.same_start_as_a_flow_file),
+            ("files whose oximeter signals change", kind.oximeter_values_change)) if share != "-"]
+        text.add("; ".join(shares), indent=4)
+        if kind.event_texts or kind.other_event_texts != "0" or kind.files_with_odd_notes \
+                or kind.files_with_notes_cut:
+            known = ", ".join(f"{event.text} ({event.with_a_length})" for event in kind.event_texts)
+            text.add(f"event texts we know (how many have a length): {known or 'none'}; different other "
+                     f"texts: {kind.other_event_texts}", indent=4)
+            if kind.files_with_odd_notes or kind.files_with_notes_cut:
+                text.add(f"files with notes that break the format: {_n(kind.files_with_odd_notes)}; with "
+                         f"more notes than are read: {_n(kind.files_with_notes_cut)}", indent=4)
+        for layout in kind.layouts:
+            text.add(f"{_n(layout.files)} files: {layout.variant}, record of {layout.record_length}, "
+                     f"{_n(len(layout.signals))} signals (ranges the same in every file, unless said):",
+                     indent=4)
+            text.add_list([_signal_text(row) for row in layout.signals], indent=6, separator=" | ")
+        if kind.files_of_more_layouts:
+            text.add(f"... and {_n(kind.files_of_more_layouts)} files of more layouts", indent=4)
+
+
+def _signal_text(row: EdfSignalRow) -> str:
+    ranges = {"same": "", "differs": ", ranges differ", "not_usable": ", ranges not usable"}[row.ranges]
+    return f"{row.position}:{row.label} [{row.unit}, {row.rate}{ranges}]"
 
 
 def _render_fit(text: _Text, fit: FitReport) -> None:

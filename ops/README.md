@@ -16,7 +16,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `set-secret.sh withings` | Asks for the client id and the client secret of your Withings developer app (both hidden), stores both or neither, and restarts the web app and the worker. Not while an update or a setup runs, like the Garmin key. See "Weight from Withings". |
 | `set-config.sh access` | Asks for your Cloudflare team name, the Access application's AUD tag and your email (not secret, so they show as you type; nothing is printed back), checks them with the app's own rules, saves them in `app.env` and restarts the web app. |
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
-| `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
+| `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin, or a ZIP of the ResMed card) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
 | `import.sh` | Imports your export ZIPs (Strava's and Garmin's). `strava N --dry-run`, `garmin N --dry-run` and `both --strava N --garmin M --dry-run` are **dry runs**: they write nothing and print counts and fixed codes only (safe to paste). `both --strava N --garmin M --import-for-real` is **the real import of both exports together** (a backup of the database first, then the import, a wait for the worker and the merge's check). One export alone is never imported for real. Without an argument it lists the inbox. See "Importing an export". |
 | `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"). No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
@@ -831,6 +831,37 @@ export** (each says what it should print):
    ```
    journalctl -u trailden-inventory -n 50 --no-pager | grep -E 'Started|/srv/training/inbox'
    ```
+
+## Describing the ResMed card
+
+The same command says how the SD card of the AirSense is laid out, so that its importer can be built on the real thing. The
+report holds no serial number, date, time, measured value or name. It does say how many nights are on the card, which
+kinds of event occur (not how many), and whether an oximeter was attached.
+
+On the PC (Windows):
+
+1. Take the card out of the machine while it is not running (in the daytime). **Slide the card's lock tab to LOCK first**, then
+   put it into the PC: Windows can't write to it now. (A microSD card: the tab is on its adapter.)
+2. If Windows offers to **format** the card or to **scan and fix** it: no, close the window.
+3. Make a new folder on the desktop, called `card`. Open the card, press Ctrl+A, Ctrl+C, and paste into that folder.
+4. Right-click the folder `card`: **Compress to ZIP file** (Windows 10: Send to, Compressed (zipped) folder).
+5. Eject the card, **slide the lock tab back** (the machine can't record on a locked card) and put it back into the
+   machine, the same day.
+6. Copy `card.zip` into the **training-inbox** share. Then delete the folder and the ZIP from the desktop and empty the
+   recycle bin.
+
+In the container, as root, from `/opt/training/app`:
+
+```
+ops/inventory.sh             # the list: find the number of card.zip
+ops/inventory.sh 1           # with that number
+```
+
+**Paste the report**, from `TRAILDEN INVENTORY` to the end, and not the list. Then delete the unpacked files (the script prints the
+`rm -r` line) and keep `card.zip` in the inbox: the importer will want it.
+
+If a step fails, paste the lines it printed; they hold no values either. The limits are the exports' (step 4 above) and far
+above what a card holds.
 
 ## Importing an export
 

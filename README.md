@@ -40,7 +40,9 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   (`ops/restore.sh`); see `ops/README.md`, "Updates", "Backups" and "After a disaster".
 - The archive inventory (step 4) is built: `ops/inventory.sh` unpacks one Strava or Garmin export ZIP on the NAS and
   makes a report of what is in it without any personal value, to paste into the chat before the importers are written
-  (`engine/README.md`, "Archives and the inventory"; `ops/README.md`, "Describing an export").
+  (`engine/README.md`, "Archives and the inventory"; `ops/README.md`, "Describing an export"). It also describes the SD
+  card of a ResMed breathing machine, as one ZIP (`ops/README.md`, "Describing the ResMed card"): the first step of the
+  sleep import. There is no importer for it yet.
 - Step 5a (engine only) is built: training load per sport on one scale (one hour at threshold = 100 points), the
   thresholds found from my own data with a history, and the cleaning and curves they need. Which method counts
   for the points of one sport is an open question, kept as an input (`engine/README.md`, "Load and thresholds").

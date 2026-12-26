@@ -484,7 +484,7 @@ def test_the_text_is_short_lines_and_the_json_says_the_same(strava: Described, g
         assert max(len(line) for line in lines) <= LINE_WIDTH
         document = json.loads(described.json_text)
         assert document["archive"]["files"] == described.inventory.archive.files
-        assert document["format_version"] == 2
+        assert document["format_version"] == 3
         assert len(document["patterns"]) == len(described.inventory.patterns)
         assert described.text.startswith("TRAILDEN INVENTORY")
     assert "archive #1, <1 MB, 15 files" in strava.text

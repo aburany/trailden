@@ -379,7 +379,7 @@ stays the inventory's archive (its tests count it exactly).
 Sections of the report: the archive (size, files, nested ZIPs, highest compression); **path patterns** with counts; file
 types (count and size in MB); **FIT** (see below); GPX and TCX (counts, how many the engine reads, the rest by our
 error code); **CSV** and **JSON** by name pattern and shape; what files with no known ending look like (fit, gzip, zip,
-xml, json, text, binary); duplicates (sha256 after gunzip, so `x.fit` and `x.fit.gz` match; only the number of groups
+xml, json, text, binary); a ResMed card and its EDF files, if there are any (see below); duplicates (sha256 after gunzip, so `x.fit` and `x.fit.gz` match; only the number of groups
 and extra copies); and the files that could not be looked into, by our code. One bad file is counted and the run goes
 on. The text report has lines of at most 100 characters. It is cut to what can be pasted (150 patterns, 60 CSV and 60
 JSON groups, 200 key paths per JSON group, each saying how many were left out); the data and the saved `.json` file
@@ -519,6 +519,57 @@ device's product text (`garmin_product`), which the count does not use, and
 public samples). How many sessions were on foot, on the bike or in the water is therefore not in the report; showing it
 would be a decision of its own.
 
+**A ResMed card** (session 2.9: the AirSense's SD card as one ZIP). `inventory/cardscan.py` describes it, `readers/edf.py`
+reads its files, `inventory/edfwords.py` holds the words that may show. Two sections are added to the report, only when
+there is something to say: "ResMed card" when a folder holds a `DATALOG` folder or a `STR.edf` (at any depth, so a
+folder above the card is fine), and "EDF files" when there is any `.edf`. An export of Strava or Garmin reads as before.
+
+- *The card:* how many folders in `DATALOG` are named by a date and roughly how far apart the first and last are ("up to a
+  month"); which kinds of file (`BRP`, `PLD`, `SA2`, `SAD`, `EVE`, `CSL`, `AEV`) those folders hold, per combination;
+  whether names are `<8 digits>_<6 digits>_<kind>` and carry the folder's date or the next day's; what lies beside
+  `DATALOG` (`STR`, `Identification`, `JOURNAL`, `SETTINGS/`). Anything else is counted as "other" or "another kind".
+- *Each kind of EDF file:* how many are read, and the rest by our code; whether a `.crc` lies beside them; the layouts (record
+  length, and each signal's label, unit and rate); whether the data is as long as the header says; whether the header's
+  start is the name's; which event texts of our list occur, and whether they have a length.
+
+**What it leaves out, and why.** This is therapy data, so a number is shown only when it can't say anything about a night:
+
+- Never read into the report: the patient and recording fields, dates and times, samples, the summary's values.
+- The number of records in a file times its record length is how long the machine ran: shown as a range (`100-999`). A
+  record length, a rate or a number of samples is shown only when it is one of a few usual ones (60 s, 1 day, 25 Hz), else
+  "an unusual length": in an odd file it could be the length of a night.
+- For the same reason **every size in the report of a card is rounded up** to 1, 10, 100... MB: the exact size, the number
+  of nights and the rates would give the hours of use a night.
+- How many events there were is not said (it is close to the events per hour), only which texts occur. A text that is not
+  on our list is counted among the "different other texts" (a range).
+- Where a number would say something about some nights, the report says "all", "some" or "none".
+- The header's ranges are not shown, only whether they can be used and whether they are the same in every file: a program
+  may write the lowest and highest measured value there.
+- What the counts still tell, because the layout needs them: the number of nights on the card, of files per kind (more
+  flow files than nights: the mask was off in between), and whether an oximeter was attached on all, some or no nights.
+
+**Labels.** A label is free text in the file, so it is never shown because it "looks like one". It is split at punctuation
+and case changes, and only pieces on a fixed list are shown (`MaskPress.95`, `S.AS.MinPress`); any other piece is
+`<word>`, a number `<n>`, apart from the percentiles and sample times on the list (`5`, `50`, `70`, `95`, `40ms`, `2s`...).
+At least one piece must be a word of a breathing machine (`press`, `leak`, `epap`: `LABEL_STRONG`); the short and everyday
+ones (`s`, `as`, `max`, `on`: `LABEL_WEAK`) don't count, so a label `Max` or `Max.95` shows as `<label 1-3 chars>`. About
+25 whole labels of the daily summary (`Date`, `AHI`) are listed as they are. **Why nothing personal can pass:** whatever
+is shown is a word of ours, and a test holds the lists against the several hundred names of `test_vocabulary.py`, also for
+two words written together. What still can: a value spelled only with such words (`Press Max`). A label we don't know is
+not personal in itself: its place, unit and rate are shown, so it can be asked for. Units and event texts are whole
+texts from a list, else `<unit 1-3 chars>` and a count.
+
+**The EDF reader** (`readers/edf.py`) will be the importer's. `read_edf(path)` checks the header and counts the whole records from
+the file's real size; `samples(n)` and `blocks((n, m))` give the stored numbers in blocks, `notes()` the notes of EDF+. Its
+failures are `EdfError` with a fixed code (`empty_file`, `file_unreadable`, `too_large`, `edf_not_edf`,
+`edf_header_cut_off`, `edf_header_invalid`, `edf_too_many_signals`, `edf_data_cut_off`). They are apart from
+`EngineError`'s codes, which are workout files' (the web app's database knows that list). The header is not believed:
+its counts and sizes allocate nothing and loop over nothing. A file cut off in its data is read up to its last whole
+record, and `length` says so. Caps: 64 MiB a file, 512 signals, 4 MiB and 200,000 notes; notes and oximeter are each read
+in one pass, however many such signals a header claims. None of its objects shows its content in its `repr`. It does not
+check the `.crc` files: which checksum they hold is not known yet. `testing/cards.py` writes made-up EDF files and
+cards, and one file for each way an EDF file can be wrong (`ODD_FILES`).
+
 **What still passes** (said plainly; review 1-4, A2). The lists cannot know every name, so a value spelled only with list
 words can still be shown:
 
@@ -553,6 +604,8 @@ Strava's and Garmin's own files have real headers and fixed keys, so the likelie
 | a GPX of 61 MB (240,000 points), read by the engine | about 0.5 GB | 4 s |
 | a CSV of 105 MB with 3.2 million rows | 30 MB | 1.5 s |
 | a CSV of 105 MB made of 100 lines of 524,000 cells | 42 MB | 0.7 s |
+| a ResMed card of 2,000 nights, 20,000 small files | 33 MB | 2.7 s |
+| the worst EDF files of up to 62 MB (one sample a record; 512 oximeter signals; notes without end) | 90 MB | 0.6 s |
 | a JSON of 63 MB of records (8 keys each) | 0.36 GB | 2 s |
 | a JSON of 63 MB of empty `{}` or `[]` | 1.7 GB | 3-4 s |
 | a JSON of 63 MB of one-key objects `{"":0}`, or of two-character strings | 2.0 GB, 1.8 GB | 3 s |

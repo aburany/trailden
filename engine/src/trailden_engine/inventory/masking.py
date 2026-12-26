@@ -66,7 +66,7 @@ aggregated aggregator annual acute age
 _ENDINGS = """
 zip gz gzip tar tgz bz2 7z fit gpx tcx csv tsv json jsonl ndjson txt xml html htm pdf md yaml yml log kml
 kmz xlsx xls docx doc jpg jpeg png gif webp heic heif bmp tif tiff svg mp4 mov m4v avi mkv webm mp3 m4a wav
-db sqlite
+db sqlite edf crc
 """.split()  # noqa: SIM905
 
 # Short endings (avi, mov, db, md...) are not words here: they could be someone's initials or name.

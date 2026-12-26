@@ -2,7 +2,7 @@
 
 One bad file never stops the run: it is counted under a fixed code and the walk goes on. Nothing is run or
 imported from the files; FIT, GPX and TCX go through the engine's own readers (with their size limits),
-CSV and JSON are only parsed as text.
+CSV and JSON are only parsed as text; EDF and the layout of a ResMed card are ``cardscan.py``'s.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from trailden_engine.archive import (
     open_binary,
 )
 from trailden_engine.errors import EngineError, ErrorCode
+from trailden_engine.inventory.cardscan import CardScan, rounded_mb
 from trailden_engine.inventory.csvscan import CsvShape, scan_csv
 from trailden_engine.inventory.jsonscan import JsonShape, PathStat, scan_json
 from trailden_engine.inventory.masking import mask_path, pattern_is_safe, safe_ending
@@ -73,6 +74,7 @@ _GPX = {"gpx", "gpx.gz"}
 _TCX = {"tcx", "tcx.gz"}
 _CSV = {"csv", "csv.gz", "tsv", "tsv.gz"}
 _JSON = {"json", "json.gz"}
+_EDF = {"edf"}
 _UNKNOWN = {"(other)", "(none)"}
 _PROFILE_FILE_TYPES = frozenset(str(name) for name in Profile["types"]["file"].values())
 
@@ -157,6 +159,7 @@ class _Collector:
         self.fit_types: dict[str, _FitTypeAgg] = {}
         self.gpx = XmlReport()
         self.tcx = XmlReport()
+        self.card = CardScan()
         self.csv: dict[tuple[str, int, str, tuple[str, ...]], _CsvAgg] = {}
         self.csv_files_over_cap = 0  # CSV files of shapes beyond MAX_CSV_GROUPS: counted, not listed
         self.json: dict[str, _JsonGroups] = {}  # by name pattern, then by shape
@@ -168,6 +171,7 @@ class _Collector:
     def walk(self, root: Path) -> None:
         for directory, names, files in _walk(root, self.problems):
             self.folders += len(names)
+            self.card.folder(directory, names, [name for name, _ in files])
             for name, size in files:
                 parts = (*directory, name)
                 self.file(root.joinpath(*parts), parts, size)
@@ -195,6 +199,8 @@ class _Collector:
                 counted = self.read_csv(path, pattern)
             elif ending in _JSON:
                 counted = self.read_json(path, pattern)
+            elif ending in _EDF:
+                self.card.edf(path, parts[-1])
             elif ending in _UNKNOWN:
                 self.sniff(path)
         except (OSError, MemoryError, RecursionError, ArchiveError, ScanSkip, EngineError) as exc:
@@ -367,9 +373,11 @@ class _Collector:
     def inventory(self, number: int, archive_size: int, unpacked: UnpackResult | None) -> Inventory:
         ranked = sorted(self.patterns.items(), key=lambda pair: (-pair[1], pair[0]))
         copies = [count for count in self.digests.values() if count > 1]
+        card = self.card.card()
+        size_mb = _round_mb if card is None else rounded_mb
         archive = ArchiveFacts(
-            number=number, size_mb=_round_mb(archive_size), files=self.files, folders=self.folders,
-            unpacked_mb=_round_mb(self.total_bytes),
+            number=number, size_mb=size_mb(archive_size), files=self.files, folders=self.folders,
+            unpacked_mb=size_mb(self.total_bytes),
             members=unpacked.members if unpacked else None,
             nested_archives=unpacked.nested_archives if unpacked else None,
             deepest_nesting=unpacked.deepest_nesting if unpacked else None,
@@ -383,7 +391,7 @@ class _Collector:
             engine_version=ENGINE_VERSION,
             archive=archive,
             patterns=[PatternRow(pattern, count) for pattern, count in ranked],
-            types=[TypeRow(ending, files, _round_mb(self.type_bytes[ending]))
+            types=[TypeRow(ending, files, size_mb(self.type_bytes[ending]))
                    for ending, files in sorted(self.type_files.items(),
                                                key=lambda pair: (-pair[1], pair[0]))],
             fit=self._fit_report(),
@@ -396,6 +404,8 @@ class _Collector:
             other_files_look_like=dict(self.looks_like),
             duplicates=Duplicates(groups=len(copies), extra_files=sum(count - 1 for count in copies)),
             problems=dict(self.problems),
+            card=card,
+            edf=self.card.report(),
         )
 
     def _fit_report(self) -> FitReport:

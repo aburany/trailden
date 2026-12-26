@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from ops_helpers import OPS, ROOT, Sandbox, hold_lock_file, stop_holder, write_script
 
-from trailden_engine.testing import archives
+from trailden_engine.testing import archives, cards
 
 # systemd-run as a stand-in that runs the program after the options (every option is --name=value), so the
 # real engine does the work, as the current user, without a sandbox: the options are only recorded.
@@ -220,6 +220,17 @@ def test_a_run_asks_for_the_sandbox_and_saves_the_report(box: Box) -> None:
     for marker in [*MARKERS, "Gravelhawk", "mailzz"]:
         assert marker not in result.stdout, marker
     assert [path.name for path in box.unpacked.iterdir() if path.name.startswith(".")] == []
+
+
+def test_a_card_as_windows_zips_it_is_described_without_a_marker(box: Box) -> None:
+    """A ZIP of a folder "card" with everything on the ResMed card in it (ops/README.md)."""
+    cards.build_card_archive(box.inbox / "card.zip", top="card/")
+    result = box.run("1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "== ResMed card (the layout, no dates) ==" in result.stdout
+    assert "BRP + PLD + SA2 + EVE + CSL: 5 folders" in result.stdout
+    for marker in [*MARKERS, "Gravelhawk", "mailzz", "987650123", "20310715", "15-JUL"]:
+        assert marker not in result.stdout, marker
 
 
 def test_a_refusal_is_shown_in_fixed_words_and_leaves_nothing(box: Box) -> None:
