@@ -24,8 +24,8 @@
       "_jsx-runtime-DApVmHJR.js"
     ]
   },
-  "_dialog-C8TLMoTt.js": {
-    "file": "assets/dialog-C8TLMoTt.js",
+  "_dialog-Bvj71KAH.js": {
+    "file": "assets/dialog-Bvj71KAH.js",
     "name": "dialog",
     "imports": [
       "_Problem-Cqg0lccd.js",
@@ -142,7 +142,7 @@
     ]
   },
   "index.html": {
-    "file": "assets/index-BBuESEq1.js",
+    "file": "assets/index-bpsViFBZ.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -165,7 +165,7 @@
       "src/pages/Thresholds.tsx"
     ],
     "css": [
-      "assets/index-B-3XGdIo.css"
+      "assets/index-D5fWMO46.css"
     ]
   },
   "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs": {
@@ -173,7 +173,7 @@
     "src": "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs"
   },
   "src/chart/FitnessChart.tsx": {
-    "file": "assets/FitnessChart-BeYNrTg4.js",
+    "file": "assets/FitnessChart-DuD2yxoF.js",
     "name": "FitnessChart",
     "src": "src/chart/FitnessChart.tsx",
     "isDynamicEntry": true,
@@ -201,7 +201,7 @@
     ]
   },
   "src/map/HeatmapMap.tsx": {
-    "file": "assets/HeatmapMap-DrV8LfeD.js",
+    "file": "assets/HeatmapMap-BhrBw_Xm.js",
     "name": "HeatmapMap",
     "src": "src/map/HeatmapMap.tsx",
     "isDynamicEntry": true,
@@ -225,7 +225,7 @@
     ]
   },
   "src/pages/Calendar.tsx": {
-    "file": "assets/Calendar-D50myVJR.js",
+    "file": "assets/Calendar-OI1PPIud.js",
     "name": "Calendar",
     "src": "src/pages/Calendar.tsx",
     "isDynamicEntry": true,
@@ -244,7 +244,7 @@
     ]
   },
   "src/pages/Fitness.tsx": {
-    "file": "assets/Fitness-CvkJpPux.js",
+    "file": "assets/Fitness-C_Sr9sr8.js",
     "name": "Fitness",
     "src": "src/pages/Fitness.tsx",
     "isDynamicEntry": true,
@@ -267,7 +267,7 @@
     ]
   },
   "src/pages/Heatmap.tsx": {
-    "file": "assets/Heatmap-IfVIoINX.js",
+    "file": "assets/Heatmap-yPygmAh7.js",
     "name": "Heatmap",
     "src": "src/pages/Heatmap.tsx",
     "isDynamicEntry": true,
@@ -287,7 +287,7 @@
     ]
   },
   "src/pages/Records.tsx": {
-    "file": "assets/Records-CdiBblMc.js",
+    "file": "assets/Records-wkdOAqnF.js",
     "name": "Records",
     "src": "src/pages/Records.tsx",
     "isDynamicEntry": true,
@@ -305,7 +305,7 @@
     ]
   },
   "src/pages/Thresholds.tsx": {
-    "file": "assets/Thresholds-Dq7VGfCb.js",
+    "file": "assets/Thresholds-BJRntIM2.js",
     "name": "Thresholds",
     "src": "src/pages/Thresholds.tsx",
     "isDynamicEntry": true,
@@ -317,12 +317,12 @@
       "_Problem-Cqg0lccd.js",
       "_heading-hHLb6g0X.js",
       "_units-BFmHy8qv.js",
-      "_dialog-C8TLMoTt.js",
+      "_dialog-Bvj71KAH.js",
       "_fieldset-IOIDbSG7.js"
     ]
   },
   "src/pages/Workout.tsx": {
-    "file": "assets/Workout-DQCYi-P-.js",
+    "file": "assets/Workout-CGkGd9E1.js",
     "name": "Workout",
     "src": "src/pages/Workout.tsx",
     "isDynamicEntry": true,
@@ -337,7 +337,7 @@
       "_fieldset-IOIDbSG7.js",
       "_heading-hHLb6g0X.js",
       "_units-BFmHy8qv.js",
-      "_dialog-C8TLMoTt.js",
+      "_dialog-Bvj71KAH.js",
       "_select-i8K-QjxA.js"
     ],
     "dynamicImports": [
@@ -346,7 +346,7 @@
     ]
   },
   "src/pages/Workouts.tsx": {
-    "file": "assets/Workouts-CiZMZQ_4.js",
+    "file": "assets/Workouts-DobmFe3n.js",
     "name": "Workouts",
     "src": "src/pages/Workouts.tsx",
     "isDynamicEntry": true,
