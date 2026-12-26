@@ -688,6 +688,9 @@ def withings(athlete: Athlete, state: str) -> None:
                        counts={"new": 2, "changed": 1, "doubtful": 1})
     if state == "running":
         row.started_at = now
+    elif state == "overdue":  # its job fails before the fetch begins: "ok" is all the row knows
+        row.last_run_at = row.last_ok_at = now - timedelta(days=2)
+        row.next_at = now - timedelta(days=2) + timedelta(hours=6)
     elif state in ("waiting", "refused"):
         row.result = {"waiting": "rate_limited", "refused": "token_rejected"}[state]
         row.hold_until = row.next_at

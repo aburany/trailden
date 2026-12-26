@@ -51,6 +51,8 @@ STATE_LIVES = timedelta(minutes=10)
 ASK_AGAIN = timedelta(minutes=5)
 RUN_AT_MOST = timedelta(minutes=5)
 FAILING_AFTER = timedelta(days=1)
+# Further away than any wait we ever write (Withings' own: a week at most): a clock that was wrong once.
+TOO_FAR = timedelta(days=8)
 
 
 class Refusal(StrEnum):
@@ -313,14 +315,22 @@ def _past(moment: datetime | None, now: datetime) -> datetime | None:
     return moment if moment is not None and moment <= now else None
 
 
-def _fails(since: datetime | None, now: datetime) -> bool:
-    return since is not None and now - since >= FAILING_AFTER
+def _fails(row: WithingsLink, now: datetime) -> bool:
+    """For a connection. A fetch says how it went, but a job that fails before its fetch says nothing (and
+    ``lost_jobs`` clears its failed jobs): so a fetch that is overdue for a day counts as a failure too."""
+    if row.failing_since is not None and now - row.failing_since >= FAILING_AFTER:
+        return True
+    waits = [moment for moment in (row.next_at, row.hold_until)
+             if moment is not None and moment <= now + TOO_FAR]
+    due = max(waits) if waits else row.last_run_at
+    return due is not None and now - due > FAILING_AFTER
 
 
 def failing(athlete_id: int, now: datetime) -> bool:
-    """He is connected, and no fetch has gone well for a day or more. One query."""
-    return WithingsLink.objects.of(athlete_id).exclude(mark="").filter(
-        failing_since__lte=now - FAILING_AFTER).exists()
+    """He is connected, and no fetch has gone well for a day or more, or one is overdue for that long. One
+    query."""
+    row = WithingsLink.objects.of(athlete_id).exclude(mark="").first()
+    return row is not None and _fails(row, now)
 
 
 def state_of(athlete: Athlete, now: datetime) -> LinkState:
@@ -342,7 +352,8 @@ def state_of(athlete: Athlete, now: datetime) -> LinkState:
 
 @dataclass(frozen=True)
 class LinkReading:
-    """For the status page and the report: the connection whose last good fetch is the oldest."""
+    """For the status page and the report: the connection that fails, or else the one whose last good fetch is
+    the oldest."""
 
     connected: int
     last_run_at: datetime | None = None
@@ -355,10 +366,10 @@ def status(now: datetime) -> LinkReading:
     rows = list(WithingsLink.objects.exclude(mark="").order_by("pk"))
     if not rows:
         return LinkReading(connected=0)
-    row = min(rows, key=lambda one: one.failing_since or now)
+    row = min(rows, key=lambda one: (not _fails(one, now), one.failing_since or now))
     # A fetch that goes on is on record as cut off until it ends.
     result = WITHINGS_RUNNING if is_running(row, now) else row.result
     return LinkReading(connected=len(rows), last_run_at=_past(row.last_run_at, now),
                        result=result if result in WITHINGS_RESULTS else "",
                        counts=known_counts(row.counts),
-                       failing=_fails(row.failing_since, now))
+                       failing=_fails(row, now))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import os
 import stat
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,10 @@ from procrastinate.contrib.django import app
 from training_helpers import T0, days, queued, ride, run, run_jobs, store_all, store_and_process
 
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, files, jobs, store, thresholds
+from trailden_web.training import batches, files, jobs, locks, processing, store, thresholds
 from trailden_web.training.codes import BatchStatus, ConnectionKind
 from trailden_web.training.jobs import PROCESS_TASK
+from trailden_web.training.management.commands import sweep_files
 from trailden_web.training.models import (
     Activity,
     ActivityCurves,
@@ -198,6 +200,98 @@ def test_a_file_a_crash_left_behind_is_swept_and_the_others_stay(athlete: Athlet
     assert files.absolute(orphan).exists()
     call_command("sweep_files", "--minutes", "0")
     assert stored_files(data_dir) == kept
+
+
+@pytest.mark.django_db
+def test_a_file_stored_while_the_sweep_runs_stays_whatever_the_minutes(athlete: Athlete,
+                                                                      data_dir: Path) -> None:
+    """The sweep reads the names the database knows once, then looks at the disk: a file written before that
+    whose row is saved after it is on the disk and not in that list."""
+    orphan = files.raw_path(athlete.pk, "ab" * 32, "fit", False)
+    files.write_atomic(orphan, b"left by a crash")
+    held: list[bool] = []
+
+    def known_then_one_more(athlete_id: int) -> set[str]:
+        known = sweep_files.referenced(athlete_id)
+        store_and_process(athlete, ride(T0))
+        for path in stored_files(data_dir):  # written before the sweep began; the row came after
+            os.utime(path, (1_000_000_000, 1_000_000_000))
+        return known
+
+    def named(athlete_id: int, relative: str) -> bool:
+        key = locks.file_key(athlete_id, relative.rsplit("/", 1)[1][:64]) & 0xFFFF_FFFF
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = %s "
+                           "AND objid = %s AND granted", [locks.FILE_LOCK, key])
+            held.append(cursor.fetchone() == (1,))
+        return sweep_files.named(athlete_id, relative)
+
+    removed = files.sweep(known_then_one_more, named, timedelta(0))
+    raw = RawFile.objects.of(athlete).get()
+    assert raw.stored_path is not None
+    assert files.exists(raw.stored_path)
+    assert files.exists(Activity.objects.of(athlete).get().streams_path)
+    assert not files.exists(orphan)
+    assert removed == 1  # the orphan alone
+    assert held == [True, True, True]  # each one asked for again under its own lock: its writer is done
+    assert len(stored_files(data_dir)) == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("packed", [False, True])
+def test_a_stored_file_gone_from_the_disk_comes_back_when_it_is_imported_again(athlete: Athlete,
+                                                                              packed: bool) -> None:
+    data = ride(T0)
+    store_and_process(athlete, data)
+    raw = RawFile.objects.of(athlete).get()
+    assert raw.stored_path is not None
+    files.remove(raw.stored_path)
+    again = gzip.compress(data) if packed else data
+    _, (outcome,) = store_all(athlete, again)
+    assert (outcome.result, outcome.raw_file_id) == ("duplicate", raw.pk)
+    raw.refresh_from_db()
+    assert raw.stored_path is not None
+    assert files.read_bytes(raw.stored_path, 10**7) == again  # as it came now, under the name that says so
+    assert (raw.gzipped, raw.stored_path.endswith(".gz"), raw.size_bytes) == (packed, packed, len(again))
+    assert raw.status == "processed"
+    assert queued() == []  # its workout has all it needs
+
+
+@pytest.mark.django_db
+def test_a_file_marked_as_gone_is_read_once_it_is_back(athlete: Athlete) -> None:
+    data = ride(T0)
+    store_all(athlete, data)
+    raw = RawFile.objects.of(athlete).get()
+    assert raw.stored_path is not None
+    files.remove(raw.stored_path)
+    run_jobs()
+    raw.refresh_from_db()
+    assert (raw.status, raw.error_code) == ("failed", "raw_file_missing")
+    store_all(athlete, data)
+    run_jobs()
+    raw.refresh_from_db()
+    assert (raw.status, raw.error_code) == ("processed", "")
+    assert Activity.objects.of(athlete).get().start_time == T0
+    # A file that is there is left alone.
+    before = os.stat(files.absolute(raw.stored_path)).st_mtime_ns
+    store_all(athlete, data)
+    assert os.stat(files.absolute(raw.stored_path)).st_mtime_ns == before
+    assert queued() == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("year", "comes"), [(1990, True), (2099, True), (1905, False), (2150, False),
+                                             (9999, False)])
+def test_a_workout_of_an_impossible_year_is_refused(athlete: Athlete, year: int, comes: bool) -> None:
+    """One in the year 9999 made the fitness job work out millions of days, until the worker had no memory
+    left. A watch whose clock was reset (1990) still brings its workout."""
+    _, (outcome,) = store_all(athlete, run(T0.replace(year=year), fmt="gpx"))
+    found = processing.process_raw_file(athlete.pk, outcome.raw_file_id)
+    assert (found.result, found.code) == (("processed", "") if comes else ("failed", "invalid_input"))
+    assert Activity.objects.of(athlete).exists() is comes
+    raw = RawFile.objects.of(athlete).get()
+    assert raw.stored_path is not None
+    assert files.exists(raw.stored_path)
 
 
 @pytest.mark.django_db

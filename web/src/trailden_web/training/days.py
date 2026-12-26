@@ -57,8 +57,9 @@ def home_zone_of(athlete: Athlete | int) -> ZoneInfo:
         return checked_zone(DEFAULT_HOME_ZONE)
 
 
-def set_home_zone(athlete: Athlete, name: str) -> ZoneInfo:
-    """Change the athlete's home zone. Raises ``ZoneRefused`` (nothing stored) for a name that is not a zone.
+def set_home_zone(athlete: Athlete, name: str, *, wait_s: float | None = None) -> ZoneInfo:
+    """Change the athlete's home zone. Raises ``ZoneRefused`` (nothing stored) for a name that is not a zone,
+    and ``locks.AthleteBusy`` (nothing stored) when the athlete's lock isn't free within ``wait_s``.
 
     No workout is rewritten: the day of a workout is worked out when it is asked for. Only the stored fitness
     rows and records depend on it: the days of workouts without a recorded offset can move, so the fitness
@@ -71,7 +72,7 @@ def set_home_zone(athlete: Athlete, name: str) -> ZoneInfo:
 
     zone = checked_zone(name)
     with transaction.atomic():
-        locks.lock_athlete(_athlete_id(athlete))
+        locks.lock_athlete(_athlete_id(athlete), wait_s=wait_s)
         old = home_zone_of(athlete)
         AthleteProfile.objects.of(athlete).update_or_create(
             athlete=athlete, defaults={"home_time_zone": zone.key, "updated_at": timezone.now()})

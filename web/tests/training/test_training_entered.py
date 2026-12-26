@@ -294,6 +294,17 @@ def test_an_entry_that_gets_a_file_keeps_its_name_only(unpacked: tuple[StravaExp
     assert record.raw_file_id is not None
 
 
+@pytest.mark.parametrize(("text", "code"), [
+    ("Jul 15, 1990, 6:00:00 AM", strava_csv.DateCode.ENGLISH),
+    ("Jul 15, 9998, 6:00:00 AM", strava_csv.DateCode.INVALID),
+    ("0203-07-15 06:00:00", strava_csv.DateCode.INVALID),
+])
+def test_a_row_of_an_impossible_year_has_no_start(text: str, code: strava_csv.DateCode) -> None:
+    found, moment = strava_csv.parse_date(text)
+    assert found == code
+    assert (moment is None) == (code is strava_csv.DateCode.INVALID)
+
+
 def _cells(**changes: str) -> dict[str, str]:
     cells = {"activity_id": "1", "date": "Jul 16, 2031, 7:00:00 AM", "type": "Run", "elapsed_time_1": "3600",
              "elapsed_time_2": "3600.0", "moving_time": "3500.0", "distance_1": "10.00",
@@ -616,6 +627,29 @@ def test_a_threshold_recompute_keeps_their_load(athlete: Athlete) -> None:
     assert (done.done, done.unreadable) == (2, 0)
     assert dict(ActivityLoad.objects.of(athlete).values_list("activity_id", "picked_points")) == before
     assert {rated.pk, unrated.pk} == set(before)
+
+
+@pytest.mark.django_db
+def test_a_version_recompute_and_a_later_entry_keep_his_own_sport_and_rating(athlete: Athlete) -> None:
+    """Final check, reviewer 4's M11 and M12: nothing held these two places to his edit."""
+    (activity,) = make(athlete, hand_workout(rating=6.0))
+    processing.edit_workout(athlete.pk, activity.pk, name="", sport_override="ride", rpe=9.0)
+    run_jobs()
+
+    def picked() -> tuple[float, str]:
+        load = ActivityLoad.objects.of(athlete).get(activity=activity)
+        return load.picked_points, load.family
+
+    his = (pytest.approx(rpe_points(3500, 9.0)), "ride")
+    assert picked() == his
+    ActivityLoad.objects.of(athlete).update(picked_points=1.0, engine_version="0.0.0+made-up-older")
+    assert recompute.recompute_stale(athlete.pk).activities == 1
+    assert picked() == his
+    ActivityLoad.objects.of(athlete).update(picked_points=1.0)
+    with transaction.atomic():
+        locks.lock_athlete(athlete.pk)
+        entered.show(Activity.objects.of(athlete).get(), hand_workout(rating=6.0, sport="walk"))
+    assert picked() == his
 
 
 @pytest.mark.django_db

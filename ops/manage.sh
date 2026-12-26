@@ -32,6 +32,10 @@ fi
 unit=()
 if [[ $1 == migrate ]]; then unit=(--unit="$MIGRATE_UNIT"); fi
 if [[ $1 == import_both ]]; then unit=(--unit="$IMPORT_BOTH_UNIT"); fi
+# systemd puts a value of the unit's environment, which holds the secrets, where its command line says $NAME: every $
+# typed here is doubled, which systemd reads as one plain $.
+dollar='$'
+typed=("${@//"$dollar"/"$dollar$dollar"}")
 exec systemd-run --quiet --pipe --wait --collect \
     "${unit[@]}" \
     --uid="$APP_UID" --gid="$APP_UID" \
@@ -41,4 +45,4 @@ exec systemd-run --quiet --pipe --wait --collect \
     --property=EnvironmentFile="$SECRETS" \
     --property=EnvironmentFile=-"$APP_ENV" \
     --property=NoNewPrivileges=yes \
-    "$VENV/bin/trailden-web" "$@"
+    "$VENV/bin/trailden-web" "${typed[@]}"

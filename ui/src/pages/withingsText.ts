@@ -89,11 +89,18 @@ export function momentText(moment: string): string {
   return `${formatDay(moment.slice(0, 10))}, ${wallClock(moment)}`
 }
 
+// It fetches every six hours; a day later than that, Home and the page Status say it doesn't work (withings_state).
+const LATE_MS = 30 * 3_600_000
+
 /** The line under "Connected". */
-export function lastText(found: Withings): string {
+export function lastText(found: Withings, now = Date.now()): string {
   if (found.running) return 'Fetching…'
   if (found.last_run_at === null) return 'Not fetched yet.'
-  if (found.result === 'ok') return `Last fetched ${momentText(found.last_run_at)}. ${countsText(found.counts)}`
+  if (found.result === 'ok') {
+    const late = now - Date.parse(found.last_run_at) > LATE_MS
+      ? ' It should have fetched again since then: the page Status says whether the worker runs.' : ''
+    return `Last fetched ${momentText(found.last_run_at)}. ${countsText(found.counts)}${late}`
+  }
   const good = found.last_ok_at === null ? '' : `Last fetched ${momentText(found.last_ok_at)}. `
   return `${good}Last tried ${momentText(found.last_run_at)}.`
 }

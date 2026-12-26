@@ -307,7 +307,8 @@ What the report may contain is fixed in code (`report.py`, one pure function, `b
   `unknown` or an age (`5 h ago`, with the outcome word in brackets for the last two);
 - the Garmin sync: `garmin_sync` is `off`, `never`, `unknown` or an age with one of the fixed result codes, and
   `garmin_last_run` is `none`, `unknown` or seven counts. It is a problem only when it is on and has failed for more than
-  a day (`garmin_sync_state.FAILING_AFTER`).
+  a day (`garmin_sync_state.FAILING_AFTER`), or when its hour came more than a day ago and nothing ran: a job that fails
+  before the run says nothing itself. The same for the fetches from Withings;
 
 It never contains an email, a name, a file name, a path, raw error text or any value measured from the data.
 Measuring (`status.py`) turns every failure into a code: when a reading fails, the log gets the name of
@@ -505,7 +506,7 @@ argument. A test sets it with the `clock_at` fixture.
 | Call | Answers |
 |---|---|
 | `GET /api/v1/me` (`me`) | `email`, `home_zone`, `today` (in the home zone), `first_workout_day` and `last_workout_day` (local days; null without workouts), `counts` (`workouts`, `files_waiting`, `files_failed`), `release` (`vN.N.N`, null when unknown), `csrf_token` |
-| `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused` |
+| `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused`; the athlete's lock not free within a few seconds: 409 `busy` |
 | `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`); `records_to_check`; `pending`, `outdated`. Takes nothing |
 | `GET /api/v1/thresholds` (`thresholds`) | the thresholds page (below): `today`, `keys` (each `key`, `in_force`: null or its `value`, `source` (`typed`, `accepted`, a copy of another sport's, or the guess for the resting heart rate) and since when; and `entries`, its history, oldest first, each with an `id`) |
 | `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, whether it `fits`, the `days` it rests on (the resting heart rate's only) and `reworks` (the same: how many workouts of each sport get another load when it is accepted; null for the others); `resting_hr_files`: `read`, `reading` or `unread` (below, "Thresholds") |
@@ -1117,7 +1118,9 @@ more files come):
 
 1. The engine's loader looks at the bytes (size limits, gzip, format, sha256). Nothing is parsed yet.
 2. The same sha256 for this athlete already: a **duplicate**. No new row, no new file, no job; the batch counts
-   it (our choice: a duplicate is the same content, whatever its name or gzip).
+   it (our choice: a duplicate is the same content, whatever its name or gzip). One case more: when its stored file
+   is gone from the disk, or was found changed, these bytes take its place, and a file marked failed for that is read
+   again. So importing an export again puts back what a restored disk lacks.
 3. Else the file is written, the `RawFile` row made and the processing job saved, **in one transaction**
    (named in the plan). The transaction is the function's own (Django's `durable`): one file, one transaction.
 4. Bytes the loader refuses (empty, over 64 MiB, a broken gzip, not FIT, GPX or TCX) get a `RawFile` marked
@@ -1131,7 +1134,9 @@ source is known. A duplicate whose source is new saves a `trailden.settle_raw_fi
 **A rollback leaves no file:** when the transaction rolls back, the function deletes the file it wrote
 before letting go of the file's lock (a PostgreSQL advisory lock per file), so nobody else can have written the
 same name in between. A process killed between the write and the commit can still leave one: `trailden-web
-sweep_files` deletes files no row refers to, if older than an hour (`--minutes`) (our choice).
+sweep_files` deletes files no row refers to, if older than an hour (`--minutes`) (our choice). It asks for each
+file's row again once it holds the file's lock, so a file that is being stored at that moment stays, whatever
+`--minutes` says.
 
 ### The jobs
 
@@ -1149,8 +1154,9 @@ so. A job's arguments are integer ids only: Procrastinate logs them.
 | `trailden.recompute_records(athlete_id)` | after a best-efforts row was written or removed, a day moved, or a setting or the engine version changed: the athlete's records, from every stored best-efforts row. At most one waits per athlete, and it runs after the other jobs (see "Best efforts, records, streaks and totals") |
 | `trailden.recompute(athlete_id, everything)` | rows of another engine version (or all) |
 
-Only the file itself can be refused: the engine's verdict, or our stored copy gone or changed
-(`raw_file_missing`, `raw_file_changed`). A failure no one expected (a full disk, no permission, the data
+Only the file itself can be refused: the engine's verdict, our stored copy gone or changed
+(`raw_file_missing`, `raw_file_changed`), or a start before 1970 or after 2099 (`invalid_input`; `codes.FIRST_YEAR`: the
+fitness rows go from his first day to his last, and one workout in the year 9999 took more memory than the worker has). A failure no one expected (a full disk, no permission, the data
 folder not there) is not the file's fault: it is logged with the error's class name only, the raw file is
 marked `internal_error` (a recompute tries it again), and the job fails with a fixed text, so the status page
 counts it. Errors are stored as fixed codes, never as an exception's text (named in the plan).
@@ -1179,7 +1185,7 @@ saves no job. **The recompute goes in parts** of 50 workouts, each its own trans
 (13 s for 1,696 workouts), its earlier instant is kept in the mark, and a run that is stopped goes on where it was: the
 lost job is taken up again ("Background worker"), every update finishes a mark it finds (`recompute_stale`), and so
 does the next change, also one that touches no workout itself. An
-activity whose streams file can't be read (say, after a restore of the database alone) loses
+activity whose streams file can't be read (say, after a restore of the database alone), or whose load the engine refuses, loses
 its outdated load row, and a version recompute job is saved **with that part** that reads its raw file again, streams
 and all.
 
@@ -1297,7 +1303,7 @@ a local day, in the same transaction as the change and under the athlete's lock 
 | a file processed (a new activity) | its local day |
 | an activity read again by a version recompute | the earlier of its old and its new day (a new offset can move it) |
 | a load worked out again: a threshold change (`recompute_load`), an edit (sport override, RPE) | the earliest local day of the loads written (after a threshold change this can be the day before `valid_from`'s date: a workout on a trip west) |
-| a load row removed (its streams could not be read) | its day |
+| a load row removed (its streams could not be read, or the engine refused its load) | its day |
 | a home-zone change (`days.set_home_zone`) | the engine's `first_moved_day`; nothing when no day moves |
 | rows of other settings or another engine version (another `model_version`), loads without rows, or `recompute --all` | everything |
 
@@ -1963,7 +1969,8 @@ on or "Sync now" is pressed. A job that runs twice, or again after its worker wa
 row says that no run is due, and an advisory lock (`locks.SYNC_LOCK`) keeps two apart.
 
 **A worker that dies in the middle of a run** leaves two things. The run's `started_at` with no end: the next run counts it as
-cut off (once, it just goes on; twice in a row it is a failure like an outage, with growing waits). And the try of the
+cut off (once, it just goes on; twice in a row it is a failure like an outage, with growing waits; runs before it that
+ended with Garmin out of reach are not counted with it). And the try of the
 workout it was fetching, written before the download: a file that kills the worker is given up after five tries. A normal
 stop leaves neither.
 
@@ -2320,7 +2327,7 @@ the six before it, broken after 14 days without a weight; the changes compare th
 
 **A weight is a measured value: never in a log, a report or an error.** The status report has two lines: `withings: 12 min ago (ok)` (or
 `off`, `never`) and `withings_last_fetch: new 2, doubtful 1`. A connection with no good fetch for a day is the problem
-`withings_failing`; `withings_state.failing(athlete_id, now)` says the same for one athlete, with one query (`withings_failing` in `GET home`: "Withings doesn't work").
+`withings_failing`, and so is one whose next fetch is a day overdue; `withings_state.failing(athlete_id, now)` says the same for one athlete, with one query (`withings_failing` in `GET home`: "Withings doesn't work").
 
 **Tests:** `connectors/tests/test_withings.py`, `engine/tests/test_weight.py`, and in `tests/training/` `test_withings_sync.py`, `test_api_weight.py`,
 `test_api_withings.py`, `test_withings_check.py`, `test_withings_worker.py` (a real worker, stopped) and `test_withings_weeks.py` (weeks of faults, kills
@@ -2587,7 +2594,7 @@ going on from there. The second link pass (`test_training_garmin_import.py`):
 on made-up facts (30 s and 60 s apart linked, 60.5 s not, two candidates either way, a first-pass link and a name
 link never moved, a conflict, an ambiguous file, an unclear entry and a repeated id never taken) and on the made-up
 export (30 s off: linked in the dry run's counts and stored with its id and name; two candidates: nothing; 90 s
-off: still `near_an_unlinked_file`, never a simple workout).
+off: still `near_an_unlinked_file`, never a simple workout; near a file without samples, which isn't stored, it comes in).
 
 ## Tests
 

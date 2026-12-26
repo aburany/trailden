@@ -5,6 +5,8 @@
 1. The engine's loader looks at the bytes: size limits, gzip, the format, the sha256 of the content. Nothing
    is parsed yet (that is the job's work).
 2. The same sha256 for this athlete already: a **duplicate**. No new row, no new file; the batch counts it.
+   When its stored file is gone from the disk (a disk put back from an older copy), or was found changed,
+   these bytes take its place, and a file marked failed for that is read again.
 3. Else the bytes are written, as they came, under ``TRAILDEN_DATA_DIR`` (content-addressed, a temporary
    name renamed into place, owner-only) and the ``RawFile`` row is made, and the processing job is saved, all
    in **one transaction**.
@@ -35,7 +37,7 @@ from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.loading import load_bytes
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import batches, files, jobs, locks, merge_store
+from trailden_web.training import batches, files, jobs, locks, merge_store, processing
 from trailden_web.training.codes import FORMAT_UNKNOWN, BatchStatus, RawFileStatus
 from trailden_web.training.models import ImportBatch, RawFile
 
@@ -79,6 +81,23 @@ def identify(data: bytes) -> _Identity:
     return _Identity(loaded.sha256, loaded.format.value, loaded.was_gzipped, "")
 
 
+def _put_back(raw: RawFile, data: bytes, found: _Identity, relative: str) -> bool:
+    """The bytes of a duplicate stored again when its file is gone, or was found changed. Returns whether a
+    file was made that wasn't there. The caller holds the file's lock, in a transaction. The bytes may be
+    packed where the first ones were not: the row then says what is stored now."""
+    if raw.stored_path is None or (raw.error_code not in processing.REFUSALS
+                                   and files.exists(raw.stored_path)):
+        return False
+    created = files.write_atomic(relative, data)
+    raw.stored_path, raw.gzipped, raw.size_bytes = relative, found.gzipped, len(data)
+    if raw.status == RawFileStatus.FAILED.value and raw.error_code in processing.REFUSALS:
+        raw.status, raw.error_code, raw.processed_at = RawFileStatus.WAITING.value, "", None
+        jobs.process_raw_file.defer(athlete_id=raw.athlete_id, raw_file_id=raw.pk)
+    raw.save(update_fields=["stored_path", "gzipped", "size_bytes", "status", "error_code", "processed_at"])
+    LOGGER.info("raw file %s: its stored file was gone or changed, stored again", raw.pk)
+    return created
+
+
 def store_file(athlete: Athlete, data: bytes, batch: ImportBatch, *, source_id: str = "") -> StoreOutcome:
     """Store one file for ``athlete`` in ``batch`` (an open batch of that athlete). See the module text."""
     if not isinstance(data, bytes) or not isinstance(source_id, str) or len(source_id) > SOURCE_ID_MAX:
@@ -95,8 +114,9 @@ def store_file(athlete: Athlete, data: bytes, batch: ImportBatch, *, source_id: 
                 row = batches.locked(athlete.pk, batch.pk)
                 if row.status != BatchStatus.STORING.value:
                     raise BatchClosed
-                existing = RawFile.objects.of(athlete).filter(sha256=found.sha256).only("id").first()
+                existing = RawFile.objects.of(athlete).filter(sha256=found.sha256).first()
                 if existing is not None:
+                    created = relative is not None and _put_back(existing, data, found, relative)
                     if merge_store.note_origin(athlete.pk, existing.pk, row.connection_id):
                         merge_store.defer_settle(athlete.pk, existing.pk)
                     batches.count_received(row, duplicate=True)

@@ -139,8 +139,8 @@ def mark_from(athlete: Athlete, since: datetime) -> bool:
 @dataclass
 class LoadRecompute:
     """What a load recompute did: activities worked out again, and activities whose streams could not be read
-    (their load row was removed: it was made with thresholds that no longer hold, and the version recompute
-    reads their raw file again, streams and all)."""
+    or whose load the engine refused (their load row was removed: it was made with thresholds that no longer
+    hold, and the version recompute reads their raw file again, streams and all)."""
 
     done: int = 0
     unreadable: int = 0
@@ -212,7 +212,8 @@ def _defer_reading_again(athlete_id: int) -> None:
 def recompute_load_since(athlete_id: int, since: datetime, *, until: datetime | None = None) -> LoadRecompute:
     """The load of every activity starting at or after ``since`` (and before ``until``, when given), from the
     stored streams. The caller holds the athlete's lock, in a transaction. An activity whose streams can't be
-    read loses its (outdated) load row, so the version recompute picks it up; the others go on."""
+    read, or whose load can't be worked out, loses its (outdated) load row, so the version recompute picks it
+    up; the others go on."""
     threshold_history = history.history_for(athlete_id)
     result = LoadRecompute()
     affected = Activity.objects.of(athlete_id).filter(start_time__gte=since).order_by("start_time", "id")
@@ -221,7 +222,7 @@ def recompute_load_since(athlete_id: int, since: datetime, *, until: datetime | 
     for activity in affected:
         try:
             processing.rederive(activity, threshold_history, curves=False)
-        except files.StorageError as exc:
+        except (files.StorageError, EngineError, processing.ProcessingRefused) as exc:
             LOGGER.warning("activity %s: load not recomputed: %s", activity.pk, exc.code)
             ActivityLoad.objects.of(athlete_id).filter(activity=activity).delete()
             # Its load is gone until the version recompute reads it again: the fitness rows count it no more.

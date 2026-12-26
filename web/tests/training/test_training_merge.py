@@ -930,7 +930,7 @@ def test_the_sweep_deletes_the_old_primarys_streams(athlete: Athlete) -> None:
     assert files.absolute(old).exists()  # no row names it now; nothing reads it
     assert old not in sweep_files.referenced(athlete.pk)
     assert new in sweep_files.referenced(athlete.pk)
-    assert files.sweep(sweep_files.referenced, timedelta(0)) == 1
+    assert files.sweep(sweep_files.referenced, sweep_files.named, timedelta(0)) == 1
     assert not files.absolute(old).exists()
     assert files.absolute(new).exists()
     raws = RawFile.objects.of(athlete)
@@ -1047,6 +1047,22 @@ def test_a_row_that_carries_his_edit_is_never_deleted_when_two_workouts_are_made
     assert Activity.objects.of(other).get().pk == garmin_row.pk
     assert ActivityEdit.objects.of(other).get().name == "Two"
     assert merge_entered.audit(other.pk) == CLEAN
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("edit", [{"name": "Mine"}, {"sport_override": "run"}, {"rpe": 6.0}],
+                         ids=["name", "sport", "rating"])
+def test_a_row_whose_only_edit_is_one_value_is_never_deleted(athlete: Athlete,
+                                                             edit: dict[str, object]) -> None:
+    """Final check, reviewer 4's M1 and M2: his sport alone, or his rating alone, is an edit too."""
+    strava_row, _ = _two_workouts_of_one_recording(athlete)
+    processing.save_edit(strava_row, **{"name": "", "sport_override": "", "rpe": None, **edit})
+    recompute.recompute_stale(athlete.pk)
+    run_jobs()
+    assert Activity.objects.of(athlete).get().pk == strava_row.pk  # though Garmin's file is the primary
+    kept = ActivityEdit.objects.of(athlete).get()
+    assert (kept.name, kept.sport_override, kept.rpe) == (
+        edit.get("name", ""), edit.get("sport_override", ""), edit.get("rpe"))
 
 
 @pytest.mark.django_db

@@ -1615,10 +1615,16 @@ async function withingsSection(page, size, screens) {
   if ((await page.locator('[data-withings-ending]').count()) !== 0) throw new Error('the sign-in is still news after a disconnect')
   if (JSON.stringify(facts('weight-facts')) !== JSON.stringify(scale)) throw new Error('a disconnect that keeps the weights changed them')
   await picture('kept')
+  // Fetches that stopped without a word: the last one ended well, two days ago.
+  await open('overdue')
+  await page.locator('[data-withings-last]').getByText('It should have fetched again since then').waitFor()
+  await picture('overdue')
   // Home says that it doesn't work, and leads here; nothing when it does.
-  fixture('withings', 'refused')
-  await go(page, '/')
-  await page.locator('[data-note="withings"] a[href="/settings"]').waitFor()
+  for (const state of ['overdue', 'refused']) {
+    fixture('withings', state)
+    await go(page, '/')
+    await page.locator('[data-note="withings"] a[href="/settings"]').waitFor()
+  }
   await shot(page, screens, size, 'home-withings-note')
   fixture('withings', 'off')
 }

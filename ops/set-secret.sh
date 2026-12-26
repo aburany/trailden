@@ -59,7 +59,11 @@ set_withings() {
     no_update_now "$LOCK_WAIT" || return $?
     for at in 0 1; do
         if ! write_secret "${names[at]}" "${values[at]}"; then
-            failed "${labels[at]}" "can't write $SECRETS"
+            if ((at == 0)); then
+                failed "${labels[at]}" "can't write $SECRETS, nothing saved"
+            else
+                failed "${labels[at]}" "can't write $SECRETS. The new client id is saved, the secret beside it is still the old one. Run ops/set-secret.sh withings again"
+            fi
             return 1
         fi
         ok "${labels[at]} saved (${#values[at]} characters)"
@@ -121,8 +125,10 @@ if [[ $1 == tunnel ]]; then
         failed "$label" "can't write $TUNNEL_TOKEN_FILE"
         exit 1
     fi
-else
-    write_secret "$name" "$value"
+elif ! write_secret "$name" "$value"; then
+    unset value
+    failed "$label" "can't write $SECRETS, nothing saved"
+    exit 1
 fi
 length=${#value}
 unset value

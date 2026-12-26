@@ -56,12 +56,16 @@ describe('the words of the Withings part', () => {
   })
 
   it('says when, on the clock of the server\'s answer', () => {
-    expect(lastText(FOUND)).toBe('Last fetched Sun 20 Dec 2026, 09:00. 2 new.')
+    expect(lastText(FOUND, Date.parse('2026-12-20T12:00:00+01:00'))).toBe('Last fetched Sun 20 Dec 2026, 09:00. 2 new.')
     // A try that failed is not a fetch.
     const failed = { ...FOUND, result: 'network_error', last_ok_at: '2026-12-13T06:00:00+01:00' }
     expect(lastText(failed)).toBe('Last fetched Sun 13 Dec 2026, 06:00. Last tried Sun 20 Dec 2026, 09:00.')
     expect(lastText({ ...failed, last_ok_at: null })).toBe('Last tried Sun 20 Dec 2026, 09:00.')
     expect(lastText({ ...FOUND, running: true })).toBe('Fetching…')
     expect(lastText({ ...FOUND, last_run_at: null })).toBe('Not fetched yet.')
+    // It fetches every six hours: "ok" and nothing for more than a day and six hours is what Home calls "doesn't work".
+    const at = Date.parse(FOUND.last_run_at ?? '')
+    expect(lastText(FOUND, at + 30 * 3_600_000)).not.toContain('should have')
+    expect(lastText(FOUND, at + 31 * 3_600_000)).toBe('Last fetched Sun 20 Dec 2026, 09:00. 2 new. It should have fetched again since then: the page Status says whether the worker runs.')
   })
 })

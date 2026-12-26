@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import io
+from typing import Any
 
 import pytest
 from django.core.management import call_command
 from training_helpers import T0, days, queued, ride, run, run_jobs, store_and_process, strength
 
+from trailden_engine.errors import EngineError, ErrorCode, Stage
 from trailden_web.core.models import Athlete
 from trailden_web.training import files, processing, thresholds
+from trailden_web.training import recompute as recompute_module
 from trailden_web.training.jobs import RECOMPUTE_FITNESS_TASK, RECOMPUTE_RECORDS_TASK, RECOMPUTE_TASK
 from trailden_web.training.models import (
     Activity,
     ActivityCurves,
     ActivityEdit,
     ActivityLoad,
+    LoadRecomputeMark,
     RawFile,
 )
 
@@ -130,6 +134,49 @@ def test_the_load_and_the_curves_read_the_sport_override_from_the_athletes_edit(
     assert activity.family == "run"  # the file's own value stays: the edit is kept apart
     recompute("--all")
     assert ActivityLoad.objects.of(athlete).get().family == "walk_hike"
+
+
+@pytest.mark.django_db
+def test_a_threshold_change_keeps_his_sport(athlete: Athlete) -> None:
+    """Final check, reviewer 4's M18: the load after a new threshold is his sport's, not the file's."""
+    thresholds.type_in(athlete, T0 - days(30), {"run.critical_speed": 3.5})
+    store_and_process(athlete, run(T0))
+    processing.save_edit(Activity.objects.of(athlete).get(), name="", sport_override="walk_hike", rpe=None)
+    run_jobs()
+    thresholds.type_in(athlete, T0 - days(1), {"run.critical_speed": 3.7})
+    run_jobs()
+    load = ActivityLoad.objects.of(athlete).get()
+    assert (load.family, load.thresholds_valid_from) == ("walk_hike", T0 - days(1))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("failure", [EngineError(ErrorCode.INTERNAL, Stage.POINTS),
+                                     processing.ProcessingRefused("no_source")], ids=["engine", "refused"])
+def test_a_workout_whose_load_cant_be_worked_out_doesnt_stop_the_others(
+        athlete: Athlete, monkeypatch: pytest.MonkeyPatch, failure: Exception) -> None:
+    """Final check, reviewer 4's S1: the whole recompute stopped there, and so did every update's."""
+    thresholds.type_in(athlete, T0 - days(30), {"ride.ftp": 250.0})
+    store_and_process(athlete, ride(T0), ride(T0 + days(1)), ride(T0 + days(2)))
+    bad = list(Activity.objects.of(athlete).order_by("start_time"))[1]
+    real = processing.rederive
+
+    def refuses_one(activity: Activity, *args: Any, **more: Any) -> None:
+        if activity.pk == bad.pk:
+            raise failure
+        real(activity, *args, **more)
+
+    monkeypatch.setattr(processing, "rederive", refuses_one)
+    thresholds.type_in(athlete, T0 - days(1), {"ride.ftp": 300.0})
+    found = recompute_module.recompute_marked_load(athlete.pk)
+    assert (found.done, found.unreadable) == (2, 1)
+    assert not LoadRecomputeMark.objects.of(athlete).exists()
+    left = dict(ActivityLoad.objects.of(athlete).values_list("activity_id", "thresholds_valid_from"))
+    assert bad.pk not in left  # made with thresholds that no longer hold: gone, not shown as if it held
+    assert set(left.values()) == {T0 - days(1)}
+    # The version recompute, asked for with it, reads its file again: that one works here.
+    assert (RECOMPUTE_TASK, {"athlete_id": athlete.pk, "everything": False}) in queued()
+    run_jobs()
+    assert ActivityLoad.objects.of(athlete).get(activity=bad).thresholds_valid_from == T0 - days(1)
 
 
 @pytest.mark.django_db

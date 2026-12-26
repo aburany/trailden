@@ -26,7 +26,7 @@ from trailden_web.api import PREFIX
 from trailden_web.api import api as real_api
 from trailden_web.api.core import operation_id_of
 from trailden_web.core.models import Athlete
-from trailden_web.training import days
+from trailden_web.training import days, locks, processing
 from trailden_web.training.models import AthleteProfile, FitnessRecomputeMark
 
 METHODS = ["get", "head", "post", "put", "patch", "delete", "options"]
@@ -559,6 +559,23 @@ def test_setting_the_home_zone(api: ApiClient, owner: Athlete, clock_at: Callabl
     assert is_json(response) == {"home_zone": "America/New_York", "today": "2026-03-01"}
     assert days.home_zone_of(owner).key == "America/New_York"
     assert is_json(api.get("me"))["home_zone"] == "America/New_York"
+
+
+@pytest.mark.django_db
+def test_the_home_zone_doesnt_wait_behind_a_long_job(api: ApiClient, owner: Athlete,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Final check, reviewer 4's C1: it waited for the athlete's lock for as long as it took."""
+    waited: list[float | None] = []
+
+    def busy(athlete_id: int, *, wait_s: float | None = None) -> None:
+        waited.append(wait_s)
+        raise locks.AthleteBusy
+
+    monkeypatch.setattr(locks, "lock_athlete", busy)
+    response = api.put("me/home-zone", {"home_zone": "America/New_York"})
+    assert (response.status_code, is_json(response)) == (409, {"code": "busy"})
+    assert waited == [processing.EDIT_LOCK_WAIT_S]
+    assert days.home_zone_of(owner).key == "Europe/Budapest"
 
 
 @pytest.mark.django_db

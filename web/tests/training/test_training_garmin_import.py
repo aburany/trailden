@@ -763,12 +763,13 @@ T = 1_900_000_000.0  # a made-up start (epoch seconds)
 
 
 def linked(contents: list[tuple[float, tuple[str, ...]]],
-           entries: list[tuple[str, float]]) -> garmin.Analysis:
+           entries: list[tuple[str, float]], empty: tuple[int, ...] = ()) -> garmin.Analysis:
     """Made-up contents (their start, the numbers in their files' names) and list entries (an activity id, a
-    start), linked as the importer links them."""
+    start), linked as the importer links them. ``empty``: the contents without samples."""
     analysis = garmin.Analysis(ExportKind.GARMIN)
     for place, (start, numbers) in enumerate(contents):
-        facts = garmin.ActivityFacts(f"{place:064x}", "ok", None, None, None, (5, start))
+        read = "no_samples" if place in empty else "ok"
+        facts = garmin.ActivityFacts(f"{place:064x}", read, None, None, None, (5, start))
         analysis.contents.append(garmin.Content([], facts, set(numbers)))
     analysis.listed.entries = [garmin_list.ListEntry(
         activity_id=activity_id, id_shape="number", name="", name_code=garmin_list.KeyCode.MISSING,
@@ -808,6 +809,14 @@ def test_two_candidates_within_a_minute_link_nothing_either_way() -> None:
     analysis = linked([(T, ()), (T + 50, ())], [("11", T + 25)])
     assert analysis.links == [(None, garmin.NO_ENTRY)] * 2
     assert second_pass(analysis) == (0, 2, 0)
+
+
+def test_a_file_without_samples_hides_no_entry_near_it() -> None:
+    """Final check, reviewer 2's S4: such a file isn't stored, so an entry it kept out was in neither."""
+    contents: list[tuple[float, tuple[str, ...]]] = [(T, ()), (T + 9000, ())]
+    analysis = linked(contents, [("11", T + 90), ("12", T + 9090)], empty=(1,))
+    assert analysis.links == [(None, garmin.NO_ENTRY)] * 2
+    assert analysis.entry_state == [garmin.NEAR_UNLINKED, "no_file"]
 
 
 def test_a_link_of_the_first_pass_is_never_moved_by_the_second() -> None:

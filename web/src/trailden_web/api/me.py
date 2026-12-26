@@ -3,7 +3,8 @@
 ``me`` is what a page asks first (design review, S4): the email, the home zone and the server's today in it,
 the first and the last workout's day (the empty state and the default range of every page), counts, the
 release, and the CSRF token (the cookie is HttpOnly, so a script can't read it there). Setting the home zone
-is the first unsafe call: it goes through ``days.set_home_zone``, which marks what a zone change moves.
+is the first unsafe call: it goes through ``days.set_home_zone``, which marks what a zone change moves. It
+waits a few seconds at most for the athlete's lock (a long recompute may hold it): ``409 busy``.
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ from trailden_web.api.core import ApiError, athlete
 from trailden_web.api.schemas import Counts, HomeZone, HomeZoneIn, Me, responses
 from trailden_web.report import UNKNOWN
 from trailden_web.status import read_release
-from trailden_web.training import activities_read, days
+from trailden_web.training import activities_read, days, locks, processing
 from trailden_web.training.zones import ZoneRefused
 
 ZONE_REFUSED = "zone_refused"
+BUSY = "busy"  # as the workout's edit (``api.workout``)
 
 router = Router(tags=["me"])
 
@@ -42,10 +44,12 @@ def me(request: HttpRequest) -> Me:
         csrf_token=get_token(request))
 
 
-@router.put("/me/home-zone", operation_id="set_home_zone", response=responses(HomeZone, 422))
+@router.put("/me/home-zone", operation_id="set_home_zone", response=responses(HomeZone, 409, 422))
 def set_home_zone(request: HttpRequest, body: HomeZoneIn) -> HomeZone:
     try:
-        zone = days.set_home_zone(athlete(request), body.home_zone)
+        zone = days.set_home_zone(athlete(request), body.home_zone, wait_s=processing.EDIT_LOCK_WAIT_S)
+    except locks.AthleteBusy:
+        raise ApiError(409, BUSY) from None
     except ZoneRefused:
         raise ApiError(422, ZONE_REFUSED, loc=("body", "home_zone")) from None
     return HomeZone(home_zone=zone.key, today=clock.today_in(zone))

@@ -543,15 +543,16 @@ def _near_unlinked_files(analysis: Analysis,
                          by_second: dict[int, list[tuple[int, str, float]]]) -> set[int]:
     """The entries whose start falls inside the time of an activity content that has no link, give or take
     ``NEAR_WINDOW_S``: such an entry is likely that file's workout, so it is never made a simple workout too
-    (a workout twice). Its file is stored without an id; the merge may join them."""
+    (a workout twice). Its file is stored without an id; the merge may join them. Not so near a
+    ``no_samples`` file: that one isn't stored, so the entry is all there is of the workout."""
     near: set[int] = set()
     entries_by_moment = sorted((moment, index) for found in by_second.values() for index, _, moment in found)
     moments = [moment for moment, _ in entries_by_moment]
     for content, (index, _how) in zip(analysis.contents, analysis.links, strict=True):
         start, _ = content.start
-        if index is not None or start is None:
-            continue
         facts = content.facts
+        if index is not None or start is None or facts.read == "no_samples":
+            continue
         session = facts.session
         seconds = (session.elapsed_s if session is not None and session.elapsed_s is not None
                    else facts.span.elapsed_s if facts.span is not None else 0.0)

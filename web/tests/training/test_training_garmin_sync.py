@@ -782,6 +782,74 @@ def test_a_sync_that_is_killed_each_time_waits_longer_and_counts_as_failing(
     monkeypatch.undo()
 
 
+def test_a_sync_that_never_gets_to_its_run_counts_as_failing_a_day_after_its_hour(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review A, A1: the job fails before it can write how it went, so the row still says "ok"."""
+    garmin.add(a_run(101, 2))
+    assert sync(on) == "ok"
+    assert row(on).next_at == NOW + HOUR
+
+    def broken(*args: Any) -> bool:
+        raise RuntimeError
+
+    monkeypatch.setattr(garmin_sync, "_due", broken)
+    for hour in range(1, 72, 7):
+        clock_at(NOW + hour * HOUR)
+        with pytest.raises(RuntimeError):
+            sync(on)
+    assert row(on).result == "ok"
+    for after, told in ((25 * HOUR, False), (25 * HOUR + timedelta(minutes=1), True), (72 * HOUR, True)):
+        assert garmin_sync_state.failing(on.pk, NOW + after) is told, after
+        assert garmin_sync_state.status(NOW + after).failing is told, after
+    # Off is no trouble; on again after a long time is none either, until a day has gone by without a run.
+    garmin_sync_state.turn_off(on.pk)
+    assert not garmin_sync_state.failing(on.pk, NOW + 72 * HOUR)
+    garmin_sync_state.turn_on(on.pk, NOW + 72 * HOUR)
+    assert not garmin_sync_state.failing(on.pk, NOW + 96 * HOUR)
+    assert garmin_sync_state.failing(on.pk, NOW + 97 * HOUR)
+
+
+def test_a_first_sync_that_never_begins_counts_as_failing_too(on: Athlete) -> None:
+    assert not garmin_sync_state.failing(on.pk, NOW + 24 * HOUR)
+    assert garmin_sync_state.failing(on.pk, NOW + 25 * HOUR)
+
+
+def test_a_wait_garmin_asked_for_is_not_an_overdue_sync(on: Athlete, garmin: FakeGarmin) -> None:
+    garmin.always["list"] = Answer(429, retry_after=str(3 * 86_400))
+    assert sync(on) == "rate_limited"
+    held = row(on).hold_until
+    assert held is not None
+    assert held >= NOW + 72 * HOUR
+    GarminSync.objects.update(failing_since=None)  # only the overdue rule is looked at here
+    assert not garmin_sync_state.failing(on.pk, NOW + 60 * HOUR)
+    assert garmin_sync_state.failing(on.pk, held + 25 * HOUR)
+
+
+def test_one_power_cut_during_an_outage_is_one_cut_off(
+        on: Athlete, garmin: FakeGarmin, clock_at: Clock, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    """Review A, C1: five answers that never came, then one run that was killed."""
+    garmin.always["list"] = Answer(503)
+    ended = hours(on, clock_at, NOW, 16)
+    assert ended == ["service_unavailable"] * len(ended)
+    assert row(on).outages == len(ended) >= 4
+    later = row(on).next_at
+    assert later is not None
+
+    def killed(*args: Any, **kwargs: Any) -> Any:
+        raise Killed
+
+    clock_at(later)
+    with monkeypatch.context() as patch:
+        patch.setattr(garmin_sync._Run, "again", killed)
+        garmin.always.clear()
+        with pytest.raises(Killed):
+            sync(on)
+    clock_at(later + timedelta(minutes=5))
+    assert sync(on) == "ok"  # at the next look, not hours later
+    assert "times in a row" not in caplog.text
+
+
 def test_the_page_doesnt_count_the_one_that_is_being_fetched(
         on: Athlete, garmin: FakeGarmin, monkeypatch: pytest.MonkeyPatch) -> None:
     garmin.add(a_run(101, 3), a_run(102, 2))
@@ -1009,7 +1077,7 @@ def test_a_clock_that_was_wrong_once_stops_nothing(on: Athlete, garmin: FakeGarm
     garmin_sync_state.ask(on.pk, NOW)  # not "too soon"
     garmin_sync_state.turn_off(on.pk)
     garmin_sync_state.turn_on(on.pk, NOW)
-    assert row(on).next_at is None
+    assert row(on).next_at == NOW
     garmin.always.clear()
     garmin.add(a_run(102, 0))
     assert hours(on, clock_at, NOW, 3) == ["ok"] * 3

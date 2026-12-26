@@ -80,6 +80,7 @@ from trailden_web.training.codes import (
     ITEM_NO_WORKOUT_FILE,
     ITEM_NOT_THE_WORKOUT,
     SYNC_COUNTS,
+    SYNC_FINE,
     SYNC_KEY_REFUSED,
     SYNC_REFUSED,
     BatchStatus,
@@ -114,7 +115,9 @@ SLICE_DAYS = 30
 
 MAX_DOWNLOADS = 20  # per run; the next run, minutes later, goes on
 RUN_S = 40.0  # no new request after this: the worker does nothing else meanwhile
-SLOW_RUN_S = 150.0  # but this long, and one download, while a run has got nowhere yet (a slow Garmin)
+# But this long, while a run has got nowhere yet (a slow Garmin). With one list and one download after it, of
+# a minute each, it stays under the 5 minutes after which the page Status calls the worker stopped.
+SLOW_RUN_S = 120.0
 TIMEOUT_S = 20.0  # per read; three times that for a whole reply
 PAUSE_S = 1.0
 
@@ -642,10 +645,13 @@ def _due(state: GarminSync, now: datetime, mark: str) -> bool:
 def _cut_off(state: GarminSync, now: datetime) -> None:
     """The run before this one began and never ended: its worker was killed (nobody else runs now: the lock).
     Once is a power cut, and the sync goes on at its next look. When it happens to the next run too, it counts
-    as failing, and the waits grow."""
+    as failing, and the waits grow. The runs before it that did end (Garmin couldn't be reached) are not
+    counted with it: ``stopped`` says from then on that the last run was cut off."""
     began, state.started_at = state.started_at, None
+    if state.result not in (*SYNC_FINE, SyncResult.INTERNAL.value):
+        state.outages, state.result = 0, SyncResult.STOPPED.value
     state.outages = min(state.outages + 1, 100)
-    values: dict[str, object] = {"started_at": None, "outages": state.outages}
+    values: dict[str, object] = {"started_at": None, "outages": state.outages, "result": state.result}
     if state.outages > 1:
         state.next_at = now + min(2 ** (state.outages - 2), MAX_OUTAGE_HOURS) * HOUR
         state.result = SyncResult.INTERNAL.value
@@ -687,6 +693,8 @@ def _finish(state: GarminSync, result: SyncResult, run_: _Run | None, now: datet
             values["looked_back_on"] = now.date()
     elif result in (SyncResult.MORE, SyncResult.STOPPED):
         values["next_at"] = now + SOON
+        if result is SyncResult.STOPPED:
+            values["outages"] = 0  # it ended in good order: whatever comes next is the first in a row
     elif result is SyncResult.NO_KEY:
         values["next_at"] = None
     elif value in SYNC_REFUSED:

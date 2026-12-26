@@ -139,8 +139,8 @@ def turn_on(athlete_id: int, now: datetime) -> None:
                 return
             row.enabled = True
             row.asked_at = None
-            row.next_at = (row.last_run_at + ASK_AGAIN
-                           if row.last_run_at is not None and row.last_run_at <= now else None)
+            row.next_at = (max(now, row.last_run_at + ASK_AGAIN)
+                           if row.last_run_at is not None and row.last_run_at <= now else now)
             row.save(update_fields=["enabled", "asked_at", "next_at"])
             _queue(athlete_id)
     except IntegrityError:
@@ -178,17 +178,24 @@ class SyncStatus:
     last_run: datetime | None = None
     counts: tuple[tuple[str, int], ...] = ()
     missed: int = 0
-    failing: bool = False  # for more than ``FAILING_AFTER``
+    failing: bool = False  # or overdue, for more than ``FAILING_AFTER``
 
 
 def _is_failing(row: GarminSync, now: datetime) -> bool:
-    return (row.result not in SYNC_FINE and row.failing_since is not None
-            and now - row.failing_since > FAILING_AFTER)
+    """For a sync that is on. Each run says how it went, but a job that fails before its run says nothing (and
+    ``lost_jobs`` clears its failed jobs): so a run that is overdue counts as a failure too."""
+    if (row.result not in SYNC_FINE and row.failing_since is not None
+            and now - row.failing_since > FAILING_AFTER):
+        return True
+    waits = [moment for moment in (row.next_at, row.hold_until)
+             if moment is not None and moment <= now + LONGEST_WAIT]
+    due = max(waits) if waits else row.last_run_at
+    return due is not None and now - due > FAILING_AFTER
 
 
 def failing(athlete_id: int, now: datetime) -> bool:
-    """Whether this athlete's sync is on and has failed for more than ``FAILING_AFTER`` (Home's note). One
-    query."""
+    """Whether this athlete's sync is on and has failed, or is overdue, for more than ``FAILING_AFTER``
+    (Home's note). One query."""
     row = GarminSync.objects.of(athlete_id).filter(enabled=True).first()
     return row is not None and _is_failing(row, now)
 

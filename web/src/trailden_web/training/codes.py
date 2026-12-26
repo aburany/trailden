@@ -51,6 +51,12 @@ FORMATS: tuple[str, ...] = tuple(f.value for f in SourceFormat)
 # An empty format: the loader refused the bytes before it could tell what they are.
 FORMAT_UNKNOWN = ""
 
+# The years a workout may start in. A file or a row that says another year is refused (a file as
+# ``invalid_input``): the fitness rows go from his first day to his last, and one workout in the year 9999
+# makes millions of them, more than the worker has memory for. Wide on purpose: a watch whose clock was reset
+# writes 1989 or 1990, and his workout still comes in.
+FIRST_YEAR, LAST_YEAR = 1970, 2099
+
 # Which parts of an activity a source gave (ActivitySource.fields). A file gives all of them; a later source
 # (a Strava title, a Garmin summary) may give only some.
 SOURCE_FIELDS: tuple[str, ...] = ("start_time", "sport", "indoor", "summary", "streams")

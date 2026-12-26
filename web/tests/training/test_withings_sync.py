@@ -375,6 +375,29 @@ def test_a_list_that_suddenly_lacks_most_is_not_believed(world: World, athlete: 
     assert not withings_state.failing(athlete.pk, world.now)
 
 
+def test_a_fetch_that_never_gets_to_its_run_counts_as_failing_a_day_after_its_hour(
+        world: World, athlete: Athlete) -> None:
+    """Review A, A1: the job fails before it can write how it went, so the row still says "ok"."""
+    connected(world, athlete)
+    link = world.link(athlete)
+    assert link.result == "ok"
+    assert link.next_at is not None
+    due = link.next_at
+    for after, told in ((timedelta(days=1), False), (timedelta(days=1, minutes=1), True)):
+        assert withings_state.failing(athlete.pk, due + after) is told
+        assert withings_state.status(due + after).failing is told
+    # Withings made us wait for days: not overdue until a day after that.
+    held = due + timedelta(days=5)
+    WithingsLink.objects.of(athlete).update(next_at=held, hold_until=held)
+    assert not withings_state.failing(athlete.pk, held)
+    # A moment written by a wrong clock is no wait: the last fetch counts.
+    WithingsLink.objects.of(athlete).update(next_at=due + timedelta(days=400), hold_until=None)
+    assert withings_state.failing(athlete.pk, due + timedelta(days=2))
+    # Without a connection there is nothing to fetch.
+    WithingsLink.objects.of(athlete).update(mark="")
+    assert not withings_state.failing(athlete.pk, due + timedelta(days=9))
+
+
 def test_an_empty_answer_moves_no_mark_and_deletes_nothing(world: World, athlete: Athlete) -> None:
     connected(world, athlete)
     before = world.link(athlete)

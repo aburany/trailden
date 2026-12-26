@@ -33,6 +33,8 @@ from typing import BinaryIO
 
 from django.conf import settings
 
+from trailden_web.training import locks
+
 WORKOUTS = "workouts"
 FILE_MODE = 0o600
 DIR_MODE = 0o700
@@ -194,12 +196,28 @@ def remove(relative: str) -> None:
     _unlink_quietly(folder / parts[-1])
 
 
-def sweep(referenced: Callable[[int], set[str]], older_than: timedelta) -> int:
+def exists(relative: str) -> bool:
+    """Is the stored file on the disk? (A missing data folder is an error, never a no.)"""
+    parts = _parts(relative)
+    base = data_dir()
+    try:
+        folder = _folder(base, parts, create=False)
+    except StorageError as exc:
+        if exc.code == "raw_file_missing":
+            return False
+        raise
+    return _exists(folder / parts[-1])
+
+
+def sweep(referenced: Callable[[int], set[str]], named: Callable[[int, str], bool],
+          older_than: timedelta) -> int:
     """Delete files under ``workouts/`` that no row refers to and that are older than ``older_than``.
 
-    ``referenced(athlete_id)`` gives the relative paths the database knows for that athlete. Leftover
-    temporary files go too. A file younger than the limit may belong to a transaction that hasn't committed
-    yet, so it stays. Returns the number of files deleted."""
+    ``referenced(athlete_id)`` gives the relative paths the database knows for that athlete, read once: it
+    finds the files to look at. **Each of those is asked for again** (``named(athlete_id, relative)``) once
+    the file's lock is held: who stores or reads a file holds that lock until its row is saved, so a file
+    written meanwhile is never deleted, whatever ``older_than`` is. Leftover temporary files go too. Returns
+    the number of files deleted. Not to be called in a transaction (the lock outlives one)."""
     root = data_dir() / WORKOUTS
     if not root.is_dir() or root.is_symlink():
         return 0
@@ -208,19 +226,31 @@ def sweep(referenced: Callable[[int], set[str]], older_than: timedelta) -> int:
     for athlete_dir in sorted(root.iterdir()):
         if athlete_dir.is_symlink() or not athlete_dir.is_dir() or not athlete_dir.name.isdigit():
             continue
-        known = referenced(int(athlete_dir.name))
+        athlete_id = int(athlete_dir.name)
+        known = referenced(athlete_id)
         for shard in sorted(athlete_dir.iterdir()):
             if shard.is_symlink() or not shard.is_dir():
                 continue
             for item in sorted(shard.iterdir()):
-                info = os.lstat(item)
-                if not stat.S_ISREG(info.st_mode) or info.st_mtime > cutoff:
-                    continue
                 relative = f"{WORKOUTS}/{athlete_dir.name}/{shard.name}/{item.name}"
-                if relative not in known:
-                    _unlink_quietly(item)
-                    removed += 1
+                if relative in known or not _old(item, cutoff):
+                    continue
+                sha256 = _SHA256.match(item.name.removeprefix("."))
+                with (contextlib.nullcontext() if sha256 is None
+                      else locks.file_lock(athlete_id, sha256.group())):
+                    if _old(item, cutoff) and not named(athlete_id, relative):
+                        _unlink_quietly(item)
+                        removed += 1
     return removed
+
+
+def _old(path: Path, cutoff: float) -> bool:
+    """A regular file last written before ``cutoff`` (False for one that is gone)."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_mtime <= cutoff
 
 
 def _exists(path: Path) -> bool:

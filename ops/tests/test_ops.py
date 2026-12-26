@@ -218,6 +218,45 @@ def test_set_withings_saves_both_or_nothing(stdin: str, code: int, said: str, tm
     assert asked == []
 
 
+def fails_at(call: int, tmp_path: Path) -> str:
+    """A PATH on which the ``mv`` that puts the secrets file in place fails at its ``call``-th time."""
+    folder = tmp_path / "stand-ins"
+    folder.mkdir()
+    (folder / "mv").write_text(f"""#!/bin/bash
+echo x >>'{tmp_path}/mv.log'
+[[ $(wc -l <'{tmp_path}/mv.log') -ne {call} ]] || exit 1
+exec /usr/bin/mv "$@"
+""")
+    (folder / "mv").chmod(0o700)
+    return f"{folder}:{os.environ['PATH']}"
+
+
+def test_a_garmin_key_that_cant_be_written_is_said(tmp_path: Path) -> None:
+    """Review A, C3: it ended with an exit code and no word."""
+    result = set_secret("KEYMARKER-0123456789\n", tmp_path, PATH=fails_at(1, tmp_path))
+    assert result.returncode == 1
+    assert "Garmin key" in result.stdout
+    assert "can't write" in result.stdout
+    assert "nothing saved" in result.stdout
+    assert "KEYMARKER" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("call", "said"), [
+    (1, "nothing saved"),
+    (2, "The new client id is saved, the secret beside it is still the old one. "
+        "Run ops/set-secret.sh withings again"),
+])
+def test_half_written_withings_values_are_said(call: int, said: str, tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review A, C4: a new id beside an old secret, and nothing told him so."""
+    monkeypatch.setenv("PATH", fails_at(call, tmp_path))
+    result, asked = set_withings("IDMARKER-0123456789\nSECRETMARKER-0123456789\n", tmp_path)
+    assert result.returncode == 1
+    assert said in result.stdout
+    assert "MARKER" not in result.stdout + result.stderr
+    assert asked == []
+
+
 def test_withings_values_are_refused_while_an_update_runs(tmp_path: Path) -> None:
     both = "IDMARKER-0123456789\nSECRETMARKER-0123456789\n"
     with lock_in(tmp_path / "locks"):
@@ -472,7 +511,7 @@ def test_manage_runs_the_app_as_the_app_user_with_the_settings_files() -> None:
                  '--uid="$APP_UID" --gid="$APP_UID"', '--working-directory="$APP_HOME"',
                  '--setenv=HOME="$APP_HOME"', "--setenv=DJANGO_SETTINGS_MODULE=trailden_web.settings",
                  '--property=EnvironmentFile="$SECRETS"', '--property=EnvironmentFile=-"$APP_ENV"',
-                 "--property=NoNewPrivileges=yes", '"$VENV/bin/trailden-web" "$@"'):
+                 "--property=NoNewPrivileges=yes", '"$VENV/bin/trailden-web" "${typed[@]}"'):
         assert part in text.replace("\\\n    ", " "), part
     # No secret is read, shown or put on a command line here: the settings go through systemd only.
     assert "cat " not in text
@@ -496,6 +535,17 @@ def test_migrate_runs_as_a_unit_with_a_name_of_its_own_and_no_other_command_does
     assert migrate.endswith("/bin/trailden-web migrate --noinput")
     assert "--unit" not in report
     assert report.endswith("/bin/trailden-web status-report")
+
+
+def test_a_dollar_typed_to_manage_reaches_the_command_as_it_was_typed(tmp_path: Path) -> None:
+    # systemd puts a value of the unit's environment (the app's secrets) where a command line says $NAME or
+    # ${NAME}; a doubled dollar is one plain dollar to it.
+    from ops_helpers import Sandbox
+
+    box = Sandbox(tmp_path)
+    assert box.run("manage.sh", "some_command", "$NAME", "a${NAME}b", "50$", "plain").returncode == 0
+    (call,) = (call for call in box.calls() if call.startswith("systemd-run"))
+    assert call.endswith("/bin/trailden-web some_command $$NAME a$${NAME}b 50$$ plain")
 
 
 def test_the_import_of_both_runs_as_a_unit_with_a_fixed_name_and_no_limit_of_time_or_memory(

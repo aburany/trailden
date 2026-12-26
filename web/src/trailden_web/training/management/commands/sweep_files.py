@@ -2,7 +2,9 @@
 
 A transaction that rolls back deletes the file it wrote at once. A process killed between writing a file and
 committing its row can leave one behind: this finds and deletes those. Files younger than ``--minutes``
-(default 60) are left alone, because their transaction may not have committed yet. Prints a count only.
+(default 60) are left alone. A file that is being stored or read at this moment is safe with any
+``--minutes``: each file is looked at again under its own lock, which its writer holds until its row is saved
+(``files.sweep``). Prints a count only.
 
 The streams file of a workout's **former primary** (the merge, importer part 4a: Garmin's copy took over from
 Strava's) is such a file too: the workout's ``streams_path`` is the new primary's, no row names the old one,
@@ -28,6 +30,12 @@ def referenced(athlete_id: int) -> set[str]:
     return {path for path in raw if path is not None} | set(streams)
 
 
+def named(athlete_id: int, relative: str) -> bool:
+    """Does a row name this one path (now)?"""
+    return (RawFile.objects.of(athlete_id).filter(stored_path=relative).exists()
+            or Activity.objects.of(athlete_id).filter(has_file=True, streams_path=relative).exists())
+
+
 class Command(BaseCommand):
     help = "Delete stored files no row refers to (older than --minutes, default 60). Prints a count only."
 
@@ -36,5 +44,5 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **options: Any) -> None:
         minutes = max(0, int(options["minutes"]))
-        removed = files.sweep(referenced, timedelta(minutes=minutes))
+        removed = files.sweep(referenced, named, timedelta(minutes=minutes))
         self.stdout.write(f"files deleted: {removed}")

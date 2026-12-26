@@ -66,8 +66,6 @@ EVER = datetime.fromtimestamp(1, UTC)
 WHOLE_EVERY = timedelta(days=7)
 MAX_PAGES = 200
 RUN_FOR_S = 200.0  # one fetch; well under ``withings_state.RUN_AT_MOST``. More is an outage, not patience
-# Further away than any wait we ever write (Withings' own: a week at most): a clock that was wrong once.
-TOO_FAR = timedelta(days=8)
 REFUSED_WAITS = tuple(timedelta(hours=hours) for hours in (1, 2, 4, 8, 16, 24))
 OUTAGE_WAITS = tuple(timedelta(hours=hours) for hours in (1, 2, 4, 6))
 # Not his or our mistake: worth asking again soon.
@@ -99,7 +97,7 @@ class _Counts:
 
 def due(now: datetime) -> list[int]:
     """The athletes whose weights are to be fetched now."""
-    far = now + TOO_FAR
+    far = now + withings_state.TOO_FAR
     ready = (Q(next_at__lte=now) | Q(next_at__gt=far)) & (
         Q(hold_until__isnull=True) | Q(hold_until__lte=now) | Q(hold_until__gt=far))
     return list(WithingsLink.objects.exclude(mark="").filter(ready).order_by("next_at")

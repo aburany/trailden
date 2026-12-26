@@ -243,6 +243,13 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         shown, held = reader_texts(athlete)
         call_command("recompute", "--all", stdout=out)
         call_command("sweep_files", "--minutes", "0", stdout=out)
+        # A stored file lost from the disk, and imported again.
+        lost = RawFile.objects.of(athlete).get(source__activity__start_time=T0)
+        assert lost.stored_path is not None
+        files.remove(lost.stored_path)
+        store.store_file(athlete, planted[0], batches.open_batch(athlete, ConnectionKind.FILE_UPLOAD),
+                         source_id=MARKERS[4])
+        assert files.exists(lost.stored_path)
         call_command("status_report", stdout=out)
     finally:
         with connection.cursor() as cursor:
@@ -264,7 +271,7 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
     # The file that failed for no fault of its own is marked so; the recompute tried it again and went on.
     assert sorted(codes.values()) == ["", "", "", "internal_error", "xml_malformed"]
     assert "activities=3 retried=0 failed=2 errors=internal_error=1, xml_malformed=1" in out.getvalue()
-    report = ImportBatch.objects.of(athlete).get().report
+    report = ImportBatch.objects.of(athlete).get(pk=batch.pk).report
     # The unexpected failure was logged, by its class name only, and the job counted as failed.
     assert "process_raw_file failed: StorageError" in caplog.text
     assert "failed: StorageError" in caplog.text.split("process_raw_file failed", 1)[1]  # the recompute too

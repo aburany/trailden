@@ -1231,9 +1231,7 @@ import.
   with `ops/manage.sh merge_audit`. The folders it read stay; the next run of `ops/import.sh` or `ops/inventory.sh` names them
   (`unpacked folders left from an earlier run ...: N`, and the `rm -r` line that deletes them): delete them once no
   import runs.
-- Type the `ops/manage.sh` arguments exactly as they are written here. `ops/manage.sh` runs the command through
-  `systemd-run`, which replaces a `$NAME` in its command line with a value of the unit's environment, and that
-  holds the app's secrets: a `$` you type would be replaced by a secret (or by nothing). No command here has one.
+- Type the `ops/manage.sh` arguments exactly as they are written here.
 
 **Some Strava workouts may come in as sport "other".** A Strava GPX or TCX file names its sport in a word of its
 own. When the engine doesn't know that word (a trail run, Nordic skiing, a workout in the gym, ...), the workout
@@ -1265,10 +1263,10 @@ away.
 `--unlisted`), migrates and starts them again. The database is then as it was before the import; **the imported
 files are still on the disk** (`/srv/training/data`, the workout files and their streams), named by no row:
 `sweep_files` deletes exactly those (files no row refers to; by default only ones older than an hour). Use
-`--minutes 0` **only once the import has ended** (`systemctl is-active trailden-import-both` says `inactive`): a
-file written in that moment would be deleted before its row is saved, and importing again does not put it back.
-Anything you did in the app after the import is gone with it. Jobs the import queued are in the dump's database no
-more.
+`--minutes 0` once the import has ended (`systemctl is-active trailden-import-both` says `inactive`). A file that is
+being stored at that moment is safe: the sweep looks at each file again once its writer is done. A stored workout file
+that is gone from the disk comes back when the same export is imported again. Anything you did in the app after the
+import is gone with it. Jobs the import queued are in the dump's database no more.
 
 **Time and memory.** `ops/manage.sh` starts the command with `systemd-run` and sets **no time limit and no memory
 limit** on its unit (none of `RuntimeMaxSec`, `MemoryMax`), so the import and its wait run as long as they need;
@@ -1314,8 +1312,8 @@ Garmin key (`ops/set-secret.sh garmin`, once). Three steps:
   `ops/set-secret.sh garmin`. It says `worker started again with the new key`, and the sync goes on within five minutes.
   Nothing else to run.
 - **"There is no Garmin key on the NAS"**: the same command.
-- **It has failed for more than a day**: the page Status then shows the problem `garmin_sync_failing`. Paste the report
-  (`ops/manage.sh status-report`).
+- **It has failed for more than a day, or its hour came more than a day ago and it didn't run**: the page Status then
+  shows the problem `garmin_sync_failing`. Paste the report (`ops/manage.sh status-report`).
 
 What the report says of it: `garmin_sync` is `off`, `never` (on, no run yet) or how long ago it ran and how that ended (`12
 min ago (ok)`), and `garmin_last_run` is that run's counts: `listed` (in Garmin's list), `came`, `had` (the same file was here

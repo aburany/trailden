@@ -42,6 +42,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
+from trailden_web.training.codes import FIRST_YEAR, LAST_YEAR
+
 MAX_CSV_BYTES = 64 * 1024 * 1024  # about 1 KB a row: 64,000 rows
 MAX_FIELD_BYTES = 4 * 1024 * 1024  # one cell (a description can be long); the inventory's row cap
 NARROW_NO_BREAK_SPACE = chr(0x202F)
@@ -259,6 +261,8 @@ def parse_date(text: str) -> tuple[DateCode, datetime | None]:
 
 
 def _moment(year: int, month: int, day: int, hour: int, minute: int, second: int) -> datetime | None:
+    if not FIRST_YEAR <= year <= LAST_YEAR:
+        return None
     try:
         return datetime(year, month, day, hour, minute, second, tzinfo=UTC)
     except ValueError:

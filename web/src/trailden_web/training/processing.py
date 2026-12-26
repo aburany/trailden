@@ -49,7 +49,7 @@ import numpy as np
 from django.db import transaction
 from django.utils import timezone
 
-from trailden_engine.errors import EngineError
+from trailden_engine.errors import EngineError, ErrorCode, Stage
 from trailden_engine.load import (
     LoadPolicy,
     LoadSettings,
@@ -85,6 +85,8 @@ from trailden_web.training import (
     streams,
 )
 from trailden_web.training.codes import (
+    FIRST_YEAR,
+    LAST_YEAR,
     RECORDS_AS_THEY_ARE,
     RECORDS_CHOICES,
     RECORDS_LEFT_OUT,
@@ -374,6 +376,8 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> tuple[bool, bo
     engine = read_activity(data)
     if engine.identity.sha256 != raw.sha256:
         raise files.StorageError(StoreError.RAW_FILE_CHANGED.value)
+    if not FIRST_YEAR <= engine.summary.start_time.year <= LAST_YEAR:
+        raise EngineError(ErrorCode.INVALID_INPUT, Stage.SUMMARY)
     identity = engine.identity
     raw.fit_type = identity.fit_type
     raw.fit_manufacturer = identity.manufacturer
