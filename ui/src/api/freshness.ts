@@ -28,6 +28,15 @@ export function asPoll(client: QueryClient, key: QueryKey): RequestOptions {
   return { background: client.getQueryData(key) !== undefined }
 }
 
+/** A page's question (a query function): `GET path`, in the background when the page shows an answer already. Every
+ * page's data is asked through this (page fixes, C4; a test names them all): when a recompute ends the frame asks
+ * for all of it again, and a server that can't be reached at that moment must not reload the page, nor lose what
+ * is typed in an open form. The page keeps its answer and says that the refresh failed (`RefreshProblem`). */
+export function ask<T>(path: string) {
+  return ({ client, queryKey }: { client: QueryClient; queryKey: QueryKey }): Promise<T> =>
+    request<T>('GET', path, undefined, asPoll(client, queryKey))
+}
+
 export function fetchFreshness(options: RequestOptions = {}): Promise<Freshness> {
   return request<Freshness>('GET', '/api/v1/freshness', undefined, options)
 }

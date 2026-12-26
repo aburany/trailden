@@ -133,6 +133,10 @@ export function isMonth(text: string | null | undefined): text is string {
   return typeof text === 'string' && MONTH_SHAPE.test(text)
 }
 
+/** The twelve months' names, January first, for a choice of one. */
+export const MONTHS: string[] = Array.from({ length: 12 }, (_, i) =>
+  new Intl.DateTimeFormat(LOCALE, { timeZone: 'UTC', month: 'long' }).format(Date.UTC(2026, i, 1)))
+
 /** A month as the server gives it ("2026-11") for reading: "November 2026". */
 export function formatMonth(month: string): string {
   const found = MONTH_SHAPE.exec(month)

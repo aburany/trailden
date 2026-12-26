@@ -54,6 +54,13 @@ describe('the pages\' code', () => {
       ['api/freshness.ts', 'api/workout.ts', 'pages/Fitness.tsx', 'pages/Records.tsx', 'pages/Workout.tsx'])
   })
 
+  // Page fixes, C4: a page's data is asked through `ask` (api/freshness.ts), so asking again for an answer the page
+  // shows never reloads the tab. Only the client itself (the token of an unsafe call) and the frame's poll ask by hand.
+  it('asks for its data only through api/freshness.ts', async () => {
+    const files = await sources()
+    expect(using(files, /\brequest(<[^(]*>)?\(\s*'GET'/)).toEqual(['api/client.ts', 'api/freshness.ts'])
+  })
+
   // Ákos (7c): form is shown as it is stored, next to its usual level: no shaded zone, no band, no word of risk
   // (the engine's list, tests/test_fitness_rows.py, and step 7c's "optimal" and "overreaching"). Read from what
   // the form chart's files say and show (their code and their text), not from their comments.

@@ -93,7 +93,7 @@ export default function Fitness() {
     : formAxis(answer.days, answer.form, answer.usual, modelSettledFrom(answer.settled_from), answer.form_unit === 'points')),
   [answer])
 
-  if (me.isError) return <><Heading>Fitness</Heading><div className="mt-8"><Problem error={me.error} retry={() => void me.refetch()} /></div></>
+  if (me.isError && me.data === undefined) return <><Heading>Fitness</Heading><div className="mt-8"><Problem error={me.error} retry={() => void me.refetch()} /></div></>
   const data = chart.data
   // The picker: the classic number, and the sports the athlete has numbers of (the server's list); the one the
   // address asks for stays there while its answer comes.

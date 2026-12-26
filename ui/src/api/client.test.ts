@@ -187,6 +187,31 @@ describe('a background call (a poll, review of 7b M2)', () => {
   })
 })
 
+describe('while a form holds what is typed (page fixes, C4)', () => {
+  it('never reloads for a page\'s own question, and does again once the form is closed', async () => {
+    const { ServerUnreachable, holdReloads, request } = await client()
+    const release = holdReloads()
+    const other = holdReloads()
+    release()
+    release() // twice is once
+    answers.push(networkError, networkError)
+    await expect(request('GET', '/api/v1/workouts/7')).rejects.toBeInstanceOf(ServerUnreachable)
+    expect([reloads, storage.size]).toEqual([0, 0])
+    other()
+    await expect(request('GET', '/api/v1/workouts/7')).rejects.toBeInstanceOf(ServerUnreachable)
+    expect(reloads).toBe(1)
+  })
+
+  it('still reloads for the save itself (an expired login needs it)', async () => {
+    const { ServerUnreachable, holdReloads, rememberCsrfToken, request } = await client()
+    rememberCsrfToken('made-up-token')
+    holdReloads()
+    answers.push(() => new Response('', { status: 401 }))
+    await expect(request('PUT', '/api/v1/workouts/7/edit', {})).rejects.toBeInstanceOf(ServerUnreachable)
+    expect(reloads).toBe(1)
+  })
+})
+
 describe('a call the page no longer needs (heatmap round 2)', () => {
   it('is cancelled by its signal: the abort comes back as it is, never "unreachable", never a reload', async () => {
     const { ServerUnreachable, rememberCsrfToken, request } = await client()

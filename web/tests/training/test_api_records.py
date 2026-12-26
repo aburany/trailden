@@ -23,7 +23,7 @@ from test_training_records_page import D0, DAYS, NOW, season
 from training_helpers import plant_workouts
 
 from trailden_web.api.core import UNKNOWN_VALUE
-from trailden_web.api.records import NEW_MAX, TOTALS_MAX
+from trailden_web.api.records import NEW_MAX, TOTALS_MAX, TOTALS_SKIP_MAX
 from trailden_web.api.schemas import TotalsPeriod
 from trailden_web.api.workout import unit_of
 from trailden_web.core.models import Athlete
@@ -129,6 +129,22 @@ def test_the_new_records_streaks_and_totals_are_the_readers(api: ApiClient, owne
 
 
 @pytest.mark.django_db
+def test_the_totals_can_be_paged_back(api: ApiClient, owner: Athlete,
+                                      planted: dict[int, tuple[int, str]]) -> None:
+    """Page fixes, S5: 12 weeks or months at a time, each page the periods before the last one's."""
+    for period in ("week", "month"):
+        for scope in ("all", "sport:run"):
+            long = body(api.get("totals", period=period, count=36, scope=scope))["totals"]
+            pages = [body(api.get("totals", period=period, scope=scope, skip=skip))["totals"]
+                     for skip in (24, 12, 0)]
+            assert [len(page) for page in pages] == [12, 12, 12]
+            assert [t for page in pages for t in page] == long
+    for period in ("week", "month", "year"):  # as far as it goes: an answer, never a 500
+        far = body(api.get("totals", period=period, skip=TOTALS_SKIP_MAX))["totals"]
+        assert sum(t["workouts"] for t in far) == 0
+
+
+@pytest.mark.django_db
 def test_a_workout_dated_after_home_today_lists_its_period_too(api: ApiClient, owner: Athlete,
                                                                clock_at: Callable[[datetime], None]) -> None:
     """A trip east (review of 7c, C2): 21:00 UTC on a Sunday is still that Sunday at home (Budapest), but a
@@ -210,6 +226,8 @@ def test_every_parameter_is_bounded_and_no_value_comes_back(api: ApiClient, owne
     refused(api.get("totals", period="decade"), ["period"], "enum")
     for count in (0, TOTALS_MAX + 1, "MARKER"):
         refused(api.get("totals", period="week", count=count), ["count"])
+    for skip in (-1, TOTALS_SKIP_MAX + 1, "MARKER", "1.5", 10**30):
+        refused(api.get("totals", period="week", skip=skip), ["skip"])
     refused(api.get("totals", period="week", scope="run"), ["scope"], "enum")
     assert len(body(api.get("totals", period="week", count=TOTALS_MAX))["totals"]) == TOTALS_MAX
     for answer in (api.get("records", year="1899"), api.get("totals", period="MARKER")):
@@ -257,7 +275,8 @@ def test_the_queries_of_each(api: ApiClient, owner: Athlete, planted: dict[int, 
     api.token()
     for path, params, most in (("records", {}, 4), ("records", {"sport": "run", "year": 2026}, 4),
                                ("records/new", {}, 3), ("streaks", {}, 4),
-                               ("totals", {"period": "month", "count": 120}, 5)):
+                               ("totals", {"period": "month", "count": 120}, 5),
+                               ("totals", {"period": "week", "count": 12, "skip": 12}, 5)):
         with CaptureQueriesContext(connection) as context:
             assert api.get(path, **params).status_code == 200
         assert len(context.captured_queries) <= most, (path, params, len(context.captured_queries))

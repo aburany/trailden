@@ -18,7 +18,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import type { Box } from '../map/heatmap'
 import { SPORTS, type Sport } from '../sport'
 import { request, type RequestOptions } from './client'
-import { POLL_STALLED_MS, asPoll } from './freshness'
+import { POLL_STALLED_MS, ask } from './freshness'
 import type { components } from './openapi'
 
 export type Heatmap = components['schemas']['Heatmap']
@@ -77,20 +77,19 @@ export function heatmapCall(year: HeatmapYear): string {
   return year === ALL_YEARS ? '/api/v1/heatmap' : `/api/v1/heatmap?${new URLSearchParams({ year: String(year) })}`
 }
 
-export function fetchHeatmap(year: HeatmapYear, options: RequestOptions = {}): Promise<Heatmap> {
-  return request<Heatmap>('GET', heatmapCall(year), undefined, options)
-}
-
 /** How often to ask again: only while a line of the year is pending, every half minute; never otherwise
  * (`missing` too). */
 export function heatmapPollInterval(found: Heatmap | undefined): number | false {
   return found?.pending === true ? HEATMAP_POLL_MS : false
 }
 
+export function heatmapQuery(year: HeatmapYear | null) {
+  return { queryKey: [HEATMAP, year], queryFn: ask<Heatmap>(heatmapCall(year ?? ALL_YEARS)) }
+}
+
 export function useHeatmap(year: HeatmapYear | null) {
   return useQuery({
-    queryKey: [HEATMAP, year],
-    queryFn: ({ client, queryKey }) => fetchHeatmap(year as HeatmapYear, asPoll(client, queryKey)),
+    ...heatmapQuery(year),
     enabled: year !== null,
     placeholderData: keepPreviousData,
     refetchInterval: (query: { state: { data: Heatmap | undefined } }) => heatmapPollInterval(query.state.data),

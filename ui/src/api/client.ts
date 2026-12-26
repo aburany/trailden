@@ -13,7 +13,8 @@
 // (`{ background: true }`: a poll asking again for an answer the page already shows, review of 7b, M2): an
 // unreachable server is then a plain ServerUnreachable, the page keeps the answer it has and the next tick
 // asks again; one tunnel error page during a poll must not reload the tab (and lose what is typed in a
-// dialog). The page's own calls (a page load, a save) still reload. Never an empty list. Every other error is
+// dialog). The page's own calls (a page load, a save) still reload; while an edit form is open, only a save
+// (`holdReloads`, page fixes C4). Never an empty list. Every other error is
 // an ApiError with the API's fixed `code`. A call made with a `signal` that the page then aborts (a stale request:
 // heatmap round 2's detailed lines while the map moves on) fails with the browser's own AbortError, never as an
 // unreachable server: nothing is reloaded or shown for it.
@@ -138,10 +139,24 @@ export function installReloadGuards(): void {
  * server never reloads the page for it. `signal`: the page may cancel the call (its abort comes back as it is). */
 export type RequestOptions = { background?: boolean; signal?: AbortSignal }
 
-function unreachable(reason: string, options: RequestOptions): never {
+let held = 0 // forms open right now that hold what is typed (holdReloads)
+
+/** While a form is open that holds what the athlete typed: no question of the page reloads it (page fixes, C4),
+ * also not one whose first answer is still to come. Returns the release. The save itself (an unsafe call) still
+ * reloads: an expired login is renewed only by loading the page. */
+export function holdReloads(): () => void {
+  held += 1
+  let released = false
+  return () => {
+    if (!released) held -= 1
+    released = true
+  }
+}
+
+function unreachable(reason: string, options: RequestOptions, method: string): never {
   if (leaving) throw new ServerUnreachable(reason)
   if (isOffline()) throw new ServerUnreachable(reason, true)
-  if (options.background !== true) reloadOnce(reason)
+  if (options.background !== true && !(held > 0 && SAFE.has(method))) reloadOnce(reason)
   throw new ServerUnreachable(reason)
 }
 
@@ -167,22 +182,22 @@ async function send<T>(method: string, path: string, body: unknown, options: Req
     response = await fetch(path, init)
   } catch (error) {
     if (options.signal?.aborted === true) throw error // cancelled by the page: not the server's doing
-    return unreachable('no answer from the server', options)
+    return unreachable('no answer from the server', options, method)
   }
-  if (response.status === 401) return unreachable('the login ran out', options)
+  if (response.status === 401) return unreachable('the login ran out', options, method)
   if (response.status === 204) {
     reloadedByGuard = false // a good answer: the guard in the address has done its work
     return undefined as T // success with no body (every answer of the API is JSON or a 204: a contract test)
   }
   if (!(response.headers.get('Content-Type') ?? '').startsWith(JSON_TYPE)) {
-    return unreachable(`an answer that isn't JSON (${response.status})`, options)
+    return unreachable(`an answer that isn't JSON (${response.status})`, options, method)
   }
   let data: unknown
   try {
     data = await response.json()
   } catch (error) {
     if (options.signal?.aborted === true) throw error
-    return unreachable('an answer that isn\'t JSON', options)
+    return unreachable('an answer that isn\'t JSON', options, method)
   }
   if (!response.ok) {
     const found = (data ?? {}) as { code?: unknown; detail?: unknown }

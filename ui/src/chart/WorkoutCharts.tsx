@@ -15,7 +15,7 @@ import { Button } from '../catalyst/button'
 import { Text } from '../catalyst/text'
 import type { Sport } from '../sport'
 import { Problem } from '../pages/Problem'
-import { channelsOf, merged, secondAt, windowOf, xMax, xText, xValues, type Channel, type XAxisKind } from './series'
+import { channelsOf, hasDistanceAxis, merged, secondAt, windowOf, xMax, xText, xValues, type Channel, type XAxisKind } from './series'
 import { BASE, newChart, tooltip, type ChartOption } from './setup'
 
 const COLOURS: Record<Channel['key'], string> = {
@@ -120,15 +120,16 @@ function AxisButton({ active, onClick, kind, children }: {
     : <Button plain aria-pressed={false} onClick={onClick} data-axis-button={kind}>{children}</Button>
 }
 
-export default function WorkoutCharts({ id, sport, onHover }: {
+export default function WorkoutCharts({ id, sport, avgCadence, onHover }: {
   id: number
   sport: Sport
+  avgCadence: number | null // as recorded: whether a cadence on foot counts one leg or both (sport.ts)
   onHover: (second: number | null) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const chartRef = useRef<ECharts | null>(null)
   const [points] = useState(() => Math.max(200, Math.min(2000, Math.round(window.innerWidth))))
-  const [axis, setAxis] = useState<XAxisKind>('time')
+  const [chosenAxis, setAxis] = useState<XAxisKind>('time')
   const [win, setWin] = useState<ChartWindow>(null)
   const [zoom, setZoom] = useState<Zoom>({ start: 0, end: 100 })
   const [ready, setReady] = useState(false)
@@ -137,8 +138,10 @@ export default function WorkoutCharts({ id, sport, onHover }: {
   const wholeChart = whole.data?.chart ?? null
   const partChart = win !== null ? part.data?.chart ?? null : null
   const data = useMemo(() => (wholeChart === null ? null : merged(wholeChart, partChart)), [wholeChart, partChart])
-  const channels = useMemo(() => (data === null ? [] : channelsOf(data, sport)), [data, sport])
-  const hasDistance = wholeChart !== null && wholeChart.distance_m !== null
+  const channels = useMemo(() => (data === null ? [] : channelsOf(data, sport, avgCadence)), [data, sport, avgCadence])
+  const hasDistance = hasDistanceAxis(wholeChart)
+  // A distance chosen and then gone (worked out again without one): time, never an axis without a switch.
+  const axis: XAxisKind = hasDistance ? chosenAxis : 'time'
   // What the handlers read: the latest, without making the chart again.
   const latest = useRef({ data, axis, onHover })
   latest.current = { data, axis, onHover }

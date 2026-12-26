@@ -1,7 +1,7 @@
 // `GET /api/v1/me` and `PUT /api/v1/me/home-zone`, typed from the contract (openapi.ts).
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { rememberCsrfToken, request } from './client'
-import { FRESHNESS } from './freshness'
+import { FRESHNESS, ask } from './freshness'
 import type { components } from './openapi'
 
 export type Me = components['schemas']['Me']
@@ -14,8 +14,8 @@ export const ME = ['me'] as const
 // open asks again at its next page change.
 export const ME_STALE_MS = 30_000
 
-export async function fetchMe(): Promise<Me> {
-  const me = await request<Me>('GET', '/api/v1/me')
+export async function fetchMe({ client }: { client: QueryClient }): Promise<Me> {
+  const me = await ask<Me>('/api/v1/me')({ client, queryKey: ME })
   rememberCsrfToken(me.csrf_token)
   return me
 }

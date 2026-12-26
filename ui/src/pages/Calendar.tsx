@@ -1,22 +1,24 @@
 // Calendar: a month as six weeks, Monday first, each day with its workouts and each week with its totals (step
 // 7a). The server builds the weeks and their totals (GET calendar), so the page does no day arithmetic: it shows
 // what it gets. The month is in the address (`/calendar?month=2026-11`); without one, the server's today decides.
+// Next to the previous and the next month, a choice of the month and of the year (page fixes, S5).
 // Today is marked from `me` (the server's today). On a phone: the block's small form, a grid of days with a dot
 // per workout and the chosen day's list below; on a large screen the list shows when a day's "+ N more" is chosen.
 // A workout entered by hand (no file) has a hollow dot, and its badge in the day's list.
 import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useMe } from '../api/me'
-import { useCalendar, type Calendar as CalendarAnswer, type WeekTotals, type Workout } from '../api/workouts'
+import { calendarYears, monthOf, useCalendar, type Calendar as CalendarAnswer, type WeekTotals, type Workout } from '../api/workouts'
 import { MonthNav, MonthView, type MonthRow } from '../blocks/month-view'
 import { Badge } from '../catalyst/badge'
 import { Heading, Subheading } from '../catalyst/heading'
 import { Link } from '../catalyst/link'
+import { Select } from '../catalyst/select'
 import { Text, TextLink } from '../catalyst/text'
-import { NONE, dayOfMonth, duration, formatDay, formatMonth, isMonth, km, points, wallClock } from '../format/units'
+import { MONTHS, NONE, dayOfMonth, duration, formatDay, formatMonth, isMonth, km, points, wallClock } from '../format/units'
 import { ENTERED_BY_HAND, SPORTS, rateText, workoutName } from '../sport'
-import { Problem } from './Problem'
+import { Problem, RefreshProblem } from './Problem'
 
 function monthHref(month: string | null): string | null {
   return month === null ? null : `/calendar?month=${month}`
@@ -152,6 +154,30 @@ function firstShown(calendar: CalendarAnswer, today: string): string {
   return (days.find((d) => d.workouts.length > 0) ?? days[0]).day
 }
 
+/** The month and the year of the calendar, each a choice (page fixes, S5): any month of any year from the first
+ * workout's on, one without workouts too. `month`: the one asked for ("2025-03"), shown at once. */
+function MonthPickers({ month, years }: { month: string; years: number[] }) {
+  const navigate = useNavigate()
+  const [year, number] = [Number(month.slice(0, 4)), Number(month.slice(5))]
+  const go = (toYear: number, toMonth: number) => void navigate(`/calendar?month=${monthOf(toYear, toMonth)}`)
+  return (
+    <div className="flex gap-x-2" data-month-pickers="">
+      <div className="w-36">
+        <Select name="month" aria-label="Month" value={String(number)}
+          onChange={(event) => go(year, Number(event.target.value))}>
+          {MONTHS.map((name, i) => <option key={name} value={String(i + 1)}>{name}</option>)}
+        </Select>
+      </div>
+      <div className="w-24">
+        <Select name="year" aria-label="Year" value={String(year)}
+          onChange={(event) => go(Number(event.target.value), number)}>
+          {years.map((option) => <option key={option} value={String(option)}>{option}</option>)}
+        </Select>
+      </div>
+    </div>
+  )
+}
+
 function Month({ calendar, today, empty }: { calendar: CalendarAnswer; today: string; empty: boolean }) {
   const [chosen, setChosen] = useState<string | null>(null)
   const panel = useRef<HTMLDivElement>(null)
@@ -175,12 +201,6 @@ function Month({ calendar, today, empty }: { calendar: CalendarAnswer; today: st
   }))
   return (
     <>
-      <MonthNav
-        title={formatMonth(calendar.month)}
-        prevHref={monthHref(calendar.prev)}
-        nextHref={monthHref(calendar.next)}
-        currentHref="/calendar"
-      />
       {empty && (
         <Text className="mt-2" data-empty="calendar">
           No workouts yet: they appear here once files are imported and processed.
@@ -213,7 +233,7 @@ export default function Calendar() {
     )
   }
   if (calendar.isPending || me.isPending) return <Text>Loading…</Text>
-  if (calendar.isError) {
+  if (calendar.data === undefined) { // only without an answer: a refresh that fails never takes the month away (C4)
     const refused = calendar.error instanceof ApiError && calendar.error.code === 'month_refused'
     return (
       <>
@@ -228,6 +248,20 @@ export default function Calendar() {
     )
   }
   const today = me.data?.today ?? calendar.data.today
-  return <Month key={calendar.data.month} calendar={calendar.data} today={today}
-    empty={me.data?.counts.workouts === 0} />
+  const { month, prev, next } = calendar.data
+  const shown = asked ?? month // the choices show the month asked for at once, the page once it is there
+  const years = calendarYears(me.data?.first_workout_day ?? null, me.data?.last_workout_day ?? null, today, shown)
+  return (
+    <>
+      <RefreshProblem query={calendar} />
+      <MonthNav
+        title={formatMonth(month)}
+        prevHref={monthHref(prev)}
+        nextHref={monthHref(next)}
+        currentHref="/calendar"
+        pickers={<MonthPickers month={shown} years={years} />}
+      />
+      <Month key={month} calendar={calendar.data} today={today} empty={me.data?.counts.workouts === 0} />
+    </>
+  )
 }

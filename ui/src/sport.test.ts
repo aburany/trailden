@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
 import { NONE } from './format/units'
-import { SPORTS, rateLabel, rateText, workoutName } from './sport'
+import { CADENCE_PER_LEG_MAX, SPORTS, cadenceOf, rateLabel, rateText, workoutName } from './sport'
 
 describe('the sport module', () => {
   it('names exactly the families of the contract, in its order', async () => {
@@ -25,6 +25,13 @@ describe('the sport module', () => {
     expect(workoutName({ name: '', sport: 'ride', indoor: true })).toBe('Indoor ride')
     expect(workoutName({ name: '  ', sport: 'run', indoor: false })).toBe('Run')
     expect(workoutName({ name: '<b>Hill</b> repeats', sport: 'run', indoor: false })).toBe('<b>Hill</b> repeats')
+  })
+  it('doubles a cadence on foot by the engine\'s own rule (page fixes, S4)', async () => {
+    // The engine's number (load/heart_rate.py, `step_rate`): over it the source counts both feet already.
+    const engine = await readFile(new URL('../../engine/src/trailden_engine/load/heart_rate.py', import.meta.url), 'utf8')
+    expect(Number(/^CADENCE_PER_LEG_MAX = ([0-9.]+)$/m.exec(engine)?.[1])).toBe(CADENCE_PER_LEG_MAX)
+    expect([82, 125, 125.1, 168, null].map((average) => cadenceOf('run', average).times)).toEqual([2, 2, 1, 1, 2])
+    expect(cadenceOf('ride', 82)).toEqual({ unit: '/min', times: 1 })
   })
   it('has a badge colour and a dot for every sport, all different', () => {
     const infos = Object.values(SPORTS)

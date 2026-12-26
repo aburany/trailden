@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChartData } from '../api/workout'
-import { channelsOf, hasValues, merged, paceOf, secondAt, windowOf, xValues } from './series'
+import { cadenceText } from '../sport'
+import { channelsOf, hasDistanceAxis, hasValues, merged, paceOf, secondAt, windowOf, xValues } from './series'
 
 // A made-up 100-second run in 10-second buckets.
 function chart(overrides: Partial<ChartData> = {}): ChartData {
@@ -20,7 +21,7 @@ function chart(overrides: Partial<ChartData> = {}): ChartData {
 
 describe('a workout\'s channels', () => {
   it('shows pace for a run as the distance over the mean speed, its band over the highest and lowest speed', () => {
-    const [pace, heart] = channelsOf(chart(), 'run')
+    const [pace, heart] = channelsOf(chart(), 'run', null)
     expect(pace.name).toBe('Pace')
     expect(pace.inverse).toBe(true)
     expect(pace.mean[0]).toBeCloseTo(1000 / 3)
@@ -28,14 +29,14 @@ describe('a workout\'s channels', () => {
     expect(pace.high[0]).toBeCloseTo(400)
     expect(pace.text(333.3)).toBe('5:33 /km')
     expect(heart.name).toBe('Heart rate')
-    expect(channelsOf(chart(), 'run').map((c) => c.key)).toEqual(['speed', 'heart_rate']) // no power: hidden
+    expect(channelsOf(chart(), 'run', null).map((c) => c.key)).toEqual(['speed', 'heart_rate']) // no power: hidden
   })
 
   it('shows speed in km/h for a ride, and no speed at all for strength', () => {
-    const [speed] = channelsOf(chart(), 'ride')
+    const [speed] = channelsOf(chart(), 'ride', null)
     expect(speed.name).toBe('Speed')
     expect(speed.mean[0]).toBeCloseTo(10.8)
-    expect(channelsOf(chart(), 'strength').map((c) => c.key)).toEqual(['heart_rate'])
+    expect(channelsOf(chart(), 'strength', null).map((c) => c.key)).toEqual(['heart_rate'])
   })
 
   it('hides a channel of zeros (a strength file\'s speed) and leaves a standstill out of a pace', () => {
@@ -45,7 +46,46 @@ describe('a workout\'s channels', () => {
     expect(paceOf(0.3, 1000)).toBeNull() // 55 min/km: a standstill in the bucket
     expect(paceOf(1, 100)).toBe(100)
     const zeros = chart({ channels: { speed: { mean: [0, 0], low: [0, 0], high: [0, 0] } } })
-    expect(channelsOf(zeros, 'ride')).toEqual([])
+    expect(channelsOf(zeros, 'ride', null)).toEqual([])
+  })
+})
+
+describe('a cadence (page fixes, S4)', () => {
+  const cadence = (value: number) => chart({ channels: { cadence: { mean: [value, 0, null], low: [value - 2, 0, null], high: [value + 2, 0, null] } } })
+
+  it('is steps a minute on foot: twice the strides of one leg, as the file\'s average on the page', () => {
+    for (const sport of ['run', 'walk_hike'] as const) {
+      const [steps] = channelsOf(cadence(82), sport, 81.6)
+      expect([steps.key, steps.name, steps.unit]).toEqual(['cadence', 'Cadence', 'steps/min'])
+      expect([steps.mean, steps.low, steps.high]).toEqual([[164, 0, null], [160, 0, null], [168, 0, null]])
+      expect(steps.text(164)).toBe('164 steps/min')
+      expect(cadenceText(sport, 81.6)).toBe('163 steps/min')
+    }
+  })
+
+  it('is not doubled when the source counts both feet already, by the workout\'s average: page and chart alike', () => {
+    const [steps] = channelsOf(cadence(170), 'run', 168)
+    expect([steps.unit, steps.mean[0]]).toEqual(['steps/min', 170])
+    expect(cadenceText('run', 168)).toBe('168 steps/min')
+    // A slow stretch of such a run stays as it is: one decision for the whole workout, not one per bucket.
+    expect(channelsOf(cadence(110), 'run', 168)[0].mean[0]).toBe(110)
+  })
+
+  it('stays as recorded for a ride and every other sport', () => {
+    for (const sport of ['ride', 'row', 'swim', 'other'] as const) {
+      const [turns] = channelsOf(cadence(82), sport, 82)
+      expect([turns.unit, turns.mean[0], turns.text(82)]).toEqual(['/min', 82, '82 /min'])
+      expect(cadenceText(sport, 82)).toBe('82 /min')
+    }
+  })
+})
+
+describe('the distance axis (page fixes, C3)', () => {
+  it('is there only when the distance grows', () => {
+    expect(hasDistanceAxis(chart())).toBe(true)
+    expect(hasDistanceAxis(chart({ distance_m: Array(10).fill(0), distance_total_m: 0 }))).toBe(false) // an indoor ride
+    expect(hasDistanceAxis(chart({ distance_m: null, distance_total_m: null }))).toBe(false)
+    expect(hasDistanceAxis(null)).toBe(false)
   })
 })
 

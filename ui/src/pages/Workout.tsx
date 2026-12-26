@@ -30,9 +30,9 @@ import { Text } from '../catalyst/text'
 import { NONE, duration, formatDay, km, metres, points, speed, wallClock } from '../format/units'
 import { lazyPage } from '../lazyPage'
 import { badgeText, clocksValue } from '../records'
-import { ENTERED_BY_HAND, SPORTS, rateLabel, rateText, workoutName } from '../sport'
+import { ENTERED_BY_HAND, SPORTS, cadenceText, rateLabel, rateText, workoutName } from '../sport'
 import { saveProblemText } from './editFields'
-import { Problem } from './Problem'
+import { Problem, RefreshProblem } from './Problem'
 import { WorkoutEdit } from './WorkoutEdit'
 
 const RouteMap = lazyPage(() => import('../map/RouteMap'))
@@ -249,7 +249,7 @@ function AsRecorded({ found }: { found: WorkoutDetail }) {
     ['Highest heart rate', r.max_heart_rate === null ? NONE : `${Math.round(r.max_heart_rate)} bpm`],
     ['Average power', r.avg_power === null ? NONE : `${Math.round(r.avg_power)} W`],
     ['Highest power', r.max_power === null ? NONE : `${Math.round(r.max_power)} W`],
-    ['Average cadence', r.avg_cadence === null ? NONE : `${Math.round(r.avg_cadence)} /min`],
+    ['Average cadence', r.avg_cadence === null ? NONE : cadenceText(found.workout.sport, r.avg_cadence)],
   ]
   // Small, and named as what it is: the file's own summary is never one of the page's numbers.
   return (
@@ -282,8 +282,10 @@ export default function Workout() {
   const [hover, setHover] = useState<number | null>(null)
   if (id === null) return <NoSuchWorkout />
   if (detail.isPending) return <><BackLink /><Text className="mt-8">Loading…</Text></>
-  if (detail.isError) {
-    if (detail.error instanceof ApiError && detail.error.status === 404) return <NoSuchWorkout />
+  // The workout is gone (the server's clear answer), also when the page showed it before.
+  if (detail.error instanceof ApiError && detail.error.status === 404) return <NoSuchWorkout />
+  // Only without an answer: a refresh that fails never takes the page away, nor an open edit form (C4).
+  if (detail.data === undefined) {
     return <><BackLink /><div className="mt-8"><Problem error={detail.error} retry={() => void detail.refetch()} /></div></>
   }
   const found = detail.data
@@ -292,6 +294,7 @@ export default function Workout() {
   const name = workoutName(w)
   return (
     <article data-workout-page={w.id} data-route-state={route.data?.state ?? (route.isError ? 'error' : 'loading')}>
+      <RefreshProblem query={detail} />
       <BackLink />
       <div className="mt-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <Heading className="min-w-0 break-words" data-workout-name>{name}</Heading>
@@ -330,7 +333,7 @@ export default function Workout() {
           </Text>
           <div className="mt-3">
             <Suspense fallback={<div className="h-72 w-full rounded-lg bg-zinc-50 dark:bg-white/5" data-chart="loading" />}>
-              <WorkoutCharts id={w.id} sport={w.sport} onHover={setHover} />
+              <WorkoutCharts id={w.id} sport={w.sport} avgCadence={found.as_recorded.avg_cadence} onHover={setHover} />
             </Suspense>
           </div>
         </section>

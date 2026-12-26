@@ -1,0 +1,79 @@
+// Page fixes, C4: every question of a page, asked again for an answer it already shows (the frame asks for all of
+// them when a recompute ends), is a background call: a server that can't be reached never reloads the page, and
+// the answer stays. Its first question is the page's own: that one reloads, once.
+import { QueryClient, type QueryKey } from '@tanstack/react-query'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+let fails: boolean
+let reloads: number
+
+beforeEach(() => {
+  vi.resetModules() // the reload guard lives in the client's module: a fresh one per test
+  fails = false
+  reloads = 0
+  vi.stubGlobal('fetch', async () => (fails
+    ? new Response('<!doctype html><title>502</title>', { status: 502, headers: { 'Content-Type': 'text/html' } })
+    : new Response('{"made": "up"}', { headers: { 'Content-Type': 'application/json' } })))
+  vi.stubGlobal('window', {
+    location: { href: 'https://trailden.example.invalid/', reload: () => { reloads += 1 } },
+    sessionStorage: { getItem: () => null, setItem: () => undefined },
+    addEventListener: () => undefined,
+  })
+  vi.stubGlobal('navigator', { onLine: true })
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+type Query = { queryKey: QueryKey; queryFn: (context: never) => Promise<unknown> }
+
+/** Every question the pages ask, by name. */
+async function questions(): Promise<Record<string, Query>> {
+  const { fitnessChartQuery, fitnessDayQuery } = await import('./fitness')
+  const { heatmapQuery } = await import('./heatmap')
+  const { meQuery } = await import('./me')
+  const { newRecordsQuery, recordsCheckQuery, recordsQuery, streaksQuery, totalsQuery } = await import('./records')
+  const { workoutChartQuery, workoutQuery, workoutRouteQuery } = await import('./workout')
+  const { calendarQuery, workoutsQuery } = await import('./workouts')
+  const all = {
+    calendar: calendarQuery(null), fitness: fitnessChartQuery('all', { first: '2026-01-01', last: '2026-01-02', capped: false }),
+    fitnessDay: fitnessDayQuery('all', '2026-01-01'), heatmap: heatmapQuery(2026), me: meQuery, newRecords: newRecordsQuery,
+    records: recordsQuery(null, null), recordsCheck: recordsCheckQuery, streaks: streaksQuery,
+    totals: totalsQuery('week', 12, null, 0), workout: workoutQuery(7), workoutChart: workoutChartQuery(7, 100, null),
+    workoutRoute: workoutRouteQuery(7), workouts: workoutsQuery({ year: null, page: 1 }),
+  }
+  return all as unknown as Record<string, Query>
+}
+
+const NAMES = ['calendar', 'fitness', 'fitnessDay', 'heatmap', 'me', 'newRecords', 'records', 'recordsCheck', 'streaks',
+  'totals', 'workout', 'workoutChart', 'workoutRoute', 'workouts']
+
+describe('a page\'s questions', () => {
+  it('are all here', async () => {
+    expect(Object.keys(await questions())).toEqual(NAMES)
+  })
+
+  it.each(NAMES)('%s: asked again, a failure keeps the answer and never reloads', async (name) => {
+    const { queryKey, queryFn } = (await questions())[name]
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const ask = () => client.fetchQuery({ queryKey, queryFn: queryFn as never, staleTime: 0 })
+    const answer = await ask()
+    fails = true
+    await expect(ask()).rejects.toMatchObject({ name: 'ServerUnreachable' })
+    expect(reloads).toBe(0)
+    expect(client.getQueryData(queryKey)).toEqual(answer)
+    client.clear()
+  })
+
+  it.each(NAMES)('%s: a first question that fails still reloads, once', async (name) => {
+    const { queryKey, queryFn } = (await questions())[name]
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    fails = true
+    await expect(client.fetchQuery({ queryKey, queryFn: queryFn as never })).rejects.toMatchObject({ name: 'ServerUnreachable' })
+    expect(reloads).toBe(1)
+    client.clear()
+  })
+})

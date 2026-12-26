@@ -29,13 +29,20 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   next).
 - **The pages of step 7a** (each a lazy route: its own chunk, so the entry chunk stays small):
   - `src/pages/Workouts.tsx` (`/workouts`): the list, newest first, 25 a page; the page is in the address with
-    absolute links (`/workouts?page=2`; anything that isn't a page number is page 1). Each row: the athlete's name
+    absolute links (`/workouts?page=2`; anything that isn't a page number is page 1), and links to the first and the
+    last page (icons with a spoken name on a phone). **A year picker** (page fixes, S5): "All years", and each year
+    the server lists as having workouts (`years`); the year is in the address (`/workouts?year=2025&page=2`) and a new
+    one starts at its first page. Above the list, how many there are ("41 in 2025, newest first."). The page, the count
+    and the links are the answer's own, never the new choice over the old rows (`api/workouts.ts`, `listView`,
+    `listHref`, `lastPage`, tested). Each row: the athlete's name
     (or the sport's default), the sport, the server's day and local time, and the cleaned distance, moving time,
     pace or speed (by sport), climb and load; a pending workout has a badge and no numbers. A row links to
-    `/workouts/<id>`. Empty states: no workouts yet, and a page past the end.
+    `/workouts/<id>`. Empty states: no workouts yet, a year without any, and a page past the end.
   - `src/pages/Calendar.tsx` (`/calendar`, `/calendar?month=2026-11`): the server's six weeks (Monday first) with
     each day's workouts (the sport and its distance, else its time), today marked from `me`, the month before and
-    after as links, and an eighth column with each week's totals as the server summed them. A cell shows three
+    after as links, next to them **a choice of the month and of the year** (page fixes, S5: every month of every
+    year from the first workout's to today's, months without workouts too; `api/workouts.ts`, `calendarYears`), and an
+    eighth column with each week's totals as the server summed them. A cell shows three
     workouts, or two and "+ N more", which shows the day's list below the grid. On a phone, the block's small form:
     a dot per workout (at most four), a tap shows the day's list and its week's totals below.
   - `src/sport.ts`: **the one sport module**: each sport family's label, default name, badge colour, dot and
@@ -97,9 +104,13 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   500 m or 100 m over the bucket's mean speed, never a mean of paces; its band is that over the highest and the
   lowest speed; a bucket too slow to read as a pace is a gap; the pace axis is capped at 1.6 times the median, so
   a standstill doesn't flatten the rest), **heart rate, power, altitude, cadence**, each with the band from its
-  buckets' lowest to their highest value. **A channel with no real values is hidden** (every mean missing or 0:
+  buckets' lowest to their highest value. **Cadence is in steps a minute on a run, a walk and a hike** (page fixes,
+  S4; `src/sport.ts`, `cadenceOf`): most files count one leg, some both. One decision for the whole workout, from its
+  average as recorded, by the engine's own number (`hr_cadence_lock`: a cadence over 125 already counts both feet; a
+  test reads it from the engine's code), used by "as recorded" and by the chart alike, also when zoomed. Rides stay
+  as they are. **A channel with no real values is hidden** (every mean missing or 0:
   a strength file's speed of zeros). **Time or distance on the x axis** (a switch; distance only when the
-  workout has one). **A zoom** (the wheel, a pinch, the slider) asks the server for the window shown
+  workout has one that grows: `hasDistanceAxis`, page fixes, C3: never for a ride on a trainer with 0 m). **A zoom** (the wheel, a pinch, the slider) asks the server for the window shown
   (`first_s`/`last_s`, at most 2000 buckets, the window's width a pixel each): its finer buckets are drawn in
   place of the whole workout's there (`merged`), down to the seconds; "Whole workout" goes back. The tooltip
   lists every channel at the pointer. When drawn it marks its container (`data-chart="ready"`,
@@ -112,7 +123,9 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   the route's line is drawn under the mark, from MapLibre's rendered features). No position is printed anywhere.
 - **The edit form** (`src/pages/WorkoutEdit.tsx`, in the workout page's chunk; its rules in
   `src/pages/editFields.ts`, tested): an Edit button opens a Catalyst dialog with the name, the sport ("As the
-  file says", or one of the sport module's) and the RPE (a decimal comma, "7,5", is 7.5); Save sends `PUT
+  file says", or one of the sport module's) and the RPE (a decimal comma, "7,5", is 7.5). **What an empty field gives
+  is said under it** (page fixes, S2 and S3; `nameHint`, `ratingHint`, tested): the title the workout came with
+  (shown in the empty field), or the sport's own name when it has none; the list's rating (and which), or none. Save sends `PUT
   .../edit` with the CSRF token (the fetch wrapper). The server checks every field (the form is `noValidate`: the
   browser's own checks would hide the server's codes); a refusal shows under its field with its code, and one
   that names no field (`busy`, streams gone, a 422 on no field of the form) as a problem of the form, above the
@@ -168,6 +181,9 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   records (each effort's best three, all-time or in one year, each with its value, its day as a link to its
   workout, "New", and its place at the time when that differs) and the totals of the last 12 weeks, the last 12
   months or every year from the first workout's (a Catalyst table, newest first; climbing hidden on a phone).
+  **Weeks and months can be paged back**, 12 at a time, to the first workout's (page fixes, S5: `back` in the
+  address, `totalsPages`, tested; another sport or period starts at the newest again). The line at the top says what
+  runs on the clock and what counts moving time (S1).
   One sport picker for the page (a Catalyst `Select`: "All sports", or a sport the server says has records)
   counts for the records and the totals; a year picker (the years the server lists) for the records; the
   period's links (`blocks/button-group.tsx`) for the totals. The address holds all three
@@ -191,8 +207,9 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   next best (`checkedRecordText`, "100 m, record: 1:02; your next best 1:20", or "100 m, 2nd: 1:04" for a place;
   both clocks of a pool swim's next best when it has them), each ending with its own reasons in short words
   (`CHECK_REASONS_SHORT`; a record without one greyed), and two buttons, **Leave out** and **It's fine**; below, **Left out of the
-  records** with **Put back**. Shown for all sports and for the sports the server checks (swimming), whatever the
-  year; nothing at all when there is nothing to check and nothing left out. While the records are being worked
+  records** with **Put back**. The list to check is shown for all sports and for the sports the server checks
+  (swimming), whatever the year; the workouts left out for all sports and for their own sport, swimming or not
+  (`checkShown`, tested; page fixes, C1); nothing at all when there is neither. While the records are being worked
   out it says so (`checkNotice`), never "Nothing left to check" then. The buttons are the switch's call
   (`api/workout.ts`, `useSetRecordsChoice`): its answer sets the frame's freshness to pending when the records job
   waits (as an edit's save), and the check, the records, what is new and the workout are asked for again; when
@@ -308,6 +325,12 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   error page during a poll must not reload the tab and lose what is typed in a dialog: the poll fails with a
   plain `ServerUnreachable`, TanStack keeps the last answer (the page shows no problem over it), and the next
   tick asks again. Every other error is an `ApiError` with the API's `code`.
+  **Every page's data is asked for this way** (page fixes, C4; `ask` in `api/freshness.ts`, a source test holds it):
+  once a page shows an answer, asking for it again (when a recompute ends, at a window focus) never reloads the tab.
+  When it fails, the page stays and says so (`RefreshProblem` in `src/pages/Problem.tsx`, with "Try again"; the records
+  and the form chart show their `Problem` next to what they had). Only a page without an answer shows an error in its
+  place. So an expired login is said on a page that is open and reloads at the next page. **While the edit form is
+  open, no question reloads the tab** (`holdReloads` in `api/client.ts`), a first one neither; a save still does.
 - `src/boot.ts`: the first module `main.tsx` imports, so the reload guards are installed before the router reads
   the address and before any page file is asked for.
 - `src/lazyPage.ts`: **the one way to load a page (or part of one) from a chunk of its own** (a vitest test holds
@@ -576,6 +599,23 @@ time but behind it on its race clock. It fails when:
 - back on the records page, it isn't listed again (taken back from "fine").
 
 It ends as it began (nothing said, the records worked out), so the phone's walk does the same.
+
+The page fixes (S2 to S5, C1, C3, C4), at both sizes (steps `workouts years`, `empty fields`, `workout cadence`,
+`workout without a distance`, `records left out`, `totals back`, `calendar choices`, `refresh that fails`; screenshots
+`workouts-last-page`, `workouts-year`, `workout-edit-empty-fields`, `workout-trainer`, `records-left-out-run`,
+`records-weeks-back`, `calendar-choices`, `refresh-failed-edit-form`, `refresh-failed-workout`,
+`refresh-failed-workouts`). It fails when:
+
+- the year picker doesn't offer the year two workouts were moved back to (`heatmap-lastyear`), the year lists anything
+  but them, its links forget the year, "last" and "first" lead elsewhere, or a year without workouts isn't said;
+- an empty name or rating doesn't say what it gives (a workout with a title and a rating from the list, one with
+  neither, one from a file);
+- the run's 84 a minute for one leg doesn't read 168 steps, or the ride on a trainer (0 m) offers a distance axis;
+- a run left out isn't listed when running is chosen, or is with cycling;
+- the weeks paged back leave a week out, show one twice, or don't end at the first workout's;
+- the calendar's choices don't move the address, lose the focus, or don't open a month without workouts;
+- a page whose data is asked for again when a recompute ends, all calls answered with an HTML 502, reloads, goes
+  away or says nothing; or an open edit form loses its text; or "Try again" doesn't take the notice away.
 
 `TRAILDEN_PYTHON`, when set, is the Python the check starts every process with (default the repo's `.venv`):
 on a box whose own Python is slowed by something outside it, a copy of the same Python over the same packages.

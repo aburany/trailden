@@ -100,3 +100,42 @@ def test_the_last_periods_refuse_a_wrong_question() -> None:
         records_read.last_periods("week", date(2026, 3, 4), 0)
     with pytest.raises(ValueError, match="period"):
         records_read.last_periods("decade", date(2026, 3, 4), 2)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("period", ["week", "month"])
+def test_the_totals_paged_back_leave_no_period_out(athlete: Athlete, planted: dict[int, tuple[int, str]],
+                                                   period: str) -> None:
+    """Page fixes, S5: pages of 5 periods, each one skipping the ones before it, are the same periods and the
+    same totals as one long answer."""
+    today = NOW.date()
+    long, all_of_it = records_read.recent_totals(athlete, period, today, 20)
+    pages = [records_read.recent_totals(athlete, period, today, 5, skip=skip) for skip in (15, 10, 5, 0)]
+    assert tuple(day for starts, _ in pages for day in starts) == long
+    assert tuple(t for _, found in pages for t in found.totals) == all_of_it.totals
+    assert all_of_it.totals
+
+
+@pytest.mark.django_db
+def test_the_week_after_todays_is_on_the_newest_page_only(athlete: Athlete,
+                                                          planted: dict[int, tuple[int, str]]) -> None:
+    """A workout dated after home's today (review of 7c, C2) is listed once: never again on an older page,
+    whose next period is one the page before it shows."""
+    last = max(D0 + timedelta(days=day) for day, _ in planted.values())
+    before = last - timedelta(days=7)
+    newest, _ = records_read.recent_totals(athlete, "week", before, 3)
+    older, _ = records_read.recent_totals(athlete, "week", before, 3, skip=3)
+    assert (len(newest), len(older)) == (4, 3)
+    assert not set(newest) & set(older)
+
+
+@pytest.mark.django_db
+def test_totals_paged_past_the_calendars_first_day(athlete: Athlete) -> None:
+    for period in ("week", "month", "year"):
+        starts, found = records_read.recent_totals(athlete, period, date(2026, 3, 4), 12,
+                                                   skip=records_read.SKIP_MAX)
+        assert 1 <= len(starts) <= 12
+        assert found.totals == ()
+    for skip in (-1, True, records_read.SKIP_MAX + 1):
+        with pytest.raises(ValueError, match="periods to skip"):
+            records_read.recent_totals(athlete, "week", date(2026, 3, 4), 12, skip=skip)

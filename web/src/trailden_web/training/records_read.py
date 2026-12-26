@@ -627,6 +627,10 @@ def _previous_start(period: str, first: date) -> date:
     return first.replace(year=first.year - 1)
 
 
+# The most periods a page of totals may skip (``recent_totals``): 191 years of weeks.
+SKIP_MAX = 10_000
+
+
 def last_periods(period: str, last: date, count: int) -> tuple[date, ...]:
     """The first days of the ``count`` weeks, months or years up to the one holding ``last``, oldest first.
     None before 1 January of the year 1 (the calendar's first day)."""
@@ -666,7 +670,8 @@ def totals(athlete: Athlete | int, period: str, first: date, last: date, scope: 
     if first > last:
         raise ValueError("the first day is after the last")
     low, high = period_start(period, first), period_start(period, last)
-    since = datetime.combine(low, time.min, tzinfo=UTC) - MARGIN
+    # The margin must not leave the calendar (a page of totals far back, ``SKIP_MAX``).
+    since = datetime.combine(max(low, date.min + MARGIN), time.min, tzinfo=UTC) - MARGIN
     until = datetime.combine(_next_start(period, high), time.min, tzinfo=UTC) + MARGIN
     rows = BestEffort.objects.of(athlete_id).filter(start__gte=since, start__lt=until)
     if scope != SCOPE_ALL:
@@ -677,13 +682,21 @@ def totals(athlete: Athlete | int, period: str, first: date, last: date, scope: 
     return Totals(period, low, high, scope, found, freshness(athlete_id))
 
 
-def recent_totals(athlete: Athlete | int, period: str, today: date, count: int,
-                  scope: str = SCOPE_ALL) -> tuple[tuple[date, ...], Totals]:
+def recent_totals(athlete: Athlete | int, period: str, today: date, count: int, scope: str = SCOPE_ALL,
+                  *, skip: int = 0) -> tuple[tuple[date, ...], Totals]:
     """The last ``count`` weeks, months or years up to the one holding ``today`` (the athlete's), and the one
     after it too when it holds a workout of ``scope`` already, and their totals: the first days of the
     periods (oldest first) and ``totals`` of them. A workout can be dated after home's today (a trip east: its
     local day is tomorrow already), and at a week's, month's or year's end its period is the next one (review
-    of 7c, C2): that period is read by the same query, and listed when it holds one. Nothing is left out."""
+    of 7c, C2): that period is read by the same query, and listed when it holds one. Nothing is left out.
+
+    ``skip`` (page fixes, S5): the ``count`` periods before the last ``skip`` ones, so pages of 12 (0, 12, 24)
+    leave no period out and list none twice; the period after today's is on the first page only."""
+    if type(skip) is not int or not 0 <= skip <= SKIP_MAX:
+        raise ValueError(f"the periods to skip are a whole number from 0 to {SKIP_MAX}")
+    if skip > 0:
+        starts = last_periods(period, last_periods(period, today, skip + 1)[0], count)
+        return starts, totals(athlete, period, starts[0], starts[-1], scope)
     starts = last_periods(period, today, count)
     try:
         following: date | None = _next_start(period, starts[-1])

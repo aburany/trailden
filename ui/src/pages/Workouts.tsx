@@ -1,35 +1,25 @@
 // Workouts: the list, newest first, a page at a time (step 7a). Every number is the server's cleaned one; a
 // workout still being worked out is pending, with no numbers. A workout without a file (entered by hand) is marked
-// so, with the numbers its list gave. The page is in the address (`/workouts?page=2`),
-// with absolute links, so a page can be bookmarked and the back button works.
+// so, with the numbers its list gave. The year ("All years", or one that has
+// workouts: page fixes, S5) and the page are in the address (`/workouts?year=2025&page=2`), with absolute links, so a
+// page can be bookmarked and the back button works.
+import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon } from '@heroicons/react/16/solid'
 import { ChevronRightIcon, QueueListIcon } from '@heroicons/react/20/solid'
-import { useSearchParams } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { useMe } from '../api/me'
-import { useWorkouts, type Workout } from '../api/workouts'
+import { PAGE_SIZE, lastPage, listHref, listView, useWorkouts, type Workout } from '../api/workouts'
 import { EmptyState } from '../blocks/empty-state'
 import { StackedList, StackedListItem, StackedListLink } from '../blocks/stacked-list'
 import { Badge } from '../catalyst/badge'
+import { Button } from '../catalyst/button'
+import { Field, Label } from '../catalyst/fieldset'
 import { Heading } from '../catalyst/heading'
 import { Pagination, PaginationList, PaginationNext, PaginationPrevious } from '../catalyst/pagination'
+import { Select } from '../catalyst/select'
 import { Text, TextLink } from '../catalyst/text'
 import { NONE, duration, formatDay, km, metres, points, wallClock } from '../format/units'
 import { ENTERED_BY_HAND, SPORTS, rateLabel, rateText, workoutName } from '../sport'
-import { Problem } from './Problem'
-
-export const PAGE_SIZE = 25
-// The furthest page the address may ask for: the API takes offsets up to a million (api/workouts.py).
-export const MAX_PAGE = Math.floor(1_000_000 / PAGE_SIZE)
-
-/** The page the address asks for: a whole number from 1; anything else (abc, 0, -1, 1.5, a huge one) is 1. */
-export function pageNumber(text: string | null): number {
-  if (text === null || !/^[1-9][0-9]{0,5}$/.test(text)) return 1
-  const page = Number(text)
-  return page <= MAX_PAGE ? page : 1
-}
-
-export function pageHref(page: number): string {
-  return page <= 1 ? '/workouts' : `/workouts?page=${page}`
-}
+import { Problem, RefreshProblem } from './Problem'
 
 // The numbers' columns: their widths, so a header (on a large screen) lines up with every row.
 const COLUMNS = 'lg:grid-cols-[5.5rem_4.75rem_6.5rem_4rem_3.25rem]'
@@ -111,20 +101,36 @@ function Header() {
   )
 }
 
+/** The first or the last page: an icon on a phone, with its word on a larger screen. */
+function EndButton({ end, href }: { end: 'first' | 'last'; href: string | null }) {
+  const first = end === 'first'
+  const label = first ? 'First page' : 'Last page'
+  const inside = (
+    <>
+      {first && <ChevronDoubleLeftIcon />}
+      <span className="max-sm:hidden">{first ? 'First' : 'Last'}</span>
+      {!first && <ChevronDoubleRightIcon />}
+    </>
+  )
+  return href === null
+    ? <Button plain disabled aria-label={label} data-page-end={end}>{inside}</Button>
+    : <Button plain href={href} aria-label={label} data-page-end={end}>{inside}</Button>
+}
+
 export default function Workouts() {
   const [params] = useSearchParams()
-  const page = pageNumber(params.get('page'))
+  const navigate = useNavigate()
+  const view = listView(params)
   const me = useMe()
-  const list = useWorkouts((page - 1) * PAGE_SIZE, PAGE_SIZE)
-  const count = me.data?.counts.workouts
-  const pages = count === undefined ? null : Math.max(1, Math.ceil(count / PAGE_SIZE))
+  const list = useWorkouts(view)
+  const data = list.data
 
   let body
   if (list.isPending) {
     body = <Text className="mt-8">Loading…</Text>
-  } else if (list.isError) {
+  } else if (data === undefined) { // only without an answer: a refresh that fails never takes the list away (C4)
     body = <div className="mt-8"><Problem error={list.error} retry={() => void list.refetch()} /></div>
-  } else if (list.data.items.length === 0 && page === 1) {
+  } else if (data.years.length === 0) {
     body = (
       <EmptyState icon={QueueListIcon} title="No workouts yet" className="mt-8" data-empty="workouts">
         Workouts appear here once files are imported and processed.
@@ -132,37 +138,65 @@ export default function Workouts() {
           && ` ${me.data.counts.files_waiting} file(s) are waiting for the worker.`}
       </EmptyState>
     )
-  } else if (list.data.items.length === 0) {
+  } else if (data.total === 0) {
     body = (
-      <EmptyState icon={QueueListIcon} title={`Nothing on page ${page}`} className="mt-8" data-empty="page">
-        The list has fewer pages. <TextLink href={pageHref(1)}>Go to the first page</TextLink>.
+      <EmptyState icon={QueueListIcon} title={`No workouts in ${data.year}`} className="mt-8" data-empty="year">
+        Choose another year, or see <TextLink href={listHref({ year: null, page: 1 })}>all years</TextLink>.
+      </EmptyState>
+    )
+  } else if (data.items.length === 0) {
+    body = (
+      <EmptyState icon={QueueListIcon} title={`Nothing on page ${data.offset / PAGE_SIZE + 1}`} className="mt-8" data-empty="page">
+        The list has fewer pages. <TextLink href={listHref({ year: data.year, page: 1 })}>Go to the first page</TextLink>.
       </EmptyState>
     )
   } else {
-    const { items, next_offset } = list.data
+    // The page and the year of the answer shown, never the new choice over the old answer while it loads.
+    const page = data.offset / PAGE_SIZE + 1
+    const pages = lastPage(data.total)
+    const href = (to: number) => listHref({ year: data.year, page: to })
     body = (
       <>
         <div className="mt-8"><Header /></div>
         <StackedList className="mt-2" data-workouts-page={page}>
-          {items.map((workout) => <Row key={workout.id} workout={workout} />)}
+          {data.items.map((workout) => <Row key={workout.id} workout={workout} />)}
         </StackedList>
         <Pagination className="mt-6">
-          <PaginationPrevious href={page > 1 ? pageHref(page - 1) : null} />
+          <EndButton end="first" href={page > 1 ? href(1) : null} />
+          <PaginationPrevious href={page > 1 ? href(page - 1) : null} />
           <PaginationList>
             <span className="px-3.5 text-sm/6 text-zinc-500 dark:text-zinc-400" data-page-label>
-              Page {page}{pages !== null && page <= pages ? ` of ${pages}` : ''}
+              Page {page} of {pages}
             </span>
           </PaginationList>
-          <PaginationNext href={next_offset !== null ? pageHref(page + 1) : null} />
+          <PaginationNext href={page < pages ? href(page + 1) : null} />
+          <EndButton end="last" href={page < pages ? href(pages) : null} />
         </Pagination>
       </>
     )
   }
+  // Each year that has workouts (the server's list), and the one the address asks for.
+  const years = [...new Set([...(data?.years ?? []), ...(view.year === null ? [] : [view.year])])].sort((a, b) => b - a)
   return (
-    <>
+    <div data-workouts-year={data === undefined ? '' : data.year ?? 'all'}>
+      <RefreshProblem query={list} />
       <Heading>Workouts</Heading>
-      {count !== undefined && count > 0 && <Text className="mt-1">{count} in all, newest first.</Text>}
+      {data !== undefined && data.total > 0 && (
+        <Text className="mt-1" data-workouts-total={data.total}>
+          {data.total} {data.year === null ? 'in all' : `in ${data.year}`}, newest first.
+        </Text>
+      )}
+      {years.length > 0 && (
+        <Field className="mt-6 w-full sm:w-48">
+          <Label>Year</Label>
+          <Select name="year" value={view.year === null ? '' : String(view.year)}
+            onChange={(event) => void navigate(listHref({ year: event.target.value === '' ? null : Number(event.target.value), page: 1 }))}>
+            <option value="">All years</option>
+            {years.map((year) => <option key={year} value={String(year)}>{year}</option>)}
+          </Select>
+        </Field>
+      )}
       {body}
-    </>
+    </div>
   )
 }

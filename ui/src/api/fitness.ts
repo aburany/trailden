@@ -11,7 +11,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { addDays, daysFromTo, type Day } from '../format/units'
 import { SPORTS, type Sport } from '../sport'
-import { request } from './client'
+import { ask } from './freshness'
 import type { components } from './openapi'
 
 export type FitnessChart = components['schemas']['FitnessChart']
@@ -83,29 +83,32 @@ export function fitnessHref(scope: FitnessScope, range: RangeKey): string {
   return text === '' ? '/fitness' : `/fitness?${text}`
 }
 
-export function fetchFitnessChart(scope: FitnessScope, first: Day, last: Day): Promise<FitnessChart> {
-  return request<FitnessChart>('GET', `/api/v1/fitness?${new URLSearchParams({ scope, first, last })}`)
+/** `range` and `day` null: not asked yet (the hooks hold the question back). */
+export function fitnessChartQuery(scope: FitnessScope, range: DayRange | null) {
+  const query = new URLSearchParams({ scope, first: range?.first ?? '', last: range?.last ?? '' })
+  return {
+    queryKey: [FITNESS_CHART, scope, range?.first ?? null, range?.last ?? null],
+    queryFn: ask<FitnessChart>(`/api/v1/fitness?${query}`),
+  }
 }
 
-export function fetchFitnessDay(scope: FitnessScope, day: Day): Promise<FitnessDay> {
-  return request<FitnessDay>('GET', `/api/v1/fitness/day?${new URLSearchParams({ scope, day })}`)
+export function fitnessDayQuery(scope: FitnessScope, day: Day | null) {
+  return {
+    queryKey: [FITNESS_DAY, scope, day],
+    queryFn: ask<FitnessDay>(`/api/v1/fitness/day?${new URLSearchParams({ scope, day: day ?? '' })}`),
+  }
 }
 
 export function useFitnessChart(scope: FitnessScope, range: DayRange | null) {
   return useQuery({
-    queryKey: [FITNESS_CHART, scope, range?.first ?? null, range?.last ?? null],
-    queryFn: () => fetchFitnessChart(scope, (range as DayRange).first, (range as DayRange).last),
+    ...fitnessChartQuery(scope, range),
     enabled: range !== null,
     placeholderData: keepPreviousData, // another sport or range keeps the chart shown until it is there
   })
 }
 
 export function useFitnessDay(scope: FitnessScope, day: Day | null) {
-  return useQuery({
-    queryKey: [FITNESS_DAY, scope, day],
-    queryFn: () => fetchFitnessDay(scope, day as Day),
-    enabled: day !== null,
-  })
+  return useQuery({ ...fitnessDayQuery(scope, day), enabled: day !== null })
 }
 
 /** The fitness under which a sport's form has no value, as the page says it: the server's (`form_floor`, the

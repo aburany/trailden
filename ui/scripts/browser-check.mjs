@@ -81,6 +81,11 @@
 // In the first view, after a pan, zoomed in, turned and tilted, with one sport, and after the graphics context was lost
 // and given back; and the plain lines when the graphics card can't count.
 //
+// Page fixes (after his look at the pages): what an empty name and rating give in the edit form, a run's cadence in
+// steps, no distance axis on a ride of 0 m; the list by year with its first and last page, the calendar's month and
+// year choices, the totals paged back to the first workout's week; a left-out run listed when its sport is chosen; and
+// each page kept as it is, with the open edit form and its text, when the refresh after a recompute fails.
+//
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles] [--only STEP,STEP]
 //
 // TRAILDEN_PYTHON, when set, is the Python every process it starts runs with (default: the repo's .venv); it must
@@ -116,7 +121,7 @@ const TILE_HOST = 'tiles.openfreemap.org'
 const ATHLETE = 'made-up-athlete@example.invalid'
 const EMPTY_ATHLETE = 'no-workouts@example.invalid' // signed in by a second server: the empty states
 const FIXTURE = join(REPO, 'ui/scripts/browser_fixture.py')
-const PAGE_SIZE = 25 // src/pages/Workouts.tsx
+const PAGE_SIZE = 25 // src/api/workouts.ts
 const SIZES = {
   desktop: { viewport: { width: 1280, height: 800 } },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
@@ -410,6 +415,14 @@ async function shot(page, screens, size, name) {
   // From the top: a page scrolled down draws the fixed sidebar in the middle of a full-page screenshot.
   await page.evaluate(() => window.scrollTo(0, 0))
   await page.screenshot({ path: join(screens, `${size}-${name}.png`), fullPage: true })
+}
+
+/** What the window shows, where it is scrolled to: an open dialog on a phone, or a part of a page too long for one
+ * full-page picture. */
+async function shotHere(page, screens, size, name) {
+  if (!screens) return
+  await page.waitForTimeout(400) // a dialog's way in
+  await page.screenshot({ path: join(screens, `${size}-${name}.png`) })
 }
 
 // The calls (fetch) of each page under way, from its first request on (tracked() right after newPage). Playwright's
@@ -774,6 +787,300 @@ async function pollThatFails(page, size, screens) {
   await dialog.waitFor({ state: 'detached' })
   fixture('clear')
   await page.locator('[data-freshness]').waitFor({ state: 'detached', timeout: 20_000 }) // the next poll asked again
+}
+
+/** Page fixes, S2 and S3: what an empty name and an empty rating give, said in the edit form (a workout with a title
+ * and a rating from the list, one with neither, one from a file). Every wrong word is said, not only the first. */
+async function emptyFields(page, size, screens) {
+  fixture('clear')
+  const wrong = []
+  const cases = [
+    [extras.by_hand, 'Gym by hand', 'the title it came with', '7', "the list's rating, 7"],
+    [extras.by_hand_walk, null, "the sport's own name", null, 'no rating'],
+    [extras.strength, null, "the sport's own name", null, "a strength session's load"],
+  ]
+  for (const [id, title, nameSays, rating, ratingSays] of cases) {
+    await openWorkout(page, id)
+    await page.locator('[data-edit-open]').click()
+    const form = page.locator('[data-form="workout-edit"]')
+    await form.waitFor()
+    for (const [field, placeholder, says] of [['name', title, nameSays], ['rpe', rating, ratingSays]]) {
+      const input = form.locator(`input[name="${field}"]`)
+      const found = await input.getAttribute('placeholder')
+      if ((await input.inputValue()) !== '') throw new Error(`the ${field} of ${id} isn't empty`)
+      if (found !== placeholder) wrong.push(`the empty ${field} of ${id} shows ${JSON.stringify(found)}, not ${JSON.stringify(placeholder)}`)
+      if (!(await form.innerText()).includes(says)) wrong.push(`nothing under the empty ${field} of ${id} says "${says}"`)
+    }
+    if (id === extras.by_hand) await shotHere(page, screens, size, 'workout-edit-empty-fields')
+    await form.getByRole('button', { name: 'Cancel' }).click()
+    await form.waitFor({ state: 'detached' })
+    if (id === extras.strength) await chartReady(page)
+  }
+  if (wrong.length > 0) throw new Error(wrong.join('; '))
+}
+
+/** Page fixes, S4: the run's cadence (84 a minute for one leg in its file) in steps a minute, both feet: 168. */
+async function runCadence(page) {
+  await openWorkout(page, extras.markup)
+  const words = (await page.locator('[data-as-recorded]').innerText()).replace(/\s+/g, ' ')
+  await workoutSettled(page, extras.markup)
+  await chartReady(page)
+  if (!words.includes('Average cadence 168 steps/min')) throw new Error(`the run's cadence reads ${JSON.stringify(words.slice(-60))}`)
+}
+
+/** Page fixes, C3: no "Distance" axis on a ride whose distance stays at 0 m. */
+async function noDistance(page, size, screens) {
+  await openWorkout(page, extras.trainer)
+  const chart = await chartReady(page)
+  if ((await page.locator('[data-axis-button="distance"]').count()) !== 0) throw new Error('a ride of 0 m offers a distance axis')
+  if ((await chart.getAttribute('data-axis')) !== 'time') throw new Error('a ride of 0 m is not drawn over time')
+  await shot(page, screens, size, 'workout-trainer')
+}
+
+/** The page's calls for its data answered with a tunnel's error page (an HTML 502), but for the freshness answer:
+ * `during()` while it is so. */
+async function serverAway(page, during) {
+  const away = (url) => url.pathname.startsWith('/api/v1/') && url.pathname !== '/api/v1/freshness'
+  const refuse = (route) => {
+    expected.push({ status: 502, path: new URL(route.request().url()).pathname })
+    return route.fulfill({ status: 502, contentType: 'text/html', body: '<!doctype html><title>502 Bad Gateway</title><h1>Bad gateway</h1>' })
+  }
+  await page.route(away, refuse)
+  try {
+    await during()
+    return expected.length
+  } finally {
+    await page.unroute(away, refuse)
+    expected = []
+  }
+}
+
+/** Page fixes, C4: something waits while a page is open, it clears, the page asks for its data again and the server
+ * can't be reached. The page stays, says so, and is never loaded again; an open edit form keeps its text. "Try
+ * again" once the server is back takes the notice away. */
+async function refreshThatFails(page, size, screens) {
+  let loads = 0
+  const counted = (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1
+  }
+  const typed = 'Typed while a recompute ran'
+  const waiting = async (path, shown) => {
+    fixture('pending')
+    await go(page, path)
+    await seen(page, shown, `${path} shown`)
+    await seen(page, '[data-freshness="pending"]', `${path}: something said to be waiting`)
+  }
+  const ended = async (path, shown, problem) => {
+    loads = 0
+    page.on('request', counted)
+    try {
+      return await serverAway(page, async () => {
+        fixture('clear')
+        await until(() => expected.length > 0, 20_000, `${path}: its data asked for again`)
+        await page.waitForTimeout(1_500) // what the page does with the refusals
+        if (loads !== 0) throw new Error(`${path}: a failed refresh loaded the page again (${loads} loads)`)
+        if ((await page.locator(shown).count()) === 0) throw new Error(`${path}: a failed refresh took the page away`)
+        await seen(page, problem, `${path}: the failed refresh said`)
+      })
+    } finally {
+      page.off('request', counted)
+    }
+  }
+  const NOTICE = '[data-refresh-failed]'
+  // The edit form, with typed text.
+  const own = `/workouts/${extras.strength}`
+  await waiting(own, `[data-workout-page="${extras.strength}"] [data-workout-numbers]`)
+  await chartReady(page)
+  const form = await openEdit(page, typed, '', '')
+  const refused = await ended(own, '[data-form="workout-edit"]', NOTICE)
+  if ((await form.locator('input[name="name"]').inputValue()) !== typed) throw new Error('the typed name was lost')
+  await shotHere(page, screens, size, 'refresh-failed-edit-form')
+  await form.getByRole('button', { name: 'Cancel' }).click()
+  await form.waitFor({ state: 'detached' })
+  if ((await page.locator('[data-workout-numbers]').count()) !== 1) throw new Error('the workout behind the form is gone')
+  await noSidewaysScroll(page, 'the notice of a failed refresh')
+  await shot(page, screens, size, 'refresh-failed-workout')
+  await page.locator(NOTICE).getByRole('button', { name: 'Try again' }).click()
+  await seen(page, NOTICE, 'the notice to go once the server is back', { state: 'detached' })
+  notes.push(`${size}: ${refused} calls refused behind the open edit form: no reload, the text kept`)
+  // The other pages: each keeps what it shows.
+  for (const [path, shown, problem] of [
+    ['/', 'main dl', NOTICE],
+    ['/workouts', '[data-workouts-page="1"] [data-workout]', NOTICE],
+    ['/calendar', '[data-calendar] [data-month-view]', NOTICE],
+    ['/records', '[data-record-entry]', '[data-problem]'],
+    ['/fitness', '[data-chart="ready"]', '[data-problem]'],
+    ['/settings', 'input[name="home_zone"]', NOTICE],
+  ]) {
+    await waiting(path, shown)
+    await ended(path, shown, problem)
+    if (path === '/workouts') await shot(page, screens, size, 'refresh-failed-workouts')
+  }
+}
+
+/** Page fixes, S5: the list by year, its first and last page (two workouts moved back a year for it). */
+async function workoutYears(page, size, screens) {
+  const moved = JSON.parse(fixture('heatmap-lastyear').trim().split('\n').at(-1))
+  try {
+    fixture('clear')
+    await go(page, '/workouts')
+    await seen(page, '[data-workouts-page="1"]', 'the list')
+    const total = Number(await page.locator('[data-workouts-total]').getAttribute('data-workouts-total', { timeout: 5_000 }))
+    const pages = Math.ceil(total / PAGE_SIZE)
+    const year = page.locator('select[name="year"]')
+    const offered = await attributes(page, 'select[name="year"] option', 'value')
+    if (offered[0] !== '' || !offered.includes(String(moved.year)) || new Set(offered).size !== offered.length) {
+      throw new Error(`the year picker offers ${offered.join(', ')}`)
+    }
+    // The last page, then the first one.
+    await page.locator('[data-page-end="last"]').click()
+    await seen(page, `[data-workouts-page="${pages}"]`, 'the last page')
+    if (new URL(page.url()).search !== `?page=${pages}`) throw new Error(`"last" went to ${page.url()}`)
+    const rows = await page.locator('[data-workout]').count()
+    if (rows !== total - (pages - 1) * PAGE_SIZE) throw new Error(`the last page has ${rows} rows of ${total}`)
+    for (const id of moved.moved) await page.locator(`[data-workout="${id}"]`).waitFor()
+    if ((await page.locator('a[data-page-end="last"]').count()) !== 0) throw new Error('the last page links to a last page')
+    await noSidewaysScroll(page, 'the last page')
+    await shot(page, screens, size, 'workouts-last-page')
+    await page.locator('[data-page-end="first"]').click()
+    await seen(page, '[data-workouts-page="1"]', 'the first page')
+    if (new URL(page.url()).search !== '') throw new Error(`"first" went to ${page.url()}`)
+    // A year from the picker: in the address, only its workouts; then all of them again.
+    await year.selectOption(String(moved.year))
+    await seen(page, `[data-workouts-year="${moved.year}"] [data-workout]`, 'the year\'s workouts')
+    if (new URL(page.url()).search !== `?year=${moved.year}`) throw new Error(`the year went to ${page.url()}`)
+    const listed = (await attributes(page, '[data-workout]', 'data-workout')).map(Number).sort((a, b) => a - b)
+    if (listed.join() !== [...moved.moved].sort((a, b) => a - b).join()) throw new Error(`the year lists ${listed}`)
+    await shot(page, screens, size, 'workouts-year')
+    const other = offered.find((value) => value !== '' && value !== String(moved.year))
+    await year.selectOption(other)
+    await seen(page, `[data-workouts-year="${other}"] [data-workout]`, 'the other year\'s workouts')
+    const next = await page.getByRole('link', { name: 'Next page' }).getAttribute('href')
+    if (next !== `/workouts?year=${other}&page=2`) throw new Error(`a year's "next" links to ${next}`)
+    await year.selectOption('')
+    await seen(page, '[data-workouts-year="all"]', 'all years again')
+    if (new URL(page.url()).search !== '') throw new Error(`"All years" went to ${page.url()}`)
+    // A year without workouts, from the address: said, with a way back.
+    await go(page, '/workouts?year=1990')
+    await seen(page, '[data-empty="year"] a[href="/workouts"]', 'a year without workouts said')
+    notes.push(`${size}: the list by year: ${total} workouts on ${pages} pages, ${listed.length} in ${moved.year}`)
+  } finally {
+    fixture('heatmap-restore', ...moved.moved)
+  }
+}
+
+/** Page fixes, S5: the calendar's month and year choices (two workouts moved back a year for it). */
+async function calendarChoices(page, size, screens) {
+  const moved = JSON.parse(fixture('heatmap-lastyear').trim().split('\n').at(-1))
+  try {
+    await go(page, '/calendar')
+    await seen(page, '[data-calendar]', 'the calendar')
+    const now = await page.locator('[data-calendar]').getAttribute('data-calendar')
+    const month = page.locator('select[name="month"]')
+    const year = page.locator('select[name="year"]')
+    if ((await month.inputValue({ timeout: 5_000 })) !== String(Number(now.slice(5)))) throw new Error('the month choice doesn\'t show the month')
+    const years = await attributes(page, 'select[name="year"] option', 'value')
+    if (!years.includes(String(moved.year)) || !years.includes(now.slice(0, 4))) throw new Error(`the year choice offers ${years}`)
+    // The year, then the month: each in the address, the focus kept for the next choice.
+    await year.focus()
+    await year.selectOption(String(moved.year))
+    await seen(page, `[data-calendar="${moved.year}-${now.slice(5)}"]`, 'the same month of the other year')
+    if ((await page.evaluate(() => document.activeElement?.getAttribute('name'))) !== 'year') throw new Error('the year choice lost the focus')
+    // The longest month name fits its box.
+    await month.selectOption('9')
+    await seen(page, `[data-calendar="${moved.year}-09"]`, 'September')
+    const room = await month.evaluate((box) => {
+      const style = getComputedStyle(box)
+      const pen = document.createElement('canvas').getContext('2d')
+      pen.font = style.font
+      return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - pen.measureText('September').width
+    })
+    if (room < 0) throw new Error(`"September" is cut off in the month choice (${room.toFixed(1)} px)`)
+    // February: no workouts there, and it opens all the same.
+    await month.selectOption('2')
+    await seen(page, `[data-calendar="${moved.year}-02"]`, 'a month without workouts')
+    if (new URL(page.url()).search !== `?month=${moved.year}-02`) throw new Error(`the month went to ${page.url()}`)
+    if ((await page.locator('[data-entry]').count()) !== 0) throw new Error('a month without workouts lists some')
+    await noSidewaysScroll(page, 'the calendar\'s choices')
+    await shot(page, screens, size, 'calendar-choices')
+    await page.locator('[data-month-nav="next"]').click()
+    await seen(page, `[data-calendar="${moved.year}-03"]`, 'the next month')
+    if ((await month.inputValue()) !== '3') throw new Error('the month choice didn\'t follow "next month"')
+  } finally {
+    fixture('heatmap-restore', ...moved.moved)
+  }
+}
+
+/** Page fixes, S5: the totals paged back to the first workout's week, 12 at a time, no week twice or left out. */
+async function totalsBack(page, size, screens) {
+  fixture('clear')
+  const answer = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/me')
+  await go(page, '/records?period=week')
+  const first = (await (await answer).json()).first_workout_day
+  const table = (back) => seen(page, `[data-totals-back="${back}"]`, `page ${back} of the weeks`)
+  const settled = async (back) => {
+    await table(back)
+    await page.waitForFunction(() => document.querySelectorAll('[data-totals="week"] [data-total]').length > 0)
+    await page.waitForLoadState('networkidle')
+    return attributes(page, '[data-totals="week"] [data-total]', 'data-total') // newest first
+  }
+  let weeks = await settled(0)
+  if ((await page.locator('a[data-totals-page="later"]').count()) !== 0) throw new Error('the newest weeks offer later ones')
+  let back = 0
+  while ((await page.locator('a[data-totals-page="earlier"]').count()) === 1) {
+    if (back > 20) throw new Error('"Earlier" never ends')
+    const oldest = weeks.at(-1)
+    await page.locator('a[data-totals-page="earlier"]').click()
+    back += 1
+    await page.waitForFunction((was) => {
+      const rows = [...document.querySelectorAll('[data-totals="week"] [data-total]')].map((row) => row.getAttribute('data-total'))
+      return rows.length > 0 && rows[0] < was
+    }, oldest, { timeout: 20_000 })
+    weeks = await settled(back)
+    if (daysAfter(weeks[0], 7) !== oldest) throw new Error(`the weeks before ${oldest} start at ${weeks[0]}`)
+    if (weeks.length !== 12) throw new Error(`a page of ${weeks.length} weeks`)
+    if (new URL(page.url()).searchParams.get('back') !== String(back)) throw new Error(`"Earlier" went to ${page.url()}`)
+  }
+  if (back === 0 || weeks.at(-1) > first || daysAfter(weeks[0], 6) < first) {
+    throw new Error(`the last page (${back}) is ${weeks.at(-1)} to ${weeks[0]}, the first workout on ${first}`)
+  }
+  await noSidewaysScroll(page, 'the totals paged back')
+  await page.locator('[data-totals-back]').scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'records-weeks-back')
+  // Another period starts at the newest again; the years have no pages.
+  await page.locator('[data-periods] [data-choice="month"]').click()
+  await seen(page, '[data-totals="month"] [data-totals-rows]', 'the months')
+  if (new URL(page.url()).searchParams.has('back')) throw new Error('the months start paged back')
+  await page.locator('[data-periods] [data-choice="year"]').click()
+  await seen(page, '[data-totals="year"] [data-totals-rows]', 'the years')
+  if ((await page.locator('[data-totals-page]').count()) !== 0) throw new Error('the years have pages')
+  notes.push(`${size}: the weeks paged back ${back} times, to the first workout's`)
+}
+
+/** Page fixes, C1: a run left out of the records stays listed when its sport is chosen, with "Put back". */
+async function leftOutRun(page, size, screens) {
+  fixture('clear')
+  await openWorkout(page, extras.run)
+  await workoutSettled(page, extras.run)
+  await chartReady(page)
+  await page.locator('[data-left-out-switch]').click()
+  await seen(page, '[data-records-choice="left_out"]', 'the run left out')
+  fixture('work')
+  try {
+    await go(page, '/records?sport=run')
+    await seen(page, '[data-records-of="run:all"]', 'the run\'s records')
+    await seen(page, `[data-left-out="${extras.run}"] [data-put-back]`, 'the left-out run listed with its sport')
+    if ((await page.locator('[data-check-workout]').count()) !== 0) throw new Error('the run\'s records list swims to check')
+    await shot(page, screens, size, 'records-left-out-run')
+    await go(page, '/records?sport=ride')
+    await seen(page, '[data-records-of="ride:all"]', 'the ride\'s records')
+    if ((await page.locator('[data-left-out]').count()) !== 0) throw new Error('the ride\'s records list the left-out run')
+    await go(page, '/records?sport=run')
+    await page.locator(`[data-left-out="${extras.run}"] [data-put-back]`).click()
+    await seen(page, `[data-left-out="${extras.run}"]`, 'the run put back', { state: 'detached' })
+  } finally {
+    fixture('work')
+  }
 }
 
 /** Opens a workout's page and waits until its route has answered: the route's state ("route", "none",
@@ -2225,14 +2532,20 @@ async function walk(browser, base, size, screens) {
     await workoutSettled(page, extras.markup)
     await chartReady(page)
   })
+  await step('workouts years', () => workoutYears(page, size, screens))
   await step('workout pages', () => workoutPages(page, size, screens))
   await step('workout edit', () => editForm(page, size, screens))
   await step('workout edit, a poll that fails', () => pollThatFails(page, size, screens))
+  await step('empty fields', () => emptyFields(page, size, screens))
+  await step('workout cadence', () => runCadence(page))
+  await step('workout without a distance', () => noDistance(page, size, screens))
   await step('workout route missing', () => missingRoute(page, size, screens))
   await step('workout route pending', () => pendingRoute(page, size, screens))
   await step('fitness', () => fitnessPage(page, size, screens))
   await step('records', () => recordsPage(page, size, screens))
   await step('records check', () => recordsCheck(page, size, screens))
+  await step('records left out', () => leftOutRun(page, size, screens))
+  await step('totals back', () => totalsBack(page, size, screens))
   await step('heatmap', () => heatmapPage(page, size, screens))
   await step('heatmap detail', () => heatmapDetail(page, size, screens))
   await step('calendar', async () => {
@@ -2281,6 +2594,7 @@ async function walk(browser, base, size, screens) {
     await go(page, '/calendar?month=2026-13')
     await page.locator('[data-problem="month"]').waitFor()
   })
+  await step('calendar choices', () => calendarChoices(page, size, screens))
   await step('freshness', async () => {
     // Pending, with a job of this athlete and a worker that answers: "updating".
     fixture('pending')
@@ -2304,6 +2618,7 @@ async function walk(browser, base, size, screens) {
     await shot(page, screens, size, 'freshness-stuck')
     fixture('clear')
   })
+  await step('refresh that fails', () => refreshThatFails(page, size, screens))
   await step('settings', async () => {
     await go(page, '/settings')
     const input = page.locator('input[name="home_zone"]')
@@ -2646,5 +2961,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails')
 }

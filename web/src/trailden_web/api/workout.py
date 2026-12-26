@@ -209,6 +209,7 @@ def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
         edit=WorkoutEdit(name=found.own_name,  # his own only: the source's name is never an edit
                          sport_override=Sport(found.sport_override) if found.sport_override else None,
                          rpe=found.rpe),
+        source_name=found.source_name,
         records_choice=CHOICE_OF[found.records_choice],
         as_recorded=AsRecorded(
             sport=found.file_sport, sub_sport=found.file_sub_sport, has_gps=found.has_gps,

@@ -229,6 +229,9 @@ def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
     call_command("procrastinate", "worker", "--one-shot")  # the jobs the edits and the deletion left
     clear(athlete)
     single = _made_up(athlete, start, span)
+    # The ride on a trainer (page fixes, C3): a distance that stays at 0 m.
+    trainer = Activity.objects.of(athlete).get(pk__in=[w.id for w in on_day if w.start.second == MARK_SECOND],
+                                               indoor=True, sport="cycling")
     # A made-up run with a line of its own (a loop or an out-and-back: no car), the newest one before the
     # crowded day.
     lined = ActivityRoute.objects.of(athlete).filter(family="run", detail__isnull=False, indoor=False)
@@ -239,7 +242,8 @@ def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
             "long": named["swim"], "pending": newest.id, "pending_day": newest.day.isoformat(),
             "markup_name": MARKUP_NAME, "long_name": LONG_NAME, "run": plain, "car": single[madeup.CAR_DRIVE],
             "virtual": single[madeup.VIRTUAL_RIDE], "swim": by_sport["swim"].id,
-            "strength": by_sport["strength"].id, "records": _most_records(athlete), **by_hand}
+            "strength": by_sport["strength"].id, "trainer": trainer.pk,
+            "records": _most_records(athlete), **by_hand}
 
 
 def _most_records(athlete: Athlete, *but: int) -> int:

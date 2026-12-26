@@ -30,3 +30,19 @@ export function Problem({ error, retry, what: words = null }: { error: unknown; 
     </div>
   )
 }
+
+/** Above a page that shows an answer whose refresh failed (page fixes, C4): the page stays as it is, and says so.
+ * Nothing when the refresh went well, or when there is no answer at all (the page then shows its `Problem`). */
+export function RefreshProblem({ query }: { query: { isError: boolean; data: unknown; error: unknown; refetch: () => unknown } }) {
+  if (!query.isError || query.data === undefined) return null
+  const { error } = query
+  const why = error instanceof ApiError ? `the server said no (${error.code})`
+    : error instanceof ServerUnreachable && error.offline ? 'this device is offline'
+      : error instanceof ServerUnreachable ? `the server can't be reached (${error.reason})` : 'something went wrong'
+  return (
+    <div role="status" data-refresh-failed="" className="mb-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-lg bg-amber-50 px-4 py-3 text-sm/6 text-amber-900 ring-1 ring-amber-600/20 dark:bg-amber-400/10 dark:text-amber-200 dark:ring-amber-400/20">
+      <p>This page couldn&apos;t refresh: {why}. It shows what it had before.</p>
+      <Button outline onClick={() => void query.refetch()}>Try again</Button>
+    </div>
+  )
+}

@@ -17,8 +17,8 @@ import {
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query'
-import { ApiError, request, type RequestOptions } from './client'
-import { FRESHNESS, POLL_STALLED_MS, asPoll, useFreshnessAnswer, type Freshness } from './freshness'
+import { ApiError, request } from './client'
+import { FRESHNESS, POLL_STALLED_MS, ask, useFreshnessAnswer, type Freshness } from './freshness'
 import { RECORDS, RECORDS_CHECK, RECORDS_NEW } from './records'
 import { CALENDAR, WORKOUTS } from './workouts'
 import type { components } from './openapi'
@@ -51,28 +51,20 @@ export function workoutId(text: string | undefined): number | null {
   return Number.isSafeInteger(id) ? id : null
 }
 
-export function fetchWorkout(id: number): Promise<WorkoutDetail> {
-  return request<WorkoutDetail>('GET', `/api/v1/workouts/${id}`)
-}
-
-export function fetchWorkoutRoute(id: number, options: RequestOptions = {}): Promise<WorkoutRoute> {
-  return request<WorkoutRoute>('GET', `/api/v1/workouts/${id}/route`, undefined, options)
-}
-
 /** The streams thinned to at most `maxPoints` buckets (the server caps it at 2000), of the window from `firstS` up
  * to, not including, `lastS` (the end when null). */
-export function fetchWorkoutChart(id: number, maxPoints: number, firstS = 0, lastS: number | null = null): Promise<WorkoutChart> {
+function chartCall(id: number | null, maxPoints: number, firstS: number, lastS: number | null): string {
   const query = new URLSearchParams({ max_points: String(maxPoints), first_s: String(firstS) })
   if (lastS !== null) query.set('last_s', String(lastS))
-  return request<WorkoutChart>('GET', `/api/v1/workouts/${id}/chart?${query}`)
+  return `/api/v1/workouts/${id}/chart?${query}`
+}
+
+export function workoutQuery(id: number | null) {
+  return { queryKey: [WORKOUT, id], queryFn: ask<WorkoutDetail>(`/api/v1/workouts/${id}`) }
 }
 
 export function useWorkout(id: number | null) {
-  return useQuery({
-    queryKey: [WORKOUT, id],
-    queryFn: () => fetchWorkout(id as number),
-    enabled: id !== null,
-  })
+  return useQuery({ ...workoutQuery(id), enabled: id !== null })
 }
 
 /** How often to ask for the route again: only while it is pending (a recompute waits or runs), every few seconds,
@@ -83,12 +75,15 @@ export function routePollInterval(found: WorkoutRoute | undefined, freshness?: F
   return freshness?.stalled === true ? POLL_STALLED_MS : ROUTE_POLL_MS
 }
 
+export function workoutRouteQuery(id: number | null) {
+  return { queryKey: [WORKOUT_ROUTE, id], queryFn: ask<WorkoutRoute>(`/api/v1/workouts/${id}/route`) }
+}
+
 export function useWorkoutRoute(id: number | null) {
   // The frame's freshness answer (no call or poll of its own: the frame asks it): stalled slows this poll too.
   const freshness = useFreshnessAnswer().data
   return useQuery({
-    queryKey: [WORKOUT_ROUTE, id],
-    queryFn: ({ client, queryKey }) => fetchWorkoutRoute(id as number, asPoll(client, queryKey)),
+    ...workoutRouteQuery(id),
     enabled: id !== null,
     refetchInterval: (query: { state: { data: WorkoutRoute | undefined } }) => routePollInterval(query.state.data, freshness),
   })
@@ -98,11 +93,17 @@ export function useWorkoutRoute(id: number | null) {
  * whole workout. */
 export type ChartWindow = { first: number; last: number } | null
 
-export function useWorkoutChart(id: number | null, maxPoints: number, window: ChartWindow) {
+export function workoutChartQuery(id: number | null, maxPoints: number, window: ChartWindow) {
   const points = Math.max(1, Math.min(CHART_POINTS_MAX, Math.round(maxPoints)))
-  return useQuery({
+  return {
     queryKey: [WORKOUT_CHART, id, points, window?.first ?? null, window?.last ?? null],
-    queryFn: () => fetchWorkoutChart(id as number, points, window?.first ?? 0, window?.last ?? null),
+    queryFn: ask<WorkoutChart>(chartCall(id, points, window?.first ?? 0, window?.last ?? null)),
+  }
+}
+
+export function useWorkoutChart(id: number | null, maxPoints: number, window: ChartWindow) {
+  return useQuery({
+    ...workoutChartQuery(id, maxPoints, window),
     enabled: id !== null,
     placeholderData: keepPreviousData, // a zoom keeps the chart shown until the finer one is there
   })

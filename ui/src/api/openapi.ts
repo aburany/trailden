@@ -42,7 +42,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Workouts */
+        /**
+         * Workouts
+         * @description The list from ``offset`` on, newest first: every year, or the workouts whose local day is in ``year``
+         *     (1900 to 9998). ``total`` is how many the whole list holds, ``years`` which years have workouts.
+         */
         get: operations["workouts"];
         put?: never;
         post?: never;
@@ -327,7 +331,8 @@ export interface paths {
          * Totals
          * @description The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), and
          *     of the one after it when a workout is dated there already (a trip east; ``records_read.recent_totals``),
-         *     all sports or one, oldest first; every period is listed, one without a workout as zeros.
+         *     all sports or one, oldest first; every period is listed, one without a workout as zeros. ``skip``: the
+         *     ``count`` periods before the last ``skip`` ones (at most 10,000; a page goes back 12 at a time).
          */
         get: operations["totals"];
         put?: never;
@@ -515,6 +520,12 @@ export interface components {
             limit: number;
             /** Next Offset */
             next_offset: number | null;
+            /** Year */
+            year: number | null;
+            /** Total */
+            total: number;
+            /** Years */
+            years: number[];
         };
         /**
          * Calendar
@@ -653,6 +664,8 @@ export interface components {
         WorkoutDetail: {
             workout: components["schemas"]["Workout"];
             edit: components["schemas"]["WorkoutEdit"];
+            /** Source Name */
+            source_name: string;
             records_choice: components["schemas"]["RecordsChoice"];
             as_recorded: components["schemas"]["AsRecorded"];
             /** Avg Heart Rate */
@@ -1301,7 +1314,8 @@ export interface components {
         };
         /**
          * Totals
-         * @description The last ``count`` weeks, months or years up to the athlete's today, oldest first, every one listed.
+         * @description ``count`` weeks, months or years up to the athlete's today, or up to ``skip`` periods before it, oldest
+         *     first, every one listed.
          */
         Totals: {
             period: components["schemas"]["TotalsPeriod"];
@@ -1506,6 +1520,7 @@ export interface operations {
             query?: {
                 offset?: number;
                 limit?: number;
+                year?: number | null;
             };
             header?: never;
             path?: never;
@@ -2241,6 +2256,7 @@ export interface operations {
                 period: "week" | "month" | "year";
                 count?: number;
                 scope?: "all" | "sport:ride" | "sport:run" | "sport:swim" | "sport:walk_hike" | "sport:ski" | "sport:row" | "sport:other" | "sport:multisport" | "sport:strength";
+                skip?: number;
             };
             header?: never;
             path?: never;

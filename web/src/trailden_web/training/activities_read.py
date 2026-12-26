@@ -1,7 +1,8 @@
 """What the pages read of the workouts themselves (step 7 makes the pages): plain functions, no views.
 
 - ``overview(athlete)``: how many workouts, the first and the last workout's day, files waiting or refused.
-- ``page(athlete, offset=0, limit=50)``: one page of the list, newest first.
+- ``page(athlete, offset=0, limit=50, year=None)``: one page of the list, newest first, of every year or of
+  one (its local days), with how many workouts the list holds and which years have some (page fixes, S5).
 - ``between(athlete, first, last)``: the workouts whose local day is from ``first`` to ``last`` (the
   calendar's six weeks: ``calendar_read``), at most ``RANGE_MAX_DAYS`` days.
 - ``month(athlete, year, month)``: the workouts whose local day is in one calendar month (``between`` of its
@@ -33,8 +34,8 @@ Three things are decided here once, so no page decides them again (design review
   said (its elapsed and moving time, either may be missing; its distance; its climbing; its rating).
 
 A list is read in one query (the activity with its edit, load and best efforts, joined), plus the home zone:
-two queries for any size of page, month or range (one when the caller has the home zone already). Nothing here
-writes, and nothing is logged.
+two queries for any size of month or range (one when the caller has the home zone already), and three for a
+page (the years with their counts). Nothing here writes, and nothing is logged.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from django.db.models import (
     Case,
     Count,
     Exists,
+    F,
     IntegerField,
     Max,
     Min,
@@ -57,8 +59,9 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Length
+from django.db.models.functions import ExtractDay, ExtractMonth, ExtractYear, Length
 
+from trailden_engine.days import local_day
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, processing, recompute
 from trailden_web.training.codes import ConnectionKind, RawFileStatus
@@ -76,7 +79,7 @@ PAGE_MAX = 200
 # A workout's local day is at most 14 hours from its UTC start (``trailden_engine.days``): a month's rows are
 # read with two days to spare at each end, then kept by their local day.
 MARGIN = timedelta(days=2)
-YEARS = (1900, 9998)  # the years a month may be asked for (the margin must not leave the calendar)
+YEARS = (1900, 9998)  # the years a month or a list may be asked for (the margin must not leave the calendar)
 # The longest range ``between`` reads: a quarter (the calendar asks for six weeks, 42 days). A list of any
 # length is paged (``page``); a range is not, so it has a cap.
 RANGE_MAX_DAYS = 92
@@ -117,6 +120,9 @@ class WorkoutPage:
     offset: int
     limit: int
     next_offset: int | None  # the offset of the next page; None: this is the last one
+    year: int | None  # the year asked for; None: every year
+    total: int  # how many workouts the whole list holds (of that year, or of every year)
+    years: tuple[int, ...]  # the years that have workouts (by local day), newest first, whatever was asked
 
 
 @dataclass(frozen=True)
@@ -164,6 +170,7 @@ class WorkoutDetail:
     sport_override: str  # the athlete's override ("" none): ``workout.sport`` already follows it
     rpe: float | None
     own_name: str  # the athlete's own name for it ("" none): ``workout.name`` falls back to the source's
+    source_name: str  # the title it came with ("" none), also while his own name hides it
     load_method: str | None  # which method gave the points; None: no load row
     load_confidence: str | None
     as_recorded: AsRecorded
@@ -245,19 +252,68 @@ def _workout(activity: Activity, home: tzinfo) -> Workout:
         load_points=load.picked_points, pending=False, has_file=activity.has_file)
 
 
-def page(athlete: Athlete | int, offset: int = 0, limit: int = PAGE_DEFAULT) -> WorkoutPage:
-    """The workouts from ``offset`` on (0: the newest), at most ``limit`` (1 to ``PAGE_MAX``), newest
-    first."""
+@dataclass(frozen=True)
+class _Years:
+    """How many workouts each year holds, by local day, and which of the ones near a New Year are whose."""
+
+    counts: dict[int, int]
+    near: dict[int, list[int]]  # by year: the ids of its workouts that start near a New Year (in UTC)
+
+
+def _years(athlete_id: int, home: tzinfo) -> _Years:
+    """The years of the athlete's workouts. A local day is at most 14 hours from its UTC start, so a workout
+    that starts (UTC) from 3 January to 29 December is of that year, and the database counts those. Only the
+    ones of the four days around a New Year are read one by one, and ``days.py`` says their year: nothing
+    here decides a day. One query, a row for each year and for each workout near a New Year."""
+    near = Q(utc_month=12, utc_day__gte=30) | Q(utc_month=1, utc_day__lte=2)
+    rows = (Activity.objects.of(athlete_id)
+            .annotate(utc_year=ExtractYear("start_time", tzinfo=UTC),
+                      utc_month=ExtractMonth("start_time", tzinfo=UTC),
+                      utc_day=ExtractDay("start_time", tzinfo=UTC))
+            .annotate(near_id=Case(When(near, then=F("pk"))),
+                      near_start=Case(When(near, then=F("start_time"))),
+                      near_offset=Case(When(near, then=F("utc_offset_min"))))
+            .order_by().values_list("utc_year", "near_id", "near_start", "near_offset")
+            .annotate(found=Count("pk")))
+    counts: dict[int, int] = {}
+    ids: dict[int, list[int]] = {}
+    for utc_year, near_id, start, offset, found in rows:
+        year = utc_year
+        if near_id is not None:
+            year = local_day(start, offset, home).year
+            ids.setdefault(year, []).append(near_id)
+        counts[year] = counts.get(year, 0) + found
+    return _Years(counts, ids)
+
+
+def _of_year(year: int, years: _Years) -> Q:
+    """The workouts of ``year``: the ones that start from 3 January to 29 December (UTC), and its own of the
+    ones near a New Year (at most four days' workouts at each end)."""
+    return (Q(start_time__gte=datetime(year, 1, 3, tzinfo=UTC),
+              start_time__lt=datetime(year, 12, 30, tzinfo=UTC))
+            | Q(pk__in=years.near.get(year, [])))
+
+
+def page(athlete: Athlete | int, offset: int = 0, limit: int = PAGE_DEFAULT,
+         year: int | None = None) -> WorkoutPage:
+    """The workouts from ``offset`` on (0: the newest), at most ``limit`` (1 to ``PAGE_MAX``), newest first:
+    every year's, or the ones whose local day is in ``year`` (one of ``YEARS``)."""
     athlete_id = _athlete_id(athlete)
     if type(offset) is not int or offset < 0:
         raise ValueError("an offset is a whole number from 0")
     if type(limit) is not int or not 1 <= limit <= PAGE_MAX:
         raise ValueError(f"a limit is a whole number from 1 to {PAGE_MAX}")
+    if year is not None and (type(year) is not int or not YEARS[0] <= year <= YEARS[1]):
+        raise ValueError(f"a year is one from {YEARS[0]} to {YEARS[1]}")
     home = days.home_zone_of(athlete_id)
+    years = _years(athlete_id, home)
     # One more than asked: whether a next page exists, without counting every workout.
-    found = list(_rows(athlete_id).order_by("-start_time", "-id")[offset:offset + limit + 1])
+    rows = _rows(athlete_id) if year is None else _rows(athlete_id).filter(_of_year(year, years))
+    found = list(rows.order_by("-start_time", "-id")[offset:offset + limit + 1])
     items = tuple(_workout(activity, home) for activity in found[:limit])
-    return WorkoutPage(items, offset, limit, offset + limit if len(found) > limit else None)
+    total = sum(years.counts.values()) if year is None else years.counts.get(year, 0)
+    return WorkoutPage(items, offset, limit, offset + limit if len(found) > limit else None, year, total,
+                       tuple(sorted(years.counts, reverse=True)))
 
 
 def between(athlete: Athlete | int, first: date, last: date, *, home: tzinfo | None = None) -> WorkoutRange:
@@ -324,6 +380,7 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
         has_gps=activity.has_gps,
         sport_override=edit.sport_override if edit is not None else "",
         rpe=edit.rpe if edit is not None else None, own_name=edit.name if edit is not None else "",
+        source_name=getattr(activity, "source_name", None) or "",
         load_method=load.picked_method if load is not None else None,
         load_confidence=load.picked_confidence if load is not None else None, as_recorded=recorded,
         outdated=bool(getattr(activity, "stale", False)) or worked_out_for != own,

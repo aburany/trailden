@@ -10,7 +10,7 @@
 //   speed of 0).
 import type { ChartData, ChartSeries } from '../api/workout'
 import { duration, km } from '../format/units'
-import { SPORTS, type Sport } from '../sport'
+import { SPORTS, cadenceOf, type Sport } from '../sport'
 
 export type ChannelKey = 'speed' | 'heart_rate' | 'power' | 'altitude' | 'cadence'
 export type XAxisKind = 'time' | 'distance'
@@ -62,8 +62,10 @@ function plain(key: ChannelKey, name: string, unit: string, series: ChartSeries,
   }
 }
 
-/** The channels to draw, in order, for a workout of `sport`: only those with real values. */
-export function channelsOf(chart: ChartData, sport: Sport): Channel[] {
+/** The channels to draw, in order, for a workout of `sport`: only those with real values. `avgCadence`: the
+ * workout's average cadence as recorded, which decides whether a cadence on foot is doubled into steps
+ * (`cadenceOf`: the page's own average asks the same). */
+export function channelsOf(chart: ChartData, sport: Sport, avgCadence: number | null): Channel[] {
   const out: Channel[] = []
   for (const key of ORDER) {
     const series = chart.channels[key]
@@ -94,7 +96,11 @@ export function channelsOf(chart: ChartData, sport: Sport): Channel[] {
     } else if (key === 'heart_rate') out.push(plain(key, 'Heart rate', 'bpm', series))
     else if (key === 'power') out.push(plain(key, 'Power', 'W', series))
     else if (key === 'altitude') out.push(plain(key, 'Altitude', 'm', series))
-    else out.push(plain(key, 'Cadence', '/min', series))
+    else {
+      const { unit, times } = cadenceOf(sport, avgCadence)
+      const steps = (values: Values) => values.map((value) => (value === null ? null : value * times))
+      out.push(plain(key, 'Cadence', unit, { mean: steps(series.mean), low: steps(series.low), high: steps(series.high) }))
+    }
   }
   return out
 }
@@ -130,6 +136,12 @@ export function merged(whole: ChartData, part: ChartData | null): ChartData {
       : join(whole.distance_m, part.distance_m, null),
     channels,
   }
+}
+
+/** Whether the charts can run over the distance: only when the workout has one that grows (an indoor ride can have
+ * a distance of 0 m throughout: every line would fall on the left edge). */
+export function hasDistanceAxis(chart: ChartData | null): boolean {
+  return chart !== null && chart.distance_m !== null && (chart.distance_total_m ?? 0) > 0
 }
 
 /** The x value of each bucket on the chosen axis: its second, or the cleaned distance by then (null when the

@@ -27,18 +27,22 @@ export const CELL_LINES = 3
 const DOTS = 4 // dots a small cell shows (more would break its row)
 const WEEKDAYS = [['M', 'on'], ['T', 'ue'], ['W', 'ed'], ['T', 'hu'], ['F', 'ri'], ['S', 'at'], ['S', 'un']]
 
-/** The month's name and its navigation: links, so the month is in the address. */
-export function MonthNav({ title, prevHref, nextHref, currentHref }: {
+/** The month's name and its navigation: links, so the month is in the address. `pickers`: the page's own choices
+ * of a month, next to the links. */
+export function MonthNav({ title, prevHref, nextHref, currentHref, pickers }: {
   title: ReactNode
   prevHref: string | null
   nextHref: string | null
   currentHref: string
+  pickers?: ReactNode
 }) {
   const arrow = 'flex h-9 w-10 items-center justify-center text-zinc-500 hover:bg-zinc-950/5 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white'
   const gone = 'flex h-9 w-10 items-center justify-center text-zinc-300 dark:text-zinc-600'
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
       <h1 className="text-2xl/8 font-semibold whitespace-nowrap text-zinc-950 sm:text-xl/8 dark:text-white">{title}</h1>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+      {pickers}
       <nav aria-label="Months" className="flex items-stretch rounded-lg bg-white shadow-xs ring-1 ring-zinc-950/10 dark:bg-white/5 dark:ring-white/10">
         {prevHref === null ? (
           <span className={clsx(gone, 'rounded-l-lg')} aria-hidden="true"><ChevronLeftIcon className="size-5" /></span>
@@ -62,6 +66,7 @@ export function MonthNav({ title, prevHref, nextHref, currentHref }: {
           </Link>
         )}
       </nav>
+      </div>
     </div>
   )
 }

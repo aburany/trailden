@@ -16,7 +16,7 @@
 - ``GET totals`` (``totals``): the last weeks, months or years up to the athlete's today (and the next one
   when a trip east dates a workout there already), all sports or one, every period listed (one without a
   workout as zeros: the server says which periods there are, so a page does no day arithmetic). At most
-  ``TOTALS_MAX`` periods (and that next one).
+  ``TOTALS_MAX`` periods (and that next one). With ``skip``, the periods before those (page fixes, S5).
 
 Every answer says ``pending`` and ``outdated`` (``records_read.Freshness``). "Now" and "today" are the one
 clock's. A year is a query parameter, never part of the path; nothing sent comes back in an error or a log.
@@ -65,6 +65,8 @@ YEAR_MIN, YEAR_MAX = 1900, 9998
 # README, "The records page"): the cost is the history's workouts, the answer one row a period.
 TOTALS_MAX = 1000
 NEW_MAX = records_read.NEW_LIMIT  # 50
+# The furthest back a page of totals may start, in periods: 10,000 weeks are 191 years.
+TOTALS_SKIP_MAX = records_read.SKIP_MAX
 
 router = Router(tags=["records"])
 
@@ -160,13 +162,16 @@ def streaks(request: HttpRequest) -> Streaks:
 @router.get("/totals", operation_id="totals", response=responses(Totals, 422))
 def totals(request: HttpRequest, period: TotalsPeriod,
            count: Annotated[int, Field(ge=1, le=TOTALS_MAX)] = 12,
-           scope: FitnessScope = FitnessScope.ALL) -> Totals:
+           scope: FitnessScope = FitnessScope.ALL,
+           skip: Annotated[int, Field(ge=0, le=TOTALS_SKIP_MAX)] = 0) -> Totals:
     """The totals of the last ``count`` weeks, months or years up to the athlete's today (at most 1000), and
     of the one after it when a workout is dated there already (a trip east; ``records_read.recent_totals``),
-    all sports or one, oldest first; every period is listed, one without a workout as zeros."""
+    all sports or one, oldest first; every period is listed, one without a workout as zeros. ``skip``: the
+    ``count`` periods before the last ``skip`` ones (at most 10,000; a page goes back 12 at a time)."""
     who = athlete(request)
     today = clock.today_in(days.home_zone_of(who))
-    starts, found = records_read.recent_totals(who, period.value, today, count, scope.value)
+    starts, found = records_read.recent_totals(who, period.value, today, count, scope.value,
+                                               skip=skip)
     by_start = {t.first_day: t for t in found.totals}
     rows = []
     for first_day in starts:

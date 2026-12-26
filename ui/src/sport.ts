@@ -75,6 +75,28 @@ export function workoutName(workout: { name: string; sport: Sport; indoor: boole
   return workout.indoor ? info.indoorName : info.name
 }
 
+// Over this, a cadence counts both feet already (the engine's number, `step_rate` in load/heart_rate.py: a leg
+// doesn't make 125 strides a minute). A test holds the two equal.
+export const CADENCE_PER_LEG_MAX = 125
+
+/** How a workout's cadence is shown: the unit, and what a recorded value is multiplied by. */
+export type Cadence = { unit: string; times: 1 | 2 }
+
+/** The cadence of a workout: steps a minute for a run, a walk or a hike, as recorded for every other sport (a
+ * ride's turns a minute). A watch records the strides of one leg, so the steps are twice that, unless the source
+ * counts both feet already. **One decision for a whole workout**, from its average as recorded: its page and its
+ * chart both ask here with the same average, so they always agree, whatever a slow stretch or a zoom shows. */
+export function cadenceOf(sport: Sport, average: number | null): Cadence {
+  if (sport !== 'run' && sport !== 'walk_hike') return { unit: '/min', times: 1 }
+  return { unit: 'steps/min', times: average !== null && average > CADENCE_PER_LEG_MAX ? 1 : 2 }
+}
+
+/** A workout's average cadence for reading: "164 steps/min", "88 /min". */
+export function cadenceText(sport: Sport, average: number): string {
+  const { unit, times } = cadenceOf(sport, average)
+  return `${Math.round(average * times)} ${unit}`
+}
+
 /** The label of a workout's pace or speed column for its sport. */
 export function rateLabel(sport: Sport): string {
   const { rate } = SPORTS[sport]

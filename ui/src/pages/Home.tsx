@@ -4,15 +4,16 @@ import { Heading, Subheading } from '../catalyst/heading'
 import { Text, TextLink } from '../catalyst/text'
 import { useMe } from '../api/me'
 import { formatDay } from '../format/units'
-import { Problem } from './Problem'
+import { Problem, RefreshProblem } from './Problem'
 
 export default function Home() {
   const me = useMe()
   if (me.isPending) return <Text>Loading…</Text>
-  if (me.isError) return <Problem error={me.error} retry={() => void me.refetch()} />
+  if (me.data === undefined) return <Problem error={me.error} retry={() => void me.refetch()} />
   const { email, home_zone, today, counts, first_workout_day, last_workout_day, release } = me.data
   return (
     <>
+      <RefreshProblem query={me} />
       <Heading>Trailden</Heading>
       <Text className="mt-2">Signed in as {email}.</Text>
       {counts.workouts === 0 ? (

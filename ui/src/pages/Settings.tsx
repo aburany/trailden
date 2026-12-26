@@ -9,7 +9,7 @@ import { Text } from '../catalyst/text'
 import { ApiError } from '../api/client'
 import { useMe, useSetHomeZone } from '../api/me'
 import { formatDay } from '../format/units'
-import { Problem } from './Problem'
+import { Problem, RefreshProblem } from './Problem'
 
 const MESSAGES: Record<string, string> = {
   zone_refused: 'That is not a time zone name, such as Europe/Budapest.',
@@ -37,7 +37,7 @@ export default function Settings() {
   }, [stored])
 
   if (me.isPending) return <Text>Loading…</Text>
-  if (me.isError) return <Problem error={me.error} retry={() => void me.refetch()} />
+  if (me.data === undefined) return <Problem error={me.error} retry={() => void me.refetch()} />
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -46,6 +46,7 @@ export default function Settings() {
   const error = save.error instanceof ApiError ? save.error : null
   return (
     <>
+      <RefreshProblem query={me} />
       <Heading>Settings</Heading>
       <form onSubmit={submit} className="mt-8 max-w-md space-y-6" data-form="home-zone">
         <Field>

@@ -2,20 +2,22 @@
 // days), each sport's records (each effort's best three, all-time or in one year, each with its day and a link to
 // its workout) and the totals of the last weeks, months or years, all sports or one. The address says the view
 // (`/records?sport=run&year=2026&period=week`): the sport counts for the records and the totals, the year for the
-// records, the period for the totals. Every number is the server's (the cleaned ones); the page says when they may
+// records, the period for the totals, which can be turned back 12 weeks or months at a time to the first workout's
+// (`back`, page fixes S5). Every number is the server's (the cleaned ones); the page says when they may
 // change (pending: the records being worked out) and when they come from older maths (outdated).
 //
 // Swim records fix, part 2: "Check these records", the all-time swim record holders that look wrong (the server's
 // `records/check`), each with why and the records it holds, a link to its workout, and two buttons: "Leave out"
 // (out of every record; the next holder comes once the records are worked out again) and "It's fine" (off the
-// list, a record still). Below, the workouts left out of the records, each with "Put back". Shown for all sports
-// and for the sports checked (swimming for now), whatever the year.
+// list, a record still). Below, the workouts left out of the records, each with "Put back". The list to check
+// is shown for all sports and for the sports checked (swimming for now), whatever the year; the workouts left out,
+// for all sports and for their own (page fixes, C1).
 import { TrophyIcon } from '@heroicons/react/20/solid'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useFreshnessAnswer } from '../api/freshness'
 import { useMe } from '../api/me'
 import {
-  PERIODS, periodCount, recordsHref, useNewRecords, useRecords, useRecordsCheck, useStreaks, useTotals, viewOf,
+  PERIODS, RECENT_PERIODS, checkShown, periodCount, recordsHref, totalsPages, useNewRecords, useRecords, useRecordsCheck, useStreaks, useTotals, viewOf,
   type PeriodTotals, type Records as RecordsAnswer, type RecordsView, type StreakDays, type Streaks,
   type TotalsPeriod,
 } from '../api/records'
@@ -141,18 +143,20 @@ function CheckSection({ sport }: { sport: Sport | null }) {
   if (found === undefined) {
     return check.isError ? <div className="mt-10"><Problem error={check.error} retry={() => void check.refetch()} /></div> : null
   }
-  if (sport !== null && !found.sports.includes(sport)) return null
-  if (found.suspects.length === 0 && found.left_out.length === 0) return null
+  const shown = checkShown(found, sport)
+  if (shown === null) return null
   const busy = choose.isPending
-  const notice = checkNotice(found)
+  const notice = shown.checked ? checkNotice({ suspects: shown.suspects, pending: found.pending }) : null
   return (
     <section className="mt-10" aria-labelledby="check-heading" data-records-check="">
-      <Subheading id="check-heading">Check these records</Subheading>
-      <Text className="mt-1 max-w-3xl">
-        All-time swim records that may come from a wrong recording. Open the workout to look at it. Leave it out
-        if the recording is wrong: it then counts in no record, and your next best takes its place. Keep it if it
-        is real.
-      </Text>
+      <Subheading id="check-heading">{shown.checked ? 'Check these records' : 'Left out of the records'}</Subheading>
+      {shown.checked && (
+        <Text className="mt-1 max-w-3xl">
+          All-time swim records that may come from a wrong recording. Open the workout to look at it. Leave it out
+          if the recording is wrong: it then counts in no record, and your next best takes its place. Keep it if it
+          is real.
+        </Text>
+      )}
       {choose.isError && (
         <div className="mt-3"><Problem error={choose.error} what={saveProblemText(choose.error)} /></div>
       )}
@@ -162,9 +166,9 @@ function CheckSection({ sport }: { sport: Sport | null }) {
         </Text>
       )}
       {notice === 'nothing' && <Text className="mt-3" data-check-none="">Nothing left to check.</Text>}
-      {found.suspects.length > 0 && (
-        <ul className="mt-4 space-y-3" data-check-list={found.suspects.length}>
-          {found.suspects.map((suspect) => (
+      {shown.suspects.length > 0 && (
+        <ul className="mt-4 space-y-3" data-check-list={shown.suspects.length}>
+          {shown.suspects.map((suspect) => (
             <li key={suspect.workout_id} data-check-workout={suspect.workout_id}
               className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 rounded-lg px-4 py-3 ring-1 ring-zinc-950/10 dark:ring-white/10">
               <div className="min-w-0">
@@ -200,11 +204,11 @@ function CheckSection({ sport }: { sport: Sport | null }) {
           ))}
         </ul>
       )}
-      {found.left_out.length > 0 && (
+      {shown.left_out.length > 0 && (
         <>
-          <h3 className="mt-6 text-sm/6 font-semibold text-zinc-950 dark:text-white">Left out of the records</h3>
-          <ul className="mt-2 space-y-2" data-left-out-list={found.left_out.length}>
-            {found.left_out.map((workout) => (
+          {shown.checked && <h3 className="mt-6 text-sm/6 font-semibold text-zinc-950 dark:text-white">Left out of the records</h3>}
+          <ul className="mt-2 space-y-2" data-left-out-list={shown.left_out.length}>
+            {shown.left_out.map((workout) => (
               <li key={workout.workout_id} data-left-out={workout.workout_id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm/6">
                 <WorkoutLink id={workout.workout_id} sport={workout.sport} day={workout.day} />
                 <Button outline disabled={busy} data-put-back=""
@@ -311,6 +315,28 @@ function TotalsTable({ rows, period }: { rows: PeriodTotals[]; period: TotalsPer
   )
 }
 
+/** The 12 weeks or months after and before the ones shown (the table's newest is on top), back to the first
+ * workout's (page fixes, S5). While a page loads its buttons lead nowhere new: the rows shown are the old ones. */
+function TotalsPager({ view, oldest, firstWorkout, loading }: {
+  view: RecordsView
+  oldest: string
+  firstWorkout: string | null
+  loading: boolean
+}) {
+  const pages = totalsPages(view, oldest, firstWorkout)
+  if (pages === null) return null
+  const what = `${RECENT_PERIODS} ${view.period === 'week' ? 'weeks' : 'months'}`
+  const button = (key: 'later' | 'earlier', href: string | null, text: string) => (href === null
+    ? <Button plain disabled data-totals-page={key}>{text}</Button>
+    : <Button plain href={loading ? recordsHref(view) : href} data-totals-page={key}>{text}</Button>)
+  return (
+    <nav aria-label="Pages of the totals" className="mt-3 flex justify-between gap-x-2" data-totals-back={view.back}>
+      {button('later', pages.later, `Later ${what}`)}
+      {button('earlier', pages.earlier, `Earlier ${what}`)}
+    </nav>
+  )
+}
+
 export default function Records() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
@@ -320,7 +346,7 @@ export default function Records() {
   const records = useRecords(view.sport, view.year)
   const streaks = useStreaks()
   const count = me.data === undefined ? null : periodCount(view.period, me.data.today, me.data.first_workout_day)
-  const totals = useTotals(view.period, count, view.sport)
+  const totals = useTotals(view.period, count, view.sport, view.back * RECENT_PERIODS)
   const freshness = useFreshnessAnswer()
 
   if (me.data?.first_workout_day === null) {
@@ -352,14 +378,16 @@ export default function Records() {
     <div data-records-page={view.sport ?? 'all'} data-records-year={view.year ?? 'all'} data-records-period={view.period}>
       <Heading>Records</Heading>
       <Text className="mt-2 max-w-3xl">
-        Your best efforts in each sport, your streaks and your totals. Every number is the cleaned one: the time
-        you were moving, without a car or a lift.
+        Your best efforts in each sport, your streaks and your totals. Best times run on the clock, pauses
+        included; only a pool swim with recorded lengths leaves out the rests at the wall. The longest time, the
+        streaks and the totals count moving time. A stretch by car or lift never counts, except the lifts of a ski
+        day.
       </Text>
       <StateNotices answers={[records.data, streaks.data, totals.data]} updating={freshness.data?.pending === true} />
 
       <Field className="mt-6 w-full sm:w-72">
         <Label>Sport</Label>
-        <Select name="sport" value={view.sport ?? ''} onChange={(event) => go({ sport: (event.target.value || null) as Sport | null })}>
+        <Select name="sport" value={view.sport ?? ''} onChange={(event) => go({ sport: (event.target.value || null) as Sport | null, back: 0 })}>
           <option value="">All sports</option>
           {sports.map((sport) => <option key={sport} value={sport}>{SPORTS[sport].label}</option>)}
         </Select>
@@ -407,10 +435,14 @@ export default function Records() {
             {totals.isPlaceholderData && <span className="ml-2 font-normal text-zinc-500 dark:text-zinc-400">Loading…</span>}
           </Subheading>
           <ButtonGroup label="Totals by" chosen={view.period} data-periods=""
-            choices={PERIODS.map((p) => ({ key: p.key, label: p.label, href: recordsHref({ ...view, period: p.key }) }))} />
+            choices={PERIODS.map((p) => ({ key: p.key, label: p.label, href: recordsHref({ ...view, period: p.key, back: 0 }) }))} />
         </div>
         {totals.isError && <div className="mt-4"><Problem error={totals.error} retry={() => void totals.refetch()} /></div>}
         {shownTotals !== undefined && shownTotals.period === view.period && <TotalsTable rows={shownTotals.totals} period={shownTotals.period} />}
+        {shownTotals !== undefined && shownTotals.period === view.period && shownTotals.totals.length > 0 && (
+          <TotalsPager view={view} oldest={shownTotals.totals[0].first_day} firstWorkout={me.data?.first_workout_day ?? null}
+            loading={totals.isPlaceholderData} />
+        )}
         {anyWithoutPoints && (
           <Text className="mt-2">* Some workouts of this period have no load yet: their points are not in it.</Text>
         )}

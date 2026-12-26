@@ -93,24 +93,41 @@ def test_paging_by_offset_and_limit(api: ApiClient, history: History) -> None:
 
 
 @pytest.mark.django_db
+def test_one_year_of_the_list(api: ApiClient, history: History) -> None:
+    """Page fixes, S5: the years that have workouts, how many the list holds, and one year of it."""
+    body = ok(api.get("workouts", limit=3))
+    assert (body["year"], body["total"], body["years"]) == (None, len(history.workouts), [2026])
+    year = ok(api.get("workouts", limit=3, year=2026))
+    assert year == {**body, "year": 2026}
+    none = ok(api.get("workouts", year=2025))
+    assert (none["items"], none["total"], none["next_offset"], none["years"]) == ([], 0, None, [2026])
+    for edge in activities_read.YEARS:
+        assert ok(api.get("workouts", year=edge))["items"] == []
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(("params", "field"), [
     ({"offset": -1}, "offset"), ({"offset": OFFSET_MAX + 1}, "offset"), ({"offset": 10**30}, "offset"),
     ({"offset": "abc"}, "offset"), ({"offset": "1.5"}, "offset"), ({"limit": 0}, "limit"),
     ({"limit": activities_read.PAGE_MAX + 1}, "limit"), ({"limit": "nan"}, "limit"),
+    ({"year": activities_read.YEARS[0] - 1}, "year"), ({"year": activities_read.YEARS[1] + 1}, "year"),
+    ({"year": "MARKER"}, "year"), ({"year": "2025.5"}, "year"), ({"year": 10**30}, "year"),
 ])
 def test_an_offset_or_limit_out_of_bounds_is_a_422(api: ApiClient, params: dict[str, Any],
                                                    field: str) -> None:
     """Never a reader's ValueError (a 500), never an offset the database can't take."""
     detail = refused(api.get("workouts", **params))
     assert [item["loc"] for item in detail] == [["query", field]]
+    assert "MARKER" not in str(detail)
 
 
 @pytest.mark.django_db
 def test_a_page_is_a_fixed_number_of_queries(api: ApiClient, history: History,
                                              django_assert_num_queries: DjangoAssertNumQueries) -> None:
     api.get("me")  # the athlete row exists
-    with django_assert_num_queries(3):  # the login's athlete, the home zone, the workouts
-        ok(api.get("workouts"))
+    for params in ({}, {"year": 2026}):
+        with django_assert_num_queries(4):  # the login's athlete, the home zone, the years, the workouts
+            ok(api.get("workouts", **params))
 
 
 # --- GET calendar ------------------------------------------------------------------------------------------

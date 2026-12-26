@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError, ServerUnreachable } from '../api/client'
-import { fieldErrors, isFormProblem, rpeOf, rpeText, saveProblemText } from './editFields'
+import { fieldErrors, isFormProblem, nameHint, ratingHint, rpeOf, rpeText, saveProblemText } from './editFields'
 
 describe('the edit form', () => {
   it('sends the RPE as a number, a decimal comma too; anything else as text for the server to refuse', () => {
@@ -28,5 +28,27 @@ describe('the edit form', () => {
     expect(saveProblemText(new ApiError(409, 'streams_missing'))).toMatch(/nothing was saved/)
     expect(saveProblemText(new ApiError(500, 'internal_error'))).toBeNull()
     expect(saveProblemText(new ServerUnreachable('x'))).toBeNull()
+  })
+})
+
+describe('what an empty field means (page fixes, S2 and S3)', () => {
+  it('names the title the workout came with, and the sport\'s own name only without one', () => {
+    const title = { source_name: 'Made-up title', edit: { name: '' } }
+    expect(nameHint(title)).toEqual({ placeholder: 'Made-up title', text: 'Empty: the title it came with.' })
+    // His own name hides the title: the words show it.
+    expect(nameHint({ ...title, edit: { name: 'Mine' } })).toEqual({
+      placeholder: 'Made-up title', text: 'Empty: the title it came with, “Made-up title”.' })
+    expect(nameHint({ source_name: '', edit: { name: '' } })).toEqual({ placeholder: undefined, text: 'Empty: the sport\'s own name.' })
+    expect(nameHint({ source_name: '', edit: { name: 'Mine' } }).text).toBe('Empty: the sport\'s own name.')
+  })
+
+  it('names the list\'s rating, and says what the load uses without one', () => {
+    const of = (has_file: boolean, perceived_exertion: number | null) =>
+      ratingHint({ workout: { has_file }, as_recorded: { perceived_exertion } })
+    expect(of(false, 7)).toEqual({ placeholder: '7', text: 'Empty: the list\'s rating, 7. The load comes from it.' })
+    expect(of(false, 6.5).placeholder).toBe('6.5')
+    expect(of(false, null)).toEqual({ placeholder: undefined, text: 'Empty: no rating. The load then comes from the time alone.' })
+    expect(of(true, null)).toEqual({ placeholder: undefined,
+      text: 'Empty: no rating. Only a strength session\'s load comes from it, and without one from the time alone.' })
   })
 })

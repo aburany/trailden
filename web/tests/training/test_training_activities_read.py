@@ -91,14 +91,77 @@ def test_a_page_is_one_query_for_the_workouts_whatever_its_size(
         history: History, django_assert_num_queries: DjangoAssertNumQueries, size: int) -> None:
     """Measured by the review: read naively, a page of 50 was 101 queries. Here: the home zone, and one query
     that reads the workouts with their edit, load and best efforts joined."""
-    with django_assert_num_queries(2) as context:
+    with django_assert_num_queries(3) as context:  # and the years with their counts (page fixes, S5)
         found = activities_read.page(history.athlete, 0, size)
     assert len(found.items) == size
-    reads = [q["sql"] for q in context.captured_queries if '"training_activity"' in q["sql"]]
-    assert len(reads) == 1
-    assert '"training_besteffort"' in reads[0]
-    assert '"training_activityload"' in reads[0]
-    assert '"data"' not in reads[0].split("FROM")[0]  # the engine's jsonb is not read
+    counted, listed = [q["sql"] for q in context.captured_queries if '"training_activity"' in q["sql"]]
+    assert "GROUP BY" in counted
+    assert "JOIN" not in counted
+    assert '"training_besteffort"' in listed
+    assert '"training_activityload"' in listed
+    assert '"data"' not in listed.split("FROM")[0]  # the engine's jsonb is not read
+    with django_assert_num_queries(3):  # one year: the same three
+        activities_read.page(history.athlete, 0, size, year=2026)
+
+
+def new_years(owner: Athlete) -> History:
+    """Workouts around two New Years, home Budapest; the days worked out by hand. Also one far from any."""
+    from dataclasses import replace
+
+    base = next(w for w in history_plan() if w.key == "run")
+    rows: tuple[tuple[str, datetime, int | None, date], ...] = (
+        ("summer", datetime(2024, 7, 1, 8, 0, tzinfo=UTC), 120, date(2024, 7, 1)),
+        # 23:30 UTC on 31 December is 00:30 on 1 January at home (no offset recorded: the home zone).
+        ("home_new", datetime(2024, 12, 31, 23, 30, tzinfo=UTC), None, date(2025, 1, 1)),
+        ("home_old", datetime(2024, 12, 31, 22, 30, tzinfo=UTC), None, date(2024, 12, 31)),
+        # In New York at that moment, and until 05:00 UTC, it is still 31 December.
+        ("west_old", datetime(2025, 1, 1, 4, 59, tzinfo=UTC), -300, date(2024, 12, 31)),
+        ("west_new", datetime(2025, 1, 1, 5, 0, tzinfo=UTC), -300, date(2025, 1, 1)),
+        # UTC+14: 1 January from 10:00 UTC on the 31st.
+        ("east_new", datetime(2025, 12, 31, 10, 0, tzinfo=UTC), 840, date(2026, 1, 1)),
+        ("east_old", datetime(2025, 12, 31, 9, 59, tzinfo=UTC), 840, date(2025, 12, 31)),
+        ("spring", datetime(2026, 3, 2, 7, 0, tzinfo=UTC), 60, date(2026, 3, 2)),
+    )
+    return load_history(owner, tuple(replace(base, key=key, start=start, offset=offset, day=day, name="")
+                                     for key, start, offset, day in rows))
+
+
+@pytest.mark.django_db
+def test_a_year_of_the_list_is_its_local_days(owner: Athlete) -> None:
+    """Page fixes, S5: the workouts of a year are the ones ``days.py`` puts there, also around New Year, with
+    a recorded offset or without; the years and their counts are the same workouts, counted once each."""
+    history = new_years(owner)
+    # Another athlete's workouts of the same days are in no count.
+    load_history(Athlete.objects.create(email="two@example.invalid"), history.workouts[:3])
+    whole = activities_read.page(owner)
+    assert (whole.year, whole.total, whole.years) == (None, len(history.workouts), (2026, 2025, 2024))
+    for year in (2024, 2025, 2026):
+        newest = sorted((w for w in history.workouts if w.day.year == year), key=lambda w: w.start,
+                        reverse=True)
+        found = activities_read.page(owner, year=year)
+        assert [w.id for w in found.items] == [history.ids[w.key] for w in newest], year
+        assert (found.year, found.total, found.years) == (year, len(newest), whole.years)
+        assert {w.day.year for w in found.items} == {year}
+        paged = [w.id for offset in range(0, len(newest), 2)
+                 for w in activities_read.page(owner, offset, 2, year=year).items]
+        assert paged == [w.id for w in found.items]
+    none = activities_read.page(owner, year=2019)
+    assert (none.items, none.total, none.next_offset, none.years) == ((), 0, None, whole.years)
+    for bad in (1899, 9999, True, "2025"):
+        with pytest.raises(ValueError, match="a year is"):
+            activities_read.page(owner, year=bad)  # type: ignore[arg-type]
+    for edge in activities_read.YEARS:
+        assert activities_read.page(owner, year=edge).items == ()
+
+
+@pytest.mark.django_db
+def test_a_year_follows_a_change_of_the_home_zone(owner: Athlete) -> None:
+    history = new_years(owner)
+    days.set_home_zone(owner, "America/New_York")
+    ids = {w.id for w in activities_read.page(owner, year=2025).items}
+    assert history.ids["home_new"] not in ids  # 18:30 on 31 December there
+    assert history.ids["west_new"] in ids  # a recorded offset stays what it was
+    assert activities_read.page(owner, year=2024).total == 4
 
 
 @pytest.mark.django_db

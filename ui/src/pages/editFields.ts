@@ -28,6 +28,29 @@ export const SAVE_PROBLEMS: Record<string, string> = {
   no_source: 'The workout\'s file is gone, so its numbers can\'t be worked out again: nothing was saved.',
 }
 
+/** What an empty field gives: its words, and what shows in the empty field itself. */
+export type Hint = { placeholder: string | undefined; text: string }
+
+/** An empty name (page fixes, S2): the title the workout came with when it has one, shown in the empty field, and
+ * in the words while his own name fills the field; without one, the sport's own name. */
+export function nameHint(found: { source_name: string; edit: { name: string } }): Hint {
+  const title = found.source_name
+  if (title === '') return { placeholder: undefined, text: 'Empty: the sport\'s own name.' }
+  return { placeholder: title, text: `Empty: the title it came with${found.edit.name === '' ? '' : `, “${title}”`}.` }
+}
+
+/** An empty rating (page fixes, S3): the list's rating for a workout entered by hand that has one, and its load
+ * comes from it whatever the sport; else no rating. From a file, only a strength session's load asks for it. */
+export function ratingHint(found: { workout: { has_file: boolean }; as_recorded: { perceived_exertion: number | null } }): Hint {
+  const listed = found.as_recorded.perceived_exertion
+  if (found.workout.has_file) {
+    return { placeholder: undefined,
+      text: 'Empty: no rating. Only a strength session\'s load comes from it, and without one from the time alone.' }
+  }
+  if (listed === null) return { placeholder: undefined, text: 'Empty: no rating. The load then comes from the time alone.' }
+  return { placeholder: String(listed), text: `Empty: the list's rating, ${listed}. The load comes from it.` }
+}
+
 const DECIMAL_COMMA = /^[0-9]+,[0-9]+$/
 
 export function rpeText(value: number | null): string {

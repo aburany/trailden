@@ -126,6 +126,9 @@ class WorkoutPage(Schema):
     offset: int
     limit: int
     next_offset: int | None  # the offset of the next page; None: this is the last
+    year: int | None  # the year asked for; None: every year
+    total: int  # how many workouts the whole list holds (of that year, or of every year)
+    years: list[int]  # the years that have workouts, newest first, whatever was asked
 
 
 MONTH_PATTERN = r"^[0-9]{4}-(0[1-9]|1[0-2])$"  # "2026-11"
@@ -294,6 +297,7 @@ class WorkoutDetail(Schema):
 
     workout: Workout
     edit: WorkoutEdit
+    source_name: str  # the title it came with ("" none): its name while ``edit.name`` is empty
     records_choice: RecordsChoice  # his word on its records (the switch, apart from the edit form)
     as_recorded: AsRecorded
     avg_heart_rate: float | None
@@ -705,7 +709,8 @@ class PeriodTotals(Schema):
 
 
 class Totals(Schema):
-    """The last ``count`` weeks, months or years up to the athlete's today, oldest first, every one listed."""
+    """``count`` weeks, months or years up to the athlete's today, or up to ``skip`` periods before it, oldest
+    first, every one listed."""
 
     period: TotalsPeriod
     scope: FitnessScope  # all sports, or one

@@ -1,9 +1,9 @@
 """``GET workouts`` and ``GET calendar``: the workout list, a page at a time, and a month as six weeks
-(step 7a).
+(step 7a), of every year or of one (page fixes, S5).
 
 Both read through ``training/activities_read.py`` (which sport, which day, which numbers: the cleaned ones; a
 pending workout has none) and ``training/calendar_read.py`` (the grid and the week totals, built by the
-server). The month is a query parameter, never part of the path (a path is logged).
+server). The month and the year are query parameters, never part of the path (a path is logged).
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ MONTH_REFUSED = "month_refused"
 # The furthest a page may start: far past any history (ten years of three workouts a day is about 11,000), and
 # far below what the database takes as an offset.
 OFFSET_MAX = 1_000_000
+YEAR_MIN, YEAR_MAX = activities_read.YEARS  # the years the list may be asked for: as the calendar's
 
 router = Router(tags=["workouts"])
 
@@ -48,10 +49,13 @@ def workout_of(found: activities_read.Workout) -> Workout:
 @router.get("/workouts", operation_id="workouts", response=responses(WorkoutPage, 422))
 def workouts(request: HttpRequest, offset: Annotated[int, Field(ge=0, le=OFFSET_MAX)] = 0,
              limit: Annotated[int, Field(ge=1, le=activities_read.PAGE_MAX)] = activities_read.PAGE_DEFAULT,
-             ) -> WorkoutPage:
-    found = activities_read.page(athlete(request), offset, limit)
+             year: Annotated[int, Field(ge=YEAR_MIN, le=YEAR_MAX)] | None = None) -> WorkoutPage:
+    """The list from ``offset`` on, newest first: every year, or the workouts whose local day is in ``year``
+    (1900 to 9998). ``total`` is how many the whole list holds, ``years`` which years have workouts."""
+    found = activities_read.page(athlete(request), offset, limit, year)
     return WorkoutPage(items=[workout_of(w) for w in found.items], offset=found.offset, limit=found.limit,
-                       next_offset=found.next_offset)
+                       next_offset=found.next_offset, year=found.year, total=found.total,
+                       years=list(found.years))
 
 
 def _month_text(year: int, month: int) -> str:

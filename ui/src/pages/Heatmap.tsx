@@ -66,7 +66,7 @@ export default function Heatmap() {
   const last = me.data?.last_workout_day ?? null
   const year = view.year ?? (last === null ? null : Number(last.slice(0, 4)))
   const heatmap = useHeatmap(year)
-  if (me.isError) return <><Heading>Heatmap</Heading><div className="mt-8"><Problem error={me.error} retry={() => void me.refetch()} /></div></>
+  if (me.isError && me.data === undefined) return <><Heading>Heatmap</Heading><div className="mt-8"><Problem error={me.error} retry={() => void me.refetch()} /></div></>
   if (me.data?.first_workout_day === null) {
     return (
       <>

@@ -6,8 +6,13 @@
 // buttons (editFields.ts). The dialog closes as soon as the save answers; the page shows the new numbers at
 // once, and that the records and fitness are being worked out again (the freshness notice). The RPE takes a
 // decimal comma ("7,5"). No delete button (design review, S12).
+//
+// Page fixes: an empty name or rating says what it gives (`nameHint`, `ratingHint`), and shows it in the empty
+// field: the title the workout came with, the list's rating. While the form is open the page never reloads by
+// itself (`holdReloads`): only a save that meets an unreachable server still does.
 import { PencilSquareIcon } from '@heroicons/react/16/solid'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { holdReloads } from '../api/client'
 import { useSaveWorkoutEdit, type WorkoutDetail, type WorkoutEditIn } from '../api/workout'
 import { Button } from '../catalyst/button'
 import { Dialog, DialogActions, DialogBody, DialogDescription, DialogTitle } from '../catalyst/dialog'
@@ -15,7 +20,7 @@ import { Description, ErrorMessage, Field, FieldGroup, Label } from '../catalyst
 import { Input } from '../catalyst/input'
 import { Select } from '../catalyst/select'
 import { SPORTS, type Sport } from '../sport'
-import { MESSAGES, NAME_MAX, fieldErrors, isFormProblem, rpeOf, rpeText, saveProblemText, type FieldName } from './editFields'
+import { MESSAGES, NAME_MAX, fieldErrors, isFormProblem, nameHint, ratingHint, rpeOf, rpeText, saveProblemText, type FieldName } from './editFields'
 import { Problem } from './Problem'
 
 export function WorkoutEdit({ found }: { found: WorkoutDetail }) {
@@ -28,6 +33,11 @@ export function WorkoutEdit({ found }: { found: WorkoutDetail }) {
   const fileSport = found.as_recorded.sport
   // A workout entered by hand has no file: its own sport is the list's.
   const ownSport = found.workout.has_file ? 'As the file says' : 'As entered'
+
+  const nameEmpty = nameHint(found)
+  const ratingEmpty = ratingHint(found)
+  // While the form is open, nothing the page asks by itself may reload the tab: what is typed would be gone.
+  useEffect(() => (open ? holdReloads() : undefined), [open])
 
   const start = () => {
     setName(found.edit.name)
@@ -64,9 +74,9 @@ export function WorkoutEdit({ found }: { found: WorkoutDetail }) {
             <FieldGroup>
               <Field>
                 <Label>Name</Label>
-                <Input name="name" value={name} autoComplete="off" maxLength={NAME_MAX + 50}
+                <Input name="name" value={name} autoComplete="off" maxLength={NAME_MAX + 50} placeholder={nameEmpty.placeholder}
                   invalid={errors.name !== undefined} onChange={(event) => setName(event.target.value)} />
-                <Description>Empty: the sport&apos;s own name.</Description>
+                <Description data-hint="name">{nameEmpty.text}</Description>
                 {shown('name')}
               </Field>
               <Field>
@@ -80,9 +90,9 @@ export function WorkoutEdit({ found }: { found: WorkoutDetail }) {
               </Field>
               <Field>
                 <Label>How hard it felt (RPE, up to 10)</Label>
-                <Input name="rpe" value={rpe} inputMode="decimal" autoComplete="off"
+                <Input name="rpe" value={rpe} inputMode="decimal" autoComplete="off" placeholder={ratingEmpty.placeholder}
                   invalid={errors.rpe !== undefined} onChange={(event) => setRpe(event.target.value)} />
-                <Description>Empty: no rating. A strength session&apos;s load comes from it.</Description>
+                <Description data-hint="rpe">{ratingEmpty.text}</Description>
                 {shown('rpe')}
               </Field>
             </FieldGroup>

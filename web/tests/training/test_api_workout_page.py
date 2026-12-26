@@ -46,6 +46,7 @@ from trailden_web.core.models import Athlete
 from trailden_web.training import (
     activities_read,
     display_read,
+    entered,
     files,
     jobs,
     locks,
@@ -53,6 +54,7 @@ from trailden_web.training import (
     streams,
     thresholds,
 )
+from trailden_web.training.codes import ConnectionKind
 from trailden_web.training.madeup import FIRST_THRESHOLDS
 from trailden_web.training.models import (
     Activity,
@@ -64,7 +66,10 @@ from trailden_web.training.models import (
     BestEffort,
     FitnessRecomputeMark,
     LoadRecomputeMark,
+    RawFile,
     RecordsRecomputeMark,
+    SourceConnection,
+    SourceRecord,
 )
 
 ROUTE_KEYS = {"state", "outdated", "indoor", "box", "segments"}
@@ -107,7 +112,7 @@ def test_a_workout_its_numbers_its_file_and_its_records(api: ApiClient, owner: A
     found = body(api.get(f"workouts/{second.pk}"))
     assert set(found) == {"workout", "edit", "records_choice", "as_recorded", "avg_heart_rate", "avg_power",
                           "load_method", "load_confidence", "outdated", "records", "records_pending",
-                          "records_outdated"}
+                          "records_outdated", "source_name"}
     # The workout as the list shows it (the 7a shape, the cleaned numbers).
     listed = activities_read.detail(owner, second.pk)
     assert listed is not None
@@ -117,6 +122,7 @@ def test_a_workout_its_numbers_its_file_and_its_records(api: ApiClient, owner: A
     assert found["workout"]["distance_m"] == listed.workout.distance_m
     assert found["workout"]["moving_s"] == listed.workout.moving_s
     assert found["edit"] == {"name": "", "sport_override": None, "rpe": None}
+    assert found["source_name"] == ""  # a file alone brings no title
     assert found["records_choice"] == "none"  # his word on its records: nothing said (no edit row)
     # What the file said, apart: not the cleaned numbers.
     assert found["as_recorded"]["sport"] == "cycling"
@@ -486,6 +492,58 @@ def test_the_edit_is_stored_and_the_page_comes_back(api: ApiClient, owner: Athle
     longest = "n" * WORKOUT_NAME_MAX
     assert body(api.put(f"workouts/{activity.pk}/edit", {"name": longest, "sport_override": None,
                                                           "rpe": RPE_MAX}))["edit"]["name"] == longest
+
+
+@pytest.mark.django_db
+def test_the_title_it_came_with_is_there_under_his_own_name(api: ApiClient, owner: Athlete) -> None:
+    """Page fixes, S2: the edit form says what an empty name gives, so the page's answer names the title the
+    workout came with, also while his own name hides it. The edit itself stays his own only."""
+    (activity,) = stored(owner, ride(T0))
+    source, _ = SourceConnection.objects.of(owner).get_or_create(
+        athlete=owner, kind=ConnectionKind.MADE_UP.value)
+    raw = RawFile.objects.of(owner).get(source__activity=activity)
+    SourceRecord.objects.create(athlete=owner, connection=source, source_id="1", raw_file=raw,
+                                name="Made-up title")
+    path = f"workouts/{activity.pk}"
+    before = body(api.get(path))
+    assert (before["workout"]["name"], before["source_name"], before["edit"]["name"]) == (
+        "Made-up title", "Made-up title", "")
+    empty = {"name": "", "sport_override": None, "rpe": None}
+    named = body(api.put(f"{path}/edit", {**empty, "name": "Mine"}))
+    assert (named["workout"]["name"], named["source_name"], named["edit"]["name"]) == (
+        "Mine", "Made-up title", "Mine")
+    cleared = body(api.put(f"{path}/edit", empty))
+    assert (cleared["workout"]["name"], cleared["source_name"]) == ("Made-up title", "Made-up title")
+
+
+@pytest.mark.django_db
+def test_what_an_empty_rating_means(api: ApiClient, owner: Athlete) -> None:
+    """Page fixes, S3: the words of the edit form, held to what the load does. Without a file: his rating,
+    else the list's, else the time, for any sport. With a file: only a strength session's load comes from it,
+    else from the time alone."""
+    def method(pk: int, rpe: float | None) -> tuple[str, float | None]:
+        edit = {"name": "", "sport_override": None, "rpe": rpe}
+        found = body(api.put(f"workouts/{pk}/edit", edit))
+        return found["load_method"], found["as_recorded"]["perceived_exertion"]
+
+    source, _ = SourceConnection.objects.of(owner).get_or_create(
+        athlete=owner, kind=ConnectionKind.MADE_UP.value)
+    made = []
+    with transaction.atomic():
+        locks.lock_athlete(owner.pk)
+        for n, rating in enumerate((7.0, None)):
+            made.append(entered.create(source, f"hand-{n}", "", entered.EnteredWorkout(
+                start=T0 + days(20 + n), family="run", sport="Run", indoor=False, elapsed_s=3600.0,
+                moving_s=3500.0, distance_m=10_000.0, climb_m=None, rating=rating)))
+    rated, unrated = made
+    assert method(rated.pk, None) == ("rpe", 7.0)  # empty: the list's rating
+    assert method(rated.pk, 4.0) == ("rpe", 7.0)
+    assert method(unrated.pk, None) == ("fallback", None)  # empty: no rating, the time alone
+    assert method(unrated.pk, 4.0) == ("rpe", None)
+    lifting, riding = stored(owner, strength(T0), ride(T0 + days(1)))[:2]  # the two above come after them
+    assert method(lifting.pk, None) == ("fallback", None)
+    assert method(lifting.pk, 8.0) == ("rpe", None)
+    assert method(riding.pk, None) == method(riding.pk, 8.0) != ("rpe", None)
 
 
 @pytest.mark.django_db
