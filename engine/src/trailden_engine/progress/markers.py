@@ -102,9 +102,10 @@ MIXED_STROKES = "mixed_strokes"  # a pool swim without enough lengths of any one
 E_BIKE = "e_bike"
 TOO_HIGH = "too_high"  # its steady stretches were all in thin air
 BY_HAND = "by_hand"  # typed in, without a file (``by_hand``)
+NOT_READ = "not_read"  # its file could not be read once more, so what only the file says isn't known
 REASONS: tuple[str, ...] = (NO_HEART_RATE, CADENCE_LOCK, NO_OUTPUT, INDOOR, CUT, NO_ALTITUDE,
                             NO_STEADY_STRETCH, HAS_POWER, TOO_HILLY, MISCOUNTED, MIXED_STROKES, E_BIKE,
-                            TOO_HIGH, BY_HAND)
+                            TOO_HIGH, BY_HAND, NOT_READ)
 
 # The conditions a marker may carry (``Marker.conditions``).
 EFFORT = "effort"  # how hard, against a fixed middle effort (0.1: about 10 % harder)

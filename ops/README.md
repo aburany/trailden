@@ -1478,6 +1478,9 @@ If it says "Files that could not be read once more, several times", the app went
 When the answers haven't come for more than a day, the page and Status say so (`progress_failing` in the report). Run
 `ops/manage.sh progress_check` and paste both.
 
+**If you go back to any older release while the files are still being read**, its worker may report one failed job
+("Task cannot be imported"): the reading, which it doesn't know. It is harmless, and gone after the next update.
+
 **If you go back to a release before v0.5.0** after this one: run `ops/manage.sh recompute --all` there once. Such a
 release can't read the pool swims this one has stored in the meantime until it has written them anew. v0.5.0 reads them.
 

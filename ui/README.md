@@ -831,6 +831,7 @@ The page "Progress" and Home's lines (step `progress`; screenshots `progress*`, 
 - the level or its range isn't drawn (their pixels on the canvas), or the break without swims is no gap;
 - the swims' true change (12 %) isn't about what is said; a reason has no link to a workout, or it doesn't open;
 - a change isn't told in words, a "can't tell" shows more than its range, or the same reason stands there twice;
+- swims in a new pool are called "too few swims" without naming the pool, or the last one there is called "your last swim" when he swam elsewhere since;
 - older answers aren't said to be older with the right reason (a change, a new week, failing for more than a day), Status doesn't say the last one, or
   any answer shows while files are unread.
 

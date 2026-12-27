@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from django.db import OperationalError
+from django.utils import timezone
 from test_training_progress import as_of_an_older_release, climb, everything_else, power_ride, rows, swim
 from training_helpers import T0, days, queued, run_jobs, store_all, store_and_process
 
@@ -32,6 +33,7 @@ from trailden_web.training import (
 )
 from trailden_web.training.models import (
     Activity,
+    ActivityCurves,
     ActivityProgress,
     ProgressAnswers,
     ProgressDue,
@@ -39,6 +41,12 @@ from trailden_web.training.models import (
 )
 
 NOW = datetime(2026, 12, 31, 9, tzinfo=UTC)
+
+
+class Killed(BaseException):
+    """The worker is gone: nothing of the app's own can catch it."""
+
+
 Clock = Callable[[datetime], None]
 
 
@@ -268,11 +276,190 @@ def test_a_file_no_one_expected_to_fail_is_skipped_and_the_database_is_not(
     monkeypatch.setattr(processing, "rebuilt", fails(OperationalError("ZZVALUEZZ")))
     with pytest.raises(OperationalError):
         progress.read_missing(athlete.pk)
-    assert tries(athlete) == [0] * 5
+    assert tries(athlete) == [1, 0, 0, 0, 0]  # noted before it was read: as if the worker had died over it
     monkeypatch.setattr(processing, "rebuilt", fails(MemoryError("ZZVALUEZZ")))
     assert progress.read_missing(athlete.pk).workouts == 4
     assert progress.unread(athlete).count() == 1
     assert "ZZVALUEZZ" not in caplog.text
+
+
+@pytest.mark.django_db
+def test_a_workout_dated_ahead_calls_for_no_go_after_go(
+        athlete: Athlete, old: dict[int, Any], monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> None:
+    """The clock was two days ahead when its curves were made: its row was older than they are the moment it
+    was written, and the job saved itself again 25 times a second (second look, T1)."""
+    ahead = timezone.now() + timedelta(days=2)
+    first = Activity.objects.of(athlete).order_by("start_time")[0]
+    ActivityCurves.objects.of(athlete).filter(activity=first).update(computed_at=ahead)
+    jobs.progress_look(timestamp=0)
+    assert run_jobs() <= 2  # the read, and nothing after it but its answers
+    assert rows(athlete) == old
+    assert ActivityProgress.objects.of(athlete).get(activity=first).computed_at == ahead
+    assert not progress.unread(athlete).exists()
+
+
+@pytest.mark.django_db
+def test_a_go_that_makes_no_headway_is_the_last(
+        athlete: Athlete, old: dict[int, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever makes a workout count as unread again: here every row is written as if long ago."""
+    real = progress._write
+    monkeypatch.setattr(progress, "_write", lambda activity, found, now: real(activity, found, T0))
+    goes: list[bool] = []
+    read = recompute.read_old_files
+
+    def counted(*args: Any, **more: Any) -> recompute.OldFiles:
+        if len(goes) == 20:
+            raise AssertionError("go after go")
+        goes.append(True)
+        return read(*args, **more)
+
+    monkeypatch.setattr(recompute, "read_old_files", counted)
+    jobs.progress_look(timestamp=0)
+    run_jobs()
+    assert len(goes) <= 2
+    assert queued() == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("how", ["gone", "no rights"])
+def test_the_newest_files_gone_together_are_not_a_broken_disk(
+        athlete: Athlete, clock_at: Clock, data_dir: Path, locked_away: Callable[[Path, int], None],
+        how: str, before: bool) -> None:
+    """The folder came back from an older copy than the database: the four newest files are missing (second
+    look, T2). All had been read before, for the resting heart rate. ``before``: the others also for this, so
+    this go has read none of its own."""
+    clock_at(NOW)
+    store_and_process(athlete, *(swim(T0 + days(n)) for n in range(7)))
+    if before:
+        ActivityProgress.objects.of(athlete).filter(activity__start_time__gte=T0 + days(3)).delete()
+    else:
+        as_of_an_older_release(athlete)
+    assert not watch_values.unread(athlete).exists()
+    for n in range(3, 7):
+        path = data_dir / str(raw_of(athlete, n).stored_path)
+        if how == "gone":
+            path.unlink()
+        else:
+            locked_away(path, 0o000)
+    look()
+    if how == "no rights":
+        assert tries(athlete) == [0, 0, 0, 1, 1, 1, 1]
+        for hour in (1, 2):
+            clock_at(NOW + timedelta(hours=hour))
+            look()
+    assert tries(athlete) == [0, 0, 0, 3, 3, 3, 3]
+    assert not progress.unread(athlete).exists()
+    assert ProgressAnswers.objects.of(athlete).exists()
+
+
+@pytest.mark.django_db
+def test_a_folder_that_is_back_while_the_disk_is_asked_costs_no_file(
+        athlete: Athlete, old: dict[int, Any], monkeypatch: pytest.MonkeyPatch, clock_at: Clock) -> None:
+    """The share was away for a moment: the file is missing, and then the files asked about come."""
+    real, reads = files.read_bytes, itertools.count(1)
+
+    def away_once(path: str, limit: int, **more: Any) -> bytes:
+        if next(reads) == 1:
+            raise files.StorageError("raw_file_missing")
+        return real(path, limit, **more)
+
+    monkeypatch.setattr(files, "read_bytes", away_once)
+    look()
+    assert tries(athlete) == [0] * 5
+    assert progress.unread(athlete).count() == 1
+    clock_at(NOW + timedelta(hours=1))
+    look()
+    assert rows(athlete) == old
+
+
+@pytest.mark.django_db
+def test_a_folder_that_takes_nothing_costs_no_swim_its_stroke(
+        athlete: Athlete, old: dict[int, Any], data_dir: Path, clock_at: Clock,
+        locked_away: Callable[[Path, int], None]) -> None:
+    """The files can be read, and their folders take nothing, though the data folder itself does (T3)."""
+    folder = data_dir / files.WORKOUTS
+    folders = [p for p in folder.rglob("*") if p.is_dir()]
+    for path in folders:
+        locked_away(path, 0o500)
+    for hour in range(4):
+        clock_at(NOW + timedelta(hours=hour))
+        look()
+    assert tries(athlete) == [0] * 5
+    swims = Activity.objects.of(athlete).filter(family="swim")
+    assert progress.unread(athlete).filter(pk__in=swims).count() == 4
+    for path in folders:
+        path.chmod(0o700)
+    clock_at(NOW + timedelta(hours=5))
+    look()
+    assert rows(athlete) == old
+
+
+@pytest.mark.django_db
+def test_a_swim_whose_file_was_given_up_is_not_called_one_without_a_stroke(
+        athlete: Athlete, old: dict[int, Any], data_dir: Path, clock_at: Clock,
+        locked_away: Callable[[Path, int], None]) -> None:
+    bad = Activity.objects.of(athlete).order_by("start_time")[1]
+    locked_away((data_dir / str(raw_of(athlete, 1).stored_path)).parent, 0o500)
+    for hour in range(3):
+        clock_at(NOW + timedelta(hours=hour))
+        look()
+    row = ActivityProgress.objects.of(athlete).get(activity=bad)
+    assert (row.data["markers"], row.data["reasons"]) == ([], {"swim_pace": "not_read"})
+    # An edit works the row out again, from the stored streams: the same.
+    processing.edit_workout(athlete.pk, bad.pk, name="", sport_override="ride", rpe=None)
+    processing.edit_workout(athlete.pk, bad.pk, name="", sport_override="", rpe=None)
+    run_jobs()
+    row = ActivityProgress.objects.of(athlete).get(activity=bad)
+    assert (row.data["markers"], row.data["reasons"]) == ([], {"swim_pace": "not_read"})
+    (data_dir / str(raw_of(athlete, 1).stored_path)).parent.chmod(0o700)
+    recompute.recompute_stale(athlete.pk, everything=True)
+    assert rows(athlete) == old
+
+
+@pytest.mark.django_db
+def test_a_file_that_kills_the_worker_is_given_up_too_and_holds_up_no_other(
+        athlete: Athlete, old: dict[int, Any], clock_at: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It never comes to the note after a failure: the try is noted before the read (U1)."""
+    real, bad = processing.rebuilt, Activity.objects.of(athlete).order_by("start_time")[0].pk
+    deaths = 0
+
+    def rebuilt(activity: Activity, *args: Any) -> Any:
+        if activity.pk == bad and not given_up.exists():
+            raise Killed
+        return real(activity, *args)
+
+    given_up = RawFile.objects.of(athlete).filter(old_files.given_up(), look_failed_at__lt=NOW + days(1))
+    monkeypatch.setattr(processing, "rebuilt", rebuilt)
+    left = []
+    for hour in range(6):
+        clock_at(NOW + timedelta(hours=hour))
+        try:
+            look()
+        except Killed:
+            deaths += 1
+        left.append(progress.unread(athlete).count())
+    assert deaths == old_files.MAX_TRIES
+    assert left[1:] == [1, 1, 0, 0, 0]  # the others in the second go, before it
+    assert ProgressAnswers.objects.of(athlete).exists()
+
+
+@pytest.mark.django_db
+def test_a_file_that_failed_in_the_future_does_not_wait_for_it(
+        athlete: Athlete, old: dict[int, Any], clock_at: Clock) -> None:
+    RawFile.objects.of(athlete).update(look_tries=1, look_failed_at=NOW + timedelta(days=300))
+    look()
+    assert rows(athlete) == old
+    assert tries(athlete) == [0] * 5
+
+
+@pytest.mark.django_db
+def test_a_file_given_up_long_ago_is_tried_anew_when_it_is_wanted_again(
+        athlete: Athlete, old: dict[int, Any]) -> None:
+    RawFile.objects.of(athlete).update(look_tries=3, look_failed_at=NOW - timedelta(days=40))
+    look()
+    assert rows(athlete) == old
+    assert tries(athlete) == [0] * 5
 
 
 @pytest.mark.django_db

@@ -2405,14 +2405,18 @@ How it goes on (`training/old_files.py`; the resting heart rate's read has the s
 
 - **A minute at a time.** The update's recompute saves the job `trailden.read_old_files`. It reads for a minute, saves itself
   again and ends, behind every other job: the heartbeat, uploads and syncs get their turn, and no page says "Stuck". Each
-  file is written on its own, so a run that is cut off (even with `kill -9`) goes on where it was. `trailden-web recompute`
+  file is written on its own, so a run that is cut off (even with `kill -9`) goes on where it was. The job follows itself only
+  when it made headway (`old_files.headway`: the tries that are left, which no clock can move). `trailden-web recompute`
   reads without a pause and ends its line in `watch_values=N progress=N`, and in `left=N` when files are left.
 - **One file the disk won't give or take is skipped**, with a code in the log, and the others are read. The look of every hour
   tries it again (`trailden.progress_look` saves the job when a file is due). **After three tries, at most one an hour, it is given up**: it counts as
   without a value, the page has its answers, and `progress_check` counts it. `recompute --all` still reads it, and a
-  file that is read gets its tries back.
-- **A disk that doesn't work is no file's fault.** After every failure the go tries the disk itself: it writes 2 MB and reads files
-  that were read before. When that fails too it stops, no file loses a try, and the next look goes on.
+  file that is read gets its tries back. The try is noted before the read, so a file that kills the worker is given up too, and files that
+  failed come last. (So after a kill the file that was in hand waits for the next look.) A swim whose file was given up
+  before its strokes were known is not compared (`not_read`): "the files don't name the stroke" would be untrue.
+- **A disk that doesn't work is no file's fault.** After every failure the go asks the disk itself: does one of the files
+  read before come (the last three, and twelve spread over all years), and can 2 MB be written beside it, where the streams go? When none
+  does, it stops, no file loses a try, and the next look goes on.
 
 **The answers are kept, not made for each page**: twelve years of his rhythm (some 800 workouts) take 1.6 s on the dev
 box, most of it the check of the ranges on his own past. That check grows with the square of the workouts of a sport:

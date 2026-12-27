@@ -162,10 +162,10 @@ def write_atomic(relative: str, write: bytes | Callable[[BinaryIO], None]) -> bo
     return not existed
 
 
-def try_out() -> None:
-    """Does the disk take a file, of about the size of a long workout's streams? ``StorageError`` if not. Its
-    name is taken away as soon as it is open, so nothing can be left behind."""
-    path = data_dir() / f".{secrets.token_hex(8)}{TEMP_SUFFIX}"
+def try_out(beside: str) -> None:
+    """Does the disk take a file beside this one, of about the size of a long workout's streams?
+    ``StorageError`` if not. Its name is taken away as soon as it is open, so nothing can be left behind."""
+    path = _folder(data_dir(), _parts(beside), create=False) / f".{secrets.token_hex(8)}{TEMP_SUFFIX}"
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, FILE_MODE)
         try:

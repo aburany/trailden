@@ -64,26 +64,29 @@ def read_missing(athlete_id: int, go: old_files.Go | None = None) -> int:
     go = go or old_files.Go(athlete_id)
     done = refused = 0
     due = unread(athlete_id) if go.all else unread(athlete_id).exclude(old_files.resting())
-    for pk, stored_path, sha256 in list(due.order_by("id").values_list("id", "stored_path", "sha256")):
+    for pk, stored_path, sha256 in list(due.order_by("look_tries", "id")
+                                        .values_list("id", "stored_path", "sha256")):
         if go.over():
             break
         if pk in go.failed:
             continue
         value: int | None = None
         try:
-            value = read_watch_resting_hr(files.read_bytes(stored_path or "", MAX_INPUT_BYTES), sha256)
+            if go.begin(pk):
+                value = read_watch_resting_hr(files.read_bytes(stored_path or "", MAX_INPUT_BYTES), sha256)
+                go.came(stored_path or "")
+                go.fine(pk)
+            else:
+                refused += 1
         except EngineError:
+            go.fine(pk)
             refused += 1
         except files.StorageError as exc:
             if not (go.gone if exc.code in old_files.GONE else go.trouble)(pk, exc.code):
                 continue
             refused += 1
-        else:
-            RawFile.objects.of(athlete_id).filter(pk=pk, look_tries__gt=0).update(look_tries=0,
-                                                                                  look_failed_at=None)
         unread(athlete_id).filter(pk=pk).update(fit_resting_hr=value, watch_values_read=True)
         done += 1
-        go.moved += 1
     if done:
         LOGGER.info("watch values: %s files read, %s of them refused", done, refused)
     return done

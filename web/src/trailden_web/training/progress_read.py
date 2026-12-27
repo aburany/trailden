@@ -33,6 +33,7 @@ from trailden_engine.progress import (
     LevelPoint,
     Reason,
     SportAnswer,
+    few_checked_en,
     reason_en,
     too_few_en,
     verdict_en,
@@ -69,11 +70,9 @@ _STROKES = {"freestyle": "front crawl", "breaststroke": "breaststroke", "backstr
 _OVER_TIME = {RIDE_CLIMB_HR: "How you ride uphill, over time.",
               HIKE_CLIMB_HR: "How you walk uphill, over time."}
 # The ranges are not shown to fit his past: the headline, and the line under it.
-_TOO_FEW = "Too few {sport} to say {better}."
 _CANT_SAY = "Can't say {better}."
 _UNCHECKED = "The range can't be checked on so few yet."
 _MISSED = "Your past workouts often fell outside the range. The true one is wider than drawn."
-_MANY = {"run": "runs", "ride": "rides", "swim": "swims", "walk_hike": "hikes"}
 SAME_REASON = "For the same reason."  # instead of the sentence that stands there already
 
 
@@ -154,7 +153,8 @@ def progress(athlete: Athlete, *, now: datetime) -> ProgressPage:
     state = _state(athlete, stored, made.monday(now, home))
     answers = [(SportAnswer.from_dict(sport["answer"]), sport) for sport in stored.data["sports"]]
     links = _workouts(athlete, [answer for answer, _ in answers], home)
-    sports = tuple(_sport(answer, sport["line"], sport["pace_s_per_100m"], sport["doubts"], links, home)
+    sports = tuple(_sport(answer, sport["line"], sport["pace_s_per_100m"], sport["doubts"],
+                          sport["elsewhere"], links, home)
                    for answer, sport in answers if answer.level is not None)
     return ProgressPage(
         files=FilesRead.READ, files_left=0, state=state, failing=failing and state != State.CURRENT,
@@ -181,8 +181,8 @@ def _workouts(athlete: Athlete, answers: Iterable[SportAnswer], home: tzinfo
 
 
 def _sport(answer: SportAnswer, line: Sequence[dict[str, object]], pace: float | None,
-           doubts: Sequence[str], links: dict[tuple[str, datetime], tuple[int, date]], home: tzinfo
-           ) -> SportProgress:
+           doubts: Sequence[str], elsewhere: str | None,
+           links: dict[tuple[str, datetime], tuple[int, date]], home: tzinfo) -> SportProgress:
     level = answer.level
     assert level is not None
     no_words = None if not doubts else _UNCHECKED if TOO_LITTLE in doubts else _MISSED
@@ -191,10 +191,10 @@ def _sport(answer: SportAnswer, line: Sequence[dict[str, object]], pace: float |
         words = _OVER_TIME[level.kind]
     elif told is not None:
         words = verdict_en(told)
+    elif no_words == _UNCHECKED:
+        words = few_checked_en(level.kind, elsewhere)
     else:
-        better = " or ".join(WORDS[level.kind] or ())
-        words = (_TOO_FEW if no_words == _UNCHECKED else _CANT_SAY).format(sport=_MANY[answer.family],
-                                                                         better=better)
+        words = _CANT_SAY.format(better=" or ".join(WORDS[level.kind] or ()))
     comparisons: list[Compared] = []
     for one in answer.comparisons if no_words is None else ():
         found = _compared(one, answer.family, links)

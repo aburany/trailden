@@ -147,7 +147,7 @@ def test_the_page_says_what_the_engine_says(api: ApiClient, planted: list[int],
 @pytest.mark.django_db
 def test_no_word_where_the_ranges_are_not_shown_to_fit(api: ApiClient, owner: Athlete, planted: list[int]
                                                        ) -> None:
-    few, cant = "Too few {} to say {}.", "Can't say {}."
+    few, cant = "Too few {} to say {} yet.", "Can't say {}."
     for doubts, why, headline in ((("too_little",), UNCHECKED, few), (("next_missed",), MISSED, cant),
                                   (("few_missed",), MISSED, cant)):
         for sport in ("swim", "ride", "walk_hike"):
@@ -156,12 +156,27 @@ def test_no_word_where_the_ranges_are_not_shown_to_fit(api: ApiClient, owner: At
         for found in (swims, rides, hikes):
             assert (found["no_words"], found["comparisons"], found["has_word"]) == (why, [], False)
             assert found["line"]["days"]  # the line stays
-        assert swims["headline"] == (headline.format("swims", "faster or slower") if headline is few
-                                     else headline.format("faster or slower"))
-        assert rides["headline"] == (headline.format("rides", "better or worse") if headline is few
-                                     else headline.format("better or worse"))
+        # His other swims were in another pool, his other rides without a power meter.
+        assert swims["headline"] == (headline.format("swims in this pool", "faster or slower")
+                                     if headline is few else headline.format("faster or slower"))
+        assert rides["headline"] == (headline.format("rides with a power meter", "better or worse")
+                                     if headline is few else headline.format("better or worse"))
         # Hikes are never said to be better or worse, however many there are.
         assert hikes["headline"] == "How you walk uphill, over time."
+
+
+@pytest.mark.django_db
+def test_too_few_swims_in_this_pool_are_not_called_too_few_swims(
+        api: ApiClient, owner: Athlete, life: list[ActivityMarkers], clock_at: Clock) -> None:
+    """Another pool for some months: hundreds of swims, and too few of them to check the range on (T5)."""
+    clock_at(NOW)
+    since = NOW - timedelta(days=190)
+    plant_markers(owner, [m if m.family != "swim" or m.start < since else replace(
+        m, markers=tuple(replace(one, group="33.33|freestyle") for one in m.markers)) for m in life])
+    assert progress.refresh(owner.pk)
+    swims = body(api.get("progress"))["sports"][0]
+    assert swims["headline"] == "Too few swims in this pool to say faster or slower yet."
+    assert swims["measured"].startswith("Your pace in a 33.33 m pool")
 
 
 @pytest.mark.django_db

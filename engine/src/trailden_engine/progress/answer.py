@@ -63,6 +63,7 @@ from trailden_engine.progress.markers import (
     NO_HEART_RATE,
     NO_OUTPUT,
     NO_STEADY_STRETCH,
+    NOT_READ,
     TOO_HIGH,
     TOO_HILLY,
     ActivityMarkers,
@@ -132,6 +133,11 @@ N_SAME_TIME = "same_time"  # another pool setting, and the same time for a lengt
 REASON_CODES: tuple[str, ...] = (R_SESSIONS, R_WORKOUT, R_HILLS, R_EFFORT, R_SENSOR, R_REST, R_REPEAT,
                                  R_BREAK_THEN, N_PACE_ONLY, N_STROKE_UNTOLD, N_HEART, N_METER, N_CLIMBS,
                                  N_HIKES, N_BACK, N_BREAK_NOW, N_POOL_SET, N_JUMP, N_SAME_TIME)
+
+# Where his other workouts of a sport are (``Followed.elsewhere``), and how the followed ones are told.
+IN_POOL, IN_STROKE, WITH_POWER, COMPARED = "pool", "stroke", "power", "compared"
+ELSEWHERE = {IN_POOL: "in this pool", IN_STROKE: "in this stroke", WITH_POWER: "with a power meter",
+             COMPARED: "that can be compared"}
 
 EIGHTY = 1.2816  # an 80 % range reaches this many spreads to each side
 
@@ -772,11 +778,8 @@ class Followed:
         if found is not None and found.ago > 0:
             out.append(Reason(N_BACK, {"family": family, "weeks": float(found.weeks)}))
         elif found is not None or gone >= max(self.s.pause_days, self.s.break_times * _usual_gap(history, n)):
-            trained = self.trained[family]
-            last = float(trained[np.searchsorted(trained, now, side="left") - 1])
-            newer = last - float(history.day[n - 1]) >= 1.0  # newer ones, that can't be compared
             out.append(Reason(N_BREAK_NOW, {"family": family, "weeks": float(gone // 7),
-                                            "newer": float(newer)}))
+                                            **self._newer(history, now)}))
         part, k, _ = history.comparable(n)
         fit, start = part.fit(k)
         if fit.change(_day(level.now), _day(level.points[0].day), k - start).step > self.s.jump_told:
@@ -797,6 +800,42 @@ class Followed:
             code = {RIDE_CLIMB_HR: N_CLIMBS, HIKE_CLIMB_HR: N_HIKES, RUN_HR: N_HEART}[history.kind]
             out.append(Reason(code, {}))
         return tuple(out)
+
+    def _newer(self, history: KindHistory, now: float) -> dict[str, float | str | None]:
+        """What he did of this sport since the last workout of the ones followed. ``newer``: some that can't
+        be compared at all. ``group``: the pool and the stroke followed, when he swam in others since."""
+        family, since = KIND_FAMILY[history.kind], float(history.day[history.before(now) - 1]) + 1.0
+        others = [h.day[(h.day >= since) & (h.day < now)] for h in self.of(family) if h is not history]
+        trained = self.trained[family]
+        trained = trained[(trained >= since) & (trained < now)]
+        known = np.concatenate([np.zeros(0), *others])
+        swam = history.kind == SWIM_PACE and known.shape[0] > 0
+        # Without a pool to name, a newer one of another kind is as good as none.
+        return {"newer": float(np.setdiff1d(trained, known if swam else np.zeros(0)).shape[0] > 0),
+                "group": history.group if swam else None}
+
+    @guard(Stage.PROGRESS)
+    def elsewhere(self, family: str, as_of: datetime) -> str | None:
+        """Where most of his other workouts of a sport are, when those followed are only a part of them
+        (``ELSEWHERE``): in another pool, in another stroke, rides without a power meter, or ones that can't
+        be compared. None: there are no twelve others."""
+        expect(family in FOLLOWED and is_aware(as_of), Stage.PROGRESS)
+        now = _day(as_of)
+        lead = self.lead(family, now)
+        if lead is None:
+            return None
+        n = lead.before(now)
+        others = [(h, h.before(now)) for h in self.of(family) if h is not lead]
+        if lead.kind == SWIM_PACE:
+            pool = lead.group.split("|")[0]
+            same = sum(k for h, k in others if h.group.split("|")[0] == pool)
+            apart = sum(k for _, k in others) - same
+            if same + apart >= FEW_NEEDED:
+                return IN_POOL if apart >= same else IN_STROKE
+        elif lead.kind == RIDE_POWER_HR and sum(k for _, k in others) >= FEW_NEEDED:
+            return WITH_POWER
+        trained = int(np.searchsorted(self.trained[family], now, side="left"))
+        return COMPARED if trained - n - sum(k for _, k in others) >= FEW_NEEDED else None
 
     def _same_time(self, history: KindHistory, now: float) -> bool:
         """Whether the swims before these, at another pool setting, took the same time for a length."""
@@ -982,6 +1021,14 @@ class TooFew:
     why: str | None = None
 
 
+def few_checked_en(kind: str, elsewhere: str | None) -> str:
+    """The headline of a sport with too few workouts to check its ranges: it gets no word yet."""
+    expect(kind in KIND_FAMILY and (elsewhere is None or elsewhere in ELSEWHERE), Stage.PROGRESS)
+    which = "" if elsewhere is None else f" {ELSEWHERE[elsewhere]}"
+    words = " or ".join(WORDS[kind] or ("better", "worse"))
+    return f"Too few {_SPORT[KIND_FAMILY[kind]]}s{which} to say {words} yet."
+
+
 FEW_NEEDED = 12  # ``AnswerSettings.line_min``, as the sentence says it (a test holds the two together)
 _FEW_WHY = {
     NO_HEART_RATE: "Most have no heart rate.",
@@ -995,6 +1042,7 @@ _FEW_WHY = {
     E_BIKE: "Most were on an e-bike.",
     TOO_HIGH: "Most were too high up, in thin air.",
     BY_HAND: "Most have no file to read.",
+    NOT_READ: "Most of the files could not be read once more.",
 }
 _FEW_NO_OUTPUT = {"swim": "Most of the files don't hold the single lengths."}
 
@@ -1024,11 +1072,18 @@ def too_few_en(family: str, found: TooFew) -> str:
         return f"{first}: {found.workouts} so far. It takes twelve that can be compared, three of them " \
                "within 90 days."
     if found.compared >= FEW_NEEDED:
-        return f"{first}: {found.compared} of {found.workouts} can be compared, but it takes twelve of the " \
-               "same kind, three of them within 90 days."
+        return f"{first}: {found.compared} of {found.workouts} can be compared, but they are too far " \
+               "apart, or of too many kinds. It takes twelve of one kind, three of them within 90 days."
     some = "none" if found.compared == 0 else f"only {found.compared}"
     why = _FEW_NO_OUTPUT.get(family, "Most of the files hold no speed.") if found.why == NO_OUTPUT \
         else _FEW_WHY.get(found.why or "")
+    if why and found.compared:  # counted among those that can't be compared, not among all
+        for most, of_the_others in (("Most of the files ", "Most of the other files "),
+                                    ("In most, ", "In most of the others, "),
+                                    ("Most ", "Most of the others ")):
+            if why.startswith(most):
+                why = of_the_others + why.removeprefix(most)
+                break
     return f"{first}: {some} of {found.workouts} can be compared. {why + ' ' if why else ''}" \
            "It takes twelve, three of them within 90 days."
 
@@ -1073,8 +1128,11 @@ def reason_en(reason: Reason) -> str:
         return (f"You are back after {_weeks(v['weeks'])} with few or no {_SPORT[str(v['family'])]}s. The "
                 "first weeks are slower for nearly everyone and don't say where you will be.")
     if reason.code == N_BREAK_NOW:
-        sport = _SPORT[str(v["family"])]
-        which = f"The last {sport} that can be compared" if v["newer"] else f"Your last {sport}"
+        which = f"last {_SPORT[str(v['family'])]}"
+        if v["group"] is not None:
+            pool, stroke = str(v["group"]).split("|")
+            which = f"last {'swim' if stroke == UNTOLD else _STROKE[stroke]} in a {float(pool):.4g} m pool"
+        which = f"The {which} that can be compared" if v["newer"] else f"Your {which}"
         return f"{which} was {_weeks(v['weeks'])} ago. This is how you were then."
     if reason.code == N_POOL_SET:
         count = round(float(v["swims"] or 0))

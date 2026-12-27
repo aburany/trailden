@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections.abc import Iterable
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -27,6 +29,7 @@ from trailden_engine.progress.answer import (
     Reason,
     SportAnswer,
     TooFew,
+    few_checked_en,
     follow,
     reason_en,
     too_few,
@@ -199,8 +202,8 @@ def test_twelve_runs_in_ten_years_are_simply_too_few() -> None:
     found = too_few(history(flat, days), "run")
     assert found == TooFew(12, 12)
     assert too_few_en("run", found) == (
-        "Too few runs to follow: 12 of 12 can be compared, but it takes twelve of the same kind, three of "
-        "them within 90 days.")
+        "Too few runs to follow: 12 of 12 can be compared, but they are too far apart, or of too many kinds. "
+        "It takes twelve of one kind, three of them within 90 days.")
 
 
 def test_too_few_says_how_many_there_are_and_why_they_do_not_count() -> None:
@@ -218,6 +221,13 @@ def test_too_few_says_how_many_there_are_and_why_they_do_not_count() -> None:
     assert too_few_en("swim", TooFew(40, 5)) == (
         "Too few swims to follow: only 5 of 40 can be compared. It takes twelve, three of them within 90 "
         "days.")
+    # 15 of the 29 others are not most of the 40.
+    for why, told in (("indoor", "Most of the others were indoors."),
+                      ("miscounted", "In most of the others, the watch lost count of the lengths."),
+                      ("no_output", "Most of the other files don't hold the single lengths.")):
+        assert too_few_en("swim", TooFew(40, 11, why)) == (
+            f"Too few swims to follow: only 11 of 40 can be compared. {told} It takes twelve, three of them "
+            "within 90 days.")
     assert too_few_en("run", TooFew(5, 5)) == (
         "Too few runs to follow: 5 so far. It takes twelve that can be compared, three of them within 90 "
         "days.")
@@ -602,6 +612,58 @@ def test_newer_ones_that_cannot_be_compared_are_not_called_no_runs() -> None:
     assert reason_en(note) == "The last run that can be compared was 4 weeks ago. This is how you were then."
 
 
+def _swims(days: Iterable[float], pool: float = 25.0, stroke: str = "freestyle") -> list[ActivityMarkers]:
+    return history(flat, [float(d) for d in days], kind=SWIM_PACE, pool=pool, stroke=stroke)
+
+
+@pytest.mark.parametrize(("pool", "stroke", "since", "bare", "told"), [
+    (25.0, "freestyle", {"pool": 33.33}, False, "Your last front crawl in a 25 m pool was"),
+    (25.0, "freestyle", {"stroke": "breaststroke"}, False, "Your last front crawl in a 25 m pool was"),
+    (50.0, "?", {"pool": 25.0, "stroke": "?"}, False, "Your last swim in a 50 m pool was"),
+    # Some of the newer ones can't be compared at all: they may have been in the same pool.
+    (25.0, "freestyle", {"pool": 33.33}, True,
+     "The last front crawl in a 25 m pool that can be compared was"),
+    (25.0, "freestyle", None, True, "The last swim that can be compared was"),
+    (25.0, "freestyle", None, False, "Your last swim was"),
+])
+def test_the_last_one_is_told_by_its_pool_and_stroke_when_he_swam_since(
+        pool: float, stroke: str, since: dict[str, Any] | None, bare: bool, told: str) -> None:
+    """Eight weeks in another pool are no eight weeks without a swim (second look, T4)."""
+    files = _swims(range(0, 700, 3), pool, stroke)
+    if since is not None:
+        files += _swims(range(702, 756, 9), **{"pool": pool, "stroke": stroke} | since)
+    if bare:
+        files += [replace(m, markers=(), reasons={SWIM_PACE: "no_output"}) for m in _swims([730.0, 750.0])]
+    notes = follow(files).answer("swim", on(699 + 58)).notes
+    note = next(n for n in notes if n.code == "break_now")
+    assert reason_en(note) == f"{told} 8 weeks ago. This is how you were then."
+    assert Reason.from_dict(note.to_dict()) == note
+
+
+def test_too_few_of_what_is_followed_says_where_the_others_are() -> None:
+    old, now = range(0, 600, 3), on(700)
+    new = _swims(range(601, 700, 3), 33.33)
+    crawl = _swims(range(601, 700, 3), 50.0)
+    rides = history(flat, [float(d) for d in range(601, 700, 3)], kind=RIDE_POWER_HR)
+    climbs = history(flat, [float(d) for d in range(0, 600, 9)], kind=RIDE_CLIMB_HR)
+    bare = [replace(m, markers=(), reasons={SWIM_PACE: "no_output"}) for m in _swims(old)]
+    for files, family, where, told in (
+            ([*_swims(old), *new], "swim", "pool", "Too few swims in this pool to say faster or slower yet."),
+            ([*_swims(old, 33.33, "backstroke"), *new], "swim", "stroke",
+             "Too few swims in this stroke to say faster or slower yet."),
+            ([*bare, *new], "swim", "compared",
+             "Too few swims that can be compared to say faster or slower yet."),
+            ([*climbs, *rides], "ride", "power",
+             "Too few rides with a power meter to say better or worse yet."),
+            ([*crawl, *_swims([1.0, 2.0])], "swim", None, "Too few swims to say faster or slower yet.")):
+        followed = follow(files)
+        level = followed.answer(family, now).level
+        assert level is not None
+        assert followed.elsewhere(family, now) == where
+        assert few_checked_en(level.kind, where) == told
+    assert follow([]).elsewhere("swim", now) is None
+
+
 # ---------------------------------------------------------------- reasons
 
 
@@ -639,7 +701,7 @@ def test_the_sentences_are_plain_and_right() -> None:
         "You swam shorter stretches without a rest than then. That is taken out."
     assert all(why_not_en(code).endswith(".") for code in WHY_NOT)
     values = {"family": "swim", "days": 90.0, "now": 9.0, "then": 14.0, "more": 1.0, "weeks": 1.0,
-              "newer": 0.0,
+              "newer": 0.0, "group": None,
               "swims": 1.0, "kind": SWIM_PACE, "output": 1.0, "heart_rate": None, "minutes": 9.0,
               "apart": 1.0, "stroke": "freestyle"}
     told_all = [reason_en(Reason(code, dict(values))) for code in REASON_CODES]

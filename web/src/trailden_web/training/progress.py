@@ -52,6 +52,7 @@ from django.db.models import (
     OuterRef,
     Q,
     QuerySet,
+    Subquery,
     Value,
 )
 from django.db.models.functions import Coalesce, NullIf
@@ -87,7 +88,7 @@ from trailden_engine.progress import (
     verdict_en,
 )
 from trailden_engine.progress.answer import AGAINST_YEAR, CANT_SAY
-from trailden_engine.progress.markers import NO_OUTPUT
+from trailden_engine.progress.markers import NO_OUTPUT, NOT_READ
 from trailden_engine.progress.settings import SWIM_PACE, UNTOLD
 from trailden_web import clock
 from trailden_web.core.models import Athlete
@@ -95,6 +96,7 @@ from trailden_web.training import days, files, locks, old_files, streams
 from trailden_web.training.codes import StoreError
 from trailden_web.training.models import (
     Activity,
+    ActivityCurves,
     ActivityEdit,
     ActivityProgress,
     ActivitySource,
@@ -113,7 +115,7 @@ LOGGER = logging.getLogger("trailden_web.training")
 MARKER_SETTINGS = MarkerSettings()
 ANSWER_SETTINGS = AnswerSettings()
 MARKERS_VERSION = MARKER_SETTINGS.version()
-LAYOUT = 3  # of ``ProgressAnswers.data``: another number, and the answers are worked out again
+LAYOUT = 4  # of ``ProgressAnswers.data``: another number, and the answers are worked out again
 MADE_WITH = f"{LAYOUT}|{MARKERS_VERSION}|{ANSWER_SETTINGS.version()}"
 
 LINE_STEP = timedelta(days=14)  # between two points of the chart's line
@@ -148,14 +150,19 @@ def store(activity: Activity, raw: RawFile, engine: EngineActivity, prepared: Pr
         # A row all the same: without one the page would wait for this workout for ever.
         LOGGER.warning("activity %s: progress not worked out: %s", activity.pk, exc.code.value)
         found = _nothing(activity, engine.sport_family)
+    pool = engine.streams.pool
+    if raw.look_tries >= old_files.MAX_TRIES and pool is not None \
+            and all(length.stroke is None for length in pool.lengths):
+        # The strokes are not known because the file could not be read: not "it names none".
+        found = _nothing(activity, engine.sport_family, NOT_READ)
     _write(activity, found, now)
 
 
-def _nothing(activity: Activity, family: str) -> ActivityMarkers:
+def _nothing(activity: Activity, family: str, why: str = NO_OUTPUT) -> ActivityMarkers:
     """A workout that was training and gives nothing to compare."""
     return ActivityMarkers(
         start=activity.start_time, utc_offset_min=activity.utc_offset_min, family=family, sensor=UNTOLD,
-        markers=(), reasons={kind: NO_OUTPUT for kind in KINDS if KIND_FAMILY[kind] == family},
+        markers=(), reasons={kind: why for kind in KINDS if KIND_FAMILY[kind] == family},
         settings_version=MARKERS_VERSION)
 
 
@@ -202,6 +209,14 @@ def due(athlete: Athlete | int) -> QuerySet[Activity]:
     return unread(athlete).exclude(Exists(failed))
 
 
+def _untried_first(those: QuerySet[Activity]) -> QuerySet[Activity]:
+    """Oldest first, but those whose file failed before behind all others: one that kills the worker must not
+    be the first of every go."""
+    tries = (ActivitySource.objects.filter(athlete_id=OuterRef("athlete_id"), activity=OuterRef("pk"),
+                                           primary=True).values("raw_file__look_tries")[:1])
+    return those.order_by(Coalesce(Subquery(tries), 0), "start_time", "id")
+
+
 def read_missing(athlete_id: int, go: old_files.Go | None = None) -> FilesRead:
     """Read the file of every workout of ``unread`` once more, one small write each, for as long as ``go``
     lasts (None: until all are read). A file that is gone, or that the engine refuses now, gives what the
@@ -210,8 +225,7 @@ def read_missing(athlete_id: int, go: old_files.Go | None = None) -> FilesRead:
     second run finds nothing; a run that is cut off is taken up where it was."""
     go = go or old_files.Go(athlete_id)
     done = resting = refused = 0
-    for pk in list((unread if go.all else due)(athlete_id).order_by("start_time", "id")
-                   .values_list("id", flat=True)):
+    for pk in list(_untried_first((unread if go.all else due)(athlete_id)).values_list("id", flat=True)):
         if go.over():
             break
         link = (ActivitySource.objects.of(athlete_id).filter(activity_id=pk, primary=True)
@@ -223,8 +237,13 @@ def read_missing(athlete_id: int, go: old_files.Go | None = None) -> FilesRead:
             read: EngineActivity | None = None
             try:
                 try:
-                    read = _read(raw)
+                    if go.begin(raw.pk):
+                        read = _read(raw)
+                        go.came(raw.stored_path or "")
+                    else:
+                        refused += 1
                 except EngineError:
+                    go.fine(raw.pk)
                     refused += 1
                 except files.StorageError as exc:
                     if raw.stored_path and exc.code not in old_files.GONE:
@@ -244,7 +263,6 @@ def read_missing(athlete_id: int, go: old_files.Go | None = None) -> FilesRead:
                 refused += 1
                 resting += _bring_up(athlete_id, pk, raw.pk, None)
         done += 1
-        go.moved += 1
     if done:
         LOGGER.info("progress: %s files read, %s of them refused", done, refused)
     return FilesRead(done, resting)
@@ -271,11 +289,12 @@ def _bring_up(athlete_id: int, activity_id: int, raw_file_id: int, read: EngineA
             .filter(activity_id=activity_id, raw_file_id=raw_file_id, primary=True)
             .select_related("activity", "raw_file").first())
     if link is None:
+        RawFile.objects.of(athlete_id).filter(pk=raw_file_id).update(look_tries=0, look_failed_at=None)
         return False
     activity, raw = link.activity, link.raw_file
     raw.sensor_word, raw.meter_word = (UNTOLD, "") if read is None else words_of(read)
     changed = ["sensor_word", "meter_word"]
-    if read is not None and raw.look_tries:
+    if read is not None:
         raw.look_tries, raw.look_failed_at = 0, None
         changed += ["look_tries", "look_failed_at"]
     first = not raw.watch_values_read
@@ -283,7 +302,9 @@ def _bring_up(athlete_id: int, activity_id: int, raw_file_id: int, read: EngineA
         raw.fit_resting_hr, raw.watch_values_read = None if read is None else read.watch_resting_hr, True
         changed += ["fit_resting_hr", "watch_values_read"]
     raw.save(update_fields=changed)
-    now = timezone.now()
+    # Never older than the curves (a clock was ahead when they were made): the row would be stale at once.
+    now = max([timezone.now(), *ActivityCurves.objects.of(athlete_id).filter(activity=activity)
+               .values_list("computed_at", flat=True)])
     try:
         stored = streams.read(activity.streams_path)
     except files.StorageError as exc:
@@ -443,6 +464,7 @@ def work_out(markers: Sequence[ActivityMarkers], as_of: datetime,
             "line": [p.to_dict() for p in _line(followed, answer)],
             "pace_s_per_100m": _pace_now(markers, answer.level),
             "ranges_fit": check.ranges_fit, "doubts": list(check.doubts),
+            "elsewhere": followed.elsewhere(family, as_of),
             "few": asdict(too_few(markers, family)) if answer.level is None else None})
         told = headline(answer.comparisons)
         if check.ranges_fit and told is not None and told.verdict != CANT_SAY:

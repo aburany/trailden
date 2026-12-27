@@ -4340,6 +4340,18 @@ async function progressPage(page, size, screens, as) {
     await shotHere(page, screens, size, `progress-${why}`)
     if (why !== 'failing') as('progress-files', 'read')
   }
+  // Another pool for some months, and since eight weeks a third one: neither is called "too few swims" or "your last swim".
+  as('progress-files', 'read')
+  as('progress-pools')
+  await go(page, '/progress')
+  await seen(page, '[data-progress-sport="swim"] [data-chart="ready"]', 'the swims in a new pool')
+  const pools = await page.locator('[data-progress-sport="swim"]').innerText()
+  for (const words of [/Too few swims in this pool to say faster or slower yet\./, /Your last front crawl in a 33\.33 m pool was \d+ weeks ago\./]) {
+    if (!words.test(pools)) throw new Error(`the swims in a new pool say "${pools}"`)
+  }
+  await shot(page, screens, size, 'progress-pools')
+  as('progress-files', 'again')
+  as('progress-older', 'failing')
   // Status says it too: a page of the server's own, with a policy of its own, so it is opened beside the watched ones.
   const beside = await page.context().browser().newContext({ ...SIZES[size], baseURL: new URL(page.url()).origin })
   const status = await beside.newPage()

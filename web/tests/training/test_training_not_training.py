@@ -584,6 +584,7 @@ READERS: dict[str, str] = {
     "training/progress_check.check": ALL + "counts, the marked ones apart",
     "training/progress.store": ROWS + "written here",
     "training/progress._write": ROWS + "written here",
+    "training/progress._bring_up": ROWS + "when its curves were made",
     "training/progress.unread": ROWS + "which files are still to be read",
     "training/calendar_read.month_grid": MARKED + "week_totals leaves them out and counts them apart",
     "training/home_read.home": MARKED + "the latest; its week, squares and usual week leave them out",

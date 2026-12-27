@@ -345,11 +345,20 @@ def read_old_files(athlete_id: int, *, seconds: float | None = None,
     """One go at the files that are to be read once more (``old_files``): what the page "Progress" needs, then
     the watches' resting heart rates. A file that both want is read once."""
     go = old_files.Go(athlete_id, seconds=seconds, stop=stop)
+    before = _headway(athlete_id)
     looked = progress.read_missing(athlete_id, go)
     values = looked.resting_hr + watch_values.read_missing(athlete_id, go)
     left = max(progress.unread(athlete_id).count(), watch_values.unread(athlete_id).count())
-    more = bool(left and go.moved) and not go.disk_failed and old_files_due(athlete_id)
+    more = _headway(athlete_id) < before and not go.disk_failed and old_files_due(athlete_id)
     return OldFiles(looked.workouts, values, dict(go.errors), left, more)
+
+
+def _headway(athlete_id: int) -> int:
+    """``old_files.headway`` of the files that either read still wants."""
+    unread = ActivitySource.objects.of(athlete_id).filter(primary=True,
+                                                          activity__in=progress.unread(athlete_id))
+    return old_files.headway(RawFile.objects.of(athlete_id).filter(
+        Q(pk__in=unread.values("raw_file")) | Q(pk__in=watch_values.unread(athlete_id))))
 
 
 def old_files_due(athlete_id: int) -> bool:

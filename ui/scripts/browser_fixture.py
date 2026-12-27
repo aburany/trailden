@@ -75,7 +75,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``progress-files EMAIL unread|reading|read`` (the page "Progress"): the last five files with nothing kept for the
   page, as an older release left them; the same with the update's recompute on its way; or all read again and the
   answers worked out. ``progress-older EMAIL change|week|failing``: the answers said to be from before a change,
-  of last week, or due for more than a day.
+  of last week, or due for more than a day. ``progress-pools EMAIL``: his swims of the last months said to be in two
+  other pools (``progress-files EMAIL again`` puts it right).
 - ``threshold-facts EMAIL``: what the page must show, as JSON: the values stored (key, value, day), and how many
   suggestions each list has.
 - ``garmin-sync EMAIL STATE``: the Garmin sync's row as the worker would leave it (nothing here ever asks Garmin):
@@ -650,6 +651,9 @@ def resting_files(athlete: Athlete, state: str) -> None:
 
 def progress_files(athlete: Athlete, state: str) -> None:
     clear(athlete)
+    if state == "again":  # after ``progress-pools``
+        ActivityProgress.objects.of(athlete).filter(family="swim").delete()
+        state = "read"
     if state == "read":
         progress.read_missing(athlete.pk)
         progress.refresh(athlete.pk)
@@ -673,6 +677,20 @@ def progress_older(athlete: Athlete, why: str) -> None:
     if why == "failing":
         ProgressDue.objects.update_or_create(athlete=athlete,
                                              defaults={"since": timezone.now() - timedelta(hours=26)})
+
+
+def progress_pools(athlete: Athlete) -> None:
+    """His swims of the last eight months said to be in another pool, and those of the last eight weeks in a
+    third one. ``progress-files read`` reads their files again and puts it right."""
+    today = timezone.now()
+    for row in ActivityProgress.objects.of(athlete).filter(
+            family="swim", activity__start_time__gte=today - timedelta(days=240)).select_related("activity"):
+        pool = "50.00" if row.activity.start_time >= today - timedelta(days=56) else "33.33"
+        for marker in row.data["markers"]:
+            marker["group"] = f"{pool}|{marker['group'].split('|')[1]}"
+        row.computed_at = today
+        row.save()
+    progress.refresh(athlete.pk)
 
 
 def garmin_sync_as(athlete: Athlete, state: str) -> None:
@@ -799,6 +817,8 @@ def main(mode: str, email: str, *rest: str) -> None:
         progress_files(athlete, rest[0])
     elif mode == "progress-older":
         progress_older(athlete, rest[0])
+    elif mode == "progress-pools":
+        progress_pools(athlete)
     elif mode == "threshold-facts":
         print(json.dumps(threshold_facts(athlete)))
     elif mode == "weight-facts":

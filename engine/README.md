@@ -2045,7 +2045,7 @@ line = followed.line("swim", now, days, as_years=True)  # the level on any past 
 report = backtest(all_markers)                 # do the ranges fit, what could point at a wrong cause? No value
 ```
 
-`verdict_en`, `why_not_en`, `reason_en` (reasons and notes) and `too_few_en` make the sentences. All of them,
+`verdict_en`, `why_not_en`, `reason_en` (reasons and notes), `too_few_en` and `few_checked_en` make the sentences. All of them,
 the questions (`AnswerSettings.questions`) and the words by kind (`settings.WORDS`) stand in one place each.
 
 ### What each sport gets
@@ -2070,7 +2070,7 @@ same heart rate. It is read on steady stretches of three to five minutes, heart 
 output; not the first ten minutes, not late in a long workout, not for a while after a stop. No treadmill, no
 steep trails, nothing over 2,000 m, no e-bike. A workout without a marker says why, with a fixed code
 (`no_heart_rate`, `cadence_lock`, `no_output`, `indoor`, `cut`, `no_altitude`, `no_steady_stretch`,
-`has_power`, `too_hilly`, `miscounted`, `mixed_strokes`, `e_bike`, `too_high`, `by_hand`). Next to the value
+`has_power`, `too_hilly`, `miscounted`, `mixed_strokes`, `e_bike`, `too_high`, `by_hand`, `not_read`). Next to the value
 stand its conditions: effort, hills, how late in the workout, indoors.
 
 **Swims.** No heart rate: under water it is often missing or wrong. So a swim is about pace, and the answer
@@ -2119,6 +2119,11 @@ how hard someone chooses to swim comes and goes for weeks, and nothing in the fi
   note says "You are back after 12 weeks with few or no swims. The first weeks are slower for nearly everyone
   and don't say where you will be." A break is six weeks without a workout of the sport, or eight with only a
   few, against what is usual for him. Workouts typed in without a file (`by_hand`) count as training.
+- **When the last workout followed is weeks ago** a note says which one that was. Has he swum since, in another pool or
+  stroke, it names them: "Your last front crawl in a 25 m pool was 8 weeks ago." Are there newer ones that can't be compared:
+  "The last swim that can be compared was ..."
+- **Too few to check the ranges on** says where his others are (`Followed.elsewhere`, twelve at least): "Too few swims in
+  this pool to say faster or slower yet.", in this stroke, rides with a power meter, or ones that can be compared.
 - **Against 90 days ago** is asked only where a real 6 % would be seen in a third of the cases
   (`Followed.can_answer`, from the workouts there are and their scatter). For swims that is never reached: at
   100 swims a year such a change would be seen in 5 % of the cases, at 350 in 10 %, because a hard or an easy
