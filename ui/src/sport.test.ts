@@ -33,12 +33,11 @@ describe('the sport module', () => {
     expect([82, 125, 125.1, 168, null].map((average) => cadenceOf('run', average).times)).toEqual([2, 2, 1, 1, 2])
     expect(cadenceOf('ride', 82)).toEqual({ unit: '/min', times: 1 })
   })
-  it('has a badge colour and a dot for every sport, all different', () => {
+  it('has a badge colour and a mark for every sport, all different', () => {
     const infos = Object.values(SPORTS)
     expect(new Set(infos.map((info) => info.badge)).size).toBe(infos.length)
-    expect(new Set(infos.map((info) => info.dot)).size).toBe(infos.length)
-    expect(infos.every((info) => /^bg-[a-z]+-\d{3}$/.test(info.dot))).toBe(true)
-    // The hollow dot of a workout entered by hand: the same colour as a ring.
-    expect(infos.every((info) => info.ring === info.dot.replace(/^bg-/, 'ring-'))).toBe(true)
+    expect(new Set(infos.map((info) => info.colour)).size).toBe(infos.length)
+    expect(new Set(infos.map((info) => info.mark)).size).toBe(infos.length) // never by the colour alone (report B, B8)
+    expect(infos.every((info) => /^text-[a-z]+-\d{3}$/.test(info.colour))).toBe(true)
   })
 })

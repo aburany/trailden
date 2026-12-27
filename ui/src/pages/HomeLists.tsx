@@ -37,7 +37,7 @@ export function LatestWorkouts({ workouts }: { workouts: Workout[] }) {
               {workout.pending ? <div className="flex-none"><Badge color="amber">Pending</Badge></div> : (
                 <div className={RIGHT}>
                   <p>{workout.distance_m !== null && workout.distance_m > 0 ? km(workout.distance_m) : duration(workout.moving_s)}</p>
-                  <p className={SMALL}>{points(workout.load_points)} load</p>
+                  <p className={SMALL}>Load {points(workout.load_points)}</p>
                 </div>
               )}
             </StackedListItem>

@@ -160,6 +160,23 @@ export function xText(value: number, axis: XAxisKind): string {
   return axis === 'time' ? duration(value) : km(value, value < 10_000 ? 2 : 1)
 }
 
+// The steps an axis may have: in seconds of a time axis (never "33:20", "1:06:40"), and in metres of a distance.
+const TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400]
+const DISTANCE_STEPS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000, 200_000]
+const LABEL_PX = 72 // a label and the air around it
+
+/** The step of the x axis when `span` of it is shown on `width` pixels: the smallest whose labels don't touch. */
+export function xStep(span: number, width: number, axis: XAxisKind): number {
+  const steps = axis === 'time' ? TIME_STEPS : DISTANCE_STEPS
+  const most = Math.max(2, Math.floor(width / LABEL_PX))
+  return steps.find((step) => span / step <= most) ?? steps[steps.length - 1]
+}
+
+/** Whether an axis value is one of its steps: the chart library also marks the two ends of the axis. */
+export function onStep(value: number, step: number): boolean {
+  return Math.abs(value / step - Math.round(value / step)) < 1e-6
+}
+
 function nearest(values: (number | null)[], x: number): number {
   let best = -1
   let gap = Infinity

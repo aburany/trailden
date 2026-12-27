@@ -8,15 +8,15 @@ import { formatDay } from '../format/units'
 export function AccountFacts() {
   const { data } = useMe()
   if (data === undefined) return null // the page says it is loading, or why it can't
-  const { email, today, counts, first_workout_day, last_workout_day, release } = data
+  const { email, counts, first_workout_day, last_workout_day, release } = data
   const facts: [string, string][] = [
     ['Signed in as', email],
-    ['Today', formatDay(today)],
     ['Workouts', String(counts.workouts)],
     ['First workout', formatDay(first_workout_day)],
     ['Last workout', formatDay(last_workout_day)],
-    ['Files waiting', String(counts.files_waiting)],
-    ['Files refused', String(counts.files_failed)],
+    // Only when there is something to know.
+    ...(counts.files_waiting > 0 ? [['Files waiting', String(counts.files_waiting)] as [string, string]] : []),
+    ...(counts.files_failed > 0 ? [['Files refused', String(counts.files_failed)] as [string, string]] : []),
     ['Release', release ?? 'unknown'],
   ]
   return (

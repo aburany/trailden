@@ -16,6 +16,7 @@ import { useFreshnessAnswer } from '../api/freshness'
 import { useMe } from '../api/me'
 import { ButtonGroup } from '../blocks/button-group'
 import { EmptyState } from '../blocks/empty-state'
+import { HowItWorks } from '../blocks/fold'
 import { Button } from '../catalyst/button'
 import { Field, Label } from '../catalyst/fieldset'
 import { Heading } from '../catalyst/heading'
@@ -110,13 +111,17 @@ export default function Fitness() {
   return (
     <div data-fitness-page={scope} data-fitness-range={range}>
       <Heading>Fitness</Heading>
-      <Text className="mt-2 max-w-3xl">
-        Fitness is the average daily load of about the last six weeks, fatigue of about the last week, recent days
-        counting more. Form is how fresh a day starts: the day before&apos;s fitness minus its fatigue. A sport&apos;s
-        form is a percentage of its fitness and counts the other sports in part, so it is shown next to its usual
-        level; the classic number counts every sport in full, and its usual level is 0. The load is worked out
-        against <TextLink href="/thresholds" data-to-thresholds="">your thresholds</TextLink>.
-      </Text>
+      <Text className="mt-2">How fit you are, how tired, and how fresh: from the load of your workouts.</Text>
+      <HowItWorks className="mt-1">
+        <p>Fitness is the average daily load of about the last six weeks, fatigue of about the last week. Recent days count more.</p>
+        <p>Form is how fresh a day starts: the fitness of the day before minus its fatigue.</p>
+        <p>With one sport chosen, form is a percentage of that sport&apos;s fitness. Your other sports count for it in part, so it is
+          usually not 0: look at it next to its usual level.</p>
+        <p>With all sports together, every sport counts in full, and the usual level is 0.</p>
+        <p>The load is worked out against <TextLink href="/thresholds" data-to-thresholds="">your thresholds</TextLink>.</p>
+        <p>The first 126 days of your history are too short to trust these numbers: they are drawn faint and dashed. Some reach
+          beyond the form chart, which is made for the days after them, and are cut off at its edge.</p>
+      </HowItWorks>
 
       <div className="mt-6 flex flex-wrap items-end gap-x-6 gap-y-4">
         <Field className="w-full sm:w-72">
@@ -158,16 +163,10 @@ export default function Fitness() {
           ) : (
             <section className="mt-8" aria-label="The chart" data-chart-scope={data.scope} data-showing={showing ? 'asked' : 'previous'}>
               {building !== null && (
-                <Text data-building-up={building.until ?? ''}>
+                <Text data-building-up={building.until ?? ''} data-form-clipped={axis?.clipped ?? 0}>
                   {building.until === null
-                    ? 'Every day shown is still building up: the history behind these numbers is under 126 days, too short to trust them yet. They are drawn faint and dashed.'
-                    : `Until ${formatDay(building.until)} the numbers are still building up (the first 126 days of the history): drawn faint and dashed, not yet to be trusted.`}
-                </Text>
-              )}
-              {axis !== null && axis.clipped > 0 && (
-                <Text className="mt-1" data-form-clipped={axis.clipped}>
-                  The form axis is set by the settled days: the faint start-up values reach beyond it and are cut off at
-                  its edge, so the days after them can be read.
+                    ? 'All of these numbers are still building up: don\u2019t trust them yet.'
+                    : `Before ${formatDay(building.until)} the numbers are still building up: don\u2019t trust them.`}
                 </Text>
               )}
               {days?.capped && (

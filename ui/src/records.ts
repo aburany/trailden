@@ -1,5 +1,5 @@
-// How a record entry reads on a page (step 7b): "2nd best 5 km at the time", "Best 20 min power of 2026 at the
-// time", "Longest distance at the time"; and on the records page (step 7c): an effort's name ("5 km", "20 min
+// How a record entry reads on a page (step 7b): "2nd best 5 km", "Best 20 min power of 2026", "Longest distance" (as it
+// stood at the time: the page says that once, over them all); and on the records page (step 7c): an effort's name ("5 km", "20 min
 // power", "Longest distance") and an entry's place ("2nd best 5 km of 2026"). The server sends codes and numbers
 // (the engine's effort code, the year, the ranks, the value with its unit); the words are made here, once.
 import type { CheckReason, CheckedRecord } from './api/records'
@@ -54,17 +54,19 @@ export function effortWords(effort: string): [string, string] {
 
 /** 1 -> "", 2 -> "2nd ", 3 -> "3rd ", 11 -> "11th ". */
 function ordinal(rank: number): string {
-  if (rank <= 1) return ''
-  const tens = rank % 100
-  const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[rank % 10] ?? 'th'
-  return `${rank}${suffix} `
+  return rank <= 1 ? '' : `${ordinalPlace(rank)} `
 }
 
-/** The badge's words: "2nd best 5 km at the time", "Best 20 min power of 2026 at the time". */
+/** 1 -> "1st", 2 -> "2nd", 11 -> "11th". */
+export function ordinalPlace(rank: number): string {
+  const tens = rank % 100
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[rank % 10] ?? 'th'
+  return `${rank}${suffix}`
+}
+
+/** The badge's words: "2nd best 5 km", "Best 20 min power of 2026". Its place at the time, not today's. */
 export function badgeText(badge: Pick<RecordBadge, 'effort' | 'year' | 'rank_at_time'>): string {
-  const [best, what] = effortWords(badge.effort)
-  const words = `${ordinal(badge.rank_at_time)}${best} ${what}${badge.year === null ? '' : ` of ${badge.year}`} at the time`
-  return words.charAt(0).toUpperCase() + words.slice(1)
+  return placeText(badge.effort, badge.rank_at_time, badge.year)
 }
 
 /** An effort's name as a heading: "5 km", "20 min power", "Longest distance", "Most climbing". */
@@ -111,7 +113,7 @@ export const CHECK_REASONS: Record<CheckReason, string> = {
   far_ahead: 'Far ahead of your next best',
 }
 
-/** The same, short, after one of its records: which of a workout's records look wrong, and why. */
+/** The same, short, after one of its records, when the workout has both reasons: which record has which. */
 export const CHECK_REASONS_SHORT: Record<CheckReason, string> = {
   watch_distance: 'the watch\'s distance',
   far_ahead: 'far ahead',

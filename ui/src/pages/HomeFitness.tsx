@@ -101,6 +101,7 @@ export function HomeFitness({ chart, today }: { chart: Chart; today: string }) {
           </Text>
           <Stats className="mt-3" data-fitness-numbers="" stats={fitnessStats({
             unit: chart.form_unit, fitness: chart.fitness[at], fatigue: chart.fatigue[at], form: chart.form[at],
+            formFrom: chart.days[at] === today ? 'yesterday' : 'the day before',
           })} />
           <SmallChart chart={chart} />
         </>

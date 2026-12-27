@@ -1,27 +1,43 @@
 import { QueryClient, QueryObserver, environmentManager } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  FRESHNESS, POLL_PENDING_MS, POLL_STALLED_MS, asPoll, cleared, freshnessQuery, freshnessReadQuery, pollInterval,
-  type Freshness,
+  FRESHNESS, POLL_PENDING_MS, POLL_QUIET_MS, POLL_STALLED_MS, REFRESH_PENDING_MS, asPoll, freshnessQuery,
+  BIG, askedAgain, freshnessReadQuery, mustAsk, pollInterval, type Freshness,
 } from './freshness'
 
-const state = (pending: boolean, stalled = false): Freshness => ({ pending, stalled, why: [], outdated: false })
+const state = (pending: boolean, stalled = false, changed = 'a'): Freshness =>
+  ({ pending, stalled, why: [], outdated: false, changed })
 
 describe('freshness', () => {
-  it('asks again often while something is pending, slowly while it is stalled, and not otherwise', () => {
+  it('asks again often while something is pending, slowly while it is stalled, else once a minute', () => {
     expect(pollInterval(state(true))).toBe(POLL_PENDING_MS)
     // Stalled: nothing works on it, so the answer changes in minutes, not seconds (review of 7b, M1).
     expect(pollInterval(state(true, true))).toBe(POLL_STALLED_MS)
     expect(POLL_STALLED_MS).toBeGreaterThan(POLL_PENDING_MS)
-    expect(pollInterval(state(false))).toBe(false)
+    expect(pollInterval(state(false))).toBe(POLL_QUIET_MS)
+    expect(POLL_QUIET_MS).toBe(60_000)
     expect(pollInterval(undefined)).toBe(false)
   })
-  it('refreshes the pages only when a pending state clears', () => {
-    expect(cleared(true, false)).toBe(true)
-    expect(cleared(false, false)).toBe(false)
-    expect(cleared(undefined, false)).toBe(false) // the first answer: nothing to refresh
-    expect(cleared(true, true)).toBe(false)
-    expect(cleared(true, undefined)).toBe(false) // no answer (an error): wait for one
+  it('asks for the pages again when something he sees has changed (report B, B1)', () => {
+    const asked = { changed: 'a', pending: false, at: 0 }
+    expect(mustAsk(asked, state(false), 1e9)).toBe(false) // the same word: nothing, however long ago
+    expect(mustAsk(asked, state(false, false, 'b'), 1)).toBe(true)
+  })
+  it('asks once more when the worker is done, and not at every row it writes', () => {
+    const asked = { changed: 'a', pending: true, at: 1_000 }
+    expect(mustAsk(asked, state(false), 1_001)).toBe(true) // done, whatever the word says
+    expect(mustAsk(asked, state(true), 1e9)).toBe(false)
+    expect(mustAsk(asked, state(true, false, 'b'), 1_000 + REFRESH_PENDING_MS - 1)).toBe(false)
+    expect(mustAsk(asked, state(true, false, 'b'), 1_000 + REFRESH_PENDING_MS)).toBe(true)
+  })
+  it('leaves the big questions out while something is pending', () => {
+    const big = { queryKey: ['heatmap', 'all'], meta: { [BIG]: true } }
+    expect([askedAgain(big, true), askedAgain(big, false)]).toEqual([false, true])
+    expect(askedAgain({ queryKey: ['heatmap', 2026], meta: { [BIG]: false } }, true)).toBe(true)
+    expect(askedAgain({ queryKey: FRESHNESS }, false)).toBe(false)
+  })
+  it('asks when he comes back, whatever the age of the answer', () => {
+    expect(freshnessQuery.refetchOnWindowFocus).toBe('always')
   })
   it('asks in the background once it holds an answer: a poll never reloads the page (review of 7b, M2)', () => {
     const client = new QueryClient()

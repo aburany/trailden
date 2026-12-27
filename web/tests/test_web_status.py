@@ -11,6 +11,7 @@ from importlib import metadata
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from api_helpers import SCRIPT, STYLE, plant_build
@@ -66,7 +67,12 @@ def test_the_status_page_renders_with_a_database(client: Client, signed_in: dict
     assert "no-store" in response["Cache-Control"]
     page = response.content.decode()
     assert "<h1>Trailden status</h1>" in page
-    assert f"<td>{package_version()}</td>" in page
+    assert f"version: {package_version()}\n" in page  # in the report only
+    assert "<td>Version</td>" not in page
+    assert page.index('<a href="/">Home</a>') < page.index("<h1>")
+    here = datetime.now(UTC).astimezone(ZoneInfo("Europe/Budapest"))
+    assert f"<td>{here:%a} {here.day} {here:%b %Y}, " in page  # his own time; the report's is UTC
+    assert re.search(r"<details>\s*<summary>Report for pasting</summary>", page)  # folded shut
     assert "<td>v0.4.1</td>" in page
     assert "<td>never</td>" in page  # no worker has run
     assert "<script" not in page

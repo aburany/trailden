@@ -18,7 +18,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import type { Box } from '../map/heatmap'
 import { SPORTS, type Sport } from '../sport'
 import { request, type RequestOptions } from './client'
-import { POLL_STALLED_MS, ask } from './freshness'
+import { BIG, POLL_STALLED_MS, ask } from './freshness'
 import type { components } from './openapi'
 
 export type Heatmap = components['schemas']['Heatmap']
@@ -28,6 +28,7 @@ export type HeatmapDetail = components['schemas']['HeatmapDetail']
 export const HEATMAP = 'heatmap'
 export const HEATMAP_DETAIL = 'heatmap-detail'
 export const HEATMAP_POLL_MS = POLL_STALLED_MS // while a line of the year is pending: the stalled pace, always
+export const HEATMAP_ALL_POLL_MS = 300_000 // the same for all years: every line there is, each time
 export const YEAR_MIN = 1900 // the years the server takes (api/heatmap.py)
 export const YEAR_MAX = 9998
 export const ALL_YEARS = 'all' // "All years" in the page's address (heatmap round 2): the server is asked for no year
@@ -77,14 +78,18 @@ export function heatmapCall(year: HeatmapYear): string {
   return year === ALL_YEARS ? '/api/v1/heatmap' : `/api/v1/heatmap?${new URLSearchParams({ year: String(year) })}`
 }
 
-/** How often to ask again: only while a line of the year is pending, every half minute; never otherwise
- * (`missing` too). */
-export function heatmapPollInterval(found: Heatmap | undefined): number | false {
-  return found?.pending === true ? HEATMAP_POLL_MS : false
+/** How often to ask again: only while a line is pending, a year every half minute, all years (every line there is)
+ * every five minutes; never otherwise (`missing` too). When nothing is pending any more the frame asks at once. */
+export function heatmapPollInterval(found: Heatmap | undefined, year: HeatmapYear | null): number | false {
+  if (found?.pending !== true) return false
+  return year === ALL_YEARS ? HEATMAP_ALL_POLL_MS : HEATMAP_POLL_MS
 }
 
 export function heatmapQuery(year: HeatmapYear | null) {
-  return { queryKey: [HEATMAP, year], queryFn: ask<Heatmap>(heatmapCall(year ?? ALL_YEARS)) }
+  return {
+    queryKey: [HEATMAP, year], queryFn: ask<Heatmap>(heatmapCall(year ?? ALL_YEARS)),
+    meta: { [BIG]: year === ALL_YEARS },
+  }
 }
 
 export function useHeatmap(year: HeatmapYear | null) {
@@ -92,7 +97,8 @@ export function useHeatmap(year: HeatmapYear | null) {
     ...heatmapQuery(year),
     enabled: year !== null,
     placeholderData: keepPreviousData,
-    refetchInterval: (query: { state: { data: Heatmap | undefined } }) => heatmapPollInterval(query.state.data),
+    refetchInterval: (query: { state: { data: Heatmap | undefined } }) =>
+      heatmapPollInterval(query.state.data, year),
   })
 }
 

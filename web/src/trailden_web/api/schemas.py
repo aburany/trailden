@@ -127,8 +127,11 @@ class WorkoutPage(Schema):
     limit: int
     next_offset: int | None  # the offset of the next page; None: this is the last
     year: int | None  # the year asked for; None: every year
-    total: int  # how many workouts the whole list holds (of that year, or of every year)
+    total: int  # how many workouts the whole list holds (of that year, sport and name)
     years: list[int]  # the years that have workouts, newest first, whatever was asked
+    sport: Sport | None  # the sport asked for; None: every sport
+    name: str  # the words asked for in the names; "": every workout
+    sports: list[Sport]  # the sports there are workouts of, whatever was asked
 
 
 MONTH_PATTERN = r"^[0-9]{4}-(0[1-9]|1[0-2])$"  # "2026-11"
@@ -184,6 +187,7 @@ class Freshness(Schema):
     stalled: bool  # pending, and nothing is working on it: see why
     why: list[StalledReason]  # empty unless stalled
     outdated: bool  # rows of another engine version or other settings: the next update works them out
+    changed: str  # says nothing by itself: another word than before means that something he sees has changed
 
 
 # --- one workout's page (step 7b) --------------------------------------------------------------------------

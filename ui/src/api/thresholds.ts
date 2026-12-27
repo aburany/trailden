@@ -89,7 +89,7 @@ export function afterChange(client: QueryClient, found: Thresholds | undefined):
   if (found === undefined) return // put off: no value and no load changes
   client.setQueryData([THRESHOLDS], found)
   client.setQueryData<Freshness>(FRESHNESS, (held) => ({
-    pending: true, stalled: false, why: [], outdated: held?.outdated ?? false,
+    pending: true, stalled: false, why: [], outdated: held?.outdated ?? false, changed: held?.changed ?? '',
   }))
 }
 

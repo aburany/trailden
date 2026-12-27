@@ -1,7 +1,7 @@
 // Home's words: every number made up, every expected text worked out by hand.
 import { describe, expect, it } from 'vitest'
 import type { HomeRecord, HomeWeek } from '../api/home'
-import { betterText, homeNotes, lateNote, recordText, streakText, usualText, weekPending, weekSpan, weekStats } from './homeText'
+import { betterText, homeNotes, lateNote, recordText, streakText, usualText, weekPending, weekStats } from './homeText'
 
 const week: HomeWeek = {
   start: '2026-04-27', through: '2026-04-30', workouts: 2, pending: 0, distance_m: 35_000, moving_s: 5100, load_points: 77.4,
@@ -21,7 +21,7 @@ const better = (changes: Partial<HomeRecord>) => betterText({ ...record, ...chan
 describe('this week', () => {
   it('stands next to the usual one, number by number', () => {
     expect(weekStats(week).map(({ name, value, note }) => [name, value, note])).toEqual([
-      ['Time', '1:25:00', 'usually 45:00'], ['Ride', '30.0 km', 'usually none'], ['Run', '5.0 km', 'usually 4.5 km'],
+      ['Moving time', '1:25:00', 'usually 45:00'], ['Ride', '30.0 km', 'usually none'], ['Run', '5.0 km', 'usually 4.5 km'],
       ['Load', '77', 'usually 45'], ['Workouts', '2', 'usually 1.5']])
     expect(usualText(week)).toBe('“Usually” is the middle value of your last 8 weeks, each counted up to Thursday. Weeks off count as 0.')
     expect(usualText({ ...week, through: '2026-05-03' })).toContain('your last 8 whole weeks.')
@@ -34,9 +34,7 @@ describe('this week', () => {
     expect(usualText({ ...early, weeks: 0 })).toMatch(/work it out from\.$/)
   })
 
-  it('says which days it covers and what is not counted yet', () => {
-    expect(weekSpan(week)).toBe('Monday to Thursday')
-    expect(weekSpan({ start: '2026-04-27', through: '2026-04-27' })).toBe('Monday')
+  it('says what is not counted yet', () => {
     expect(weekPending(week)).toBeNull()
     expect(weekPending({ ...week, pending: 1 })).toBe('1 workout of this week is still being worked out and not in the numbers yet.')
     expect(weekPending({ ...week, pending: 2 })).toBe('This week’s workouts are still being worked out: the numbers come then.')
@@ -79,15 +77,15 @@ describe('the streak and the notes', () => {
   it('reads the streak as the records page counts it', () => {
     const streak = { length: 14, first_day: '2026-01-26', last_day: '2026-05-03' }
     expect(streakText({ streak_weeks: streak, this_week_counts: false })).toBe('14 weeks in a row with a workout. This week doesn’t count yet.')
-    expect(streakText({ streak_weeks: { ...streak, length: 1 }, this_week_counts: true })).toBe('1 week in a row with a workout. This week counts already.')
+    expect(streakText({ streak_weeks: { ...streak, length: 1 }, this_week_counts: true })).toBe('1 week in a row with a workout.')
     expect(streakText({ streak_weeks: { length: 0, first_day: null, last_day: null }, this_week_counts: false })).toMatch(/^No streak right now/)
   })
 
   it('has a note only for what there is', () => {
     expect(homeNotes({ recordsToCheck: 0, syncFailing: false, withingsFailing: false })).toEqual([])
-    expect(homeNotes({ recordsToCheck: 1, syncFailing: false, withingsFailing: false })).toEqual([{ key: 'records-check', href: '/records', text: 'Records of 1 workout' }])
+    expect(homeNotes({ recordsToCheck: 1, syncFailing: false, withingsFailing: false })).toEqual([{ key: 'records-check', href: '/records#check', text: 'Records of 1 workout' }])
     expect(homeNotes({ recordsToCheck: 1, syncFailing: true, withingsFailing: true }).map((note) => [note.href, note.text])).toEqual([
-      ['/settings', 'The Garmin sync doesn’t work'], ['/settings', 'Withings doesn’t work'], ['/records', 'Records of 1 workout']])
+      ['/settings', 'The Garmin sync doesn’t work'], ['/settings', 'Withings doesn’t work'], ['/records#check', 'Records of 1 workout']])
     expect(lateNote(0)).toBeNull()
     expect(lateNote(2)).toEqual({ key: 'threshold-offers', href: '/thresholds', text: '2 threshold suggestions' })
   })

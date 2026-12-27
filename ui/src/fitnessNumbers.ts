@@ -7,25 +7,27 @@ import { percent, pointsOne } from './format/units'
 export type FormUnit = components['schemas']['FormUnit']
 type Value = number | null | undefined
 
-/** A form in its unit: points for all sports together, a percentage for one sport. */
+/** A form in its unit: points for all sports together, a percentage for one sport. Always with its sign ("+10.3"): a
+ * form is a difference, and its sign is what it says. */
 export function formText(unit: FormUnit, value: Value): string {
-  return unit === 'percent' ? percent(value) : pointsOne(value)
+  const text = unit === 'percent' ? percent(value) : pointsOne(value)
+  return /^[1-9]|^0\.[1-9]/.test(text) ? `+${text}` : text
 }
 
-/** Fitness, fatigue, form and the usual level of form. `usual`: a sport's own (null: none that day); left out for
- * all sports together, whose usual level is always 0. */
-export function fitnessStats({ unit, fitness, fatigue, form, usual }: {
-  unit: FormUnit; fitness: Value; fatigue: Value; form: Value; usual?: number | null
+/** Fitness, fatigue, form and a sport's usual level of form. The form is made from the numbers of the day before, not
+ * from the two next to it, and says so (`formFrom`; report B, B4: 75.6 and 80.4 stood next to a form of 10.3). `usual`:
+ * a sport's own (null: none that day); left out for all sports together, whose usual level is always 0: no number. */
+export function fitnessStats({ unit, fitness, fatigue, form, usual, formFrom }: {
+  unit: FormUnit; fitness: Value; fatigue: Value; form: Value; usual?: number | null; formFrom: 'yesterday' | 'the day before'
 }): Stat[] {
   const stats: Stat[] = [
     { key: 'fitness', name: 'Fitness', value: pointsOne(fitness) },
     { key: 'fatigue', name: 'Fatigue', value: pointsOne(fatigue) },
-    { key: 'form', name: 'Form', value: form == null ? 'none' : formText(unit, form) },
+    { key: 'form', name: 'Form', value: form == null ? 'none' : formText(unit, form),
+      ...(form == null ? {} : { note: `from ${formFrom}’s numbers` }) },
   ]
   if (usual !== undefined) {
     stats.push({ key: 'usual', name: 'Usual level of form', value: usual === null ? 'none' : percent(usual) })
-  } else if (unit === 'points') {
-    stats.push({ key: 'usual', name: 'Usual level of form', value: '0' })
   }
   return stats
 }

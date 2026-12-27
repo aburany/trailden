@@ -14,10 +14,12 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { ALL_YEARS, heatmapHref, useHeatmap, viewOf, yearsOf, type Heatmap as HeatmapAnswer } from '../api/heatmap'
 import { useMe } from '../api/me'
 import { EmptyState } from '../blocks/empty-state'
+import { HowItWorks } from '../blocks/fold'
 import { Field, Label } from '../catalyst/fieldset'
 import { Heading } from '../catalyst/heading'
 import { Select } from '../catalyst/select'
-import { Text } from '../catalyst/text'
+import { Text, TextLink } from '../catalyst/text'
+import { linesText } from '../filterText'
 import { lazyPage } from '../lazyPage'
 import { firstView, sportsOf } from '../map/heatmap'
 import { SPORTS, type Sport } from '../sport'
@@ -90,11 +92,11 @@ export default function Heatmap() {
   return (
     <div data-heatmap-page={`${year ?? ''}:${view.sport ?? 'all'}`}>
       <Heading>Heatmap</Heading>
-      <Text className="mt-2 max-w-3xl">
-        Where the outdoor workouts went, one year or all of them. The darker a line, the more workouts pass there.
-        Zoom in and the lines on screen are drawn in detail. Only the training time is drawn, never a stretch by car
-        or lift, and never an indoor workout. Click or tap a line to open its workout, the newest where several pass.
-      </Text>
+      <Text className="mt-2">The darker a line, the more workouts pass there. Click or tap one to open its workout.</Text>
+      <HowItWorks className="mt-2">
+        <p>Where several workouts pass, a click opens the newest. Zoom in and the lines on screen are drawn in detail.</p>
+        <p>Only the training time is drawn, never a stretch by car or lift, and never an indoor workout.</p>
+      </HowItWorks>
       <div className="mt-6 flex flex-wrap items-end gap-x-6 gap-y-4">
         <Field className="w-full sm:w-48">
           <Label>Year</Label>
@@ -123,11 +125,12 @@ export default function Heatmap() {
           <Notices data={data} />
           <Text className="mt-4" data-heatmap-count={shown} data-heatmap-away={away}
             data-heatmap-view={first === null || first.bounds === null ? '' : first.most ? 'most' : 'all'}>
-            {shown === 0
-              ? `No outdoor workout with a line ${data.year === null ? 'yet' : `in ${data.year}`}${view.sport === null ? '' : ` for ${SPORTS[view.sport].label.toLowerCase()}`}.`
-              : `${shown} ${shown === 1 ? 'workout' : 'workouts'} in ${when}.`}
+            {linesText({ shown, all: data.lines.length, sport: view.sport, when })}
             {first?.most === true && away > 0 && ` The map starts where most of them are: ${away} ${away === 1 ? 'is' : 'are'} far from there, zoom out to see ${away === 1 ? 'it' : 'them'}.`}
             {first?.most === false && shown > 1 && ' They are in places far apart: the map starts with all of them.'}
+            {view.sport !== null && (
+              <> <TextLink href={heatmapHref({ year: view.year, sport: null })} data-all-sports="">Show all sports</TextLink></>
+            )}
           </Text>
           <div className="mt-3">
             <Suspense fallback={<div className="h-[28rem] w-full rounded-lg bg-zinc-50 sm:h-[36rem] dark:bg-white/5" data-map="loading" />}>

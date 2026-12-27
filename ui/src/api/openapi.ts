@@ -45,7 +45,8 @@ export interface paths {
         /**
          * Workouts
          * @description The list from ``offset`` on, newest first: every year, or the workouts whose local day is in ``year``
-         *     (1900 to 9998). ``total`` is how many the whole list holds, ``years`` which years have workouts.
+         *     (1900 to 9998); of one ``sport``; with a name that holds every word of ``name``, whatever its case and
+         *     accents. ``total`` is how many that list holds; ``years`` and ``sports`` which ones have workouts.
          */
         get: operations["workouts"];
         put?: never;
@@ -802,6 +803,11 @@ export interface components {
             total: number;
             /** Years */
             years: number[];
+            sport: components["schemas"]["Sport"] | null;
+            /** Name */
+            name: string;
+            /** Sports */
+            sports: components["schemas"]["Sport"][];
         };
         /**
          * Calendar
@@ -1122,6 +1128,8 @@ export interface components {
             why: components["schemas"]["StalledReason"][];
             /** Outdated */
             outdated: boolean;
+            /** Changed */
+            changed: string;
         };
         /**
          * StalledReason
@@ -2413,6 +2421,8 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 year?: number | null;
+                sport?: components["schemas"]["Sport"] | null;
+                name?: string;
             };
             header?: never;
             path?: never;

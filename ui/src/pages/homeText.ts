@@ -9,11 +9,6 @@ export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count.toLocaleString('en-GB')} ${count === 1 ? one : many}`
 }
 
-/** The days this week's numbers cover: "Monday", "Monday to Thursday". */
-export function weekSpan(week: Pick<HomeWeek, 'start' | 'through'>): string {
-  return week.start === week.through ? 'Monday' : `Monday to ${weekday(week.through)}`
-}
-
 /** What "usually" is, or why there is none yet. */
 export function usualText(week: HomeWeek): string {
   if (week.usual === null) {
@@ -24,7 +19,7 @@ export function usualText(week: HomeWeek): string {
   return `“Usually” is the middle value of your last ${week.weeks} ${days}. Weeks off count as 0.`
 }
 
-/** This week's cells: time, each sport's distance, load and workouts, each with its usual number under it. The
+/** This week's cells: moving time, each sport's distance, load and workouts, each with its usual number under it. The
  * digits are the calendar's. */
 export function weekStats(week: HomeWeek): Stat[] {
   const { usual } = week
@@ -32,7 +27,7 @@ export function weekStats(week: HomeWeek): Stat[] {
     key, name, value, ...(usually === null ? {} : { note: `usually ${usually}` }),
   })
   return [
-    cell('time', 'Time', duration(week.moving_s), usual && duration(usual.moving_s)),
+    cell('time', 'Moving time', duration(week.moving_s), usual && duration(usual.moving_s)),
     ...week.sports.map((s) => cell(`distance-${s.sport}`, SPORTS[s.sport].label, km(s.distance_m, 1),
       s.usual_distance_m === null ? null : s.usual_distance_m > 0 ? km(s.usual_distance_m, 1) : 'none')),
     cell('load', 'Load', points(week.load_points), usual && points(usual.load_points)),
@@ -88,8 +83,7 @@ function by(difference: number, words: (n: number) => string): string {
 /** The streak of weeks as a sentence. */
 export function streakText({ streak_weeks: streak, this_week_counts: counts }: Pick<HomeAnswer, 'streak_weeks' | 'this_week_counts'>): string {
   if (streak.length === 0) return 'No streak right now: a workout of 10 minutes starts one.'
-  return `${plural(streak.length, 'week')} in a row with a workout. `
-    + (counts ? 'This week counts already.' : 'This week doesn’t count yet.')
+  return `${plural(streak.length, 'week')} in a row with a workout.${counts ? '' : ' This week doesn’t count yet.'}`
 }
 
 /** Something that needs him: a link of a few words (one line on a phone, next to its badge). */
@@ -102,7 +96,7 @@ export function homeNotes({ recordsToCheck, syncFailing, withingsFailing }: { re
     syncFailing ? { key: 'garmin-sync', href: '/settings', text: 'The Garmin sync doesn’t work' } : null,
     withingsFailing ? { key: 'withings', href: '/settings', text: 'Withings doesn’t work' } : null,
     recordsToCheck === 0 ? null : {
-      key: 'records-check', href: '/records', text: `Records of ${plural(recordsToCheck, 'workout')}`,
+      key: 'records-check', href: '/records#check', text: `Records of ${plural(recordsToCheck, 'workout')}`,
     },
   ]
   return found.filter((note) => note !== null)

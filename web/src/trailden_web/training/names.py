@@ -60,6 +60,22 @@ def name_as_stored(text: str) -> str:
     return stripped
 
 
+# Letters that Unicode doesn't take apart into a letter and an accent, as they are typed without one.
+_PLAIN_LETTERS = str.maketrans({"ø": "o", "ł": "l", "đ": "d", "ð": "d", "\u0131": "i", "æ": "ae", "œ": "oe"})
+
+
+def folded(text: str) -> str:
+    """A text for comparing: without case and accents ("Őszi KÖR" is "oszi kor", "Straße" is "strasse")."""
+    parts = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(char for char in parts if not unicodedata.combining(char)).translate(_PLAIN_LETTERS)
+
+
+def holds_words(wanted: list[str], *names: str | None) -> bool:
+    """Whether one of ``names`` holds every word of ``wanted`` (``folded(text).split()``), whatever its case
+    and accents. A part of a word is enough ("even lo" finds "Evening loop")."""
+    return any(all(word in name for word in wanted) for name in (folded(name) for name in names if name))
+
+
 class NameCheck(StrEnum):
     """What the rule did to a name that came from a source (an importer's counts)."""
 

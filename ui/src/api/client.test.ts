@@ -303,6 +303,17 @@ describe('offline', () => {
     expect(reloads).toBe(1)
   })
 
+  it('takes no notice of a file loaded ahead that fails (nobody waits for it), unless a page waits too', async () => {
+    const { installReloadGuards, pageFiles } = await client()
+    installReloadGuards()
+    pageFiles.quiet = 1
+    expect(fire('vite:preloadError')).toBe(true) // Vite's error cancelled
+    expect(reloads).toBe(0)
+    pageFiles.awaited = 1
+    fire('vite:preloadError')
+    expect(reloads).toBe(1)
+  })
+
   it('reloads again as usual when the browser says nothing (no navigator.onLine)', async () => {
     const { ServerUnreachable, request } = await client()
     vi.stubGlobal('navigator', {})

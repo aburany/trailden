@@ -12,22 +12,24 @@
 // Swim records fix, part 2: under its records, a switch "Leave out of records" (any workout from a file, any
 // sport); while it is on, the page says the workout is left out. "It's fine" (set on the records page's check)
 // shows here too, with "Take back".
-import { ChevronLeftIcon, MapIcon } from '@heroicons/react/20/solid'
-import { Suspense, useState } from 'react'
+import { MapIcon } from '@heroicons/react/20/solid'
+import { Suspense, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useFreshnessAnswer } from '../api/freshness'
 import { useSetRecordsChoice, useWorkout, useWorkoutRoute, workoutId, type WorkoutDetail, type WorkoutRoute } from '../api/workout'
 import { EmptyState } from '../blocks/empty-state'
+import { Fold, HowItWorks } from '../blocks/fold'
 import { Stats, type Stat } from '../blocks/stats'
 import { Badge } from '../catalyst/badge'
 import { Button } from '../catalyst/button'
 import { Description, Label } from '../catalyst/fieldset'
 import { Heading, Subheading } from '../catalyst/heading'
-import { Link } from '../catalyst/link'
 import { Switch, SwitchField } from '../catalyst/switch'
 import { Text } from '../catalyst/text'
 import { NONE, duration, formatDay, km, metres, points, speed, wallClock } from '../format/units'
+import { BackLink } from '../layout/BackLink'
+import { useTitle } from '../layout/titles'
 import { lazyPage } from '../lazyPage'
 import { badgeText, clocksValue } from '../records'
 import { ENTERED_BY_HAND, SPORTS, cadenceText, rateLabel, rateText, workoutName } from '../sport'
@@ -39,27 +41,25 @@ const RouteMap = lazyPage(() => import('../map/RouteMap'))
 const WorkoutCharts = lazyPage(() => import('../chart/WorkoutCharts'))
 
 const METHODS: Record<string, string> = {
-  power: 'power',
-  grade_adjusted_pace: 'grade-adjusted pace',
-  swim_pace: 'swim pace',
-  heart_rate: 'heart rate',
-  rpe: 'your rating (RPE)',
-  fallback: 'time alone (no data to judge by)',
+  power: 'your power',
+  grade_adjusted_pace: 'your pace, with the hills counted',
+  swim_pace: 'your swim pace',
+  heart_rate: 'your heart rate',
+  rpe: 'your rating',
+  fallback: 'the time alone',
 }
+// How sure the load is. High says nothing: that is the usual case.
+const HOW_SURE: Record<string, string> = { medium: '; a fair estimate here', low: '; a rough guess here' }
 
-function BackLink() {
-  return (
-    <Link href="/workouts" className="inline-flex items-center gap-x-1 text-sm/6 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white" data-back-link>
-      <ChevronLeftIcon aria-hidden="true" className="size-4" />
-      Workouts
-    </Link>
-  )
+/** Where the load comes from, in a line under the numbers. */
+function loadText(method: string, confidence: string | null): string {
+  return `Load worked out from ${METHODS[method] ?? method}${HOW_SURE[confidence ?? ''] ?? ''}.`
 }
 
 function NoSuchWorkout() {
   return (
     <>
-      <BackLink />
+      <BackLink fallback="/workouts" />
       <Heading className="mt-4">No such workout</Heading>
       <Text className="mt-2" data-workout-missing>
         There is no workout with this address. It may have been removed, or the link is wrong.
@@ -116,6 +116,7 @@ function Records({ found }: { found: WorkoutDetail }) {
     <section className="mt-10" aria-labelledby="records-heading">
       <Subheading id="records-heading">Records</Subheading>
       {found.records_pending && <Text className="mt-1" data-records-pending>The records are being worked out: these may change.</Text>}
+      {found.records.length > 0 && <Text className="mt-1">As they stood when you did it.</Text>}
       {found.records.length > 0 && (
         <ul className="mt-3 flex flex-wrap gap-2" data-records>
           {found.records.map((badge) => (
@@ -136,20 +137,27 @@ function Records({ found }: { found: WorkoutDetail }) {
  * workout entered by hand has no records: no switch. */
 function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
   const choose = useSetRecordsChoice()
+  const section = useRef<HTMLElement>(null)
   if (!found.workout.has_file) return null
   const id = found.workout.id
   const choice = found.records_choice
+  // Busy: said (`aria-disabled`), not `disabled`, which would take the focus away from under the keyboard; a second
+  // press does nothing.
+  const set = (to: typeof choice, then?: () => void) => {
+    if (!choose.isPending) choose.mutate({ id, choice: to }, { onSuccess: then })
+  }
+  // "Take back" goes away with its note: the focus moves to the switch above it, not to nowhere.
+  const toSwitch = () => section.current?.querySelector<HTMLElement>('[role="switch"]')?.focus()
   const box = 'mt-3 rounded-lg bg-zinc-50 px-4 py-3 text-sm/6 text-zinc-700 ring-1 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10'
   return (
-    <section className="mt-10 max-w-xl" aria-label="In the records" data-records-choice={choice}>
+    <section ref={section} className="mt-10 max-w-xl" aria-label="In the records" data-records-choice={choice}>
       <SwitchField>
         <Label>Leave out of records</Label>
         <Description>
-          For a wrong recording: it then counts in no record, the longest ones too. Its totals, streaks, load and
-          fitness stay.
+          For a wrong recording. Its totals, streaks, load and fitness stay.
         </Description>
-        <Switch checked={choice === 'left_out'} disabled={choose.isPending} data-left-out-switch=""
-          onChange={(on: boolean) => choose.mutate({ id, choice: on ? 'left_out' : 'none' })} />
+        <Switch checked={choice === 'left_out'} aria-disabled={choose.isPending} data-left-out-switch=""
+          onChange={(on: boolean) => set(on ? 'left_out' : 'none')} />
       </SwitchField>
       {choice === 'left_out' && (
         <p className={box} data-left-out-note="">This workout is left out of the records.</p>
@@ -157,7 +165,7 @@ function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
       {choice === 'fine' && (
         <div className={`${box} flex flex-wrap items-center justify-between gap-x-4 gap-y-2`} data-fine-note="">
           <span>You checked its records: they&apos;re fine. It stays off the list to check.</span>
-          <Button plain disabled={choose.isPending} data-take-back="" onClick={() => choose.mutate({ id, choice: 'none' })}>
+          <Button plain aria-disabled={choose.isPending} data-take-back="" onClick={() => set('none', toSwitch)}>
             Take back
           </Button>
         </div>
@@ -251,11 +259,10 @@ function AsRecorded({ found }: { found: WorkoutDetail }) {
     ['Highest power', r.max_power === null ? NONE : `${Math.round(r.max_power)} W`],
     ['Average cadence', r.avg_cadence === null ? NONE : cadenceText(found.workout.sport, r.avg_cadence)],
   ]
-  // Small, and named as what it is: the file's own summary is never one of the page's numbers.
+  // Folded shut, small, and named as what it is: the file's own summary is never one of the page's numbers.
   return (
-    <section className="mt-12 rounded-lg bg-zinc-50 px-4 py-4 sm:px-6 dark:bg-white/5" aria-labelledby="recorded-heading" data-as-recorded>
-      <h2 id="recorded-heading" className="text-sm/6 font-semibold text-zinc-950 dark:text-white">As recorded</h2>
-      <p className="text-xs/5 text-zinc-500 dark:text-zinc-400">
+    <Fold title="As recorded" className="mt-12 rounded-lg bg-zinc-50 px-4 py-4 sm:px-6 dark:bg-white/5" data-as-recorded="">
+      <p className="mt-1 text-xs/5 text-zinc-500 dark:text-zinc-400">
         What the file itself said, before cleaning (a car drive or a pause the watch missed is in it): not the
         numbers above.
       </p>
@@ -267,7 +274,7 @@ function AsRecorded({ found }: { found: WorkoutDetail }) {
           </div>
         ))}
       </dl>
-    </section>
+    </Fold>
   )
 }
 
@@ -280,13 +287,14 @@ export default function Workout() {
   // their data again when it clears, once), with no poll of its own (review of 7c, C1).
   const freshness = useFreshnessAnswer()
   const [hover, setHover] = useState<number | null>(null)
+  useTitle(detail.data === undefined ? null : workoutName(detail.data.workout))
   if (id === null) return <NoSuchWorkout />
-  if (detail.isPending) return <><BackLink /><Text className="mt-8">Loading…</Text></>
+  if (detail.isPending) return <><BackLink fallback="/workouts" /><Text className="mt-8">Loading…</Text></>
   // The workout is gone (the server's clear answer), also when the page showed it before.
   if (detail.error instanceof ApiError && detail.error.status === 404) return <NoSuchWorkout />
   // Only without an answer: a refresh that fails never takes the page away, nor an open edit form (C4).
   if (detail.data === undefined) {
-    return <><BackLink /><div className="mt-8"><Problem error={detail.error} retry={() => void detail.refetch()} /></div></>
+    return <><BackLink fallback="/workouts" /><div className="mt-8"><Problem error={detail.error} retry={() => void detail.refetch()} /></div></>
   }
   const found = detail.data
   const w = found.workout
@@ -295,13 +303,14 @@ export default function Workout() {
   return (
     <article data-workout-page={w.id} data-route-state={route.data?.state ?? (route.isError ? 'error' : 'loading')}>
       <RefreshProblem query={detail} />
-      <BackLink />
+      <BackLink fallback="/workouts" />
       <div className="mt-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <Heading className="min-w-0 break-words" data-workout-name>{name}</Heading>
         <WorkoutEdit found={found} />
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm/6 text-zinc-500 dark:text-zinc-400">
-        <Badge color={sport.badge}>{sport.label}</Badge>
+        {/* Without a name of his own the heading says the sport already. */}
+        {w.name.trim() !== '' && <Badge color={sport.badge}>{sport.label}</Badge>}
         {w.indoor && <Badge color="zinc">Indoors</Badge>}
         {!w.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
         <time dateTime={w.local_start}>
@@ -315,8 +324,7 @@ export default function Workout() {
           <Stats className="mt-8" stats={numbers(found)} data-workout-numbers="" />
           {found.load_method !== null && (
             <Text className="mt-2" data-load-method>
-              Load points from {METHODS[found.load_method] ?? found.load_method}
-              {found.load_confidence !== null ? ` (${found.load_confidence} confidence)` : ''}.
+              {loadText(found.load_method, found.load_confidence)}
             </Text>
           )}
         </>
@@ -327,10 +335,12 @@ export default function Workout() {
       {!w.pending && w.has_file && (
         <section className="mt-10" aria-labelledby="charts-heading">
           <Subheading id="charts-heading">Charts</Subheading>
-          <Text className="mt-1">
-            The cleaned streams: the line is each stretch&apos;s mean, the band its lowest to highest. Zoom with the
-            wheel, a pinch or the slider{route.data?.state === 'route' ? '; the pointer\'s place shows on the map' : ''}.
-          </Text>
+          <Text className="mt-1">Zoom with the slider, the wheel or a pinch.</Text>
+          <HowItWorks className="mt-1">
+            <p>The line is the average of each stretch; the pale band goes from its lowest to its highest value.</p>
+            <p>Mistakes in the recording are cleaned first: a car drive, a jump of the GPS, a pause the watch missed.</p>
+            {route.data?.state === 'route' && <p>Point at a chart, and the map shows where that was.</p>}
+          </HowItWorks>
           <div className="mt-3">
             <Suspense fallback={<div className="h-72 w-full rounded-lg bg-zinc-50 dark:bg-white/5" data-chart="loading" />}>
               <WorkoutCharts id={w.id} sport={w.sport} avgCadence={found.as_recorded.avg_cadence} onHover={setHover} />

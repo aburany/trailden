@@ -1,23 +1,29 @@
 // The form chart's lines (step 7c): split where the numbers settle, the day under a click, a step to the next day.
 import { describe, expect, it } from 'vitest'
 import { addDays, dayToUtcMs } from '../format/units'
-import { buildingUp, dayAt, formAxis, modelSettledFrom, niceStep, pairs, splitSettled, stepDay } from './fitnessSeries'
+import {
+  buildingUp, dayAt, formAxis, isWeekly, modelSettledFrom, niceStep, pairs, pointsOf, splitSettled, stepDay,
+} from './fitnessSeries'
 
 const days = ['2026-03-01', '2026-03-02', '2026-03-03', '2026-03-04']
 const values = [1, 2, null, 4]
 const x = (day: string) => dayToUtcMs(day)
 
+const xs = days.map(x)
+const none = { fitness: [], fatigue: [], form: [], usual: null }
+
 describe('a line still building up', () => {
-  it('is drawn apart until the day it settles, and meets the settled part there', () => {
-    const { building, settled } = splitSettled(days, values, '2026-03-02')
+  it('is drawn apart until the point it settles, and meets the settled part there', () => {
+    const { building, settled } = splitSettled(xs, values, 1)
     expect(building).toEqual([[x('2026-03-01'), 1], [x('2026-03-02'), 2]])
     expect(settled).toEqual([[x('2026-03-02'), 2], [x('2026-03-03'), null], [x('2026-03-04'), 4]])
   })
   it('is all of it when nothing has settled, and none of it when all has', () => {
-    expect(splitSettled(days, values, null)).toEqual({ building: pairs(days, values), settled: [] })
-    expect(splitSettled(days, values, '2026-04-01')).toEqual({ building: pairs(days, values), settled: [] })
-    expect(splitSettled(days, values, '2026-03-01')).toEqual({ building: [], settled: pairs(days, values) })
-    expect(splitSettled(days, values, '2026-02-01')).toEqual({ building: [], settled: pairs(days, values) })
+    const at = (day: string | null) => splitSettled(xs, values, pointsOf(days, none, day, false).settled)
+    expect(at(null)).toEqual({ building: pairs(xs, values), settled: [] })
+    expect(at('2026-04-01')).toEqual({ building: pairs(xs, values), settled: [] })
+    expect(at('2026-03-01')).toEqual({ building: [], settled: pairs(xs, values) })
+    expect(at('2026-02-01')).toEqual({ building: [], settled: pairs(xs, values) })
   })
   it('ends on the day the model settles: the form\'s, else the day after the fitness settles', () => {
     expect(modelSettledFrom({ fitness: '2026-03-01', form: '2026-03-02' })).toBe('2026-03-02')
@@ -29,6 +35,38 @@ describe('a line still building up', () => {
     expect(buildingUp(days, null)).toEqual({ first: '2026-03-01', until: null })
     expect(buildingUp(days, '2026-03-01')).toBeNull()
     expect(buildingUp([], null)).toBeNull()
+  })
+})
+
+// Report B, B9: five years of fatigue were a solid red band.
+describe('the points of the chart', () => {
+  const many = Array.from({ length: 16 }, (_, i) => addDays('2026-03-05', i)) // a Thursday, to Friday 20 March
+  const lines = { fitness: many.map((_, i) => i), fatigue: many.map(() => 7), form: many.map((_, i) => (i === 0 ? null : -i)), usual: null }
+
+  it('are the days, while there is a pixel for each', () => {
+    const points = pointsOf(many, lines, '2026-03-10', false)
+    expect([points.first, points.last, points.fitness]).toEqual([many, many, lines.fitness])
+    expect(many[points.settled]).toBe('2026-03-10')
+    expect(isWeekly(365, { start: 0, end: 100 }, 868)).toBe(false)
+    expect(isWeekly(1826, { start: 0, end: 100 }, 868)).toBe(true)
+    expect(isWeekly(1826, { start: 60, end: 80 }, 868)).toBe(false) // zoomed in
+    expect(isWeekly(1826, { start: 0, end: 100 }, 0)).toBe(false) // not laid out yet
+  })
+  it('are the weeks\' averages else, each on its own days, and no day is lost', () => {
+    const points = pointsOf(many, lines, null, true)
+    expect(points.first).toEqual(['2026-03-05', '2026-03-09', '2026-03-16'])
+    expect(points.last).toEqual(['2026-03-08', '2026-03-15', '2026-03-20'])
+    expect(points.fitness).toEqual([1.5, 7, 13])
+    expect(points.fatigue).toEqual([7, 7, 7])
+    expect(points.form[0]).toBe(-2) // the day without a form counts in no average
+    expect(points.xs[1]).toBe(x('2026-03-12')) // in the middle of its week
+    expect(points.settled).toBe(3) // none has
+  })
+  it('never average a settled day with one still building up', () => {
+    const points = pointsOf(many, lines, '2026-03-11', true)
+    expect(points.first).toEqual(['2026-03-05', '2026-03-09', '2026-03-11', '2026-03-16'])
+    expect(points.first[points.settled]).toBe('2026-03-11')
+    expect(points.fitness).toEqual([1.5, 4.5, 8, 13])
   })
 })
 

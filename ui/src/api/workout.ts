@@ -122,7 +122,7 @@ export function afterSave(client: QueryClient, id: number, found: WorkoutDetail)
   client.setQueryData([WORKOUT, id], found)
   if (found.records_pending) {
     client.setQueryData<Freshness>(FRESHNESS, (held) => ({
-      pending: true, stalled: false, why: [], outdated: held?.outdated ?? false,
+      pending: true, stalled: false, why: [], outdated: held?.outdated ?? false, changed: held?.changed ?? '',
     }))
   }
 }
@@ -171,7 +171,7 @@ export function afterChoice(client: QueryClient, answer: RecordsChoiceAnswer): v
   })
   if (answer.records_pending) {
     client.setQueryData<Freshness>(FRESHNESS, (held) => ({
-      pending: true, stalled: false, why: [], outdated: held?.outdated ?? false,
+      pending: true, stalled: false, why: [], outdated: held?.outdated ?? false, changed: held?.changed ?? '',
     }))
   }
 }

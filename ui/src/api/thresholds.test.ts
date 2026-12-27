@@ -42,10 +42,10 @@ describe('after a change', () => {
 
   it('shows its values at once and says that numbers are on their way', () => {
     const client = new QueryClient()
-    client.setQueryData(FRESHNESS, { pending: false, stalled: false, why: [], outdated: true })
+    client.setQueryData(FRESHNESS, { pending: false, stalled: false, why: [], outdated: true, changed: 'a' })
     afterChange(client, page)
     expect(client.getQueryData([THRESHOLDS])).toEqual(page)
-    expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: true })
+    expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: true, changed: 'a' })
   })
 
   it('one that was put off changes no number', () => {

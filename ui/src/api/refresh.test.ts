@@ -49,7 +49,7 @@ async function questions(): Promise<Record<string, Query>> {
     records: recordsQuery(null, null), recordsCheck: recordsCheckQuery, streaks: streaksQuery,
     thresholdOffers: thresholdOffersQuery('open'), thresholds: thresholdsQuery, totals: totalsQuery('week', 12, null, 0),
     weight: weightQuery, withings: withingsQuery, workout: workoutQuery(7), workoutChart: workoutChartQuery(7, 100, null),
-    workoutRoute: workoutRouteQuery(7), workouts: workoutsQuery({ year: null, page: 1 }),
+    workoutRoute: workoutRouteQuery(7), workouts: workoutsQuery({ year: null, sport: null, name: '', page: 1 }),
   }
   return all as unknown as Record<string, Query>
 }

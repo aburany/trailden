@@ -15,7 +15,7 @@ import { Button } from '../catalyst/button'
 import { Text } from '../catalyst/text'
 import type { Sport } from '../sport'
 import { Problem } from '../pages/Problem'
-import { channelsOf, hasDistanceAxis, merged, secondAt, windowOf, xMax, xText, xValues, type Channel, type XAxisKind } from './series'
+import { channelsOf, hasDistanceAxis, merged, onStep, secondAt, windowOf, xMax, xStep, xText, xValues, type Channel, type XAxisKind } from './series'
 import { BASE, newChart, tooltip, type ChartOption } from './setup'
 
 const COLOURS: Record<Channel['key'], string> = {
@@ -25,6 +25,8 @@ const COLOURS: Record<Channel['key'], string> = {
   altitude: '#16a34a', // green-600
   cadence: '#7c3aed', // violet-600
 }
+const LEFT_PX = 56 // the y axis' labels
+const RIGHT_PX = 16
 const ROW_PX = 140 // one channel's chart
 const TOP_PX = 24
 const SLIDER_PX = 56 // the zoom slider and its labels
@@ -41,17 +43,20 @@ function pairs(xs: (number | null)[], values: (number | null)[]): [number, numbe
 }
 
 /** The chart's option: one grid per channel, stacked, sharing the x axis, the zoom and the pointer. */
-function optionOf(data: ChartData, channels: Channel[], axis: XAxisKind, zoom: Zoom): ChartOption {
+function optionOf(data: ChartData, channels: Channel[], axis: XAxisKind, zoom: Zoom, width: number): ChartOption {
   const xs = xValues(data, axis)
   const max = xMax(data, axis)
   const all = channels.map((_, i) => i)
   const last = channels.length - 1
+  const step = xStep((max * (zoom.end - zoom.start)) / 100, width - LEFT_PX - RIGHT_PX, axis)
   return {
     ...BASE,
-    grid: channels.map((_, i) => ({ left: 56, right: 16, top: TOP_PX + i * ROW_PX, height: ROW_PX - 44 })),
+    grid: channels.map((_, i) => ({ left: LEFT_PX, right: RIGHT_PX, top: TOP_PX + i * ROW_PX, height: ROW_PX - 44 })),
     xAxis: channels.map((_, i) => ({
-      type: 'value', gridIndex: i, min: 0, max,
-      axisLabel: { show: i === last, formatter: (value: number) => xText(value, axis), hideOverlap: true },
+      type: 'value', gridIndex: i, min: 0, max, interval: step,
+      axisLabel: {
+        show: i === last, formatter: (value: number) => (onStep(value, step) ? xText(value, axis) : ''), hideOverlap: true,
+      },
       axisTick: { show: i === last },
       splitLine: { show: false },
     })),
@@ -193,7 +198,7 @@ export default function WorkoutCharts({ id, sport, avgCadence, onHover }: {
     const chart = chartRef.current
     if (chart === null || data === null) return
     setReady(false)
-    chart.setOption(optionOf(data, channels, axis, zoom), { notMerge: true })
+    chart.setOption(optionOf(data, channels, axis, zoom, box.current?.clientWidth ?? 0), { notMerge: true })
     chart.resize()
   }, [data, channels, axis, zoom])
 

@@ -1,6 +1,6 @@
-// A month view: six weeks, Monday first. Adapted from Tailwind Plus, "Calendars: month view" (see NOTICE.md),
+// A month view: its weeks, Monday first. Adapted from Tailwind Plus, "Calendars: month view" (see NOTICE.md),
 // in Catalyst's palette. On a large screen, a grid whose cells list their entries, with an eighth column for the
-// week (its totals); on a small one, the block's small form: a grid of days with a dot per entry, and the chosen
+// week (its totals); on a small one, the block's small form: a grid of days with a mark per entry, and the chosen
 // day's list below it (the page renders that list). The data comes in as props: the server built the weeks, so
 // nothing here works out a day.
 import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/20/solid'
@@ -17,14 +17,14 @@ export type MonthCell = {
   today: boolean
   selected: boolean // the day whose list shows below the grid
   entries: { key: string; content: ReactNode }[] // a line each in the large grid
-  dots: { key: string; className: string }[] // a dot each in the small grid
+  marks: { key: string; content: ReactNode }[] // a mark each in the small grid
 }
 
 export type MonthRow = { key: string; cells: MonthCell[]; aside: ReactNode }
 
-/** Lines a cell shows: all when they fit, else one less and a "+ N more" that chooses the day. */
-export const CELL_LINES = 3
-const DOTS = 4 // dots a small cell shows (more would break its row)
+/** Entries a cell shows: all when they fit, else one less and a "+ N more" that chooses the day. */
+export const CELL_ENTRIES = 3
+const MARKS = 4 // marks a small cell shows (more would break its row)
 const WEEKDAYS = [['M', 'on'], ['T', 'ue'], ['W', 'ed'], ['T', 'hu'], ['F', 'ri'], ['S', 'at'], ['S', 'un']]
 
 /** The month's name and its navigation: links, so the month is in the address. `pickers`: the page's own choices
@@ -87,7 +87,7 @@ function DayNumber({ cell, className }: { cell: MonthCell; className?: string })
   )
 }
 
-/** The six weeks. `onChoose(day)`: a day was chosen (its "+ N more" on a large screen, the day on a small one). */
+/** The weeks. `onChoose(day)`: a day was chosen (its "+ N more" on a large screen, the day on a small one). */
 export function MonthView({ rows, onChoose, asideLabel }: {
   rows: MonthRow[]
   onChoose: (day: string) => void
@@ -108,8 +108,8 @@ export function MonthView({ rows, onChoose, asideLabel }: {
       <div className="hidden bg-zinc-950/10 text-xs/5 text-zinc-700 lg:grid lg:grid-cols-8 lg:gap-px dark:bg-white/10 dark:text-zinc-300">
         {rows.map((row) => [
           ...row.cells.map((cell) => {
-            const fits = cell.entries.length <= CELL_LINES
-            const shown = fits ? cell.entries : cell.entries.slice(0, CELL_LINES - 1)
+            const fits = cell.entries.length <= CELL_ENTRIES
+            const shown = fits ? cell.entries : cell.entries.slice(0, CELL_ENTRIES - 1)
             return (
               <div
                 key={cell.key}
@@ -123,7 +123,7 @@ export function MonthView({ rows, onChoose, asideLabel }: {
               >
                 <DayNumber cell={cell} />
                 {cell.entries.length > 0 && (
-                  <ol className="mt-1 space-y-0.5">
+                  <ol className="mt-1 space-y-1">
                     {shown.map((entry) => (
                       <li key={entry.key} className="min-w-0">{entry.content}</li>
                     ))}
@@ -149,7 +149,7 @@ export function MonthView({ rows, onChoose, asideLabel }: {
           </div>,
         ])}
       </div>
-      {/* The small grid: a dot per entry; a tap chooses the day, whose list the page shows below. */}
+      {/* The small grid: a mark per entry; a tap chooses the day, whose list the page shows below. */}
       <div className="isolate grid grid-cols-7 gap-px bg-zinc-950/10 text-xs lg:hidden dark:bg-white/10">
         {rows.flatMap((row) => row.cells).map((cell) => (
           <button
@@ -158,7 +158,7 @@ export function MonthView({ rows, onChoose, asideLabel }: {
             onClick={() => onChoose(cell.key)}
             aria-pressed={cell.selected}
             data-today={cell.today ? '' : undefined}
-            aria-label={`${cell.label}, ${cell.dots.length} ${cell.dots.length === 1 ? 'workout' : 'workouts'}`}
+            aria-label={`${cell.label}, ${cell.marks.length} ${cell.marks.length === 1 ? 'workout' : 'workouts'}`}
             data-day={cell.key}
             className={clsx(
               'relative flex h-14 min-w-0 flex-col px-2 py-1.5 focus:z-10',
@@ -167,11 +167,9 @@ export function MonthView({ rows, onChoose, asideLabel }: {
             )}
           >
             <DayNumber cell={cell} className="ml-auto" />
-            {cell.dots.length > 0 && (
-              <span className="-mx-0.5 mt-auto flex flex-wrap-reverse overflow-hidden" aria-hidden="true">
-                {cell.dots.slice(0, DOTS).map((dot) => (
-                  <span key={dot.key} className={clsx('mx-0.5 mb-0.5 size-1.5 rounded-full', dot.className)} />
-                ))}
+            {cell.marks.length > 0 && (
+              <span className="-mx-1 mt-auto flex justify-start gap-x-0.5 pb-0.5" aria-hidden="true">
+                {cell.marks.slice(0, MARKS).map((mark) => <span key={mark.key}>{mark.content}</span>)}
               </span>
             )}
           </button>

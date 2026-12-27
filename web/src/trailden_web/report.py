@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from enum import StrEnum
 
 from trailden_web.training.codes import SYNC_COUNTS, WITHINGS_COUNTS, WITHINGS_RESULTS, SyncResult
@@ -535,11 +535,19 @@ class Row:
     value: str
     good: bool
 
+    @property
+    def word(self) -> str:
+        """What the last column says: a word, not only a colour. Nothing about a value nobody could read:
+        "unknown" is not "ok"."""
+        return "check" if not self.good else "" if self.value == UNKNOWN else "ok"
 
-def page_rows(status: Status) -> tuple[Row, ...]:
-    """The same fields as the report, with a label and a yes/no for each (the page shows a word, not
-    only a colour)."""
-    fields = dict(report_fields(status))
+
+def page_rows(status: Status, home: tzinfo) -> tuple[Row, ...]:
+    """The fields of the report he can use, with a label and a yes/no for each. The time is his own
+    (``home``); the version is in the report only (the release says it better), and how many backups are kept
+    shows once that is a problem."""
+    fields = {**dict(report_fields(status)),
+              "time_here": status.now.astimezone(home).strftime("%a %-d %b %Y, %H:%M")}
     found = set(problems(status))
     bad = {
         "database": {Problem.DATABASE_DOWN},
@@ -558,7 +566,7 @@ def page_rows(status: Status) -> tuple[Row, ...]:
         "withings": {Problem.WITHINGS_FAILING, Problem.WITHINGS_UNREADABLE},
     }
     labels = (
-        ("version", "Version"), ("release", "Release"), ("time_utc", "Time now (UTC)"),
+        ("release", "Release"), ("time_here", "Time now"),
         ("database", "Database"), ("migrations_unapplied", "Migrations not applied"),
         ("worker_last_seen", "Worker last seen"), ("jobs_queued", "Jobs waiting"),
         ("jobs_failed", "Jobs failed"), ("data_free_gb", "Free space on the data folder (GB)"),
@@ -568,7 +576,8 @@ def page_rows(status: Status) -> tuple[Row, ...]:
         ("garmin_last_run", "Garmin sync, last run"), ("withings", "Weights from Withings"),
         ("withings_last_fetch", "What the last fetch of weights did"),
     )
-    return tuple(Row(label, fields[key], not (bad.get(key, set()) & found)) for key, label in labels)
+    rows = {key: Row(label, fields[key], not (bad.get(key, set()) & found)) for key, label in labels}
+    return tuple(row for key, row in rows.items() if key != "backups_kept" or not row.good)
 
 
 # --- the "Updates" box on the status page ----------------------------------------------------------------

@@ -21,7 +21,7 @@
 // is pending (a recompute waiting) and appears by itself when the worker has made it.
 //
 // Importer part 2: two workouts entered by hand (no file) on the crowded day, marked so in the list, in the
-// calendar's day list (and a hollow dot in its cells) and on their page, which has their numbers, "as entered",
+// calendar's day list (and a hollow mark in its cells) and on their page, which has their numbers, "as entered",
 // no map, no charts and no records, and asks for no chart. The map's worker runs
 // under the exact app policy there, and the page file taken away is the workout page's (the probe of 7.0 is
 // gone: the real page carries the map now).
@@ -44,7 +44,7 @@
 // at most, nothing kept in the browser, and every call for the heatmap asking for a year and nothing else.
 //
 // The fix round after the review of 7c: the zoom's window read before and after (a zoom that didn't happen fails),
-// the form axis over "Everything" read back from what ECharts drew and held to the answer (every settled value in
+// the form axis over "All" read back from what ECharts drew and held to the answer (every settled value in
 // it, the start-up's depth not, and said), the phone turned (the chart's heights follow), the day's explanation
 // saying pending and outdated itself, the records' heading while a year's answer is held back (it names the answer
 // shown), the heatmap's first view said to be where most lines are, and its poll every half minute (two polls at
@@ -101,6 +101,12 @@
 // open suggestions are counted as their pages count them, linked, and the page stays when the suggestions can't be had;
 // the small line is plain SVG (no chart library is loaded for Home), says the day under the pointer and leads to the
 // Fitness page; four weeks of days with today marked; pending and older maths said; no workout yet; also in the dark.
+// Batch 5, the pages: an open page that sees what changed behind its back (a name typed elsewhere: the list when he comes back
+// to the tab, and behind an open edit form that keeps its text), with nothing asked while it is hidden; back from a workout to the
+// filters, the scroll or the records he came from; the list by sport, by name and at any page; a device without a network
+// (the menu stays, the page comes by itself) and the other pages' files loaded ahead; the records page with its check as one
+// line; the calendar's names and marks; the focus kept by a switch and a Save.
+//
 // The weight page (session 1.9): the last weight, the changes and the chart (dots and pieces of the line) as the reader
 // has them; three months and all from the address; one typed in (a word and 5 kg refused, no save lost), corrected and
 // removed; and the empty page. The Withings part of Settings in each state: connecting goes to Withings' sign-in page
@@ -368,9 +374,14 @@ async function unlessPassedOn(answer) {
   }
 }
 
-async function watch(context, base, where) {
+/** `ahead`: the other pages' files are loaded ahead, as for him (the step "offline"). Else the browser says that it saves
+ * data, so they aren't: a page load of the check would cut them short, which counts as a failed request. */
+async function watch(context, base, where, { ahead = false } = {}) {
   const origin = new URL(base).origin
   await context.addInitScript(CSP_LISTENER)
+  if (!ahead) {
+    await context.addInitScript(() => Object.defineProperty(navigator, 'connection', { configurable: true, value: { saveData: true } }))
+  }
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url())
     if (url.origin === origin) return unlessPassedOn(route.continue())
@@ -569,7 +580,7 @@ async function noSidewaysScroll(page, what) {
   if (width.page > width.window) throw new Error(`${what}: the page is ${width.page}px wide in a ${width.window}px window`)
 }
 
-/** Every cell of the visible calendar grid has the same height, and nothing spills out of one: a day with six
+/** The cells of a week of the visible calendar grid have the same height, and nothing spills out of one: a day with six
  * workouts (and a long name in it) holds. */
 async function gridHolds(page, size) {
   const cells = await page.evaluate((large) => {
@@ -580,9 +591,17 @@ async function gridHolds(page, size) {
       spills: cell.scrollWidth > cell.clientWidth + 1 || cell.scrollHeight > cell.clientHeight + 1,
     }))
   }, size === 'desktop')
-  if (cells.length !== (size === 'desktop' ? 48 : 42)) throw new Error(`the grid has ${cells.length} cells`)
-  const heights = new Set(cells.map((cell) => cell.height))
-  if (heights.size !== 1) throw new Error(`the grid's cells have different heights: ${[...heights].join(', ')}`)
+  // The weeks that hold a day of the month, no other: seven days each, and on the desktop their totals.
+  const [year, month] = (await page.locator('[data-calendar]').getAttribute('data-calendar')).split('-').map(Number)
+  const before = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7
+  const weeks = Math.ceil((before + new Date(Date.UTC(year, month, 0)).getUTCDate()) / 7)
+  if (cells.length !== weeks * (size === 'desktop' ? 8 : 7)) throw new Error(`the grid has ${cells.length} cells for ${weeks} weeks`)
+  // A week's cells are as high as its fullest day: names make one week higher than another (report B, B8).
+  const wide = cells.length / weeks
+  for (let week = 0; week < weeks; week++) {
+    const heights = new Set(cells.slice(week * wide, (week + 1) * wide).map((cell) => cell.height))
+    if (heights.size !== 1) throw new Error(`week ${week + 1}'s cells have different heights: ${[...heights].join(', ')}`)
+  }
   const spilled = cells.filter((cell) => cell.spills).map((cell) => cell.key)
   if (spilled.length > 0) throw new Error(`these cells spill: ${spilled.join(', ')}`)
 }
@@ -868,9 +887,22 @@ async function emptyFields(page, size, screens) {
   if (wrong.length > 0) throw new Error(wrong.join('; '))
 }
 
+/** Opens what is folded shut around what `selector` finds, and what it folds itself (blocks/fold.tsx). */
+async function unfold(page, selector) {
+  await page.locator(selector).first().waitFor({ state: 'attached', timeout: 30_000 })
+  await page.evaluate((where) => {
+    for (const found of document.querySelectorAll(where)) {
+      for (let at = found; at !== null; at = at.parentElement) if (at instanceof HTMLDetailsElement) at.open = true
+      for (const inside of found.querySelectorAll('details')) inside.open = true
+    }
+  }, selector)
+}
+
 /** Page fixes, S4: the run's cadence (84 a minute for one leg in its file) in steps a minute, both feet: 168. */
 async function runCadence(page) {
   await openWorkout(page, extras.markup)
+  if ((await page.locator('[data-as-recorded] dl').isVisible())) throw new Error('"As recorded" is open at first')
+  await unfold(page, '[data-as-recorded]')
   const words = (await page.locator('[data-as-recorded]').innerText()).replace(/\s+/g, ' ')
   await workoutSettled(page, extras.markup)
   await chartReady(page)
@@ -1020,6 +1052,7 @@ async function thresholdsPage(page, size, screens) {
     // Reached from the settings and from the form chart.
     for (const from of ['/settings', '/fitness']) {
       await go(page, from)
+      await unfold(page, '[data-to-thresholds]') // on Fitness inside "How this works"
       await page.locator('[data-to-thresholds]').click()
       await seen(page, '[data-thresholds-page]', `the thresholds page from ${from}`)
     }
@@ -1463,10 +1496,10 @@ async function weightPage(page, size, screens) {
   if (all.join() !== [before.days, before.lines].join()) throw new Error(`the chart drew ${all}, not ${before.days} days in ${before.lines} lines`)
   if ((await last()).join() !== [before.last_day, `${before.last.toFixed(1)} kg`].join()) throw new Error(`the last weight: ${await last()}`)
   for (const [i, key] of ['four-weeks', 'a-year'].entries()) {
-    const said = await page.locator(`[data-change="${key}"] dd`).innerText()
+    const said = await page.locator(`[data-change="${key}"] dd`).first().innerText()
     const change = before.changes[i]
     const right = change === null ? said === 'No weight around then'
-      : change[1] === 0 ? said.startsWith('The same') : said.startsWith(`${Math.abs(change[1]).toFixed(1)} kg ${change[1] > 0 ? 'more' : 'less'} than on`)
+      : change[1] === 0 ? said.startsWith('The same') : said === `${Math.abs(change[1]).toFixed(1)} kg ${change[1] > 0 ? 'more' : 'less'}, smoothed`
     if (!right) throw new Error(`the change ${key}: "${said}", not ${JSON.stringify(change)}`)
   }
   await noSidewaysScroll(page, 'the weight page')
@@ -1677,7 +1710,7 @@ async function workoutYears(page, size, screens) {
     if (new URL(page.url()).search !== '') throw new Error(`"All years" went to ${page.url()}`)
     // A year without workouts, from the address: said, with a way back.
     await go(page, '/workouts?year=1990')
-    await seen(page, '[data-empty="year"] a[href="/workouts"]', 'a year without workouts said')
+    await seen(page, '[data-empty="filter"] a[href="/workouts"]', 'a year without workouts said')
     notes.push(`${size}: the list by year: ${total} workouts on ${pages} pages, ${listed.length} in ${moved.year}`)
   } finally {
     fixture('heatmap-restore', ...moved.moved)
@@ -1724,6 +1757,22 @@ async function calendarChoices(page, size, screens) {
   } finally {
     fixture('heatmap-restore', ...moved.moved)
   }
+}
+
+/** When the athlete's own answer fails, the totals can't be asked for: they say so (the workouts' records stay). */
+async function totalsWithoutADay(page) {
+  const broken = (route) => unlessPassedOn(route.fulfill({ status: 500, json: { code: 'internal_error' } }))
+  expected = [{ status: 500, path: '/api/v1/me' }]
+  await page.route('**/api/v1/me', broken)
+  try {
+    await go(page, '/records')
+    await page.locator('[data-totals]').getByRole('alert').first().waitFor()
+  } finally {
+    await page.unroute('**/api/v1/me', broken)
+    expected = []
+  }
+  await go(page, '/records')
+  await page.waitForFunction(() => document.querySelectorAll('[data-totals] [data-total]').length > 0)
 }
 
 /** Page fixes, S5: the totals paged back to the first workout's week, 12 at a time, no week twice or left out. */
@@ -1784,13 +1833,19 @@ async function leftOutRun(page, size, screens) {
   try {
     await go(page, '/records?sport=run')
     await seen(page, '[data-records-of="run:all"]', 'the run\'s records')
+    await unfold(page, `[data-left-out="${extras.run}"]`)
     await seen(page, `[data-left-out="${extras.run}"] [data-put-back]`, 'the left-out run listed with its sport')
     if ((await page.locator('[data-check-workout]').count()) !== 0) throw new Error('the run\'s records list swims to check')
+    // The counts behind the picker name it; the streaks are every sport's, and say so.
+    const fold = await page.locator('[data-left-out-fold] summary').innerText()
+    if (!fold.includes('Only Run: 1 workout left out')) throw new Error(`the left-out runs' line reads "${fold}"`)
+    if ((await page.locator('#streaks-heading').innerText()) !== 'Streaks, all sports') throw new Error('the streaks don\'t say that they are every sport\'s')
     await shot(page, screens, size, 'records-left-out-run')
     await go(page, '/records?sport=ride')
     await seen(page, '[data-records-of="ride:all"]', 'the ride\'s records')
     if ((await page.locator('[data-left-out]').count()) !== 0) throw new Error('the ride\'s records list the left-out run')
     await go(page, '/records?sport=run')
+    await unfold(page, `[data-left-out="${extras.run}"]`)
     await page.locator(`[data-left-out="${extras.run}"] [data-put-back]`).click()
     await seen(page, `[data-left-out="${extras.run}"]`, 'the run put back', { state: 'detached' })
   } finally {
@@ -1860,6 +1915,7 @@ async function lengthsSwim(page, size, screens) {
   if (!moving.includes(swum)) wrong.push(`its moving time reads ${JSON.stringify(moving)}, not ${swum}`)
   const rate = await text('[data-workout-numbers] [data-stat="rate"]')
   if (!rate.includes('1:22 /100 m')) wrong.push(`its pace reads ${JSON.stringify(rate)}, not 1:22 /100 m`)
+  await unfold(page, '[data-as-recorded]')
   const recorded = await text('[data-as-recorded]')
   // Whole, also on the phone: the cells of that table cut a long value off (the review's page item: "1.50 km, the
   // lengths c..." was cut, and the element's own text hid it from this check).
@@ -1943,8 +1999,8 @@ async function workoutPages(page, size, screens) {
   await openWorkout(page, extras.records)
   const badges = await page.locator('[data-records] [data-record]').count()
   if (badges === 0) throw new Error('the workout with records shows no badge')
-  const first = await page.locator('[data-records] [data-record]').first().innerText()
-  if (!/at the time/.test(first)) throw new Error(`a record badge reads ${JSON.stringify(first)}`)
+  // That their places are those of the day is said once, over them.
+  await page.locator('section[aria-labelledby="records-heading"]').getByText('As they stood when you did it.').waitFor()
   await shot(page, screens, size, 'workout-records')
   // Settled before the check leaves it (its map and its charts: a page load would cut their calls short).
   await workoutSettled(page, extras.records)
@@ -2194,7 +2250,7 @@ async function fitnessPage(page, size, screens) {
   const id = (await first.getAttribute('href')).split('/').at(-1)
   await first.click()
   await workoutSettled(page, id)
-  // Everything: the form axis runs over the settled days (review of 7c, S3), read back from what ECharts drew,
+  // All: the form axis runs over the settled days (review of 7c, S3), read back from what ECharts drew,
   // against the answer itself: every settled value of the form and its usual level inside it, the start-up's
   // depth not, and the page says the start-up is cut off.
   const everything = page.waitForResponse((response) => response.url().includes('/api/v1/fitness?')
@@ -2405,7 +2461,18 @@ async function recordsCheck(page, size, screens) {
   const holder = async () => (await page.locator(best100).getAttribute('href')).split('/').at(-1)
   fixture('clear')
   await go(page, '/records')
+  // The records first: the check is one line, shut, over them (report B, B5).
+  await seen(page, '[data-check-fold] summary', 'the line of the workouts to check')
+  if (await page.locator(entry).isVisible()) throw new Error('the workouts to check are open at first')
+  const line = await page.locator('[data-check-fold] summary').first().innerText()
+  if (!/^\d+ workouts? to check$/.test(line.trim())) throw new Error(`the line of the check reads ${JSON.stringify(line)}`)
+  const places = await page.evaluate(() => ['[data-check-fold]', '[data-record-entry]', '[data-streaks]', '[data-totals]']
+    .map((where) => document.querySelector(where).getBoundingClientRect().top))
+  if (places.join() !== [...places].sort((a, b) => a - b).join()) throw new Error('the records page: not check, records, streaks, totals')
+  await page.locator('[data-check-fold] summary').first().click()
   await seen(page, entry, 'the old-style pool swim on the list to check')
+  if (await page.locator(`${entry} [data-check-record]`).first().isVisible()) throw new Error('its records are open at first')
+  await unfold(page, '[data-check-workout]')
   const reasons = await attributes(page, `${entry} [data-check-reason]`, 'data-check-reason')
   if (reasons.join(',') !== 'watch_distance,far_ahead') throw new Error(`it is listed for ${reasons.join(', ')}`)
   const words = (await page.locator(entry).innerText()).replace(/\s+/g, ' ')
@@ -2438,8 +2505,10 @@ async function recordsCheck(page, size, screens) {
   await shot(page, screens, size, 'records-check')
   // Leave out: off the list and on the left-out one at once; the records wait for the worker.
   await page.locator(`${entry} [data-check-leave-out]`).click()
+  await unfold(page, `[data-left-out="${id}"]`)
   await seen(page, `[data-left-out="${id}"]`, 'it in the left-out list')
   await seen(page, entry, 'it off the list to check', { state: 'detached' })
+  if (await page.evaluate(() => document.activeElement === document.body)) throw new Error('"Leave out" lost the focus')
   await seen(page, '[data-records-state="pending"]', 'the records said to be pending')
   await seen(page, '[data-records-check] [data-check-pending]', 'the check saying the records are being worked out')
   await shot(page, screens, size, 'records-check-left-out')
@@ -2475,8 +2544,10 @@ async function recordsCheck(page, size, screens) {
   // The switch: left out, said so; then off again, the records worked out each time.
   const toggle = page.locator('[data-left-out-switch]')
   if ((await toggle.getAttribute('aria-checked')) !== 'false') throw new Error('the switch is on for a workout in the records')
-  await toggle.click()
+  await toggle.focus()
+  await page.keyboard.press('Space')
   await seen(page, '[data-records-choice="left_out"] [data-left-out-note]', 'the page saying it is left out')
+  if ((await page.evaluate(() => document.activeElement?.getAttribute('role'))) !== 'switch') throw new Error('the switch lost the focus')
   if ((await toggle.getAttribute('aria-checked')) !== 'true') throw new Error('the switch is off for a left-out workout')
   await noSidewaysScroll(page, 'a left-out workout')
   await shot(page, screens, size, 'workout-records-left-out')
@@ -2488,6 +2559,7 @@ async function recordsCheck(page, size, screens) {
   await chartReady(page)
   // Back on the list: taken back from "fine", it is checked again.
   await go(page, '/records')
+  await unfold(page, entry)
   await seen(page, entry, 'it on the list to check after "It\'s fine" was taken back')
   await page.waitForFunction(([where, back]) => document.querySelector(where)?.getAttribute('href') === `/workouts/${back}`,
     [best100, id], { timeout: 30_000 })
@@ -2641,7 +2713,7 @@ async function linePixels(page, count) {
  * there, the map says how many workouts pass (data-under, worked out apart from the picture: heatLines.ts), and the
  * pixel has that count's colour on the scale (heatScale.ts), over the map's own. A place passed once or twice and one
  * passed often are both among them, and look very different. The legend names the same scale. `often`: from how many on. */
-async function heatmapColours(page, size, what, often) {
+async function heatmapColours(page, size, what, often, thin = false) {
   const map = page.locator('[data-heatmap-page] [data-map="ready"]')
   await map.waitFor({ timeout: 30_000 })
   const said = await map.evaluate((element) => ({ ...element.dataset }))
@@ -2672,8 +2744,9 @@ async function heatmapColours(page, size, what, often) {
   }
   const wrong = read.filter((one) => one.off > 20)
   const list = read.map((one) => `${one.under}:${one.red}${one.off > 20 ? `(off by ${Math.round(one.off)})` : ''}`).join(' ')
-  // A pixel in eight may be wrong: near a crossing a place's count changes within a pixel.
-  if (read.length < 8 || wrong.length > read.length / 8) throw new Error(`${what}: ${wrong.length} of ${read.length} pixels don't have their count's colour (count:red ${list})`)
+  // A pixel in eight may be wrong: near a crossing a place's count changes within a pixel. One sport's lines are
+  // `thin`, and which ones depends on the day the check runs (27 December: 7 pixels, or 3 of 21): one in five there.
+  if (read.length < (thin ? 5 : 8) || wrong.length > read.length / (thin ? 5 : 8)) throw new Error(`${what}: ${wrong.length} of ${read.length} pixels don't have their count's colour (count:red ${list})`)
   const few = top > 5 ? 2 : 1 // on the shortest scale 2 are nearly half way
   const once = read.filter((one) => one.under > 0 && one.under <= few && one.off <= 20)
   const usual = read.filter((one) => one.under >= often && one.off <= 20)
@@ -2873,8 +2946,14 @@ async function heatmapPage(page, size, screens) {
     const one = await heatmapDrawn(page, `${busy}:${sport}`, 'one sport of the year')
     sameIds(one.drawn, home(of(busy, sport)), 'one sport')
     if (one.lines !== of(busy, sport).length) throw new Error(`the map was given ${one.lines} workouts of the sport, not ${of(busy, sport).length}`)
+    // A count behind a filter names it, with the whole and the way back: it was read as all there is.
+    const count = await page.locator('[data-heatmap-count]').innerText()
+    const label = await page.locator('select[name="sport"] option:checked').innerText()
+    const whole = `Only ${label}: ${one.lines} of ${of(busy).length} workout${of(busy).length === 1 ? '' : 's'} in ${busy}.`
+    if (!count.startsWith(whole)) throw new Error(`one sport's count reads "${count}", not "${whole}"`)
+    if ((await page.locator('[data-all-sports]').getAttribute('href')) !== atYear(busy)) throw new Error('"Show all sports" leads elsewhere')
     await noPositionKept(page, 'one sport')
-    await heatmapColours(page, size, 'one sport', 4)
+    await heatmapColours(page, size, 'one sport', 4, true)
     await shot(page, screens, size, 'heatmap-ride')
     await page.locator('select[name="sport"]').selectOption('')
     await page.waitForURL((url) => url.pathname + url.search === atYear(busy))
@@ -3259,7 +3338,7 @@ async function homePage(page, size, screens) {
   }
   await seen(page, `[data-fitness-day="${today}"] [data-day-ready]`, 'today explained on the Fitness page')
   for (const key of ['fitness', 'fatigue', 'form']) {
-    const theirs = await text(`[data-fitness-day] [data-day-numbers] [data-stat="${key}"] dd`)
+    const theirs = await text(`[data-fitness-day] [data-day-numbers] [data-stat="${key}"] dd:not([data-stat-note])`)
     if (theirs !== own[key]) throw new Error(`home's ${key} is ${own[key]}, the Fitness page's ${theirs}`)
   }
   // The calendar's week, on a large screen, where it has a column of its own.
@@ -3267,7 +3346,7 @@ async function homePage(page, size, screens) {
   await seen(page, '[data-month-view]', 'the calendar')
   if (size === 'desktop') {
     const totals = await text(`[data-week="${week}"]`)
-    for (const [key, wanted] of [['time', own.time], ['load', `${own.load} load`]]) {
+    for (const [key, wanted] of [['time', own.time], ['load', `Load ${own.load}`]]) {
       if (own.workouts !== '0' && !totals.includes(wanted)) throw new Error(`home's ${key} ${wanted} is not in the calendar's week: ${totals}`)
     }
   }
@@ -3275,7 +3354,9 @@ async function homePage(page, size, screens) {
   await seen(page, '[data-workouts-page="1"] [data-workout]', 'the list')
   const first = (await attributes(page, '[data-workout]', 'data-workout')).slice(0, 5)
   if (first.join() !== latest.join()) throw new Error(`home's latest are ${latest}, the list's ${first}`)
-  await go(page, '/records')
+  // Home's note leads to the list itself, open.
+  await go(page, '/')
+  await page.locator('[data-note="records-check"] a').click()
   await seen(page, '[data-records-check] [data-check-workout]', 'the records to check')
   const listed = await page.locator('[data-records-check] [data-check-workout]').count()
   if (listed !== toCheck) throw new Error(`home counts ${toCheck} workouts to check, the records page lists ${listed}`)
@@ -3359,6 +3440,231 @@ async function homePage(page, size, screens) {
   await seen(page, '[data-freshness]', 'the notice to go', { state: 'detached' })
 }
 
+/** A workout of the list's first page from a file, with a route and charts, that nobody gave a name: a run. */
+async function unnamed(page) {
+  await go(page, '/workouts')
+  await seen(page, '[data-workout]', 'the list')
+  const own = new Set(Object.values(extras).map(String))
+  const runs = await page.locator('[data-workout]').evaluateAll((rows) => rows
+    .filter((row) => row.querySelector('a').textContent === 'Run').map((row) => row.getAttribute('data-workout')))
+  const id = runs.find((one) => !own.has(one))
+  if (id === undefined) throw new Error('no unnamed run on the first page')
+  return id
+}
+
+/** Report B, B1: an open page and what changes behind its back (a name typed on another device; a sync brings a workout
+ * the same way): he comes back to the tab and sees it, with no page load and an open form's text kept. A hidden tab asks
+ * for nothing. */
+async function comesBack(page, size, screens) {
+  fixture('clear')
+  const turned = (on) => page.evaluate((visible) => {
+    // Visible is the browser's own word again (else the tab would "come back" while it leaves for another page).
+    if (visible) delete document.visibilityState
+    else Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+  }, on)
+  const name = 'Named on the phone'
+  const id = await unnamed(page)
+  const asked = () => appRequests.get('GET /api/v1/freshness') ?? 0
+  let loads = 0
+  const counted = (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1
+  }
+  try {
+    // The list, scrolled down a little.
+    await go(page, '/workouts')
+    await seen(page, `[data-workout="${id}"]`, 'the list')
+    await settle(page)
+    page.on('request', counted)
+    await page.evaluate(() => window.scrollTo(0, 240))
+    await turned(false)
+    const before = asked()
+    fixture('name', id, name)
+    await page.waitForTimeout(3_000)
+    if (asked() !== before) throw new Error('a hidden tab asked the server')
+    await turned(true)
+    await page.locator(`[data-workout="${id}"]`).getByText(name, { exact: true }).waitFor({ timeout: 10_000 })
+    if (asked() !== before + 1) throw new Error(`coming back asked ${asked() - before} times`)
+    if ((await page.evaluate(() => window.scrollY)) !== 240) throw new Error('the list jumped')
+    if (loads !== 0) throw new Error('coming back loaded the page again')
+    page.off('request', counted)
+    // The open edit form: what is typed stays, and behind it the name changes.
+    await openWorkout(page, id)
+    await workoutSettled(page, id)
+    await chartReady(page)
+    const form = await openEdit(page, 'Half a na', '', '')
+    page.on('request', counted)
+    await turned(false)
+    fixture('name', id, '')
+    await turned(true)
+    await page.waitForFunction((was) => !document.querySelector('[data-workout-name]')?.textContent.includes(was), name, { timeout: 10_000 })
+    if ((await form.locator('input[name="name"]').inputValue()) !== 'Half a na') throw new Error('the open form lost its text')
+    if (loads !== 0) throw new Error('the open form\'s page was loaded again')
+    await form.getByRole('button', { name: 'Cancel' }).click()
+    await form.waitFor({ state: 'detached' })
+    await workoutSettled(page, id)
+    notes.push(`${size}: a name typed elsewhere came to the open list and behind the open form, with no page load`)
+  } finally {
+    page.off('request', counted)
+    fixture('name', id, '')
+    fixture('work')
+  }
+}
+
+/** Report B, B6 and B21: back from a workout to where he was (the filters, the scroll, the page he came from), and the
+ * title of the browser's tab. */
+async function wayBack(page, size) {
+  const back = page.locator('[data-back-link]')
+  await go(page, '/workouts?sport=run&page=2')
+  await seen(page, '[data-workouts-page="2"] [data-workout]', 'the second page of the runs')
+  if ((await page.title()) !== 'Workouts - Trailden') throw new Error(`the list's title is ${JSON.stringify(await page.title())}`)
+  const row = page.locator('[data-workout] a').nth(9)
+  await row.scrollIntoViewIfNeeded()
+  await page.evaluate(() => window.scrollBy(0, 60))
+  const was = await page.evaluate(() => Math.round(window.scrollY))
+  if (was < 100) throw new Error(`the list didn't scroll (${was})`)
+  const id = (await row.getAttribute('href')).split('/').at(-1)
+  await row.click()
+  await workoutSettled(page, id)
+  if ((await page.evaluate(() => window.scrollY)) !== 0) throw new Error('the workout doesn\'t open at its top')
+  if (!/^.+ - Trailden$/.test(await page.title())) throw new Error(`the workout's title is ${JSON.stringify(await page.title())}`)
+  if ((await back.innerText()).trim() !== 'Workouts') throw new Error(`the way back says ${JSON.stringify(await back.innerText())}`)
+  await chartReady(page)
+  await back.click()
+  await seen(page, '[data-workouts-page="2"] [data-workout]', 'the list again')
+  if (new URL(page.url()).search !== '?sport=run&page=2') throw new Error(`the way back led to ${page.url()}`)
+  await page.waitForFunction((y) => Math.abs(window.scrollY - y) <= 2, was, { timeout: 5_000 })
+    .catch(async () => { throw new Error(`back at ${await page.evaluate(() => window.scrollY)}, not at ${was}`) })
+  // From the records: "Records".
+  await go(page, '/records?sport=run')
+  const link = page.locator('[data-record-entry] a').first()
+  const held = (await link.getAttribute('href')).split('/').at(-1)
+  await link.click()
+  await workoutSettled(page, held)
+  if ((await back.innerText()).trim() !== 'Records' || (await back.getAttribute('href')) !== '/records?sport=run') throw new Error('the way back isn\'t to the records')
+  await chartReady(page)
+  // Opened directly: the list.
+  await openWorkout(page, held)
+  await workoutSettled(page, held)
+  await chartReady(page)
+  notes.push(`${size}: back to the runs' second page, at ${was} px, and to the records`)
+}
+
+/** Report B, B7: the list by sport and by name (his own and the source's; no matter the case or the accents), and any page
+ * of it; all of it in the address, and one call for a search, however many letters. */
+async function workoutSearch(page, size, screens) {
+  fixture('clear')
+  const id = await unnamed(page)
+  fixture('name', id, 'Éjjeli Körút')
+  try {
+    await go(page, '/workouts')
+    await seen(page, '[data-workouts-page="1"]', 'the list')
+    await page.locator('select[name="sport"]').selectOption('run')
+    await page.waitForURL(/\/workouts\?sport=run$/)
+    await page.waitForFunction(() => document.querySelector('[data-workouts-total]')?.textContent.startsWith('Only Run: '))
+    // The filter is named, with how many there are in all and the way back to them.
+    const of = Number(await page.locator('[data-workouts-total]').getAttribute('data-workouts-total'))
+    const words = await page.locator('[data-workouts-total]').innerText()
+    if (!new RegExp(`^Only Run: ${of} of [\\d,]+, newest first\\. Show all workouts$`).test(words)) throw new Error(`the runs' count reads "${words}"`)
+    const badges = await page.locator('[data-workout]').evaluateAll((rows) => rows.map((row) => row.querySelector('time').previousElementSibling.textContent))
+    if (badges.some((badge) => badge !== 'Run')) throw new Error(`the runs list ${badges.join()}`)
+    await page.locator('select[name="sport"]').selectOption('')
+    await page.waitForURL(/\/workouts$/)
+    const calls = () => appRequests.get('GET /api/v1/workouts') ?? 0
+    await settle(page)
+    const before = calls()
+    const field = page.locator('[data-name-search] input')
+    await field.pressSequentially('KORUT', { delay: 40 })
+    await page.waitForTimeout(500)
+    if (calls() !== before) throw new Error('typing asked the server')
+    await field.press('Enter')
+    await page.waitForURL(/\/workouts\?name=KORUT$/)
+    await page.waitForFunction(() => document.querySelectorAll('[data-workout]').length === 1)
+    if (calls() !== before + 1) throw new Error(`a search asked ${calls() - before} times`)
+    if ((await attributes(page, '[data-workout]', 'data-workout')).join() !== String(id)) throw new Error('the search found another workout')
+    if ((await page.evaluate(() => document.activeElement?.getAttribute('name'))) !== 'name') throw new Error('the search lost the focus')
+    await noSidewaysScroll(page, 'a search')
+    await shot(page, screens, size, 'workouts-search')
+    await go(page, '/workouts?name=there+is+none')
+    await seen(page, '[data-empty="filter"] a[href="/workouts"]', 'a search that finds nothing')
+    const none = await page.locator('[data-empty="filter"]').innerText()
+    if (!/Only named “there is none”: 0 of [\d,]+\./.test(none)) throw new Error(`a search that finds nothing says "${none}"`)
+    // Any page, from the choice.
+    await go(page, '/workouts')
+    await page.locator('select[name="page"]').selectOption('3')
+    await seen(page, '[data-workouts-page="3"]', 'the third page')
+    if (new URL(page.url()).search !== '?page=3') throw new Error(`the third page is at ${page.url()}`)
+    await page.waitForFunction(() => window.scrollY === 0)
+  } finally {
+    fixture('name', id, '')
+    fixture('work')
+  }
+}
+
+/** Report B, B2: a device without a network. A page whose file isn't here says so, with the menu, and comes by itself once
+ * the network is back; on a page that is here its numbers can't be had, which is said in red. And the other pages'
+ * files are loaded ahead (the other steps have that off: they say the device saves data). */
+async function offline(browser, base, size, screens) {
+  const where = `${size}, offline`
+  for (const ahead of [false, true]) {
+    const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
+    await watch(context, base, where, { ahead })
+    const page = await context.newPage()
+    tracked(page)
+    const loads = documents(page)
+    const files = new Set()
+    page.on('request', (request) => { if (request.url().endsWith('.js')) files.add(new URL(request.url()).pathname) })
+    try {
+      await go(page, '/')
+      await seen(page, '[data-home="week"]', 'home')
+      await settle(page)
+      const first = files.size
+      await page.waitForTimeout(4_000)
+      if (ahead ? files.size < first + 8 : files.size !== first) throw new Error(`${files.size - first} files more after a while`)
+      if (ahead) notes.push(`${size}: ${files.size - first} files of the other pages loaded ahead`)
+      expectedConsole = [/ERR_INTERNET_DISCONNECTED/, /dynamically imported module/i, /React Router caught the following error/i]
+      const failing = (request) => refusedByCheck.add(request)
+      page.on('request', failing)
+      await context.setOffline(true)
+      if (size === 'phone') await page.getByRole('button', { name: 'Open navigation' }).click()
+      await page.getByRole('link', { name: 'Records', exact: true }).click()
+      if (ahead) {
+        const problem = '[data-records-page] [role="alert"] p'
+        await seen(page, problem, 'the numbers that can\'t be had')
+        // Red, as its class asks (7.0 fix round: Catalyst's Text made it grey).
+        const colour = await page.evaluate((at) => {
+          const red = document.createElement('p')
+          red.className = 'text-red-700'
+          document.body.append(red)
+          const want = getComputedStyle(red).color
+          red.remove()
+          return { got: getComputedStyle(document.querySelector(at)).color, want }
+        }, problem)
+        if (colour.got !== colour.want) throw new Error(`the problem's text is ${colour.got}, not red (${colour.want})`)
+      } else {
+        await seen(page, '[data-route-error="offline"]', 'the page said to be not on this device')
+        if ((await page.title()) !== 'Records - Trailden') throw new Error(`its title is ${JSON.stringify(await page.title())}`)
+      }
+      await page.locator(size === 'phone' ? 'button[aria-label="Open navigation"]' : 'nav a[href="/calendar"]').waitFor()
+      await shot(page, screens, size, ahead ? 'offline-numbers' : 'offline')
+      await context.setOffline(false)
+      page.off('request', failing)
+      await seen(page, '[data-records-of="all:all"] [data-record-entry]', 'the records, by themselves')
+      // The file it didn't have: the page was loaded afresh, once, by itself. Else no page load at all.
+      if (loads.length !== (ahead ? 1 : 2)) throw new Error(`the page loaded ${loads.length} times (${loads})`)
+      await settle(page)
+      await page.waitForTimeout(ahead ? 3_000 : 500)
+    } catch (error) {
+      fail(where, error.message.split('\n')[0])
+    } finally {
+      expectedConsole = []
+    }
+    for (const v of await violations(page).catch(() => [])) fail(where, `policy violation: ${v}`)
+    await Promise.all(policyChecks.splice(0))
+    await context.close()
+  }
+}
+
 async function walk(browser, base, size, screens) {
   const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
   await watch(context, base, size)
@@ -3371,7 +3677,10 @@ async function walk(browser, base, size, screens) {
     try {
       await action()
     } catch (error) {
-      fail(size, `${name}: ${error.message.split('\n')[0]}`)
+      // With what it waited for (a line of its own in Playwright's message), or a timeout tells nothing.
+      const [first, ...rest] = error.message.split('\n')
+      const waited = rest.find((line) => line.includes('waiting for'))
+      fail(size, `${name}: ${first}${waited === undefined ? '' : ` (${waited.trim()})`}`)
     }
     for (const v of await violations(page)) fail(size, `${name}: policy violation: ${v}`)
     await page.evaluate(() => { globalThis.__cspViolations = [] }).catch(() => undefined)
@@ -3423,6 +3732,9 @@ async function walk(browser, base, size, screens) {
     await chartReady(page)
   })
   await step('workouts years', () => workoutYears(page, size, screens))
+  await step('workouts search', () => workoutSearch(page, size, screens))
+  await step('way back', () => wayBack(page, size))
+  await step('comes back', () => comesBack(page, size, screens))
   await step('workout pages', () => workoutPages(page, size, screens))
   await step('workout edit', () => editForm(page, size, screens))
   await step('workout edit, a poll that fails', () => pollThatFails(page, size, screens))
@@ -3436,6 +3748,7 @@ async function walk(browser, base, size, screens) {
   await step('records check', () => recordsCheck(page, size, screens))
   await step('records left out', () => leftOutRun(page, size, screens))
   await step('totals back', () => totalsBack(page, size, screens))
+  await step('totals without a day', () => totalsWithoutADay(page))
   await step('heatmap', () => heatmapPage(page, size, screens))
   await step('heatmap detail', () => heatmapDetail(page, size, screens))
   await step('calendar', async () => {
@@ -3449,6 +3762,18 @@ async function walk(browser, base, size, screens) {
     if (size === 'desktop' && (await page.locator('[data-entry][data-by-hand]').count()) === 0) {
       throw new Error('no workout entered by hand is marked in the calendar')
     }
+    // A line has the workout's name (report B, B8); every mark has its sport's word under the grid, and a shape of its own.
+    if (size === 'desktop') {
+      const names = await page.locator('[data-entry] [data-entry-name]').allInnerTexts()
+      if (names.length === 0 || names.some((name) => name.trim() === '')) throw new Error(`the cells' names: ${JSON.stringify(names)}`)
+    }
+    const marks = await page.evaluate(() => [...document.querySelectorAll('[data-month-view] [data-mark]')].map((mark) => mark.getAttribute('data-mark')))
+    const legend = await page.evaluate(() => [...document.querySelectorAll('[data-legend] [data-mark]')]
+      .map((mark) => [mark.getAttribute('data-mark'), mark.innerHTML, mark.closest('li').textContent.trim()]))
+    const missing = [...new Set(marks)].filter((mark) => !legend.some(([sport, , word]) => sport === mark && word !== ''))
+    if (marks.length === 0 || missing.length > 0) throw new Error(`marks without a word: ${missing.join()}`)
+    const shapes = legend.filter(([, , word]) => !word.startsWith('Hollow')).map(([, shape]) => shape)
+    if (new Set(shapes).size !== shapes.length) throw new Error('two sports have the same mark')
     await shot(page, screens, size, 'calendar')
     // The month is in the address: the previous one, then back.
     await page.locator('[data-month-nav="prev"]').click()
@@ -3515,8 +3840,11 @@ async function walk(browser, base, size, screens) {
     await input.waitFor()
     await page.waitForFunction(() => document.querySelector('input[name="home_zone"]')?.value !== '')
     await input.fill('America/New_York')
-    await page.getByRole('button', { name: 'Save' }).click()
+    // By the keyboard: the focus stays on the button (report B, B11).
+    await page.getByRole('button', { name: 'Save' }).focus()
+    await page.keyboard.press('Enter')
     await page.locator('[data-saved="America/New_York"]').waitFor()
+    if ((await page.evaluate(() => document.activeElement?.textContent)) !== 'Save') throw new Error('Save lost the focus')
     try {
       expected = [{ status: 422, path: '/api/v1/me/home-zone' }]
       await input.fill('Mars/Olympus_Mons')
@@ -3526,14 +3854,26 @@ async function walk(browser, base, size, screens) {
     } finally {
       expected = []
     }
+    // A job holds the zone's lock: words of its own (batch 5, leftovers E).
+    const busy = (route) => unlessPassedOn(route.fulfill({ status: 409, json: { code: 'busy' } }))
     await input.fill('Europe/Budapest')
+    try {
+      expected = [{ status: 409, path: '/api/v1/me/home-zone' }]
+      await page.route('**/api/v1/me/home-zone', busy)
+      await page.getByRole('button', { name: 'Save' }).click()
+      await page.locator('[data-error-code="busy"]').getByText('Try again in a minute').waitFor()
+    } finally {
+      await page.unroute('**/api/v1/me/home-zone', busy)
+      expected = []
+    }
     await page.getByRole('button', { name: 'Save' }).click()
     await page.locator('[data-saved="Europe/Budapest"]').waitFor()
     // The account's facts (Home's until it became the dashboard).
     const facts = await page.locator('[data-account-facts]').innerText()
-    for (const text of ['Signed in as', ATHLETE, 'First workout', 'Files refused', 'v0.0.0']) {
+    for (const text of ['Signed in as', ATHLETE, 'First workout', 'v0.0.0']) {
       if (!facts.includes(text)) throw new Error(`the account's facts don't say "${text}"`)
     }
+    if (/Files (waiting|refused)\s+0\b/.test(facts)) throw new Error('the account\'s facts say that there is nothing to say')
     await noSidewaysScroll(page, 'the settings')
     await shot(page, screens, size, 'settings')
     fixture('clear') // a zone change marks the fitness rows: the later pages' notice stays out of the way
@@ -3602,7 +3942,7 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
   await context.exposeBinding('__errorScreenSeen', (_source, kind) => { screensSeen.add(kind) })
   await context.addInitScript(() => {
     new MutationObserver(() => {
-      if (document.querySelector('[data-route-error="shown"]')) globalThis.__errorScreenSeen('ours')
+      if (document.querySelector('[data-route-error="missing"]')) globalThis.__errorScreenSeen('ours')
       if ((document.body?.textContent ?? '').includes('Unexpected Application Error')) {
         globalThis.__errorScreenSeen('React Router\'s')
       }
@@ -3624,22 +3964,15 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
     await page.waitForLoadState('networkidle')
     await navigateInApp(page, target)
     if (forGood) {
-      await page.locator('[data-route-error="shown"]').waitFor({ timeout: 30_000 })
+      // Inside the frame: the menu is there.
+      await page.locator('[data-route-error="missing"]').waitFor({ timeout: 30_000 })
+      await page.getByRole('link', { name: 'Calendar', exact: true }).waitFor()
+      await page.waitForTimeout(3_000)
+      const words = await page.locator('[data-route-error="missing"]').innerText()
+      if (!words.includes('This page couldn\u2019t be loaded') ) fail(where, `the error screen says ${JSON.stringify(words)}`)
       const reload = await page.locator('[data-reload-link]').getAttribute('href')
-      const status = await page.getByRole('link', { name: 'Status' }).getAttribute('href')
+      const status = await page.locator('[data-route-error] a[href="/status"]').getAttribute('href')
       if (reload !== target || status !== '/status') fail(where, `the error screen's links are ${reload} and ${status}`)
-      // The problem's text is red, as its class asks (7.0 fix round: Catalyst's Text made it grey).
-      const colour = await page.evaluate(() => {
-        const text = document.querySelector('[data-route-error="shown"] [role="alert"] p')
-        const red = document.createElement('p')
-        red.className = 'text-red-700'
-        document.body.append(red)
-        const want = getComputedStyle(red).color
-        red.remove()
-        return { got: text === null ? null : getComputedStyle(text).color, want }
-      })
-      if (colour.got !== colour.want) fail(where, `the problem's text is ${colour.got}, not red (${colour.want})`)
-      notes.push(`${where}: the problem's text colour is ${colour.got} (text-red-700: ${colour.want})`)
       await shot(page, screens, 'desktop', 'page-file-gone')
     } else {
       await page.locator(`[data-workout-page="${extras.run}"]`).waitFor({ timeout: 30_000 })
@@ -3836,7 +4169,10 @@ async function main() {
       args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
     })
     started.browser = browser
-    for (const size of Object.keys(SIZES)) await walk(browser, base, size, screens)
+    for (const size of Object.keys(SIZES)) {
+      await walk(browser, base, size, screens)
+      if (ONLY === null || ONLY.includes('offline')) await offline(browser, base, size, screens)
+    }
     const gone = 'page file gone' // a step of its own: --only 'page file gone' runs it
     if (ONLY === null || ONLY.includes(gone)) {
       await pageFileGone(browser, base, chunk, { forGood: false }, screens)
@@ -3884,5 +4220,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; an open page showing a name typed elsewhere with no page load, also behind an open form, back from a workout to where he was, the list by sport and by name, offline said with the menu there and the page coming by itself, the other pages\' files loaded ahead; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
 }

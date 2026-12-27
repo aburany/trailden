@@ -1,9 +1,10 @@
 // The heatmap's address and poll (step 7c, phase C): the year and the sport in the address, nothing else read from
 // it; asked again only while a line is pending.
 import { describe, expect, it } from 'vitest'
-import { POLL_STALLED_MS } from './freshness'
+import { BIG, POLL_STALLED_MS } from './freshness'
 import {
-  ALL_YEARS, HEATMAP_POLL_MS, detailBody, detailIsFor, heatmapCall, heatmapHref, heatmapPollInterval, viewOf, yearsOf,
+  ALL_YEARS, HEATMAP_ALL_POLL_MS, HEATMAP_POLL_MS, detailBody, detailIsFor, heatmapCall, heatmapHref, heatmapPollInterval, heatmapQuery,
+  viewOf, yearsOf,
   type Heatmap, type HeatmapDetail,
 } from './heatmap'
 
@@ -54,10 +55,16 @@ describe('the heatmap\'s poll', () => {
   it('asks again only while a line of the year is pending, every half minute: never when one is missing', () => {
     expect(HEATMAP_POLL_MS).toBe(POLL_STALLED_MS)
     expect(POLL_STALLED_MS).toBe(30_000)
-    expect(heatmapPollInterval(answer(true))).toBe(POLL_STALLED_MS)
-    expect(heatmapPollInterval(answer(false, true))).toBe(false)
-    expect(heatmapPollInterval(answer(false))).toBe(false)
-    expect(heatmapPollInterval(undefined)).toBe(false)
+    expect(heatmapPollInterval(answer(true), 2026)).toBe(POLL_STALLED_MS)
+    expect(heatmapPollInterval(answer(false, true), 2026)).toBe(false)
+    expect(heatmapPollInterval(answer(false), 'all')).toBe(false)
+    expect(heatmapPollInterval(undefined, 2026)).toBe(false)
+  })
+  it('asks for all years only every five minutes', () => {
+    expect(HEATMAP_ALL_POLL_MS).toBe(300_000)
+    expect(heatmapPollInterval(answer(true), 'all')).toBe(HEATMAP_ALL_POLL_MS)
+    expect(heatmapQuery('all').meta).toEqual({ [BIG]: true }) // the frame leaves it out while something is pending
+    expect(heatmapQuery(2026).meta).toEqual({ [BIG]: false })
   })
 })
 

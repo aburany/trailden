@@ -166,6 +166,32 @@
               "title": "Year"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "sport",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sport"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "schema": {
+              "default": "",
+              "maxLength": 100,
+              "title": "Name",
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -210,7 +236,7 @@
             }
           }
         },
-        "description": "The list from ``offset`` on, newest first: every year, or the workouts whose local day is in ``year``\n(1900 to 9998). ``total`` is how many the whole list holds, ``years`` which years have workouts.",
+        "description": "The list from ``offset`` on, newest first: every year, or the workouts whose local day is in ``year``\n(1900 to 9998); of one ``sport``; with a name that holds every word of ``name``, whatever its case and\naccents. ``total`` is how many that list holds; ``years`` and ``sports`` which ones have workouts.",
         "tags": [
           "workouts"
         ]
@@ -2881,6 +2907,27 @@
             },
             "title": "Years",
             "type": "array"
+          },
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "sports": {
+            "items": {
+              "$ref": "#/components/schemas/Sport"
+            },
+            "title": "Sports",
+            "type": "array"
           }
         },
         "required": [
@@ -2890,7 +2937,10 @@
           "next_offset",
           "year",
           "total",
-          "years"
+          "years",
+          "sport",
+          "name",
+          "sports"
         ],
         "title": "WorkoutPage",
         "type": "object"
@@ -3891,13 +3941,18 @@
           "outdated": {
             "title": "Outdated",
             "type": "boolean"
+          },
+          "changed": {
+            "title": "Changed",
+            "type": "string"
           }
         },
         "required": [
           "pending",
           "stalled",
           "why",
-          "outdated"
+          "outdated",
+          "changed"
         ],
         "title": "Freshness",
         "type": "object"

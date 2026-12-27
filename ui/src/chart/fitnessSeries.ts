@@ -15,25 +15,66 @@ export function modelSettledFrom(settled: { fitness: Day | null; form: Day | nul
   return settled.fitness === null ? null : addDays(settled.fitness, 1)
 }
 
-/** A point of a time axis: midnight UTC of the day (ms) and the value (null: a gap). */
+/** A point of a time axis: a time (ms; midnight UTC of a day) and the value (null: a gap). */
 export type Pair = [number, number | null]
 
-export function pairs(days: Day[], values: (number | null)[]): Pair[] {
-  return days.map((day, i) => [dayToUtcMs(day), values[i] ?? null])
+type Values = (number | null)[]
+type Lines = { fitness: Values; fatigue: Values; form: Values; usual: Values | null }
+
+/** The points of the chart's lines: one a day, or one a week (its average) when there are more days than pixels. */
+export type Points = Lines & {
+  xs: number[] // where each is on the time axis
+  first: Day[] // the first day of each
+  last: Day[] // the last one: the same day, or the end of its week
+  settled: number // the first point whose numbers have settled; as many as there are: none has
 }
 
-/** A line split at the day its numbers are settled from (null: not settled on any day of the answer, so all of
- * it is still building up). */
-export function splitSettled(days: Day[], values: (number | null)[], settledFrom: Day | null): {
-  building: Pair[]
-  settled: Pair[]
-} {
-  const all = pairs(days, values)
-  if (settledFrom === null) return { building: all, settled: [] }
-  const from = dayToUtcMs(settledFrom)
-  const firstSettled = all.findIndex(([x]) => x >= from)
-  if (firstSettled === -1) return { building: all, settled: [] }
-  return { building: all.slice(0, firstSettled + (firstSettled > 0 ? 1 : 0)), settled: all.slice(firstSettled) }
+/** More days than this to a pixel can't be told apart: fatigue goes up and down every week, and years of it were one red
+ * band over the fitness (report B, B9). The weeks' averages are drawn then. */
+export const DAYS_PER_PIXEL = 1
+
+export function isWeekly(days: number, zoom: { start: number; end: number }, width: number): boolean {
+  return width > 0 && (days * (zoom.end - zoom.start)) / 100 > DAYS_PER_PIXEL * width
+}
+
+const DAY_MS = 86_400_000
+/** The week of a day (Monday first), as a number: 1 January 1970 was a Thursday. */
+const weekOf = (ms: number): number => Math.floor((ms / DAY_MS + 3) / 7)
+
+function mean(values: Values): number | null {
+  const found = values.filter((value) => value !== null)
+  return found.length === 0 ? null : found.reduce((sum, value) => sum + value, 0) / found.length
+}
+
+/** The points to draw. `settledFrom`: a week in which the numbers settle is two points, so no average mixes a number to
+ * trust with one that isn't. A week's point stands in its middle; a day without a number counts in no average. */
+export function pointsOf(days: Day[], lines: Lines, settledFrom: Day | null, weekly: boolean): Points {
+  const xs = days.map(dayToUtcMs)
+  const from = settledFrom === null ? Infinity : dayToUtcMs(settledFrom)
+  const starts = days.map((_, i) => i).filter((i) => i === 0 || !weekly || weekOf(xs[i]) !== weekOf(xs[i - 1])
+    || (xs[i] >= from && xs[i - 1] < from))
+  const parts = starts.map((start, n) => [start, starts[n + 1] ?? days.length] as const)
+  const each = (values: Values): Values => parts.map(([a, b]) => mean(days.slice(a, b).map((_, i) => values[a + i] ?? null)))
+  const settled = parts.findIndex(([a]) => xs[a] >= from)
+  return {
+    xs: parts.map(([a, b]) => (xs[a] + xs[b - 1]) / 2),
+    first: parts.map(([a]) => days[a]),
+    last: parts.map(([, b]) => days[b - 1]),
+    settled: settled === -1 ? parts.length : settled,
+    fitness: each(lines.fitness), fatigue: each(lines.fatigue), form: each(lines.form),
+    usual: lines.usual === null ? null : each(lines.usual),
+  }
+}
+
+export function pairs(xs: number[], values: Values): Pair[] {
+  return xs.map((x, i) => [x, values[i] ?? null])
+}
+
+/** A line split at its first settled point (`settled`; as many as there are points: all of it is still building up). The
+ * faint part ends on that point, so the two meet. */
+export function splitSettled(xs: number[], values: Values, settled: number): { building: Pair[]; settled: Pair[] } {
+  const all = pairs(xs, values)
+  return { building: settled === 0 ? [] : all.slice(0, settled + 1), settled: all.slice(settled) }
 }
 
 /** The days still building up, as the page says them: from the answer's first day up to (not including) the

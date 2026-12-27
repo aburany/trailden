@@ -49,13 +49,16 @@ def workout_of(found: activities_read.Workout) -> Workout:
 @router.get("/workouts", operation_id="workouts", response=responses(WorkoutPage, 422))
 def workouts(request: HttpRequest, offset: Annotated[int, Field(ge=0, le=OFFSET_MAX)] = 0,
              limit: Annotated[int, Field(ge=1, le=activities_read.PAGE_MAX)] = activities_read.PAGE_DEFAULT,
-             year: Annotated[int, Field(ge=YEAR_MIN, le=YEAR_MAX)] | None = None) -> WorkoutPage:
+             year: Annotated[int, Field(ge=YEAR_MIN, le=YEAR_MAX)] | None = None, sport: Sport | None = None,
+             name: Annotated[str, Field(max_length=activities_read.SEARCH_MAX)] = "") -> WorkoutPage:
     """The list from ``offset`` on, newest first: every year, or the workouts whose local day is in ``year``
-    (1900 to 9998). ``total`` is how many the whole list holds, ``years`` which years have workouts."""
-    found = activities_read.page(athlete(request), offset, limit, year)
+    (1900 to 9998); of one ``sport``; with a name that holds every word of ``name``, whatever its case and
+    accents. ``total`` is how many that list holds; ``years`` and ``sports`` which ones have workouts."""
+    found = activities_read.page(athlete(request), offset, limit, year, sport, name)
     return WorkoutPage(items=[workout_of(w) for w in found.items], offset=found.offset, limit=found.limit,
                        next_offset=found.next_offset, year=found.year, total=found.total,
-                       years=list(found.years))
+                       years=list(found.years), sport=sport, name=found.name,
+                       sports=[Sport(family) for family in found.sports])
 
 
 def _month_text(year: int, month: int) -> str:

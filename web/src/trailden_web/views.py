@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
 from django.conf import settings
@@ -40,6 +40,7 @@ from trailden_web.report import (
     update_card,
 )
 from trailden_web.status import collect_status, read_release
+from trailden_web.training import days
 
 LOGGER = logging.getLogger("trailden_web.health")
 REQUESTED = {"check", "update"}  # the two words the status page takes back from its own redirect
@@ -107,6 +108,14 @@ def app_shell(request: HttpRequest, rest: str = "") -> HttpResponseBase:
     return use_app_policy(response)
 
 
+def _home_zone(request: HttpRequest) -> tzinfo:
+    """The home zone of the one who looks; UTC when the database can't say (the page is made for that day)."""
+    try:
+        return days.home_zone_of(athlete_of(request))
+    except DatabaseError:
+        return UTC
+
+
 @never_cache
 @require_GET
 def status(request: HttpRequest) -> HttpResponse:
@@ -114,7 +123,7 @@ def status(request: HttpRequest) -> HttpResponse:
     current = collect_status()
     asked = request.GET.get("requested", "")
     return render(request, "status.html", {
-        "rows": page_rows(current),
+        "rows": page_rows(current, _home_zone(request)),
         "report": build_report(current),
         "all_ok": not problems(current),
         "card": update_card(current),

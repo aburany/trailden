@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Weight } from '../api/weight'
-import { changeText, kilogramAxis, kilograms, rangeKey, shown, typedKilograms } from './weightText'
+import { changeText, kilogramAxis, kilograms, rangeKey, shown, sinceText, typedKilograms } from './weightText'
 
 const DATA: Weight = {
   today: '2026-12-20', days: ['2025-10-01', '2026-11-01', '2026-11-02', '2026-12-19'], kilograms: [75, 72.4, 72, 71.25],
@@ -10,10 +10,11 @@ const DATA: Weight = {
 
 describe('the words of the page "Weight"', () => {
   it('says a change as more or less, never as good or bad', () => {
-    expect(changeText({ since: '2026-11-22', kilograms: -1.49 })).toBe('1.5 kg less than on Sun 22 Nov 2026')
-    expect(changeText({ since: '2026-11-22', kilograms: 0.4 })).toBe('0.4 kg more than on Sun 22 Nov 2026')
-    expect(changeText({ since: '2026-11-22', kilograms: -0.04 })).toBe('The same as on Sun 22 Nov 2026')
+    expect(changeText({ since: '2026-11-22', kilograms: -1.49 })).toBe('1.5 kg less, smoothed')
+    expect(changeText({ since: '2026-11-22', kilograms: 0.4 })).toBe('0.4 kg more, smoothed')
+    expect(changeText({ since: '2026-11-22', kilograms: -0.04 })).toBe('The same, smoothed')
     expect(changeText(null)).toBe('No weight around then')
+    expect([sinceText({ since: '2026-11-22', kilograms: 0.4 }), sinceText(null)]).toEqual(['since Sun 22 Nov 2026', null])
     expect(kilograms(71)).toBe('71.0 kg')
   })
 

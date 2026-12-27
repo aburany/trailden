@@ -83,6 +83,10 @@ def test_paging(history: History) -> None:
     for offset, limit in ((-1, 3), (0, 0), (0, activities_read.PAGE_MAX + 1), (True, 3)):
         with pytest.raises(ValueError, match="whole number"):
             activities_read.page(history.athlete, offset, limit)
+    with pytest.raises(ValueError, match="families"):
+        activities_read.page(history.athlete, sport="dance")
+    with pytest.raises(ValueError, match="characters"):
+        activities_read.page(history.athlete, name="x" * (activities_read.SEARCH_MAX + 1))
 
 
 @pytest.mark.django_db
@@ -91,16 +95,19 @@ def test_a_page_is_one_query_for_the_workouts_whatever_its_size(
         history: History, django_assert_num_queries: DjangoAssertNumQueries, size: int) -> None:
     """Measured by the review: read naively, a page of 50 was 101 queries. Here: the home zone, and one query
     that reads the workouts with their edit, load and best efforts joined."""
-    with django_assert_num_queries(3) as context:  # and the years with their counts (page fixes, S5)
+    # And the sports, and the years with their counts (page fixes, S5).
+    with django_assert_num_queries(4) as context:
         found = activities_read.page(history.athlete, 0, size)
     assert len(found.items) == size
-    counted, listed = [q["sql"] for q in context.captured_queries if '"training_activity"' in q["sql"]]
+    counted, sports, listed = [q["sql"] for q in context.captured_queries
+                               if '"training_activity"' in q["sql"]]
     assert "GROUP BY" in counted
     assert "JOIN" not in counted
+    assert "DISTINCT" in sports
     assert '"training_besteffort"' in listed
     assert '"training_activityload"' in listed
     assert '"data"' not in listed.split("FROM")[0]  # the engine's jsonb is not read
-    with django_assert_num_queries(3):  # one year: the same three
+    with django_assert_num_queries(4):  # one year: the same four
         activities_read.page(history.athlete, 0, size, year=2026)
 
 

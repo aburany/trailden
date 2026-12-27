@@ -13,7 +13,7 @@ import {
   TrophyIcon,
 } from '@heroicons/react/20/solid'
 import { useQueryClient } from '@tanstack/react-query'
-import { Suspense, useEffect } from 'react'
+import { Suspense, useEffect, useLayoutEffect } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { FRESHNESS } from '../api/freshness'
 import { Navbar, NavbarSection, NavbarSpacer } from '../catalyst/navbar'
@@ -30,6 +30,8 @@ import {
 import { SidebarLayout } from '../catalyst/sidebar-layout'
 import { FreshnessNotice } from './FreshnessNotice'
 import { PAGES } from './nav'
+import { titleOf } from './titles'
+import { land } from './trail'
 
 const ICONS: Record<string, typeof HomeIcon> = {
   '/': HomeIcon,
@@ -48,7 +50,7 @@ function isCurrent(path: string, current: string): boolean {
 }
 
 export function Frame() {
-  const { pathname } = useLocation()
+  const { pathname, key } = useLocation()
   const client = useQueryClient()
   // A page change asks for the freshness again when its answer is older than its staleTime (api/freshness.ts):
   // a state that started while the pages were open shows, without a poll while nothing is pending.
@@ -56,6 +58,11 @@ export function Frame() {
     // cancelRefetch false: a call already under way (the first one, as the page starts) is the answer.
     void client.refetchQueries({ queryKey: FRESHNESS, stale: true }, { cancelRefetch: false })
   }, [client, pathname])
+  // Before the page's own effects: a page that says its title itself (useTitle) has the last word.
+  useLayoutEffect(() => {
+    document.title = titleOf(pathname)
+  }, [pathname])
+  useLayoutEffect(() => land(), [key])
   const sidebar = (
     <Sidebar>
       <SidebarHeader>

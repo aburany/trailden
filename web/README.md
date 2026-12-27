@@ -234,13 +234,12 @@ Other things the settings do:
 ## Status page and report
 
 `GET /status` (behind the login like everything but `/healthz`, linked from the app's menu) is plain
-server-rendered HTML, no JavaScript. It shows:
+server-rendered HTML, no JavaScript. The link back to Home is on top. It shows:
 
 | Line | Meaning |
 |---|---|
-| Version | the installed package version (`trailden-web`) |
 | Release | the tag in `TRAILDEN_RELEASE_FILE`. Only `vN.N.N` on one line counts; anything else, a missing file or a file over 64 bytes shows "unknown" |
-| Time now (UTC) | to the minute |
+| Time now | to the minute, on the clock of the athlete's home zone (UTC when it can't be read; the report below stays in UTC) |
 | Database | answers `SELECT 1` |
 | Migrations not applied | Django's migration plan, Procrastinate's included |
 | Worker last seen | minutes since the heartbeat job last ran, or "never". More than 5 minutes is a problem |
@@ -250,14 +249,17 @@ server-rendered HTML, no JavaScript. It shows:
 | Tunnel (web address) | `running`, `not running`, `not set up` or `unknown`: whether the `trailden-tunnel` service is up. It is read with `systemctl show -p LoadState -p ActiveState trailden-tunnel.service` (fixed arguments, 3 s limit, a clean environment; any failure is `unknown`). `LoadState` is needed to tell "not set up" from "not running": systemd calls a missing unit `inactive` too. "Running" is not "Cloudflare accepted it". `not running` is a problem; `not set up` and `unknown` are not |
 
 | Last backup | how long ago the last `ops/backup.sh` ran and how it ended, e.g. `5 h ago (ok)`; `never` is a problem, so is a failed one or one older than 36 hours |
-| Backups kept | how many dumps are in `TRAILDEN_DATA_DIR/backups` and in the manifest (only names of exactly the shape `backup.sh` writes are counted; none is shown). None is a problem |
+| Backups kept (only when that is a problem) | how many dumps are in `TRAILDEN_DATA_DIR/backups` and in the manifest (only names of exactly the shape `backup.sh` writes are counted; none is shown). None is a problem |
 | Last restore test | `3 d ago (ok)`. `never` is not a problem (the first one runs on the first of the month); a failed one, or one older than 45 days, is |
 | Weights from Withings, What the last fetch of weights did | `off`, `never` or `12 min ago (ok)`, and what it counted (never a weight). No good fetch for a day while connected is a problem |
+
+The last column says `ok` or `check`, and nothing beside a value that is `unknown`: nobody could read it. The package's
+version is in the report only.
 
 Below the table is the **Updates** box: the release running, the newest release the last check found, when that check ran, how
 the last update ended (in words), and two buttons. See "Update buttons" below.
 
-Under that is a **report for pasting** in a `<pre>`. The same text comes from
+Under that is a **report for pasting** in a `<pre>`, folded shut (`<details>`). The same text comes from
 `trailden-web status-report` (on the NAS: `ops/manage.sh status-report`), which still prints every field when
 the database is down, so it works when the page can't (the login check answers 503 first then). It also runs
 without Django's system checks, so a missing or broken build of the pages (the check `trailden_web.E001`,
@@ -517,9 +519,9 @@ argument. A test sets it with the `clock_at` fixture.
 | `PUT /api/v1/garmin-sync` (`set_garmin_sync`) | on or off: takes `{"enabled": true}`; answers as the GET does. 409 `sync_taken`: another athlete has it on |
 | `POST /api/v1/garmin-sync/run` (`run_garmin_sync`) | "Sync now": saves a job, answers as the GET does. 409 `sync_off`, `sync_running`, `sync_waiting` (Garmin is left alone until `hold_until`), `sync_too_soon` (within five minutes of the last run) |
 | `POST /api/v1/thresholds/dismiss` (`dismiss_threshold`) | "Not now": takes `{"offers": .., "dismiss": {..}}`; 204 |
-| `GET /api/v1/workouts?offset=&limit=&year=` (`workouts`) | one page of the list, newest first: `items` (each a `Workout`, below), `offset`, `limit`, `next_offset` (null on the last page), and (page fixes, S5) `year` (the year asked for; null: every year), `total` (the workouts listed on all the pages) and `years` (every year with workouts, newest first, whatever year was asked for). `activities_read.page` as it is. `year` 1900 to 9998: the workouts whose local day is in it. `offset` 0 to 1,000,000, `limit` 1 to 200 (default 50); anything else is a 422 on that query field |
+| `GET /api/v1/workouts?offset=&limit=&year=&sport=&name=` (`workouts`) | one page of the list, newest first: `items` (each a `Workout`, below), `offset`, `limit`, `next_offset` (null on the last page), and (page fixes, S5) `year` (the year asked for; null: every year), `total` (the workouts listed on all the pages) and `years` (every year with workouts, newest first, whatever year was asked for). `activities_read.page` as it is. `year` 1900 to 9998: the workouts whose local day is in it. `offset` 0 to 1,000,000, `limit` 1 to 200 (default 50); anything else is a 422 on that query field. **`sport`** (one of the sport families; the one shown, so his own correction counts) and **`name`** (at most 100 characters) list only those; the answer gives both back, and `sports`, every sport with workouts. A name is found when each word of `name` is in his own name for the workout or in its source's, in any order, no matter the case or the accents (`names.holds_words`); a workout without a name isn't found by the sport's name the page shows. The words are compared in Python (two queries for all the names, 13 ms with five years of workouts), and never logged |
 | `GET /api/v1/calendar?month=YYYY-MM` (`calendar`) | a month as six weeks, built by the server: `month` (the month answered), `today` (the athlete's), `prev` and `next` (`"2026-10"`; null past 1900 and 9998), `weeks` (six: `start`, its Monday; `days`, Monday to Sunday, each `day`, `in_month` and its `workouts`; `totals`). Without `month`: the month of the athlete's today. A month that isn't one: 422 `string_pattern_mismatch`; a year outside 1900 to 9998: 422 `month_refused` |
-| `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` (below) |
+| `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` and `changed` (below) |
 | `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `records_choice` (his word on its records: `none`, `fine` or `left_out`; swim records fix, part 2), `as_recorded` (the file's own summary), `source_name` (the title it came with, "" without one: what an empty name of his gives), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
 | `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`, `missing`: below), `outdated`, `indoor` (null without a row), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
 | `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does (worked out again when the sport or the RPE changed). `name` at most 300 characters, one line: no control character (Cc), line or paragraph separator (Zl, Zp) or bidi control, anywhere (`string_pattern_mismatch`); stored without white space at its ends, `""` when nothing in it shows; `sport_override` from `Sport`; `rpe` a JSON number (strict: not `true`, not `"7"`, `float_type`) above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; the athlete's lock not free within a few seconds: 409 `busy`; streams gone or broken: 409 `streams_missing` or `streams_unreadable`; its file's row gone: 409 `no_source`; any other storage failure: 500 (logged with its code) |
@@ -838,12 +840,25 @@ zone, the workouts), three with the login's.
 | `outdated` | rows of another engine version or other settings, or a workout without best efforts: the next update's recompute works them out. The records' and the fitness readers' `outdated` together. So a workout without best efforts is pending in a list (no numbers) while this says outdated. A missing or stale route line when no recompute waits or runs (step 7b) |
 | `stalled` | pending, and nothing is working on it. `why`: `worker_silent` (the worker's heartbeat is older than the status page's 5 minutes, or never seen), `no_job` (no job of **this athlete** waits or runs: `todo`, or `doing` in a worker that is there, its arguments' `athlete_id`), with `job_failed` when one of theirs failed |
 
+**`changed`: has anything he sees changed?** (`training/changes_read.py`) 16 hexadecimal digits that differ once something
+has: a workout that came or went, a name, a load, a record, a weight, a threshold, his home zone, a day that began, older maths. An
+open page compares it with the last one and asks for its data again when it differs (`ui/README.md`). It is a hash of the
+sum of the rows' `xmin` (the transaction that wrote each row, which PostgreSQL keeps anyway), a sum for each table, in one
+query: no column to keep up, no migration, and a write by hand in the database counts too. It says nothing about him, and
+nothing of it is stored or logged. 2.6 ms with a year of workouts, 6 ms with five.
+
+- **What can change without moving it**, on purpose (`NOT_SEEN` gives each table's reason; a test holds the two lists to the
+  models, so a new table must be put in one): the daily fitness rows (their job shows as `pending`, and its end makes
+  the pages ask), the state of the Garmin and Withings syncs (Settings ask for that themselves), and what a new release of
+  the app would say differently.
+- **What moves it for nothing:** a row written again with the same values. The page asks once too often, and shows the same.
+
 The job table and the heartbeat belong to no athlete (the scope scan exempts them by name): a job counts only when
 its arguments name this athlete, so another athlete's job, or the heartbeat's own, never makes this one look alive
 (`test_training_freshness_read.py`). The pages ask it from the frame: every 5 seconds while something is pending
-(every 30 seconds while it is stalled: nothing works on it, so it changes in minutes), else at a page change or a
-window focus when the last answer is older than 30 seconds; when a pending state clears, they ask for their data
-again. Those asks are polls: an unreachable server never reloads the page for one (`ui/README.md`).
+(every 30 seconds while it is stalled: nothing works on it, so it changes in minutes), else once a minute, each time
+the window comes back, and at a page change when the last answer is older than 30 seconds; never while the page is
+hidden. When a pending state clears, or `changed` differs, they ask for their data again. Those asks are polls: an unreachable server never reloads the page for one (`ui/README.md`).
 
 **The route lines in it** (step 7b). After the first update with route lines, every workout lacks its line for
 minutes (the recompute reads every file again), and the pages must say so. A workout whose route row is missing or
@@ -2667,6 +2682,11 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   (the grid, the week totals and how they compare with the records' totals), `training/test_training_freshness_read.py`
   (the four states, the athlete scoping of "stalled", agreement with the records' and the fitness readers'
   freshness, one query), and `between` and the half-made pending workout in `test_training_activities_read.py`.
+- Batch 5, the pages: `training/test_training_changes_read.py` (`changed`: every kind of write moves it, for him alone, also
+  one in plain SQL; every table is in one of the two lists; one query), the list by sport and by name (case, accents,
+  his own and the source's name, both athletes, the bounds, the query counts: `test_api_workouts.py`,
+  `training/test_training_activities_read.py`), and the status page's own rows (`test_status_report.py`,
+  `test_web_status.py`).
 - Page fixes: a year of the list and its bounds, across a New Year and a change of the home zone (`test_api_workouts.py`,
   `training/test_training_activities_read.py`); the totals paged back (`training/test_api_records.py`,
   `training/test_training_records_page.py`); the title a workout came with and what an empty rating gives

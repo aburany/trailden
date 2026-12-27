@@ -1,8 +1,9 @@
 """What the pages read of the workouts themselves (step 7 makes the pages): plain functions, no views.
 
 - ``overview(athlete)``: how many workouts, the first and the last workout's day, files waiting or refused.
-- ``page(athlete, offset=0, limit=50, year=None)``: one page of the list, newest first, of every year or of
-  one (its local days), with how many workouts the list holds and which years have some (page fixes, S5).
+- ``page(athlete, offset=0, limit=50, year=None, sport=None, name="")``: one page of the list, newest first,
+  of every year or of one (its local days), of every sport or one, and of the workouts with a name that holds
+  the words; with how many workouts that list holds, and which years and sports there are.
 - ``between(athlete, first, last)``: the workouts whose local day is from ``first`` to ``last`` (the
   calendar's six weeks: ``calendar_read``), at most ``RANGE_MAX_DAYS`` days.
 - ``month(athlete, year, month)``: the workouts whose local day is in one calendar month (``between`` of its
@@ -36,8 +37,10 @@ Three things are decided here once, so no page decides them again (design review
   said (its elapsed and moving time, either may be missing; its distance; its climbing; its rating).
 
 A list is read in one query (the activity with its edit, load and best efforts, joined), plus the home zone:
-two queries for any size of month or range (one when the caller has the home zone already), and three for a
-page (the years with their counts). Nothing here writes, and nothing is logged.
+two queries for any size of month or range (one when the caller has the home zone already), and four for a
+page (the years with their counts, the sports); one more for a sport (its count) or for a name (which
+workouts have it: the names are compared here, not in the database, which can't leave accents out without an
+extension). Nothing here writes, and nothing is logged.
 """
 
 from __future__ import annotations
@@ -62,11 +65,12 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import ExtractDay, ExtractMonth, ExtractYear, Length
+from django.db.models.functions import Coalesce, ExtractDay, ExtractMonth, ExtractYear, Length, NullIf
 
 from trailden_engine.days import local_day
+from trailden_engine.load.codes import FAMILIES
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, processing, recompute
+from trailden_web.training import days, names, processing, recompute
 from trailden_web.training.codes import ConnectionKind, RawFileStatus
 from trailden_web.training.models import (
     Activity,
@@ -79,6 +83,7 @@ from trailden_web.training.models import (
 
 PAGE_DEFAULT = 50
 PAGE_MAX = 200
+SEARCH_MAX = 100  # the longest text the names are searched for
 # A workout's local day is at most 14 hours from its UTC start (``trailden_engine.days``): a month's rows are
 # read with two days to spare at each end, then kept by their local day.
 MARGIN = timedelta(days=2)
@@ -124,8 +129,11 @@ class WorkoutPage:
     limit: int
     next_offset: int | None  # the offset of the next page; None: this is the last one
     year: int | None  # the year asked for; None: every year
-    total: int  # how many workouts the whole list holds (of that year, or of every year)
+    total: int  # how many workouts the whole list holds (of that year, sport and name)
     years: tuple[int, ...]  # the years that have workouts (by local day), newest first, whatever was asked
+    sport: str | None = None  # the sport asked for; None: every sport
+    name: str = ""  # the words asked for; "": every workout
+    sports: tuple[str, ...] = ()  # the sports there are workouts of, whatever was asked
 
 
 @dataclass(frozen=True)
@@ -198,13 +206,29 @@ class Overview:
 def source_name(athlete_id: int) -> Subquery:
     """The source's name a workout shows when Ákos gave it none (the module's text), as a column of the
     activity's own query."""
-    names = (SourceRecord.objects.filter(Q(raw_file__source__activity=OuterRef("pk"))
-                                         | Q(activity=OuterRef("pk")), athlete_id=athlete_id)
-             .exclude(name="")
-             .order_by(Case(When(connection__kind=ConnectionKind.STRAVA_ARCHIVE.value, then=Value(0)),
-                            default=Value(1), output_field=IntegerField()),
-                       Length("source_id"), "source_id", "id").values("name")[:1])
-    return Subquery(names)
+    names = _given_names(athlete_id).filter(Q(raw_file__source__activity=OuterRef("pk"))
+                                            | Q(activity=OuterRef("pk")))
+    return Subquery(names.values("name")[:1])
+
+
+def _given_names(athlete_id: int) -> QuerySet[SourceRecord]:
+    """The source records with a name, the one a workout shows first."""
+    return (SourceRecord.objects.of(athlete_id).exclude(name="")
+            .order_by(Case(When(connection__kind=ConnectionKind.STRAVA_ARCHIVE.value, then=Value(0)),
+                           default=Value(1), output_field=IntegerField()),
+                      Length("source_id"), "source_id", "id"))
+
+
+def _source_names(athlete_id: int) -> dict[int, str]:
+    """``source_name`` of every workout that has one, in one read of the records: a search looks at them all,
+    and the column's subquery reads the records once for each workout (170 ms with five years of them)."""
+    found: dict[int, str] = {}
+    for own, by_file, name in _given_names(athlete_id).values_list(
+            "activity_id", "raw_file__source__activity_id", "name"):
+        for activity_id in (own, by_file):
+            if activity_id is not None:
+                found.setdefault(activity_id, name)
+    return found
 
 
 def _rows(athlete_id: int) -> QuerySet[Activity]:
@@ -297,10 +321,18 @@ def _of_year(year: int, years: _Years) -> Q:
             | Q(pk__in=years.near.get(year, [])))
 
 
-def page(athlete: Athlete | int, offset: int = 0, limit: int = PAGE_DEFAULT,
-         year: int | None = None) -> WorkoutPage:
+def _shown_sport() -> Coalesce:
+    """The sport a workout shows, as ``_workout`` decides it (the module's text)."""
+    return Coalesce("best_efforts__family", "load__family", NullIf("edit__sport_override", Value("")),
+                    "family")
+
+
+def page(athlete: Athlete | int, offset: int = 0, limit: int = PAGE_DEFAULT, year: int | None = None,
+         sport: str | None = None, name: str = "") -> WorkoutPage:
     """The workouts from ``offset`` on (0: the newest), at most ``limit`` (1 to ``PAGE_MAX``), newest first:
-    every year's, or the ones whose local day is in ``year`` (one of ``YEARS``)."""
+    every year's, or the ones whose local day is in ``year`` (one of ``YEARS``); of one ``sport`` (a family);
+    with a name (his own or the source's, also while his own hides it) that holds every word of ``name``
+    (``names.holds_words``)."""
     athlete_id = _athlete_id(athlete)
     if type(offset) is not int or offset < 0:
         raise ValueError("an offset is a whole number from 0")
@@ -308,15 +340,32 @@ def page(athlete: Athlete | int, offset: int = 0, limit: int = PAGE_DEFAULT,
         raise ValueError(f"a limit is a whole number from 1 to {PAGE_MAX}")
     if year is not None and (type(year) is not int or not YEARS[0] <= year <= YEARS[1]):
         raise ValueError(f"a year is one from {YEARS[0]} to {YEARS[1]}")
+    if sport is not None and sport not in FAMILIES:
+        raise ValueError("a sport is one of the engine's families")
+    if len(name) > SEARCH_MAX:
+        raise ValueError(f"a name is searched for with at most {SEARCH_MAX} characters")
     home = days.home_zone_of(athlete_id)
     years = _years(athlete_id, home)
-    # One more than asked: whether a next page exists, without counting every workout.
-    rows = _rows(athlete_id) if year is None else _rows(athlete_id).filter(_of_year(year, years))
-    found = list(rows.order_by("-start_time", "-id")[offset:offset + limit + 1])
-    items = tuple(_workout(activity, home) for activity in found[:limit])
+    sports = set(Activity.objects.of(athlete_id).order_by().values_list(_shown_sport(), flat=True).distinct())
+    which = Q() if year is None else _of_year(year, years)
     total = sum(years.counts.values()) if year is None else years.counts.get(year, 0)
+    asked = Activity.objects.of(athlete_id).annotate(shown_sport=_shown_sport()).filter(which)
+    if sport is not None:
+        asked = asked.filter(shown_sport=sport)
+    wanted = names.folded(name).split()
+    if wanted:
+        given = _source_names(athlete_id)
+        named = [pk for pk, own in asked.values_list("pk", "edit__name")
+                 if names.holds_words(wanted, own, given.get(pk))]
+        which, total = Q(pk__in=named), len(named)
+    elif sport is not None:
+        which, total = Q(pk__in=asked.values("pk")), asked.count()
+    # One more than asked: whether a next page exists, without counting every workout.
+    found = list(_rows(athlete_id).filter(which).order_by("-start_time", "-id")[offset:offset + limit + 1])
+    items = tuple(_workout(activity, home) for activity in found[:limit])
     return WorkoutPage(items, offset, limit, offset + limit if len(found) > limit else None, year, total,
-                       tuple(sorted(years.counts, reverse=True)))
+                       tuple(sorted(years.counts, reverse=True)), sport, name.strip(),
+                       tuple(family for family in FAMILIES if family in sports))
 
 
 def between(athlete: Athlete | int, first: date, last: date, *, home: tzinfo | None = None) -> WorkoutRange:

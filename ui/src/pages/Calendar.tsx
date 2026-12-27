@@ -1,23 +1,26 @@
-// Calendar: a month as six weeks, Monday first, each day with its workouts and each week with its totals (step
+// Calendar: a month's weeks, Monday first, each day with its workouts and each week with its totals (step
 // 7a). The server builds the weeks and their totals (GET calendar), so the page does no day arithmetic: it shows
 // what it gets. The month is in the address (`/calendar?month=2026-11`); without one, the server's today decides.
 // Next to the previous and the next month, a choice of the month and of the year (page fixes, S5).
-// Today is marked from `me` (the server's today). On a phone: the block's small form, a grid of days with a dot
-// per workout and the chosen day's list below; on a large screen the list shows when a day's "+ N more" is chosen.
-// A workout entered by hand (no file) has a hollow dot, and its badge in the day's list.
+// The server always sends six weeks; a week with no day of the month is left out here (report B, B22).
+// Today is marked from `me` (the server's today). On a phone: the block's small form, a grid of days with a mark
+// per workout and the chosen day's list below; on a large screen each workout by its name, and the list shows when a
+// day's "+ N more" is chosen. A sport's mark has a shape of its own, not only a colour, and the line under the grid says
+// which is which (B8). A workout entered by hand (no file) has a hollow mark, and its badge in the day's list.
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useMe } from '../api/me'
 import { calendarYears, monthOf, useCalendar, type Calendar as CalendarAnswer, type WeekTotals, type Workout } from '../api/workouts'
 import { MonthNav, MonthView, type MonthRow } from '../blocks/month-view'
+import { SportMark } from '../blocks/sport-mark'
 import { Badge } from '../catalyst/badge'
 import { Heading, Subheading } from '../catalyst/heading'
 import { Link } from '../catalyst/link'
 import { Select } from '../catalyst/select'
 import { Text, TextLink } from '../catalyst/text'
 import { MONTHS, NONE, dayOfMonth, duration, formatDay, formatMonth, isMonth, km, points, wallClock } from '../format/units'
-import { ENTERED_BY_HAND, SPORTS, rateText, workoutName } from '../sport'
+import { ENTERED_BY_HAND, SPORTS, rateText, workoutName, type Sport } from '../sport'
 import { Problem, RefreshProblem } from './Problem'
 
 function monthHref(month: string | null): string | null {
@@ -25,9 +28,9 @@ function monthHref(month: string | null): string | null {
 }
 
 /** A workout's short measure in a cell: its distance, else its time (strength, indoors); none while pending. */
-function measure(workout: Workout): string {
+function measure(workout: Workout, digits: number): string {
   if (workout.pending) return 'pending'
-  return workout.distance_m !== null && workout.distance_m > 0 ? km(workout.distance_m, 1) : duration(workout.moving_s)
+  return workout.distance_m !== null && workout.distance_m > 0 ? km(workout.distance_m, digits) : duration(workout.moving_s)
 }
 
 /** Under the measure, in the day's list: the time when the measure is a distance, and the pace or speed. */
@@ -40,30 +43,43 @@ function details(workout: Workout): string {
   return parts.join(' · ')
 }
 
-/** A workout's dot: its sport's colour, hollow when it was entered by hand. */
-function dotOf(workout: Workout): string {
-  const sport = SPORTS[workout.sport]
-  return workout.has_file ? sport.dot : `bg-transparent ring-1 ring-inset ${sport.ring}`
-}
-
-/** One line of a large cell: the sport and its distance or time, a link to the workout. A workout entered by hand
- * has a hollow dot, and says so to a screen reader and in its title (the cell has no room for a badge). */
+/** A workout in a large cell: its name, and under it its distance or time; a link to the workout. One entered by hand
+ * has a hollow mark, and says so to a screen reader and in its title (the cell has no room for a badge). */
 function Entry({ workout }: { workout: Workout }) {
-  const sport = SPORTS[workout.sport]
+  const name = workoutName(workout)
   const byHand = !workout.has_file
   return (
     <Link
       href={`/workouts/${workout.id}`}
-      title={byHand ? `${workoutName(workout)} (${ENTERED_BY_HAND.toLowerCase()})` : workoutName(workout)}
+      title={`${name} (${SPORTS[workout.sport].label}${byHand ? `, ${ENTERED_BY_HAND.toLowerCase()}` : ''})`}
       data-entry={workout.id}
       data-by-hand={byHand ? '' : undefined}
-      className="group flex min-w-0 items-center gap-1.5 rounded-sm hover:text-zinc-950 dark:hover:text-white"
+      className="group flex min-w-0 gap-1.5 rounded-sm hover:text-zinc-950 dark:hover:text-white"
     >
-      <span aria-hidden="true" className={`size-1.5 flex-none rounded-full ${dotOf(workout)}`} />
-      {byHand && <span className="sr-only">{ENTERED_BY_HAND}:</span>}
-      <span className="min-w-0 truncate font-medium text-zinc-950 group-hover:underline dark:text-white">{sport.label}</span>
-      <span className="ml-auto flex-none text-zinc-500 tabular-nums dark:text-zinc-400">{measure(workout)}</span>
+      <SportMark sport={workout.sport} hollow={byHand} className="mt-1" />
+      <span className="min-w-0 leading-4">
+        {byHand && <span className="sr-only">{ENTERED_BY_HAND}:</span>}
+        <span className="block truncate font-medium text-zinc-950 group-hover:underline dark:text-white" data-entry-name="">{name}</span>
+        <span className="block text-zinc-500 tabular-nums dark:text-zinc-400">{measure(workout, 1)}</span>
+      </span>
     </Link>
+  )
+}
+
+/** Which mark is which: the sports of the month's grid, and the hollow one when there is one. */
+function Legend({ workouts }: { workouts: Workout[] }) {
+  if (workouts.length === 0) return null
+  const sports = (Object.keys(SPORTS) as Sport[]).filter((sport) => workouts.some((w) => w.sport === sport))
+  const byHand = workouts.find((w) => !w.has_file)
+  return (
+    <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs/5 text-zinc-500 dark:text-zinc-400" aria-label="Marks" data-legend="">
+      {sports.map((sport) => (
+        <li key={sport} className="flex items-center gap-x-1.5"><SportMark sport={sport} />{SPORTS[sport].label}</li>
+      ))}
+      {byHand !== undefined && (
+        <li className="flex items-center gap-x-1.5"><SportMark sport={byHand.sport} hollow />Hollow: {ENTERED_BY_HAND.toLowerCase()}</li>
+      )}
+    </ul>
   )
 }
 
@@ -82,7 +98,7 @@ function Totals({ totals, className }: { totals: WeekTotals; className?: string 
           <dt className="sr-only">Moving time</dt>
           <dd className="tabular-nums">{duration(totals.moving_s)}</dd>
           <dt className="sr-only">Load</dt>
-          <dd className="tabular-nums">{points(totals.load_points)} load</dd>
+          <dd className="tabular-nums" aria-label={points(totals.load_points)}>Load {points(totals.load_points)}</dd>
         </>
       )}
       {totals.pending > 0 && (
@@ -127,7 +143,7 @@ function DayPanel({ calendar, day }: { calendar: CalendarAnswer; day: string }) 
                 </div>
                 {!workout.pending && (
                   <div className="flex-none text-right text-xs/5 text-zinc-500 tabular-nums dark:text-zinc-400">
-                    <p className="text-sm/6 font-medium text-zinc-950 dark:text-white">{measure(workout)}</p>
+                    <p className="text-sm/6 font-medium text-zinc-950 dark:text-white">{measure(workout, 2)}</p>
                     <p>{details(workout)}</p>
                   </div>
                 )}
@@ -185,7 +201,8 @@ function Month({ calendar, today, empty }: { calendar: CalendarAnswer; today: st
     if (chosen !== null) panel.current?.scrollIntoView({ block: 'nearest' })
   }, [chosen])
   const selected = chosen ?? firstShown(calendar, today)
-  const rows: MonthRow[] = calendar.weeks.map((week) => ({
+  const weeks = calendar.weeks.filter((week) => week.days.some((day) => day.in_month))
+  const rows: MonthRow[] = weeks.map((week) => ({
     key: week.start,
     cells: week.days.map((day) => ({
       key: day.day,
@@ -195,7 +212,9 @@ function Month({ calendar, today, empty }: { calendar: CalendarAnswer; today: st
       today: day.day === today,
       selected: day.day === selected,
       entries: day.workouts.map((workout) => ({ key: String(workout.id), content: <Entry workout={workout} /> })),
-      dots: day.workouts.map((workout) => ({ key: String(workout.id), className: dotOf(workout) })),
+      marks: day.workouts.map((workout) => ({
+        key: String(workout.id), content: <SportMark sport={workout.sport} hollow={!workout.has_file} />,
+      })),
     })),
     aside: <Totals totals={week.totals} />,
   }))
@@ -208,6 +227,7 @@ function Month({ calendar, today, empty }: { calendar: CalendarAnswer; today: st
       )}
       <div className="mt-6" data-calendar={calendar.month}>
         <MonthView rows={rows} onChoose={setChosen} asideLabel="Week" />
+        <Legend workouts={weeks.flatMap((week) => week.days).flatMap((day) => day.workouts)} />
       </div>
       <div ref={panel} className={`mt-6 ${chosen === null ? 'lg:hidden' : ''}`}>
         <DayPanel calendar={calendar} day={selected} />

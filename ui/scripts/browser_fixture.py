@@ -82,6 +82,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``weight-facts EMAIL`` (session 1.9): what the page "Weight" must show, as JSON: today, the last weight and its
   day, the days typed in, the days and the pieces of the line in all, and the two changes (made-up values).
   ``weight-gone EMAIL``: the weights typed in for today taken away (a step that failed may have left one).
+- ``name EMAIL ID NAME``: his own name for a workout, as his edit form on another device would store it (an empty one
+  takes it away): something the open pages show has changed, and nothing waits.
 - ``withings EMAIL STATE``: the connection to Withings as the Settings page may find it: ``off`` (never connected),
   ``kept`` (disconnected, the scale's weights kept), ``running``, ``ok``, ``waiting`` (too many requests) or
   ``refused`` (the login is over, with Withings' own number). No login is made: nothing could be fetched.
@@ -677,6 +679,11 @@ def weight_facts(athlete: Athlete) -> dict[str, object]:
                         for one in (found.four_weeks, found.a_year)]}
 
 
+def own_name(athlete: Athlete, activity_id: int, name: str) -> None:
+    if not processing.edit_workout(athlete.pk, activity_id, name=name, sport_override="", rpe=None):
+        raise SystemExit("no such workout")
+
+
 def withings(athlete: Athlete, state: str) -> None:
     now = timezone.now()
     WithingsLink.objects.of(athlete).delete()
@@ -756,6 +763,8 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(weight_facts(athlete)))
     elif mode == "weight-gone":
         weight.remove_typed(athlete, weight.read(athlete).today)
+    elif mode == "name":
+        own_name(athlete, int(rest[0]), rest[1])
     elif mode == "withings":
         withings(athlete, rest[0])
     else:

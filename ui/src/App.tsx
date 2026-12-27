@@ -4,10 +4,11 @@ import { createBrowserRouter, RouterProvider, type RouteObject } from 'react-rou
 import { ApiError, ServerUnreachable } from './api/client'
 import { Frame } from './layout/Frame'
 import { PAGES } from './layout/nav'
-import { lazyPage } from './lazyPage'
+import { follow, start } from './layout/trail'
+import { lazyPage, loadQuietly } from './lazyPage'
 import Home from './pages/Home'
 import { NotFound, Placeholder } from './pages/Placeholder'
-import { RouteError } from './pages/RouteError'
+import { AppError, RouteError } from './pages/RouteError'
 import Settings from './pages/Settings'
 
 // The pages of step 7 come from chunks of their own, so the entry chunk (every page loads it) stays small; the
@@ -24,9 +25,11 @@ const Heatmap = lazyPage(() => import('./pages/Heatmap'))
 const Thresholds = lazyPage(() => import('./pages/Thresholds'))
 const Weight = lazyPage(() => import('./pages/Weight'))
 
+const HELD_MS = 30 * 60_000 // back from a workout after a while, the list is still there as he left it
 const queries = new QueryClient({
   defaultOptions: {
     queries: {
+      gcTime: HELD_MS,
       // An answer of the API (a 4xx, a 5xx) is the answer: asking again changes nothing. A page that reloads
       // itself (ServerUnreachable) must not be asked again either.
       retry: (count, error) => !(error instanceof ApiError || error instanceof ServerUnreachable) && count < 2,
@@ -59,8 +62,32 @@ const children: RouteObject[] = [
 ]
 
 // The errorElement catches what a page throws while it renders, and a page file that can't be loaded: our own
-// screen (pages/RouteError.tsx), never React Router's.
-const router = createBrowserRouter([{ path: '/', element: <Frame />, errorElement: <RouteError />, children }])
+// screen (pages/RouteError.tsx), never React Router's. The inner one stands in the page's place, so the menu stays; the
+// outer one is for the frame itself.
+const router = createBrowserRouter([{
+  path: '/', element: <Frame />, errorElement: <AppError />, children: [{ errorElement: <RouteError />, children }],
+}])
+
+// Every step of the router, before React draws it: where he came from, and where the page lands (layout/trail.ts;
+// the frame then puts it there).
+start(router.state.location)
+let at: string | undefined = router.state.location.key
+router.subscribe(({ location, historyAction }) => {
+  if (location.key === at) return
+  at = location.key
+  follow(location, historyAction)
+})
+
+// Once the first page has its answers, the other pages' files load quietly, so they open at once, also offline; the maps
+// and the charts load with their pages. After a failure: once more when the browser is back online.
+const QUIET_AFTER_MS = 2_000
+const AHEAD = [Workouts, Workout, Calendar, Fitness, Records, Heatmap, Weight, Thresholds]
+function loadAhead(): void {
+  if (queries.isFetching() > 0) window.setTimeout(loadAhead, QUIET_AFTER_MS)
+  else void loadQuietly(AHEAD)
+}
+window.setTimeout(loadAhead, QUIET_AFTER_MS)
+window.addEventListener('online', () => window.setTimeout(loadAhead, QUIET_AFTER_MS))
 
 export function App() {
   return (

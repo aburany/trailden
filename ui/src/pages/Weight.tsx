@@ -9,6 +9,7 @@ import { ApiError, holdReloads } from '../api/client'
 import { useTypedWeight, useWeight, type Weight as WeightData } from '../api/weight'
 import { ButtonGroup } from '../blocks/button-group'
 import { EmptyState } from '../blocks/empty-state'
+import { HowItWorks } from '../blocks/fold'
 import { Alert, AlertActions, AlertDescription, AlertTitle } from '../catalyst/alert'
 import { Button } from '../catalyst/button'
 import { Dialog, DialogActions, DialogBody, DialogDescription, DialogTitle } from '../catalyst/dialog'
@@ -20,7 +21,7 @@ import { WEIGHT_COLOURS } from '../chart/colours'
 import { formatDay, type Day } from '../format/units'
 import { lazyPage } from '../lazyPage'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
-import { RANGES, REFUSED, changeText, kilograms, rangeKey, shown, typedKilograms } from './weightText'
+import { RANGES, REFUSED, changeText, kilograms, rangeKey, shown, sinceText, typedKilograms } from './weightText'
 
 const WeightChart = lazyPage(() => import('../chart/WeightChart'))
 const TYPED_SHOWN = 5
@@ -192,6 +193,7 @@ export default function Weight() {
               <div key={key} data-change={key}>
                 <dt className="text-sm/6 text-zinc-500 dark:text-zinc-400">{name}</dt>
                 <dd className="text-base/7 font-medium text-zinc-950 tabular-nums sm:text-sm/6 dark:text-white">{changeText(change)}</dd>
+                {change !== null && <dd className="text-sm/6 text-zinc-500 tabular-nums dark:text-zinc-400">{sinceText(change)}</dd>}
               </div>
             ))}
           </dl>
@@ -210,11 +212,12 @@ export default function Weight() {
               <Legend />
             </section>
           )}
-          <Text className="mt-4 max-w-3xl" data-how="">
-            A smoothed weight is the average of the weights of that day and the six days before it. The line stops where
-            more than two weeks have no weight. The changes compare smoothed weights, up to your last one. Of several
-            weigh-ins a day the first counts; one you typed in counts before your scale&apos;s.
-          </Text>
+          <HowItWorks className="mt-4">
+            <p>A smoothed weight is the average of the weights of that day and the six days before it. The line stops where more
+              than two weeks have no weight.</p>
+            <p>The two changes compare smoothed weights, up to your last one, so they can differ from the weights you see.</p>
+            <p>Of several weigh-ins a day the first counts; one you typed in counts before your scale&apos;s.</p>
+          </HowItWorks>
         </>
       )}
       {page.typed.length > 0 && <Typed page={page} onCorrect={(day) => setForm({ day })} onRemove={setRemoving} />}

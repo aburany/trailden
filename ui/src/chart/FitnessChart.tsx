@@ -6,24 +6,29 @@
 // A number before the day it is settled from (the first 126 days of the history) is still building up: drawn
 // faint and dashed (fitnessSeries.ts), never hidden. The form axis runs over the settled values (`formAxis`, the
 // page's: review of 7c, S3), so a sport's start-up (down to about -600 %) doesn't squash the years after it; the
-// start-up beyond it is cut off at the plot's edge, and the page says so. Zoom with the wheel, a pinch or the
+// start-up beyond it is cut off at the plot's edge, and the page says so. **With more days than pixels each point is a
+// week's average** (`pointsOf`; five years on a screen were one red band: report B, B9), and the line under the chart says
+// so; zoomed in, the days themselves are drawn. Fitness is drawn over fatigue. Zoom with the wheel, a pinch or the
 // slider (on the days the page loaded: no call). A click or a tap on a day chooses it (`onChoose`): the page
 // explains it below, and the chart marks it with a line. The heights follow the screen, a phone turned too.
 // Loaded only through lazyPage: ECharts' chunk (chart/setup.ts).
 //
 // When drawn it says so on its container (the browser check reads it): data-chart="ready", data-scope,
-// data-days (the days drawn), data-chosen (the day marked), data-zoom (the zoom window, start and end in percent
+// data-days (the days shown), data-points (`days` or `weeks`: what a point is), data-chosen (the day marked), data-zoom (the zoom window, start and end in percent
 // of the days, as ECharts holds it) and data-form-axis (the form axis's lowest and highest value, read back from
 // ECharts at the plot's bottom and top edges: what it drew, not what the page asked). Whether the usual level is
 // drawn the check reads from the canvas itself (its colour, colours.ts), not from here.
 import type { ECharts } from 'echarts/core'
 import { useEffect, useRef, useState } from 'react'
 import type { FitnessChart as Answer } from '../api/fitness'
+import { formText } from '../fitnessNumbers'
 import { dayToUtcMs, formatDay, percent, pointsOne, type Day } from '../format/units'
 import { COLOURS } from './colours'
-import { dayAt, modelSettledFrom, pairs, splitSettled, type FormAxis } from './fitnessSeries'
+import { dayAt, isWeekly, modelSettledFrom, pairs, pointsOf, splitSettled, type FormAxis } from './fitnessSeries'
 import { BASE, newChart, tooltip, type ChartOption } from './setup'
 
+const LEFT_PX = 52
+const RIGHT_PX = 16
 const TOP_PX = 32
 const GAP_PX = 52
 const SLIDER_PX = 56
@@ -48,19 +53,18 @@ function heights(wide: boolean): { upper: number; lower: number; total: number }
   return { upper, lower, total: TOP_PX + upper + GAP_PX + lower + SLIDER_PX }
 }
 
-function optionOf(data: Answer, chosen: Day | null, wide: boolean, axis: FormAxis | null): ChartOption {
+function optionOf(data: Answer, chosen: Day | null, wide: boolean, axis: FormAxis | null, weekly: boolean): ChartOption {
   const { upper, lower } = heights(wide)
   const percentForm = data.form_unit === 'percent'
-  const formText = (value: number | null | undefined) => (percentForm ? percent(value) : pointsOne(value))
+  const drawn = pointsOf(data.days, data, modelSettledFrom(data.settled_from), weekly)
   const marks = (grid: 0 | 1) => {
     const lines: object[] = []
     if (chosen !== null) {
       lines.push({ xAxis: dayToUtcMs(chosen), lineStyle: { color: COLOURS.chosen, type: 'solid', width: 1 }, label: { show: false } })
     }
     if (grid === 1 && !percentForm) {
-      // The classic number's usual level: always 0.
-      lines.push({ yAxis: 0, lineStyle: { color: COLOURS.zero, type: 'dashed', width: 1.5 },
-        label: { show: true, position: 'insideEndTop', formatter: 'usual level: 0', color: COLOURS.zero } })
+      // The classic number's usual level: always 0. The legend says what the line is; a label on it hid the last form.
+      lines.push({ yAxis: 0, lineStyle: { color: COLOURS.zero, type: 'dashed', width: 1.5 }, label: { show: false } })
     }
     return {
       id: `marks-${grid}`, type: 'line', xAxisIndex: grid, yAxisIndex: grid, data: [], silent: true,
@@ -68,9 +72,8 @@ function optionOf(data: Answer, chosen: Day | null, wide: boolean, axis: FormAxi
       markLine: { silent: true, symbol: 'none', animation: false, data: lines },
     }
   }
-  const from = modelSettledFrom(data.settled_from)
   const line = (id: string, grid: 0 | 1, key: 'fitness' | 'fatigue' | 'form', colour: string) => {
-    const { building, settled } = splitSettled(data.days, data[key], from)
+    const { building, settled } = splitSettled(drawn.xs, drawn[key], drawn.settled)
     const common = { xAxisIndex: grid, yAxisIndex: grid, type: 'line', showSymbol: false, connectNulls: false } as const
     return [
       { ...common, id: `${id}-building`, data: building,
@@ -78,20 +81,21 @@ function optionOf(data: Answer, chosen: Day | null, wide: boolean, axis: FormAxi
       { ...common, id, data: settled, lineStyle: { color: colour, width: 1.75 }, itemStyle: { color: colour } },
     ]
   }
-  const usual = data.usual === null ? [] : [{
+  const usual = drawn.usual === null ? [] : [{
     id: 'usual', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, connectNulls: false,
-    data: pairs(data.days, data.usual), silent: true,
+    data: pairs(drawn.xs, drawn.usual), silent: true,
     lineStyle: { color: COLOURS.usual, width: 2, type: 'dashed' }, itemStyle: { color: COLOURS.usual },
   }]
-  const at = new Map(data.days.map((day, i) => [dayToUtcMs(day), i]))
+  const at = new Map(drawn.xs.map((x, i) => [x, i]))
+  const ends = data.days.length === 0 ? {} : { min: dayToUtcMs(data.days[0]), max: dayToUtcMs(data.days[data.days.length - 1]) }
   return {
     ...BASE,
     grid: [
-      { left: 52, right: 16, top: TOP_PX, height: upper },
-      { left: 52, right: 16, top: TOP_PX + upper + GAP_PX, height: lower },
+      { left: LEFT_PX, right: RIGHT_PX, top: TOP_PX, height: upper },
+      { left: LEFT_PX, right: RIGHT_PX, top: TOP_PX + upper + GAP_PX, height: lower },
     ],
     xAxis: [0, 1].map((i) => ({
-      type: 'time', gridIndex: i, axisLabel: { show: i === 1, hideOverlap: true }, axisTick: { show: i === 1 },
+      type: 'time', gridIndex: i, ...ends, axisLabel: { show: i === 1, hideOverlap: true }, axisTick: { show: i === 1 },
       splitLine: { show: false },
     })),
     yAxis: [
@@ -107,15 +111,14 @@ function optionOf(data: Answer, chosen: Day | null, wide: boolean, axis: FormAxi
       const x = (first as { value?: [number, number] } | undefined)?.value?.[0]
       const i = typeof x === 'number' ? at.get(x) : undefined
       if (i === undefined) return ''
-      const day = data.days[i]
-      const building = from === null || day < from
+      const day = drawn.first[i]
       const lines = [
-        `${formatDay(day)}${building ? ' (still building up)' : ''}`,
-        `Fitness: ${pointsOne(data.fitness[i])}`,
-        `Fatigue: ${pointsOne(data.fatigue[i])}`,
-        `Form: ${data.form[i] === null ? 'none' : formText(data.form[i])}`,
+        `${weekly ? `Average of ${formatDay(day)} to ${formatDay(drawn.last[i])}` : formatDay(day)}${i < drawn.settled ? ' (still building up)' : ''}`,
+        `Fitness: ${pointsOne(drawn.fitness[i])}`,
+        `Fatigue: ${pointsOne(drawn.fatigue[i])}`,
+        `Form: ${drawn.form[i] === null ? 'none' : formText(data.form_unit, drawn.form[i])}`,
       ]
-      if (data.usual !== null) lines.push(`Usual level: ${data.usual[i] === null ? 'none' : percent(data.usual[i])}`)
+      if (drawn.usual !== null) lines.push(`Usual level: ${drawn.usual[i] === null ? 'none' : percent(drawn.usual[i])}`)
       lines.push('Click or tap to see what moved it')
       return lines.join('\n')
     }),
@@ -124,8 +127,8 @@ function optionOf(data: Answer, chosen: Day | null, wide: boolean, axis: FormAxi
       { type: 'slider', xAxisIndex: [0, 1], filterMode: 'none', bottom: 12, height: 20, showDataShadow: false },
     ],
     series: [
-      ...line('fitness', 0, 'fitness', COLOURS.fitness),
       ...line('fatigue', 0, 'fatigue', COLOURS.fatigue),
+      ...line('fitness', 0, 'fitness', COLOURS.fitness), // over the fatigue
       ...line('form', 1, 'form', COLOURS.form),
       ...usual,
       marks(0),
@@ -134,10 +137,15 @@ function optionOf(data: Answer, chosen: Day | null, wide: boolean, axis: FormAxi
   } as ChartOption
 }
 
-/** The zoom window ECharts holds, as "start end" (percent of the days). */
-function zoomOf(chart: ECharts): string {
-  const found = (chart.getOption().dataZoom as { start?: number; end?: number }[] | undefined)?.[0]
-  return `${found?.start ?? 0} ${found?.end ?? 100}`
+/** The zoom window ECharts holds (percent of the days). */
+function zoomOf(chart: ECharts): { start: number; end: number } {
+  const found = (chart.getOption()?.dataZoom as { start?: number; end?: number }[] | undefined)?.[0]
+  return { start: found?.start ?? 0, end: found?.end ?? 100 }
+}
+
+/** Whether the days shown now are more than the plot has pixels. */
+function weeklyNow(chart: ECharts, days: number, zoom = zoomOf(chart)): boolean {
+  return isWeekly(days, zoom, chart.getWidth() - LEFT_PX - RIGHT_PX)
 }
 
 /** The form axis's lowest and highest value as ECharts drew them: the values at the form plot's bottom and top
@@ -160,6 +168,7 @@ export default function FitnessChart({ data, chosen, onChoose, axis }: {
   const wide = useWide()
   const [ready, setReady] = useState(false)
   const [drawnAs, setDrawnAs] = useState({ zoom: '', formAxis: '' })
+  const [weekly, setWeekly] = useState(false)
   const latest = useRef({ data, onChoose, wide })
   latest.current = { data, onChoose, wide }
 
@@ -173,8 +182,14 @@ export default function FitnessChart({ data, chosen, onChoose, axis }: {
       (was.zoom === zoom && was.formAxis === formAxis ? was : { zoom, formAxis }))
     chart.on('finished', () => {
       setReady(true)
-      said(zoomOf(chart), formAxisOf(chart, latest.current.wide))
+      const zoom = zoomOf(chart)
+      said(`${zoom.start} ${zoom.end}`, formAxisOf(chart, latest.current.wide))
     })
+    // Days or weeks: by the days shown and the pixels there are, so again after a zoom and when the phone is turned.
+    const count = () => setWeekly(weeklyNow(chart, latest.current.data.days.length))
+    chart.on('datazoom', count)
+    const turned = new ResizeObserver(count)
+    turned.observe(box.current)
     chart.getZr().on('click', (event: { offsetX: number; offsetY: number }) => {
       const point = [event.offsetX, event.offsetY]
       if (!chart.containPixel({ gridIndex: [0, 1] }, point)) return
@@ -183,6 +198,7 @@ export default function FitnessChart({ data, chosen, onChoose, axis }: {
       if (day !== null) latest.current.onChoose(day)
     })
     return () => {
+      turned.disconnect()
       stop()
       chartRef.current = null
     }
@@ -196,13 +212,16 @@ export default function FitnessChart({ data, chosen, onChoose, axis }: {
     if (chart === null) return
     setReady(false)
     const fresh = drawn.current !== data
-    chart.setOption(optionOf(data, chosen, wide, axis), fresh ? { notMerge: true } : { replaceMerge: ['series'] })
+    const byWeek = weeklyNow(chart, data.days.length, fresh ? { start: 0, end: 100 } : undefined)
+    setWeekly(byWeek)
+    chart.setOption(optionOf(data, chosen, wide, axis, byWeek), fresh ? { notMerge: true } : { replaceMerge: ['series'] })
     drawn.current = data
     chart.resize()
-  }, [data, chosen, wide, axis])
+  }, [data, chosen, wide, axis, weekly])
 
   const sport = data.form_unit === 'percent'
   return (
+    <>
     <div
       ref={box}
       role="img"
@@ -210,6 +229,7 @@ export default function FitnessChart({ data, chosen, onChoose, axis }: {
       data-chart={ready ? 'ready' : 'loading'}
       data-scope={data.scope}
       data-days={data.days.length}
+      data-points={weekly ? 'weeks' : 'days'}
       data-chosen={chosen ?? ''}
       data-zoom={ready ? drawnAs.zoom : undefined}
       data-form-axis={ready ? drawnAs.formAxis : undefined}
@@ -218,5 +238,9 @@ export default function FitnessChart({ data, chosen, onChoose, axis }: {
       // style attributes in markup only.
       style={{ height: `${heights(wide).total}px` }}
     />
+    <p className="mt-1 text-sm/6 text-zinc-500 dark:text-zinc-400" data-chart-note="">
+      {weekly ? 'Each point is the average of a week. Zoom in to see the days.' : 'Zoom with the slider, the wheel or a pinch.'}
+    </p>
+    </>
   )
 }

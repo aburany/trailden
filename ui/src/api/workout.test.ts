@@ -25,7 +25,7 @@ import {
 import { CALENDAR, WORKOUTS } from './workouts'
 
 const ROUTE: WorkoutRoute = { state: 'route', outdated: false, indoor: false, box: null, segments: [] }
-const FRESH: Freshness = { pending: false, stalled: false, why: [], outdated: false }
+const FRESH: Freshness = { pending: false, stalled: false, why: [], outdated: false, changed: 'a' }
 const ID = 7
 // The page's answer: only what the save's callbacks read.
 const SAVED = { records_pending: true, edit: { name: 'Hill repeats', sport_override: 'other', rpe: 7.5 } } as unknown as WorkoutDetail
@@ -80,7 +80,7 @@ describe('the edit form\'s save', () => {
     client.setQueryData(FRESHNESS, { ...FRESH, outdated: true })
     afterSave(client, ID, SAVED)
     expect(client.getQueryData([WORKOUT, ID])).toBe(SAVED)
-    expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: true })
+    expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: true, changed: 'a' })
     // A new name alone queues nothing: no "updating".
     client.setQueryData(FRESHNESS, FRESH)
     afterSave(client, ID, { ...SAVED, records_pending: false })
@@ -129,7 +129,7 @@ describe('the switch "Leave out of records" (swim records fix, part 2)', () => {
     client.setQueryData([WORKOUT, ID], PAGE)
     afterChoice(client, LEFT_OUT)
     expect(client.getQueryData<WorkoutDetail>([WORKOUT, ID])).toEqual({ ...PAGE, records_choice: 'left_out', records_pending: true })
-    expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: false })
+    expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: false, changed: 'a' })
     // "It's fine" changes no record: nothing waits, no "updating". A page not held is not made up.
     client.setQueryData(FRESHNESS, FRESH)
     afterChoice(client, { workout_id: ID + 1, records_choice: 'fine', records_pending: false })

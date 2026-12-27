@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChartData } from '../api/workout'
 import { cadenceText } from '../sport'
-import { channelsOf, hasDistanceAxis, hasValues, merged, paceOf, secondAt, windowOf, xValues } from './series'
+import { channelsOf, hasDistanceAxis, hasValues, merged, onStep, paceOf, secondAt, windowOf, xStep, xValues } from './series'
 
 // A made-up 100-second run in 10-second buckets.
 function chart(overrides: Partial<ChartData> = {}): ChartData {
@@ -118,5 +118,26 @@ describe('a zoom', () => {
     expect(secondAt(chart(), 'time', 500)).toBe(99)
     expect(secondAt(chart(), 'distance', 130)).toBe(45) // the bucket at 133.5 m
     expect(xValues(chart(), 'distance')[0]).toBe(13.5)
+  })
+})
+
+describe('the steps of the x axis (report B, B16)', () => {
+  it('are whole ones a clock has, never 33:20', () => {
+    expect(xStep(3 * 3600 + 510, 900, 'time')).toBe(1800) // three hours on a desktop
+    expect(xStep(3600, 900, 'time')).toBe(300)
+    expect(xStep(3 * 3600, 300, 'time')).toBe(3600) // on a phone
+    expect(xStep(90, 900, 'time')).toBe(10)
+    expect(xStep(42_195, 900, 'distance')).toBe(5000)
+    expect(xStep(10_000_000, 900, 'time')).toBe(86_400)
+  })
+  it('fit their labels at every zoom', () => {
+    for (const width of [290, 900]) {
+      for (let span = 20; span < 86_400; span = Math.ceil(span * 1.3)) {
+        expect(span / xStep(span, width, 'time')).toBeLessThanOrEqual(width / 72)
+      }
+    }
+  })
+  it('leave out the ends of the axis, which are no step', () => {
+    expect([0, 1800, 11_311].map((value) => onStep(value, 1800))).toEqual([true, true, false])
   })
 })

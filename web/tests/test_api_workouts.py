@@ -8,12 +8,13 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
-from api_helpers import API, ApiClient, History
+from api_helpers import API, ApiClient, History, history_plan, load_history
 from django.db import connection
 from pytest_django import DjangoAssertNumQueries
 
@@ -22,7 +23,15 @@ from trailden_web.api.schemas import Sport, StalledReason
 from trailden_web.api.workouts import OFFSET_MAX
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
 from trailden_web.training import activities_read, freshness_read
-from trailden_web.training.models import RawFile
+from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.models import (
+    Activity,
+    ActivityEdit,
+    ActivitySource,
+    RawFile,
+    SourceConnection,
+    SourceRecord,
+)
 
 NOW = datetime(2026, 3, 20, 12, 0, tzinfo=UTC)
 NUMBERS = ("distance_m", "moving_s", "climb_m", "avg_speed_mps", "load_points")
@@ -112,6 +121,8 @@ def test_one_year_of_the_list(api: ApiClient, history: History) -> None:
     ({"limit": activities_read.PAGE_MAX + 1}, "limit"), ({"limit": "nan"}, "limit"),
     ({"year": activities_read.YEARS[0] - 1}, "year"), ({"year": activities_read.YEARS[1] + 1}, "year"),
     ({"year": "MARKER"}, "year"), ({"year": "2025.5"}, "year"), ({"year": 10**30}, "year"),
+    ({"sport": "MARKER"}, "sport"), ({"sport": ""}, "sport"),
+    ({"name": "MARKER" * 20}, "name"),
 ])
 def test_an_offset_or_limit_out_of_bounds_is_a_422(api: ApiClient, params: dict[str, Any],
                                                    field: str) -> None:
@@ -125,9 +136,86 @@ def test_an_offset_or_limit_out_of_bounds_is_a_422(api: ApiClient, params: dict[
 def test_a_page_is_a_fixed_number_of_queries(api: ApiClient, history: History,
                                              django_assert_num_queries: DjangoAssertNumQueries) -> None:
     api.get("me")  # the athlete row exists
-    for params in ({}, {"year": 2026}):
-        with django_assert_num_queries(4):  # the login's athlete, the home zone, the years, the workouts
+    # The login's athlete, the home zone, the years, the sports, the workouts; and the count of a sport, or
+    # the sources' names and his own.
+    for number, params in ((5, {}), (5, {"year": 2026}), (6, {"sport": "run"}), (7, {"name": "run"}),
+                           (7, {"name": "run", "sport": "run", "year": 2026})):
+        with django_assert_num_queries(number):
             ok(api.get("workouts", **params))
+
+
+@pytest.mark.django_db
+def test_one_sport_of_the_list(api: ApiClient, history: History) -> None:
+    """The sport is the one the list shows (an override, a pending workout), never the file's own."""
+    everything = ok(api.get("workouts"))
+    assert (everything["sport"], everything["sports"]) == (None, ["ride", "run", "swim", "other"])
+    for sport in Sport:
+        body = ok(api.get("workouts", sport=sport.value))
+        expected = [item for item in everything["items"] if item["sport"] == sport.value]
+        assert (body["items"], body["total"], body["sport"]) == (expected, len(expected), sport.value)
+        assert (body["years"], body["sports"]) == (everything["years"], everything["sports"])
+    runs = ok(api.get("workouts", sport="run", year=2026, limit=2))
+    assert (len(runs["items"]), runs["total"], runs["next_offset"]) == (2, 3, 2)
+    assert ok(api.get("workouts", sport="run", year=2025))["total"] == 0
+
+
+@pytest.mark.django_db
+def test_a_name_in_the_list(api: ApiClient, history: History) -> None:
+    """His own name and the source's, whatever the case, the accents and the order of the words."""
+    owner, ids = history.athlete, history.ids
+    ActivityEdit.objects.create(athlete=owner, activity_id=ids["trip"], name="Őszi KÖR a Dunán")
+    source = SourceConnection.objects.create(athlete=owner, kind=ConnectionKind.STRAVA_ARCHIVE.value)
+    for n, key in enumerate(("trip", "swim")):
+        SourceRecord.objects.create(athlete=owner, connection=source, source_id=str(n),
+                                    activity_id=ids[key], name=f"Straße {n}")
+
+    def found(words: str, **params: Any) -> set[str]:
+        body = ok(api.get("workouts", name=words, **params))
+        assert body["total"] == len(body["items"])
+        return {key for key, pk in ids.items() if pk in {item["id"] for item in body["items"]}}
+
+    assert found("oszi") == found("KOR ŐSZI") == found(" dunan  kor ") == {"trip"}
+    assert found("morning") == {"run"}
+    assert found("strasse") == {"trip", "swim"}  # the source's, also where his own hides it
+    assert found("strasse", sport="swim") == {"swim"}
+    assert found("strasse", year=2025) == found("nothing like it") == found("%") == found("_") == set()
+    assert found("  ") == set(ids)  # no words: every workout
+    assert ok(api.get("workouts", name=" Oszi "))["name"] == "Oszi"
+    page = ok(api.get("workouts", name="strasse", limit=1))
+    assert (len(page["items"]), page["total"], page["next_offset"]) == (1, 2, 1)
+    other = Athlete.objects.create(email="two@example.invalid")
+    load_history(other, history_plan())
+    assert found("commute") == {"override"}
+
+
+@pytest.mark.django_db
+def test_a_search_reads_the_names_the_list_shows(history: History) -> None:
+    """A search reads every source name at once, the list each workout's own: the same one, also when several
+    sources named it, one through its file."""
+    owner, ids = history.athlete, history.ids
+    kinds = [SourceConnection.objects.create(athlete=owner, kind=kind.value)
+             for kind in (ConnectionKind.GARMIN_EXPORT, ConnectionKind.STRAVA_ARCHIVE)]
+    raw = RawFile.objects.of(owner)[0]
+    ActivitySource.objects.create(athlete=owner, activity_id=ids["swim"], raw_file=raw)
+    for n, (kind, key, file, name) in enumerate((
+            (0, "trip", None, "garmin's"), (1, "trip", None, "strava's"), (0, "swim", raw, "by its file"),
+            (0, "swim", None, "a later one"), (1, "override", None, ""), (0, "override", None, "only one"))):
+        SourceRecord.objects.create(athlete=owner, connection=kinds[kind], source_id=str(10 - n),
+                                    raw_file=file, activity_id=None if file else ids[key], name=name)
+    listed = dict(Activity.objects.of(owner).values_list("pk", activities_read.source_name(owner.pk)))
+    read = activities_read._source_names(owner.pk)
+    assert read == {pk: name for pk, name in listed.items() if name is not None}
+    assert (read[ids["trip"]], read[ids["override"]]) == ("strava's", "only one")
+
+
+@pytest.mark.django_db
+def test_the_words_searched_for_reach_no_log(api: ApiClient, history: History,
+                                             caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    ok(api.get("workouts", name="MARKER"))
+    assert api.get("workouts", name="MARKER" * 20).status_code == 422
+    ours = [record.getMessage() for record in caplog.records if not record.name.startswith("django.db")]
+    assert "MARKER" not in "\n".join(ours)
 
 
 # --- GET calendar ------------------------------------------------------------------------------------------
@@ -231,8 +319,6 @@ def test_a_month_is_a_fixed_number_of_queries(api: ApiClient, history: History,
 
 @pytest.mark.django_db
 def test_the_calendar_never_shows_another_athletes_workouts(api: ApiClient, history: History) -> None:
-    from api_helpers import history_plan, load_history
-
     other = Athlete.objects.create(email="two@example.invalid")
     theirs = load_history(other, history_plan())
     body = ok(api.get("calendar", month="2026-03"))
@@ -269,19 +355,26 @@ def test_freshness(api: ApiClient, history: History, clock_at: Callable[[datetim
     clock_at(NOW)
     # The history: a file waits, no job, the worker never seen; a workout without best efforts.
     api.get("me")
-    with django_assert_num_queries(2):  # the login's athlete, then one query
+    with django_assert_num_queries(4):  # the login's athlete, the state, the home zone, the word
         body = ok(api.get("freshness"))
+    assert re.fullmatch("[0-9a-f]{16}", body.pop("changed"))
     assert body == {"pending": True, "stalled": True, "why": ["worker_silent", "no_job"], "outdated": True}
     WorkerHeartbeat.objects.create(name=WORKER_HEARTBEAT, seen_at=NOW - timedelta(minutes=1))
     plant_job(history.athlete, "todo")
-    assert ok(api.get("freshness")) == {"pending": True, "stalled": False, "why": [], "outdated": True}
+    body = ok(api.get("freshness"))
+    word = body.pop("changed")
+    assert body == {"pending": True, "stalled": False, "why": [], "outdated": True}
     RawFile.objects.of(history.athlete).filter(status="waiting").delete()
-    assert ok(api.get("freshness")) == {"pending": False, "stalled": False, "why": [], "outdated": True}
+    body = ok(api.get("freshness"))
+    assert body.pop("changed") != word
+    assert body == {"pending": False, "stalled": False, "why": [], "outdated": True}
 
 
 @pytest.mark.django_db
 def test_freshness_of_an_athlete_without_anything(api: ApiClient, owner: Athlete) -> None:
-    assert ok(api.get("freshness")) == {"pending": False, "stalled": False, "why": [], "outdated": False}
+    body = ok(api.get("freshness"))
+    assert len(body.pop("changed")) == 16
+    assert body == {"pending": False, "stalled": False, "why": [], "outdated": False}
 
 
 def test_the_new_endpoints_are_in_the_contract() -> None:

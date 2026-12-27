@@ -30,7 +30,7 @@ function numbers(found: FitnessDay): Stat[] {
     { key: 'load', name: 'Load', value: pointsOne(found.load?.value) },
     ...fitnessStats({
       unit: found.form_unit, fitness: found.fitness?.value, fatigue: found.fatigue?.value, form: found.form?.value,
-      usual: found.usual === null ? undefined : found.usual.value,
+      usual: found.usual === null ? undefined : found.usual.value, formFrom: 'the day before',
     }),
   ]
 }

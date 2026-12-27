@@ -18,12 +18,17 @@ export function kilograms(value: number): string {
   return `${value.toFixed(1)} kg`
 }
 
-/** "1.5 kg less than on 22 Nov 2026". */
+/** "1.5 kg less, smoothed": the change between two smoothed weights, so it needn't be the difference of the two weights
+ * he sees in the list; the word says so (report B, B13). */
 export function changeText(change: WeightChange | null): string {
   if (change === null) return 'No weight around then'
   const size = Math.abs(change.kilograms).toFixed(1)
-  const how = size === '0.0' ? 'The same as' : `${size} kg ${change.kilograms > 0 ? 'more' : 'less'} than`
-  return `${how} on ${formatDay(change.since)}`
+  return size === '0.0' ? 'The same, smoothed' : `${size} kg ${change.kilograms > 0 ? 'more' : 'less'}, smoothed`
+}
+
+/** "since Sun 22 Nov 2026". */
+export function sinceText(change: WeightChange | null): string | null {
+  return change === null ? null : `since ${formatDay(change.since)}`
 }
 
 /** What is typed as a weight: null: nothing yet; undefined: not a number. A comma is a decimal point. */

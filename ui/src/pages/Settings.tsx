@@ -18,6 +18,7 @@ import { WithingsSection } from './WithingsSection'
 const MESSAGES: Record<string, string> = {
   zone_refused: 'That is not a time zone name, such as Europe/Budapest.',
   invalid_request: 'That is not a time zone name, such as Europe/Budapest.',
+  busy: 'The app is working on your numbers. Try again in a minute.',
 }
 
 function zones(): string[] {
@@ -48,7 +49,7 @@ export default function Settings() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    save.mutate(zone.trim())
+    if (!save.isPending) save.mutate(zone.trim())
   }
   const error = save.error instanceof ApiError ? save.error : null
   return (
@@ -84,7 +85,8 @@ export default function Settings() {
         </datalist>
         {save.isError && error === null && <SaveProblem error={save.error} />}
         <div className="flex items-center gap-4">
-          <Button type="submit" disabled={save.isPending}>
+          {/* Said, not `disabled`: that would take the focus off the button he just pressed. */}
+          <Button type="submit" aria-disabled={save.isPending}>
             Save
           </Button>
           {save.isSuccess && (

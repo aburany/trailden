@@ -19,11 +19,11 @@ describe('a record entry in words', () => {
   })
 
   it('says the rank at the time, all-time or in its year', () => {
-    expect(badgeText({ effort: 'distance:5k', year: null, rank_at_time: 2 })).toBe('2nd best 5 km at the time')
-    expect(badgeText({ effort: 'duration:power:1200', year: 2026, rank_at_time: 1 })).toBe('Best 20 min power of 2026 at the time')
-    expect(badgeText({ effort: 'longest:distance', year: null, rank_at_time: 1 })).toBe('Longest distance at the time')
-    expect(badgeText({ effort: 'most:climb', year: 2025, rank_at_time: 3 })).toBe('3rd most climbing of 2025 at the time')
-    expect(badgeText({ effort: 'distance:1k', year: null, rank_at_time: 11 })).toBe('11th best 1 km at the time')
+    expect(badgeText({ effort: 'distance:5k', year: null, rank_at_time: 2 })).toBe('2nd best 5 km')
+    expect(badgeText({ effort: 'duration:power:1200', year: 2026, rank_at_time: 1 })).toBe('Best 20 min power of 2026')
+    expect(badgeText({ effort: 'longest:distance', year: null, rank_at_time: 1 })).toBe('Longest distance')
+    expect(badgeText({ effort: 'most:climb', year: 2025, rank_at_time: 3 })).toBe('3rd most climbing of 2025')
+    expect(badgeText({ effort: 'distance:1k', year: null, rank_at_time: 11 })).toBe('11th best 1 km')
   })
 
   it('shows the value in its unit', () => {

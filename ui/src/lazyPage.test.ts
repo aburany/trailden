@@ -56,3 +56,33 @@ describe('a page file', () => {
       .rejects.toThrow('dynamically imported')
   })
 })
+
+describe('the other pages\' files, loaded ahead', () => {
+  const pages = (count: number, loaded: number[], fails = -1) => Array.from({ length: count }, (_, i) => ({
+    load: () => {
+      loaded.push(i)
+      return i === fails ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve({ default: i })
+    },
+  }))
+
+  it('come one after the other, and stop at the first that fails, with no error for anyone', async () => {
+    const { loadQuietly, pageFiles } = await fresh()
+    const loaded: number[] = []
+    await loadQuietly(pages(3, loaded))
+    expect(loaded).toEqual([0, 1, 2])
+    await loadQuietly(pages(3, loaded, 1))
+    expect(loaded).toEqual([0, 1, 2, 0, 1])
+    expect(pageFiles.quiet).toBe(0)
+  })
+
+  it('don\'t come on a phone that saves data, on a slow line, or offline', async () => {
+    const { loadQuietly } = await fresh()
+    for (const navigator of [{ onLine: true, connection: { saveData: true } }, { onLine: true, connection: { effectiveType: 'slow-2g' } },
+      { onLine: true, connection: { effectiveType: '2g' } }, { onLine: false }]) {
+      vi.stubGlobal('navigator', navigator)
+      const loaded: number[] = []
+      await loadQuietly(pages(2, loaded))
+      expect(loaded, JSON.stringify(navigator)).toEqual([])
+    }
+  })
+})

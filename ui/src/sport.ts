@@ -17,8 +17,8 @@ export type SportInfo = {
   name: string // a workout's default name, when the athlete gave it none
   indoorName: string // the same, indoors
   badge: BadgeColor // Catalyst's badge colour
-  dot: string // the calendar's dot on a phone (a Tailwind class, written out so the build keeps it)
-  ring: string // the same colour as a ring: the hollow dot of a workout entered by hand (written out too)
+  mark: string // the shape of its mark in the calendar, no two alike: never the colour alone (a path in a 10 by 10 box)
+  colour: string // the mark's colour (a Tailwind class, written out so the build keeps it)
   rate: Rate
 }
 
@@ -27,40 +27,40 @@ const SPEED: Rate = { kind: 'speed' }
 
 export const SPORTS: Record<Sport, SportInfo> = {
   ride: {
-    label: 'Ride', name: 'Ride', indoorName: 'Indoor ride', badge: 'blue', dot: 'bg-blue-500', ring: 'ring-blue-500',
+    label: 'Ride', name: 'Ride', indoorName: 'Indoor ride', badge: 'blue', mark: 'M1.5 1.5h7v7h-7z', colour: 'text-blue-500',
     rate: SPEED,
   },
   run: {
-    label: 'Run', name: 'Run', indoorName: 'Treadmill run', badge: 'orange', dot: 'bg-orange-500',
-    ring: 'ring-orange-500', rate: PACE_KM,
+    label: 'Run', name: 'Run', indoorName: 'Treadmill run', badge: 'orange', mark: 'M5 1a4 4 0 1 0 0 8a4 4 0 1 0 0-8z', colour: 'text-orange-500',
+    rate: PACE_KM,
   },
   swim: {
-    label: 'Swim', name: 'Swim', indoorName: 'Pool swim', badge: 'cyan', dot: 'bg-cyan-500', ring: 'ring-cyan-500',
+    label: 'Swim', name: 'Swim', indoorName: 'Pool swim', badge: 'cyan', mark: 'M.7 1.3h8.6L5 9z', colour: 'text-cyan-500',
     rate: { kind: 'pace', per: 100 },
   },
   walk_hike: {
-    label: 'Walk or hike', name: 'Walk or hike', indoorName: 'Indoor walk', badge: 'green', dot: 'bg-green-600',
-    ring: 'ring-green-600', rate: PACE_KM,
+    label: 'Walk or hike', name: 'Walk or hike', indoorName: 'Indoor walk', badge: 'green', mark: 'M5 .5L9.5 5L5 9.5L.5 5z', colour: 'text-green-600',
+    rate: PACE_KM,
   },
   ski: {
-    label: 'Ski', name: 'Ski', indoorName: 'Indoor ski', badge: 'sky', dot: 'bg-sky-400', ring: 'ring-sky-400',
+    label: 'Ski', name: 'Ski', indoorName: 'Indoor ski', badge: 'sky', mark: 'M5 1l4.3 7.7H.7z', colour: 'text-sky-400',
     rate: SPEED,
   },
   row: {
-    label: 'Row', name: 'Row', indoorName: 'Indoor row', badge: 'teal', dot: 'bg-teal-500', ring: 'ring-teal-500',
+    label: 'Row', name: 'Row', indoorName: 'Indoor row', badge: 'teal', mark: 'M.5 3h9v4h-9z', colour: 'text-teal-500',
     rate: { kind: 'pace', per: 500 },
   },
   other: {
-    label: 'Other', name: 'Workout', indoorName: 'Indoor workout', badge: 'zinc', dot: 'bg-zinc-400',
-    ring: 'ring-zinc-400', rate: SPEED,
+    label: 'Other', name: 'Workout', indoorName: 'Indoor workout', badge: 'zinc', mark: 'M3.5 .7h3v2.8h2.8v3H6.5v2.8h-3V6.5H.7v-3h2.8z', colour: 'text-zinc-400',
+    rate: SPEED,
   },
   multisport: {
-    label: 'Multisport', name: 'Multisport', indoorName: 'Indoor multisport', badge: 'fuchsia', dot: 'bg-fuchsia-500',
-    ring: 'ring-fuchsia-500', rate: SPEED,
+    label: 'Multisport', name: 'Multisport', indoorName: 'Indoor multisport', badge: 'fuchsia', mark: 'M5 .5l1.4 3l3.2.4l-2.4 2.2l.7 3.3L5 7.8L2.1 9.4l.7-3.3L.4 3.9l3.2-.4z', colour: 'text-fuchsia-500',
+    rate: SPEED,
   },
   strength: {
-    label: 'Strength', name: 'Strength', indoorName: 'Strength', badge: 'violet', dot: 'bg-violet-500',
-    ring: 'ring-violet-500', rate: { kind: 'none' },
+    label: 'Strength', name: 'Strength', indoorName: 'Strength', badge: 'violet', mark: 'M.7 1h2v3h4.6V1h2v8h-2V6H2.7v3h-2z', colour: 'text-violet-500',
+    rate: { kind: 'none' },
   },
 }
 

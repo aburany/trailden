@@ -1,12 +1,14 @@
-// `GET /api/v1/workouts` (a page of the list, of every year or of one) and `GET /api/v1/calendar` (a month as six
+// `GET /api/v1/workouts` (a page of the list, of every year or of one, of a sport, with a name) and `GET /api/v1/calendar` (a month as six
 // weeks), typed from the contract (openapi.ts). The server builds the calendar's grid and its week totals, and says
 // which year a workout is of: the browser does no day arithmetic, it shows what it gets.
 //
-// The list's address says the year and the page (`/workouts?year=2025&page=3`), the calendar's the month
+// The list's address says the year, the sport, the words of the search and the page
+// (`/workouts?year=2025&sport=run&name=loop&page=3`), the calendar's the month
 // (`/calendar?month=2025-03`): absolute links, so a view can be bookmarked and the back button works.
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ask } from './freshness'
 import { YEAR_MAX, YEAR_MIN, yearsOf } from './heatmap'
+import { SPORTS, type Sport } from '../sport'
 import type { components } from './openapi'
 
 export type Workout = components['schemas']['Workout']
@@ -22,26 +24,42 @@ export const PAGE_SIZE = 25
 // The furthest page the address may ask for: the API takes offsets up to a million (api/workouts.py).
 export const MAX_PAGE = Math.floor(1_000_000 / PAGE_SIZE)
 
-/** What the list shows: one year (its local days) or every year (null), and the page of it. */
-export type ListView = { year: number | null; page: number }
+// The longest text the names are searched for (the server's `SEARCH_MAX`; a test holds the two equal).
+export const NAME_MAX = 100
 
-/** The view the address asks for: a year the server takes (else every year) and a whole page number from 1
- * (anything else, abc, 0, -1, 1.5, a huge one, is 1). */
+/** What the list shows: one year (its local days) or every year (null), one sport or every one (null), the workouts
+ * with these words in their name ('': every one), and the page of it. */
+export type ListView = { year: number | null; sport: Sport | null; name: string; page: number }
+
+export const WHOLE_LIST: ListView = { year: null, sport: null, name: '', page: 1 }
+
+/** The view the address asks for: a year and a sport the server takes (else every one), the words searched for, cut to
+ * what it takes, and a whole page number from 1 (anything else, abc, 0, -1, 1.5, a huge one, is 1). */
 export function listView(params: URLSearchParams): ListView {
   const year = params.get('year')
+  const sport = params.get('sport')
   const page = params.get('page')
   const asYear = year !== null && /^[0-9]{4}$/.test(year) ? Number(year) : null
   const asPage = page !== null && /^[1-9][0-9]{0,5}$/.test(page) ? Number(page) : 1
   return {
     year: asYear !== null && asYear >= YEAR_MIN && asYear <= YEAR_MAX ? asYear : null,
+    sport: sport !== null && Object.hasOwn(SPORTS, sport) ? sport as Sport : null,
+    name: [...(params.get('name') ?? '').trim()].slice(0, NAME_MAX).join('').trim(),
     page: asPage <= MAX_PAGE ? asPage : 1,
   }
 }
 
+function asked({ year, sport, name }: ListView): [string, string][] {
+  const out: [string, string][] = []
+  if (year !== null) out.push(['year', String(year)])
+  if (sport !== null) out.push(['sport', sport])
+  if (name !== '') out.push(['name', name])
+  return out
+}
+
 /** The list's address for a view (absolute; the defaults left out). */
 export function listHref(view: ListView): string {
-  const query = new URLSearchParams()
-  if (view.year !== null) query.set('year', String(view.year))
+  const query = new URLSearchParams(asked(view))
   if (view.page > 1) query.set('page', String(view.page))
   const text = query.toString()
   return text === '' ? '/workouts' : `/workouts?${text}`
@@ -53,14 +71,13 @@ export function lastPage(total: number): number {
 }
 
 export function workoutsCall(view: ListView): string {
-  const query = new URLSearchParams({ offset: String((view.page - 1) * PAGE_SIZE), limit: String(PAGE_SIZE) })
-  if (view.year !== null) query.set('year', String(view.year))
-  return `/api/v1/workouts?${query}`
+  const window: [string, string][] = [['offset', String((view.page - 1) * PAGE_SIZE)], ['limit', String(PAGE_SIZE)]]
+  return `/api/v1/workouts?${new URLSearchParams([...window, ...asked(view)])}`
 }
 
 export function workoutsQuery(view: ListView) {
   return {
-    queryKey: [WORKOUTS, view.year, view.page],
+    queryKey: [WORKOUTS, view.year, view.sport, view.name, view.page],
     queryFn: ask<WorkoutPage>(workoutsCall(view)),
     placeholderData: keepPreviousData, // paging keeps the page shown until the next one is there
   }

@@ -122,8 +122,7 @@ export function WithingsSection() {
           )}
           {!found.has_key && (
             <Text className="mt-4" data-withings-no-key="">
-              The server has no Withings client id and secret yet: ops/README.md, &quot;Weight from Withings&quot;, says how to
-              get them.
+              Not set up on this server. You can still type your weights in yourself.
             </Text>
           )}
           {found.has_key && (!found.connected || reconnect) && (
@@ -145,7 +144,11 @@ export function WithingsSection() {
           {!found.connected && found.scale_weights > 0 && (
             <div className="mt-6" data-withings-kept={found.scale_weights}>
               <Text>{many(found.scale_weights, 'weight', 'weights')} of your scale {found.scale_weights === 1 ? 'is' : 'are'} still in the app.</Text>
-              <Button outline className="mt-3" onClick={() => setAsking(true)} data-withings-disconnect="">Delete them</Button>
+              {/* A quiet link, not a button: nobody comes here for it, and it deletes a lot. It still asks first. */}
+              <button type="button" onClick={() => setAsking(true)} data-withings-disconnect=""
+                className="mt-1 rounded text-sm/6 text-zinc-500 underline decoration-zinc-500/40 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:text-zinc-400 dark:hover:text-white">
+                Delete them…
+              </button>
             </div>
           )}
           {connect.isError && <div className="mt-4"><SaveProblem error={connect.error} what={saidNo(connect.error)} shows="this page shows" /></div>}

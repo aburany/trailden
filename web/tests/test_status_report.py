@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from status_helpers import assert_shapes, parse_report
@@ -215,17 +216,27 @@ def test_the_time_is_in_utc_whatever_zone_it_came_in() -> None:
 
 
 def test_the_page_rows_follow_the_report() -> None:
-    rows = {row.label: row for row in page_rows(healthy(jobs_failed=2, worker_minutes_ago=None))}
+    rows = {row.label: row for row in page_rows(healthy(jobs_failed=2, worker_minutes_ago=None), UTC)}
     assert rows["Jobs failed"].value == "2"
     assert rows["Jobs failed"].good is False
     assert rows["Worker last seen"].value == "never"
     assert rows["Worker last seen"].good is False
     assert rows["Database"].good is True
-    assert rows["Version"].value == "0.1.2"
+    assert "Version" not in rows  # the report has it; the release says more
+    assert "Backups kept" not in rows  # only when it is a problem
     assert rows["Tunnel (web address)"].value == "running"
     assert rows["Tunnel (web address)"].good is True
     assert rows["Weights from Withings"].value == "12 min ago (ok)"
-    assert len(rows) == 18  # the first 11, three of the backups, two of the Garmin sync, two of Withings
+    assert len(rows) == 16  # the first 10, two of the backups, two of the Garmin sync, two of Withings
+
+
+def test_the_page_says_his_own_time_and_no_ok_for_what_nobody_could_read() -> None:
+    """Report B, B17: the time was in UTC, and "Tunnel unknown" was "ok"."""
+    rows = {row.label: row for row in page_rows(healthy(tunnel=Tunnel.UNKNOWN), ZoneInfo("Europe/Budapest"))}
+    assert rows["Time now"].value == "Sat 5 Dec 2026, 00:50"
+    tunnel = rows["Tunnel (web address)"]
+    assert (tunnel.value, tunnel.good, tunnel.word) == ("unknown", True, "")
+    assert (rows["Database"].word, rows["Jobs failed"].word) == ("ok", "ok")
 
 
 @pytest.mark.parametrize(("reading", "word", "counts"), [
@@ -245,7 +256,7 @@ def test_the_withings_lines_hold_ages_codes_and_counts_only(reading: Any, word: 
 
 def test_a_tunnel_that_is_not_running_is_marked_on_the_page_and_in_the_report() -> None:
     stopped = healthy(tunnel=Tunnel.NOT_RUNNING)
-    rows = {row.label: row for row in page_rows(stopped)}
+    rows = {row.label: row for row in page_rows(stopped, UTC)}
     assert rows["Tunnel (web address)"].value == "not running"
     assert rows["Tunnel (web address)"].good is False
     values = lines(stopped)
@@ -253,7 +264,7 @@ def test_a_tunnel_that_is_not_running_is_marked_on_the_page_and_in_the_report() 
     assert values["problems"] == "tunnel_not_running"
     assert values["status"] == "not ok"
     # "Not set up" is shown as it is and marked fine.
-    not_set_up = {row.label: row for row in page_rows(healthy(tunnel=Tunnel.NOT_SET_UP))}
+    not_set_up = {row.label: row for row in page_rows(healthy(tunnel=Tunnel.NOT_SET_UP), UTC)}
     assert not_set_up["Tunnel (web address)"].value == "not set up"
     assert not_set_up["Tunnel (web address)"].good is True
 
@@ -276,7 +287,7 @@ def test_the_report_re_checks_the_tunnel_too() -> None:
 
 
 def test_every_row_is_fine_for_a_healthy_status() -> None:
-    assert all(row.good for row in page_rows(healthy()))
+    assert all(row.good for row in page_rows(healthy(), UTC))
 
 
 # --- the release file ---------------------------------------------------------------------------------

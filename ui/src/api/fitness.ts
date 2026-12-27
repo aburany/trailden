@@ -31,8 +31,8 @@ export const RANGE_DAYS_MAX = 7320
 export type RangeKey = '3m' | '1y' | 'all'
 export const RANGES: { key: RangeKey; label: string; days: number | null }[] = [
   { key: '3m', label: '3 months', days: 91 },
-  { key: '1y', label: 'A year', days: 365 },
-  { key: 'all', label: 'Everything', days: null },
+  { key: '1y', label: 'Year', days: 365 },
+  { key: 'all', label: 'All', days: null },
 ]
 export const DEFAULT_RANGE: RangeKey = '1y'
 

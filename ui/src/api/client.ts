@@ -115,6 +115,9 @@ export function reloadOnce(reason: string, now: number = Date.now()): boolean {
   return true
 }
 
+/** The page files being loaded right now: the ones a page waits for, and the ones loaded ahead (lazyPage.ts). */
+export const pageFiles = { awaited: 0, quiet: 0 }
+
 /** Once, as the page starts (boot.ts), before the router reads the address:
  * - after an update an open tab asks for chunk files that no longer exist: Vite says so with
  *   `vite:preloadError`, and the page reloads (once);
@@ -123,6 +126,11 @@ export function reloadOnce(reason: string, now: number = Date.now()): boolean {
  * - ?reloaded=1 (the guard without sessionStorage) is remembered and taken out of the address. */
 export function installReloadGuards(): void {
   window.addEventListener('vite:preloadError', (event) => {
+    // Loaded ahead, and nobody waits for one: nothing is reloaded for it. The page asks again when it is opened.
+    if (pageFiles.quiet > 0 && pageFiles.awaited === 0) {
+      event.preventDefault()
+      return
+    }
     // Reloading: Vite's own error is not needed. Not reloading (the guard, offline, leaving): Vite's error
     // stands, and the page's error screen shows it.
     if (reloadOnce('a page file is gone')) event.preventDefault()

@@ -276,7 +276,8 @@ def test_the_page_rows_have_the_three_backup_lines_and_mark_them() -> None:
                 last_backup=Stamped(5, "dump_failed"),
                 backups_kept=0,
                 last_restore_test=Stamped(5, "count_mismatch"),
-            )
+            ),
+            UTC,
         )
     }
     assert (rows["Last backup"].value, rows["Last backup"].good) == ("0 h ago (dump_failed)", False)
@@ -285,7 +286,7 @@ def test_the_page_rows_have_the_three_backup_lines_and_mark_them() -> None:
         "0 d ago (count_mismatch)",
         False,
     )
-    assert all(row.good for row in page_rows(healthy()))
+    assert all(row.good for row in page_rows(healthy(), UTC))
 
 
 # --- the box on the page ----------------------------------------------------------------------------------

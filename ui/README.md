@@ -48,32 +48,44 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
     (`AccountFacts.tsx`).
 - **The pages of step 7a** (each a lazy route: its own chunk, so the entry chunk stays small):
   - `src/pages/Workouts.tsx` (`/workouts`): the list, newest first, 25 a page; the page is in the address with
-    absolute links (`/workouts?page=2`; anything that isn't a page number is page 1), and links to the first and the
-    last page (icons with a spoken name on a phone). **A year picker** (page fixes, S5): "All years", and each year
-    the server lists as having workouts (`years`); the year is in the address (`/workouts?year=2025&page=2`) and a new
-    one starts at its first page. Above the list, how many there are ("41 in 2025, newest first."). The page, the count
+    absolute links (`/workouts?page=2`; anything that isn't a page number is page 1), links to the first and the
+    last page (icons with a spoken name on a phone), and **a choice of any page** between them. **A year and a sport
+    picker** (each year and sport the server lists as having workouts) **and a search in the names** (sent with Enter or the
+    button, never at a key; the server's rules: `web/README.md`), all in the address
+    (`/workouts?year=2025&sport=run&name=park&page=2`); a new choice starts at the first page. Above the list, how many there
+    are ("Only Run, 2025: 41 of 1,143, newest first.", `filterText.ts`): **a count behind a filter names it, says how many there
+    are in all and has the link to them**, here, on the heatmap and on Records (a filtered count was read as all there is). The page, the count
     and the links are the answer's own, never the new choice over the old rows (`api/workouts.ts`, `listView`,
     `listHref`, `lastPage`, tested). Each row: the athlete's name
     (or the sport's default), the sport, the server's day and local time, and the cleaned distance, moving time,
     pace or speed (by sport), climb and load; a pending workout has a badge and no numbers. A row links to
-    `/workouts/<id>`. Empty states: no workouts yet, a year without any, and a page past the end.
+    `/workouts/<id>`. Empty states: no workouts yet, no such workouts, and a page past the end.
   - `src/pages/Calendar.tsx` (`/calendar`, `/calendar?month=2026-11`): the server's six weeks (Monday first) with
-    each day's workouts (the sport and its distance, else its time), today marked from `me`, the month before and
+    each day's workouts (**the workout's name**, his own or the sport's, with its distance or else its time under it),
+    today marked from `me`, the month before and
     after as links, next to them **a choice of the month and of the year** (page fixes, S5: every month of every
     year from the first workout's to today's, months without workouts too; `api/workouts.ts`, `calendarYears`), and an
     eighth column with each week's totals as the server summed them. A cell shows three
     workouts, or two and "+ N more", which shows the day's list below the grid. On a phone, the block's small form:
-    a dot per workout (at most four), a tap shows the day's list and its week's totals below.
-  - `src/sport.ts`: **the one sport module**: each sport family's label, default name, badge colour, dot and
+    a mark per workout (at most four), a tap shows the day's list and its week's totals below. **Each sport's mark has
+    a shape of its own** beside its colour (`blocks/sport-mark.tsx`: a square, a circle, a triangle, ...; hollow when entered by
+    hand), and the line under the grid says which is which: the sports of this month only.
+  - `src/sport.ts`: **the one sport module**: each sport family's label, default name, badge colour, mark (its shape and colour) and
     whether it shows pace (per km, per 100 m for swimming, per 500 m for rowing), speed or neither. Typed
     `Record<Sport, ...>` by the API's `Sport` enum (`openapi.ts`): a family missing or extra is a compile error
     (checked by planting both), and a test holds its keys to `web/openapi.json`.
   - `src/layout/FreshnessNotice.tsx` with `src/api/freshness.ts`: a small notice at the top of every page while
     something waits for the worker: "Updating" (it refreshes the page's data by itself when it clears), or "Stuck"
-    with why and the plain link to `/status`. `GET freshness` is asked every 5 s while something is pending, every
+    with why and the plain link to `/status`.
+    **An open page follows what changes** (review report B, B1): the answer's `changed` is a word that differs once anything he
+    sees has changed (`web/README.md`, "Freshness"). When it differs, every question the pages hold is asked again, in
+    place: no reload, no jump, a chart and a map stay, an open form keeps its text (`mustAsk`, tested). So a workout the hourly
+    sync brings shows by itself. `GET freshness` is asked each time the window comes back, once a minute while the page is
+    visible, never while it is hidden, every 5 s while something is pending (the data then at most every half minute, "All
+    years" of the heatmap not at all, and everything once more at its end), every
     30 s while it is stalled (nothing works on it: it changes when the worker starts again or a job is queued,
     minutes away; a stuck worker over an evening then costs a sixth of the calls, and a worker that came back
-    still shows within half a minute), else at a page change or a window focus when the last answer is 30 s old.
+    still shows within half a minute), and at a page change when the last answer is 30 s old.
     **Only the frame polls it**: a page that reads the answer (the form chart, the records page, the workout page
     and its route's poll) uses `useFreshnessAnswer` (`freshnessReadQuery`: the same query with
     `refetchInterval: false`), never the frame's options, which carry a timer for every observer (review of 7c,
@@ -88,25 +100,32 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   test). `src/catalyst/link.tsx` is the kit's one file adapted: React Router's link for the app's paths (and for
   an href that starts with `?` or `#`: another query or place of the same page, a list's paging), a plain link
   for server pages and other sites.
-- **A workout's page** (step 7b, phase A; a lazy route), `src/pages/Workout.tsx` (`/workouts/<id>`): a back link to
-  the list; the name (or the sport's default), the sport, indoors, the server's day and local time; the cleaned
+- **Back to where he was** (review report B, B6; `src/layout/trail.ts`, tested, and `BackLink.tsx`): a workout's back link leads to
+  the page it was opened from, as it was (its filters, its month, its sport), and says its name: "Workouts", "Calendar",
+  "Records". Opened directly: the list. The address of the page before is in the browser's history entry, so it lasts
+  over a reload. **The scroll:** back (or forward) puts a page where it was, once it is tall enough again; another page,
+  and another page of the list, starts at its top; a choice on the same page moves nothing. The answers of a page he left are
+  kept for half an hour, so it is there at once. **The browser tab's title** says the page (`titles.ts`: "Calendar - Trailden"; a
+  workout's its name).
+- **A workout's page** (step 7b, phase A; a lazy route), `src/pages/Workout.tsx` (`/workouts/<id>`): the back
+  link; the name (or the sport's default), the sport, indoors, the server's day and local time; the cleaned
   numbers as stats (`src/blocks/stats.tsx`: distance, moving time, pace or speed by sport, climb, load points,
   average heart rate and power where there are; which method gave the load points); a notice when the numbers
   are missing (pending) or out of date (another version of the maths, or worked out for the sport it had before:
-  "being worked out again" while the worker runs, from `freshness`); the records badges ("2nd best 5 km at the
-  time", `src/records.ts`: the words for the engine's effort codes, ranks and years, and each value in its unit);
-  the map; the charts; the edit form; and, apart and named as such, **as recorded**: what the file itself said
+  "being worked out again" while the worker runs, from `freshness`); the records badges ("2nd best 5 km", with "As they
+  stood when you did it." said once over them, `src/records.ts`: the words for the engine's effort codes, ranks and years, and each value in its unit);
+  the map; the charts; the edit form; and, apart, named as such and folded shut, **as recorded**: what the file itself said
   (a car drive is in it). An address that isn't a workout's id asks nothing (`api/workout.ts`, `workoutId`); a
   404 says "No such workout".
 - **"Leave out of records"** (swim records fix, part 2), on a workout's page under its records: a Catalyst
   `Switch` for any workout from a file, any sport (none on one entered by hand: it has no records). On, the page
   says the workout is left out; "It's fine" (set on the records page) shows as a note with **Take back**. The
   answer is small (the word, and whether the records job waits), never the page: `afterChoice` sets the held
-  page's word at once.
+  page's word at once. **While it saves, the switch says so (`aria-disabled`) and ignores a second press; it is never
+  `disabled`**, which would take the keyboard's focus away (B11; the settings' Save and the records page's buttons too).
 - **A workout entered by hand** (no file, `has_file` false in the API: importer part 2): one short phrase marks it,
   `ENTERED_BY_HAND` in `src/sport.ts` ("Entered by hand"), as a badge in the list, in the calendar's day list and
-  on its page, and as a hollow dot (its sport's colour as a ring, `SportInfo.ring`) in the calendar's cells and
-  phone dots. Its page shows its numbers, no map (its route is "none"), no charts (none asked for), no records,
+  on its page, and as a hollow mark in the calendar's cells and on a phone. Its page shows its numbers, no map (its route is "none"), no charts (none asked for), no records,
   and **as entered** in place of "as recorded": the list's type, times, distance, climb and rating, each that read.
   The edit form's sport says "As entered" for it. The browser check opens two (with a rating and without).
 - **The charts: one shared module, `src/chart/`** (7c's fitness and records charts use it too). `setup.ts`
@@ -159,7 +178,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   text everywhere (React makes no markup of it). No delete button (design review, S12).
 - **The form chart** (step 7c, phase A; a lazy route), `src/pages/Fitness.tsx` (`/fitness`): fitness and
   fatigue above form, for the classic number or one sport at a time (a Catalyst `Select`: the classic number and
-  the sports the server says the athlete has numbers of), over 3 months, a year (the default) or everything
+  the sports the server says the athlete has numbers of), over "3 months", "Year" (the default) or "All"
   (`blocks/button-group.tsx`, links). The address says both (`/fitness?sport=run&range=3m`, absolute links; a
   sport the sport module doesn't name, or a range that isn't one, reads as the default). The range's days are
   the server's today and first and last workout days (`me`) with calendar arithmetic (`api/fitness.ts`,
@@ -171,8 +190,13 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   sport's form in percent with its **usual level** dashed (amber), the classic number's form in points with a
   dashed zero line (its usual level is always 0). **Days before the numbers settle** (the history's first 126
   days) are drawn faint and dashed and said "still building up" with the day they settle (`chart/fitnessSeries.ts`,
-  tested): not hidden, not numbers to trust. **The form axis runs over the settled values** (review of 7c, S3:
-  over "Everything" a sport's first weeks, down to about -600 %, left every settled day a thin stripe):
+  tested): not hidden, not numbers to trust.
+  **When there are more days than pixels, a point is a week's average** (B9; `pointsOf`, `isWeekly`, tested; `data-points` says
+  `days` or `weeks`): five years of days were a filled block of red and purple. The line under the chart says so, and that zooming in
+  shows the days: from a day a pixel on, every day is drawn. A week is Monday to Sunday; the
+  point stands in its middle; the week with the day the numbers settle is cut there, so no average mixes days to trust with
+  days not to; a day without a number counts in none. A click still explains a day. Fitness is drawn over fatigue. **The form axis runs over the settled values** (review of 7c, S3:
+  over "All" a sport's first weeks, down to about -600 %, left every settled day a thin stripe):
   `fitnessSeries.formAxis` (tested) takes the form, its usual level and, for the classic number, 0, on and after
   the day the model settles, a tenth of their spread to spare, out to round lines; the start-up beyond is cut off
   at the plot's edge and the page says so ("cut off at its edge"); when every day shown is still building up the
@@ -195,14 +219,17 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   which a sport has no form is the server's (`form_floor`), never a number of the page's own. The colours are in `chart/colours.ts`, apart, so the page's legend doesn't load
   ECharts. On a phone the picker takes the width, the range links wrap, the plots are lower, and the table
   scrolls in its own box.
-- **The records page** (step 7c, phase B; a lazy route), `src/pages/Records.tsx` (`/records`): the streaks of
-  days and of weeks (stats), what is new in the last 7 days (each with a link to its workout), each sport's
+- **The records page** (step 7c, phase B; a lazy route), `src/pages/Records.tsx` (`/records`), the records first (B5): the
+  line "6 workouts to check" (below) when there are some, what is new in the last 7 days (each with a link to its
+  workout), each sport's
   records (each effort's best three, all-time or in one year, each with its value, its day as a link to its
-  workout, "New", and its place at the time when that differs) and the totals of the last 12 weeks, the last 12
+  workout, "New", and "was 1st", its place when he did it, when that differs), the streaks of days and of weeks
+  (stats) and the totals of the last 12 weeks, the last 12
   months or every year from the first workout's (a Catalyst table, newest first; climbing hidden on a phone).
   **Weeks and months can be paged back**, 12 at a time, to the first workout's (page fixes, S5: `back` in the
-  address, `totalsPages`, tested; another sport or period starts at the newest again). The line at the top says what
-  runs on the clock and what counts moving time (S1).
+  address, `totalsPages`, tested; another sport or period starts at the newest again). "How this works" says what
+  runs on the clock and what counts moving time (S1). When the athlete's own answer (`GET me`) fails, the totals can't be asked
+  for, and their section says so.
   One sport picker for the page (a Catalyst `Select`: "All sports", or a sport the server says has records)
   counts for the records and the totals; a year picker (the years the server lists) for the records; the
   period's links (`blocks/button-group.tsx`) for the totals. The address holds all three
@@ -220,13 +247,16 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   yet, `records_read`'s rule), from any of its four answers; both can show at once (the made-up athlete's
   pending workout keeps the records outdated, so the check's "pending" step shows both). No chart: the totals are a
   table, so the page loads no ECharts (a Python test reads the build).
-  **"Check these records"** (swim records fix, part 2; `GET records/check`, `useRecordsCheck`), after "New": the
-  all-time swim record holders that look wrong, each with a link to its workout, its reasons as badges in his
-  fixed words (`CHECK_REASONS` in `src/records.ts`, typed by the contract's enum), the records it holds with the
+  **"6 workouts to check"** (swim records fix, part 2; `GET records/check`, `useRecordsCheck`), over the records, shut:
+  a line that opens to the
+  all-time swim record holders that look wrong, a line each: a link to its workout, its reasons as badges in his
+  fixed words (`CHECK_REASONS` in `src/records.ts`, typed by the contract's enum), its two buttons, and "5 records", which
+  opens to the records it holds with the
   next best (`checkedRecordText`, "100 m, record: 1:02; your next best 1:20", or "100 m, 2nd: 1:04" for a place;
-  both clocks of a pool swim's next best when it has them), each ending with its own reasons in short words
-  (`CHECK_REASONS_SHORT`; a record without one greyed), and two buttons, **Leave out** and **It's fine**; below, **Left out of the
-  records** with **Put back**. The list to check is shown for all sports and for the sports the server checks
+  both clocks of a pool swim's next best when it has them; only for a workout with both reasons, which record has which,
+  `CHECK_REASONS_SHORT`; a record without one greyed). The buttons are **Leave out** and **It's fine**; under the line another
+  one, "2 workouts left out of the records", with **Put back**. Home's note opens the page with the list open
+  (`/records#check`). The list to check is shown for all sports and for the sports the server checks
   (swimming), whatever the year; the workouts left out for all sports and for their own sport, swimming or not
   (`checkShown`, tested; page fixes, C1); nothing at all when there is neither. While the records are being worked
   out it says so (`checkNotice`), never "Nothing left to check" then. The buttons are the switch's call
@@ -251,7 +281,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   of 7c, C5; vitest cases for both). The map fits again only when the
   year or the sport changes: a line that arrives later is added where the athlete is looking. A click or a tap on
   a line opens its workout. The page says when some lines of the year are `pending` (a recompute waits or runs:
-  it asks again every 30 s, as a poll, a background call; review of 7c, S4: a year is a few hundred kilobytes, so
+  it asks again every 30 s, "All years" every five minutes, as a poll, a background call; review of 7c, S4: a year is a few hundred kilobytes, so
   not every 5 s through a whole first recompute; the line still comes as soon as it is made, since the frame's
   freshness answer, asked every 5 s, is pending too and asks every page's data again when it clears) or
   `missing` (nothing will make them before the next update: never asked again), when some are `outdated` (all
@@ -333,7 +363,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   due, else once a minute, and when a run ends every other page's data is asked again. A run that should have begun half an
   hour ago is said to be late, with a word on the page Status (the worker may be down).
 - **The weight page** (session 1.9; `src/pages/Weight.tsx`, `/weight?range=3m|all`, a year when the address says nothing): the last weight
-  and its day, the change over four weeks and a year ("0.4 kg less than on ..."), and the chart (`chart/WeightChart.tsx`): a dot a
+  and its day, the change over four weeks and a year ("0.4 kg less, smoothed", since which day), and the chart (`chart/WeightChart.tsx`): a dot a
   day and the server's smoothed line, broken where the server says it begins again; the axis goes up to today, and shows 4 kg at least. No goal, no advice, no colour for more or less. A form to
   type one in (a comma works), to correct and to remove it. The words, the ranges and the cut are in `weightText.ts` (pure, tested).
 - **Withings in Settings** (`src/pages/WithingsSection.tsx`, words in `withingsText.ts`, calls in `api/withings.ts`): "Connect Withings" goes only to
@@ -391,10 +421,37 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   the address and before any page file is asked for.
 - `src/lazyPage.ts`: **the one way to load a page (or part of one) from a chunk of its own** (a vitest test holds
   every `lazy(` in `src/` to it). While the page reloads for a chunk an update removed, Vite's import resolves to
-  nothing: the load then just waits for the reload, so no error screen flashes.
-- `src/pages/RouteError.tsx`: the root route's `errorElement`: our own screen (`Problem`, a plain "Reload the
-  page" link and the plain link to `/status`) for a page that throws or a page file that can't be loaded, never
-  React Router's.
+  nothing: the load then just waits for the reload, so no error screen flashes. A file that couldn't be had fails with `PageFileError`, so the error
+  screen can tell it from a page that threw.
+  **The other pages' files are loaded ahead** (B2; `loadQuietly`, `App.tsx`), one after the other, two seconds after the first page
+  has its answers, so another page opens at once, also offline: not on a device that asks to save data, not on a slow line,
+  not offline. The big parts, the map and the charts, aren't: they come with their pages. When such a file fails, nothing
+  happens (the reload guard leaves it alone).
+- `src/pages/RouteError.tsx`: our own screen for a page that throws (`Problem`) or whose file can't be loaded, never
+  React Router's, with a plain "Reload the page" link and the plain link to `/status`. It stands **in the page's place, inside the
+  frame, so the menu stays**. Offline it says so, and **the page comes by itself** once the browser is back online and the server
+  answers: loaded afresh, once, by the reload guard (a browser never asks again for a module that failed). (Around the frame there is
+  one more, for an error of the frame itself.)
+- **"How this works"** (`HowItWorks` in `src/blocks/fold.tsx`): the one way a page explains itself (B10). At most one short
+  line stands before a page's numbers; the rest is in this fold, shut at first, a browser's own `details`, so it works with the
+  keyboard and the browser's search finds what is in it. **What he needs to read a number, and any word that a number is
+  wrong, missing or still changing, never goes in there.**
+- **Words** (B14, B15): one word for one thing, on every page. A new text uses these; `sourceRules.test.ts` refuses the old
+  ones it can tell (the page Thresholds has its own list).
+
+  | Say | Not | Note |
+  |---|---|---|
+  | Moving time | Time, time in motion | "Elapsed time" and "Timer time" are the file's own, in "As recorded" only. The charts' axis is "Time" |
+  | Load 169 | 169 load, points | the word first; in a column under "Load", the number alone |
+  | 3 months, Year, All | A year, Everything, All time | the ranges of a chart |
+  | All-time | | the records of every year |
+  | was 2nd | 2nd at the time | a record's place when he did it |
+  | Climb | Ascent, Elevation | "Most climbing" is the record's name |
+  | Entered by hand | Manual | a workout without a file |
+  | worked out | computed, calculated | "being worked out" while the worker runs |
+
+  Digits: one workout's distance has two ("8.12 km"), a total of several has one ("495.6 km"); a line in the calendar's
+  cells has one, for its width. A form above 0 has its plus sign.
 - TanStack Query: `networkMode: 'always'` (the wrapper decides what a failed call means, offline included; the
   default would hold a query back offline and show "Loading…"); `me` has a `staleTime` of 30 s (a page change
   within it asks nothing; it carries the server's `today`, so it stays short).
@@ -461,7 +518,7 @@ its job and a worker that answers: "updating"; a mark and no job: "stuck"; and c
   image `/x`), or a long name makes the page scroll sideways or a row too tall;
 - the "updating" notice doesn't show, or doesn't go when the state clears, or the page doesn't ask for its data
   again by itself; or the "stuck" notice doesn't link to `/status`;
-- the problem's text on our error screen isn't red (7.0 fix round: Catalyst's `Text` made it grey).
+- the problem's text on a page isn't red (7.0 fix round: Catalyst's `Text` made it grey; now in the step `offline`).
 
 Step 7b's workout page, at both sizes (screenshots `workout-run`, `workout-car`, `workout-virtual`,
 `workout-swim`, `workout-strength`, `workout-pending`, `workout-markup`, `workout-missing`,
@@ -522,7 +579,7 @@ not said": the whole chart was). It fails when:
 - the 3-month link doesn't keep the sport in the address or draw 91 days; the wheel over the chart doesn't
   narrow the zoom window (read from the chart before and after: a zoom that didn't happen fails, review of 7c,
   C7) or asks the server again;
-- over "Everything" the form axis ECharts drew (read back at the plot's edges) leaves out a settled value of the
+- over "All" the form axis ECharts drew (read back at the plot's edges) leaves out a settled value of the
   run's form or its usual level (from the answer itself), runs down to the start-up's deepest value, or the page
   doesn't say the start-up is cut off (review of 7c, S3; screenshot `fitness-everything`); on the phone, turned,
   the chart keeps its height (C6);
@@ -674,6 +731,24 @@ The page fixes (S2 to S5, C1, C3, C4), at both sizes (steps `workouts years`, `e
 - a page whose data is asked for again when a recompute ends, all calls answered with an HTML 502, reloads, goes
   away or says nothing; or an open edit form loses its text; or "Try again" doesn't take the notice away.
 
+Batch 5, the pages (steps `workouts search`, `way back`, `comes back`, `offline`, and more in `records check`, `calendar`,
+`settings`, `home`; screenshots `workouts-search`, `offline`, `offline-numbers`). It fails when:
+
+- the sport picker or the search lists another workout, forgets the address, asks the server at a key, or loses the focus;
+  "KORUT" doesn't find "Éjjeli Körút"; or the page choice leads elsewhere;
+- a workout's back link doesn't lead to the filters and the scroll he left, or to the records he came from, or says
+  another page's name; or the tab has no title of its own;
+- a name changed behind an open page (the fixture's `name`, as another device would) doesn't show when he comes back to the
+  tab, or only with a page load, or the list jumps, or the open edit form loses its text; or a hidden tab asks for anything;
+- offline, a page that isn't on the device doesn't say so, has no menu, or doesn't come by itself once the network is back; a
+  page that is there doesn't say in red that its numbers can't be had; the other pages' files don't load ahead, or do
+  when the browser says it saves data (**all other steps say so**, or a page load of the check would cut such a file short);
+- the records page doesn't begin with the check's one line, shut, then the records, the streaks, the totals; or Home's note
+  doesn't open it; "Leave out", the switch or the settings' Save loses the focus;
+- the home zone answered with `busy` doesn't say to try again in a minute, or Records' totals say nothing when `GET me` fails
+  (step `totals without a day`);
+- a calendar line has no name, a mark no word under the grid, or two sports the same mark; "As recorded" is open at first.
+
 The thresholds page and the saves (steps `thresholds`, `threshold answers`, `saves that fail`; screenshots `thresholds*`, `save-failed-*`).
 The fixture takes the athlete's thresholds away first (`thresholds-bare`) and puts them back at the end. It fails when:
 
@@ -731,4 +806,4 @@ It also checks (review of 7.0):
 - **a page file an update removed**: on the home page, the workout page's chunk answers 404 and the app's own
   navigation goes to a run with a route. Gone once: the page must reload exactly once and then show the workout
   with its map drawn, with no error screen in between. Gone for good: one reload, then the reload guard holds
-  back a second one and our error screen shows (both links checked), never React Router's.
+  back a second one and our error screen shows beside the menu (both links checked), never React Router's.

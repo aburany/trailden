@@ -61,6 +61,21 @@ describe('the pages\' code', () => {
     expect(using(files, /\brequest(<[^(]*>)?\(\s*'GET'/)).toEqual(['api/client.ts', 'api/freshness.ts'])
   })
 
+  // One word for one thing, on every page (ui/README.md, "Words"; review report B, B14): the old words don't come back.
+  // The page Thresholds isn't read here: its texts have their own list.
+  it('says each thing with its one word', async () => {
+    const old: [string, RegExp, string[]][] = [
+      ['Moving time, not "Time"', /name: 'Time'|'Time',|>\s*Time\s*</, ['chart/WorkoutCharts.tsx']], // its axis: time or distance
+      ['Moving time, not "time in motion"', /time in motion/i, []],
+      ['"Load 169", not "169 load"', /\}\s*load\b/, []],
+      ['ranges: 3 months, Year, All', /label: '(Everything|A year|All time|Three months|1 year)'/, []],
+      ['a place then: "was 2nd"', /at the time\b/, []],
+    ]
+    const files = new Map([...await sources()].filter(([name]) => !/threshold/i.test(name) && name !== 'api/openapi.ts')
+      .map(([name, text]) => [name, text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')]))
+    for (const [rule, pattern, allowed] of old) expect(using(files, pattern), rule).toEqual(allowed)
+  })
+
   // Ákos (7c): form is shown as it is stored, next to its usual level: no shaded zone, no band, no word of risk
   // (the engine's list, tests/test_fitness_rows.py, and step 7c's "optimal" and "overreaching"). Read from what
   // the form chart's files say and show (their code and their text), not from their comments.
