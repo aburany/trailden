@@ -21,6 +21,7 @@ import { Select } from '../catalyst/select'
 import { Text, TextLink } from '../catalyst/text'
 import { linesText } from '../filterText'
 import { lazyPage } from '../lazyPage'
+import { HEATMAP_BOX, LEGEND_BOX } from '../map/box'
 import { firstView, sportsOf } from '../map/heatmap'
 import { SPORTS, type Sport } from '../sport'
 import { Problem } from './Problem'
@@ -90,7 +91,7 @@ export default function Heatmap() {
   const away = first?.away ?? 0
   const when = data === undefined || data.year === null ? 'all years' : String(data.year)
   return (
-    <div data-heatmap-page={`${year ?? ''}:${view.sport ?? 'all'}`}>
+    <div className="flex grow flex-col" data-fill-window="" data-heatmap-page={`${year ?? ''}:${view.sport ?? 'all'}`}>
       <Heading>Heatmap</Heading>
       <Text className="mt-2">The darker a line, the more workouts pass there. Click or tap one to open its workout.</Text>
       <HowItWorks className="mt-2">
@@ -132,8 +133,8 @@ export default function Heatmap() {
               <> <TextLink href={heatmapHref({ year: view.year, sport: null })} data-all-sports="">Show all sports</TextLink></>
             )}
           </Text>
-          <div className="mt-3">
-            <Suspense fallback={<div className="h-[28rem] w-full rounded-lg bg-zinc-50 sm:h-[36rem] dark:bg-white/5" data-map="loading" />}>
+          <div className="mt-3 flex grow flex-col">
+            <Suspense fallback={<><div className={`${HEATMAP_BOX} bg-zinc-50 dark:bg-white/5`} data-map="loading" /><div className={LEGEND_BOX} /></>}>
               <HeatmapMap data={data} sport={view.sport} onOpen={(id) => void navigate(`/workouts/${id}`)} />
             </Suspense>
           </div>

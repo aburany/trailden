@@ -34,6 +34,7 @@ import { NONE, duration, formatDay, km, metres, points, speed, wallClock } from 
 import { BackLink } from '../layout/BackLink'
 import { useTitle } from '../layout/titles'
 import { lazyPage } from '../lazyPage'
+import { ROUTE_BOX } from '../map/box'
 import { badgeText, clocksValue } from '../records'
 import { ENTERED_BY_HAND, NOT_TRAINING, SPORTS, cadenceText, rateLabel, rateText, workoutName } from '../sport'
 import { saveProblemText } from './editFields'
@@ -235,7 +236,7 @@ function MapSection({ route, hover }: { route: WorkoutRoute | undefined; hover: 
         {route.outdated ? ' Made by an older version of the app: the next update makes it again.' : ''}
       </Text>
       <div className="mt-3">
-        <Suspense fallback={<div className="h-72 w-full rounded-lg bg-zinc-50 sm:h-96 dark:bg-white/5" data-map="loading" />}>
+        <Suspense fallback={<div className={`${ROUTE_BOX} bg-zinc-50 dark:bg-white/5`} data-map="loading" />}>
           <RouteMap route={route} hover={hover} />
         </Suspense>
       </div>

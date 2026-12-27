@@ -4,13 +4,17 @@
 // there is no button for a whole list.
 //
 // - Suggestions: what his workouts of the last months say now (`thresholds/offers`, asked apart from the values).
-// - The values: a card for each sport with what is in force today, where it came from and what it is for, its
-//   history with a "Remove" for a typing mistake, and "Change" (ThresholdForm.tsx).
+// - The values: a card for each sport with what is in force today and where it came from, its history with a "Remove"
+//   for a typing mistake, and "Change" (ThresholdForm.tsx). What each value means is folded at the card's end.
 // - From your past workouts: what the app would have suggested over the years, oldest first.
 //
 // **What a press answers is said where the press was** (review B: on a phone the top of the page is screens away): in the
 // list, or in the card of the sport for a value typed in or removed. The line gets the keyboard focus (`Answer`), so it
 // is in view, is read aloud, and Tab goes on from there.
+//
+// **Little text** (his wish, 27 Dec): the first screen is for the suggestions and today's values. What explains the page is
+// in "How this works"; what he needs before "Accept" stays with the suggestion: what it takes the place of, from when it
+// counts, how many workouts change, the workouts it rests on and every warning.
 //
 // After a change the load, fitness and form are worked out again; the frame's notice says so, and every page's data
 // is asked again when it is done (api/thresholds.ts).
@@ -22,6 +26,7 @@ import {
   useThresholdChange, useThresholdOffers, useThresholds,
   type ThresholdKey, type ThresholdOffer, type ThresholdOfferList, type ThresholdOffers, type Thresholds, type ThresholdStored, type ThresholdValues,
 } from '../api/thresholds'
+import { Fold, HowItWorks } from '../blocks/fold'
 import { Alert, AlertActions, AlertDescription, AlertTitle } from '../catalyst/alert'
 import { Badge } from '../catalyst/badge'
 import { Button } from '../catalyst/button'
@@ -99,26 +104,43 @@ function Entry({ id, entry, onRemove }: { id: ThresholdKey; entry: ThresholdStor
 function Value({ found, onRemove }: { found: ThresholdValues; onRemove: (entry: ThresholdStored) => void }) {
   const { key, in_force: now, entries } = found
   return (
-    <li className="py-4 first:pt-0 last:pb-0" data-threshold={key} data-source={now?.source ?? 'none'}>
+    <li className="py-3 first:pt-0 last:pb-0" data-threshold={key} data-source={now?.source ?? 'none'}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4">
         <h3 className="text-base/7 font-medium text-zinc-950 sm:text-sm/6 dark:text-white">{KEYS[key].label}</h3>
         <span className={now === null ? SMALL : 'text-lg/7 font-semibold text-zinc-950 tabular-nums dark:text-white'} data-value="">
           {now === null ? 'Not set' : valueText(key, now.value)}
         </span>
       </div>
-      {now !== null && <p className="text-sm/6 text-zinc-700 dark:text-zinc-300" data-from="">{sourceText(now)}</p>}
-      <p className={SMALL}>{KEYS[key].use}</p>
-      {entries.length > 0 && (
-        <details className="mt-1" data-history={key}>
-          <summary className="cursor-pointer text-sm/6 text-zinc-700 underline decoration-zinc-950/20 dark:text-zinc-300 dark:decoration-white/20">
-            {entries.length === 1 ? '1 value set' : `${entries.length} values set, oldest first`}
-          </summary>
-          <ul className="mt-1 divide-y divide-zinc-950/5 dark:divide-white/5">
-            {entries.map((entry) => <Entry key={entry.id} id={key} entry={entry} onRemove={() => onRemove(entry)} />)}
-          </ul>
-        </details>
-      )}
+      <div className="flex flex-wrap gap-x-4">
+        {now !== null && <p className="text-sm/6 text-zinc-700 dark:text-zinc-300" data-from="">{sourceText(now)}</p>}
+        {entries.length > 0 && (
+          <details className="open:w-full" data-history={key}>
+            <summary className="cursor-pointer text-sm/6 text-zinc-700 underline decoration-zinc-950/20 dark:text-zinc-300 dark:decoration-white/20">
+              {entries.length === 1 ? '1 value set' : `${entries.length} values set, oldest first`}
+            </summary>
+            <ul className="mt-1 divide-y divide-zinc-950/5 dark:divide-white/5">
+              {entries.map((entry) => <Entry key={entry.id} id={key} entry={entry} onRemove={() => onRemove(entry)} />)}
+            </ul>
+          </details>
+        )}
+      </div>
     </li>
+  )
+}
+
+/** What a card's values mean, and what the app does without them. */
+function Meanings({ keys }: { keys: ThresholdKey[] }) {
+  return (
+    <Fold title={keys.length === 1 ? 'What this means' : 'What these mean'} className="mt-3" data-meanings="">
+      <dl className={`mt-1 space-y-2 pl-5 ${SMALL}`}>
+        {keys.map((key) => (
+          <div key={key}>
+            <dt className="font-medium text-zinc-700 dark:text-zinc-300">{KEYS[key].label}</dt>
+            <dd>{KEYS[key].use}</dd>
+          </div>
+        ))}
+      </dl>
+    </Fold>
   )
 }
 
@@ -147,7 +169,7 @@ function RemoveAlert({ id, entry, onClose, onDone }: { id: ThresholdKey; entry: 
 /** The workouts a suggestion rests on. */
 function Evidence({ offer }: { offer: ThresholdOffer }) {
   return (
-    <ul className="mt-1 text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">
+    <ul className="flex flex-wrap gap-x-6 text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300">
       {offer.evidence.map((found) => {
         const name = `${SPORTS[found.sport].label}, ${formatDay(found.day)}`
         const number = evidenceText(found, offer.key)
@@ -201,8 +223,8 @@ function Offer({ offer, offers, values, replaces, hidesSteps, busy, onAccept, on
       </p>
       <p className="text-sm/6 text-zinc-700 dark:text-zinc-300">
         {offer.back_dated
-          ? `It would count from your first workout, ${formatDay(offer.since)}, so for all your past ones.`
-          : `It would count from ${formatDay(offer.since)}.`}
+          ? `Counts from your first workout, ${formatDay(offer.since)}, so for all your past ones.`
+          : `Counts from ${formatDay(offer.since)}.`}
         {replaces !== null && (
           <span data-replaces=""> It takes the place of the {valueText(key, replaces.value)} you typed in for that day.</span>
         )}
@@ -213,7 +235,7 @@ function Offer({ offer, offers, values, replaces, hidesSteps, busy, onAccept, on
           {hidesText(key)}
         </p>
       )}
-      <p className={`mt-2 ${SMALL}`}>Worked out as {basisText(offer)}:</p>
+      <p className={`mt-2 ${SMALL}`}>It is {basisText(offer)}:</p>
       {offer.days.length > 0 ? <Days offer={offer} /> : <Evidence offer={offer} />}
       {offer.warnings.length > 0 && (
         <ul className="mt-3 space-y-1 text-sm/6 text-amber-800 dark:text-amber-300">
@@ -261,7 +283,7 @@ function OfferList({ found, offers, values, asking, onDone, onType }: {
           <SaveProblem error={change.error} what={changeProblemText(change.error)} shows="this list and your values show" />
         </Answer>
       )}
-      <ul className="mt-4 space-y-4" data-offers={offers} data-offers-count={found.items.length}>
+      <ul className={`mt-4 grid gap-4 ${offers === 'open' && shown.length > 1 ? 'items-start lg:grid-cols-2' : ''}`} data-offers={offers} data-offers-count={found.items.length}>
         {shown.map((offer) => (
           <Offer key={`${offer.key} ${offer.made_at} ${offer.value}`} offer={offer} offers={offers} values={values} busy={change.isPending || asking}
             replaces={replacedBy(offer, values)}
@@ -287,13 +309,8 @@ function OpenSuggestions({ said, values, onDone, onType }: { said: Said | null; 
   const steps = useThresholdOffers('steps')
   const asking = found === undefined || (found.items.length === 0 && steps.isPending) // what "nothing now" says needs both
   return (
-    <section className="mt-10" aria-labelledby="open-heading">
+    <section className="mt-8" aria-labelledby="open-heading">
       <Subheading id="open-heading">Suggestions</Subheading>
-      <Text className="mt-1 max-w-3xl">
-        What your workouts of the last three months say (of a year for a max heart rate). They can be wrong: look at the
-        reasons first. Nothing changes until you accept one. A lower value is never suggested, except for your resting
-        heart rate: your watch saves one with every workout, and it goes both ways.
-      </Text>
       {files !== null && <Text className="mt-4 max-w-3xl" data-resting-files={found?.resting_hr_files}>{files}</Text>}
       <SaidLine said={said} where="open" settled={!query.isFetching} />
       {asking ? (found === undefined && query.isError
@@ -315,10 +332,12 @@ function PastSteps({ said, values, onDone, onType }: { said: Said | null; values
     <section className="mt-12" aria-labelledby="steps-heading" data-past-steps="">
       <Subheading id="steps-heading">From your past workouts</Subheading>
       <Text className="mt-1 max-w-3xl">
-        What the app would have suggested over the years, oldest first. Each one counts from its own time, so your older
-        workouts are judged by what you could do then. Go from the top, one by one, and accept only those you believe:
-        the list is worked out again after each, and a threshold heart rate shows up once its max is set.
+        What the app would have suggested over the years. Go from the top, the oldest, and accept only those you believe.
       </Text>
+      <HowItWorks className="mt-1">
+        <p>Each one counts from its own time, so your older workouts are judged by what you could do then.</p>
+        <p>The list is worked out again after each one. A threshold heart rate shows up once its max is set.</p>
+      </HowItWorks>
       <SaidLine said={said} where="steps" settled={!query.isFetching} />
       {found === undefined ? <div className="mt-4"><Problem error={query.error} retry={() => void query.refetch()} /></div>
         : none ? <Text className="mt-4" data-offers="steps" data-offers-count={0}>Nothing is left in this list.</Text>
@@ -329,7 +348,7 @@ function PastSteps({ said, values, onDone, onType }: { said: Said | null; values
 
 function Values({ said, page, onChange, onRemove }: { said: Said | null; page: Thresholds; onChange: (group: Group) => void; onRemove: (key: ThresholdKey, entry: ThresholdStored) => void }) {
   return (
-    <section className="mt-10" aria-labelledby="values-heading">
+    <section className="mt-8" aria-labelledby="values-heading">
       <Subheading id="values-heading">Your values today</Subheading>
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         {GROUPS.map((group) => (
@@ -345,6 +364,7 @@ function Values({ said, page, onChange, onRemove }: { said: Said | null; page: T
                 return found === undefined ? null : <Value key={key} found={found} onRemove={(entry) => onRemove(key, entry)} />
               })}
             </ul>
+            <Meanings keys={group.keys} />
           </div>
         ))}
       </div>
@@ -368,10 +388,17 @@ export default function ThresholdsPage() {
     <div data-thresholds-page="">
       <RefreshProblem query={page} />
       <Heading>Thresholds</Heading>
-      <Text className="mt-2 max-w-3xl">
-        What you can hold for a long time, and your heart rates. The load of every workout is worked out against them, and
-        fitness and form from the load. A value changes only when you type it in or accept a suggestion.
-      </Text>
+      <Text className="mt-2">A value changes only when you type it in or accept a suggestion.</Text>
+      <HowItWorks className="mt-2">
+        <p>Thresholds are what you can hold for a long time, and your heart rates. The load of every workout is worked out
+          against them, and fitness and form from the load.</p>
+        <p>The suggestions are what your workouts of the last three months say (of a year for a max heart rate). They can be
+          wrong: look at the workouts and the warnings of each one first.</p>
+        <p>A lower value is never suggested, except for your resting heart rate: your watch saves one with every workout, and
+          it goes both ways.</p>
+        <p>A resting heart rate changes only the workouts whose load comes from heart rate. A lower one gives the easy ones
+          more points; at your threshold heart rate it makes no difference.</p>
+      </HowItWorks>
       {found === undefined ? (page.isError
         ? <div className="mt-8"><Problem error={page.error} retry={() => void page.refetch()} /></div>
         : <Text className="mt-8">Loading…</Text>) : (

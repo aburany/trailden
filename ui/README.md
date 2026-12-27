@@ -295,6 +295,12 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   `data-map="ready"`, `data-drawn-for` (`<year>:<sport or all>`), `data-drawn` (each workout's id with
   how many of its segments are in view, light and detailed together: ids and counts, never a place; since round 3 worked
   out from the lines given to the layer, `summaryInView`: MapLibre can't be asked about a layer of our own) and `data-lines`.
+  **How high the maps are** is in `src/map/box.ts`, for each map and for the grey box that keeps its place while it loads.
+  The heatmap's map takes the height the window has left: the page says `data-fill-window`, the frame (`layout/Frame.tsx`) then
+  makes it as high as the window, and the map is the part that grows, with the legend under it still in the window. It is never
+  lower than 28rem on a phone and 36rem elsewhere: in a lower window the page scrolls. It is as wide as every page's column, not
+  wider: the height is what limits the lines. A workout's map takes 42 % of the window's height, 24rem at least, so the
+  charts whose pointer it follows stay in sight.
   **Heatmap round 2:** the year picker's first choice is **"All years"** (`?year=all`; the server is asked for no
   year; the default stays the last workout's year). Both maps have a **north arrow** under the zoom buttons
   (MapLibre's compass): it turns with the map (rotation is on, as before: right-drag, two fingers, Shift and the
@@ -348,8 +354,10 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
     to 128 ms. Of it the page's own work is 3 ms a frame. Drawing each piece as an instance of one rectangle took ten times
     as long: the vertices read the points from a picture instead.
 - **The thresholds page** (`src/pages/Thresholds.tsx`, `/thresholds`; linked from the settings and the form chart):
-  today's suggestions, a card for each sport with what is in force, where it came from and what it is for, its history,
-  and the steps of the past. **Nothing is chosen beforehand and there is no "accept all"**: each suggestion has its own
+  today's suggestions, a card for each sport with what is in force, where it came from and its history,
+  and the steps of the past. **The first screen is for the suggestions and the values** (his wish): the page's explanation is
+  in "How this works", what each value means in "What these mean" at the end of its card. What he needs before "Accept" is never
+  folded: what the value takes the place of, from when it counts, whose load changes, the workouts it rests on, the warnings. **Nothing is chosen beforehand and there is no "accept all"**: each suggestion has its own
   "Accept" and "Not now", with the workouts it rests on and every warning next to them. A first value of today counts for
   the whole past, so it says when the steps of the past have other values. `ThresholdForm.tsx` is the form for one
   sport: a pace is typed as `4:35`; a threshold heart rate over its max is said while it is typed (`clashOf`); what the
@@ -627,6 +635,9 @@ them apart without breaking the step. It fails when:
   ones (its cut one drawn); the map's worker was not seen under the app policy;
 - the address holds anything but the year and the sport, has a hash, or anything the browser keeps for the page
   (its stores, the history entry) holds a number like a position; on the desktop, a pan changes the address;
+- in a window of 2000 x 1400 the map isn't over 900 pixels high, or its legend or anything else is under the window's edge
+  (screenshot `heatmap-big-window`); in a low window (560) or on a phone it isn't as high as before, or the wheel or one
+  finger over it doesn't scroll the page (`heatmapHeight`);
 - the sport picker's sport isn't in the address or another sport's line is drawn; a line clicked (tapped)
   doesn't open a workout the map drew; with two workouts moved back a year (`heatmap-lastyear`, put back by
   `heatmap-restore`) the earlier year from its picker doesn't draw exactly them, or the last year still does;
@@ -670,7 +681,9 @@ it as it is); near a crossing a pixel in eight may be wrong. It fails too when n
 passed often is among them, when those two look alike, or when the legend or the scale's end isn't the one for the
 workouts drawn. Read in the first view (on the desktop after a pan), after the graphics context was lost and given back
 (the page must say so meanwhile), zoomed in on the busiest place until the detailed lines are drawn, turned and tilted
-there (the scale's end the same), and with one sport. On the desktop also with a graphics card that refuses the count's
+there (the scale's end the same), and with one sport (`heatmapOneSport`, screenshot `heatmap-one-sport`): there the server's
+answer is replaced by one that is the same every day, rides on streets that 1 to 45 of them pass, with runs on the same streets
+that must not count; the made-up rides lie elsewhere each day, and on some days too few of their pixels could be read. On the desktop also with a graphics card that refuses the count's
 picture: the plain lines, no legend, and a click opens a workout.
 
 `--only STEP,STEP` runs only those steps of the walk (same setup, none of the runs after it): for working on a step.
@@ -766,7 +779,8 @@ The thresholds page and the saves (steps `thresholds`, `threshold answers`, `sav
 The fixture takes the athlete's thresholds away first (`thresholds-bare`) and puts them back at the end. It fails when:
 
 - the page can't be reached from the settings or the form chart, shows other suggestions than the server has, has
-  anything to tick or an "accept all", or a max heart rate shown without its warning, or a suggestion without a workout (the
+  anything to tick or an "accept all", an explanation that isn't folded shut at first, a suggestion that doesn't say from
+  when it counts, or a max heart rate shown without its warning, or a suggestion without a workout (the
   resting heart rate: without its days);
 - a resting heart rate is suggested while files are still to be read for it, or that isn't said; the suggestion doesn't
   name the guess, its days or how many loads change; or accepting it changes another load, or none

@@ -45,6 +45,12 @@ const ICONS: Record<string, typeof HomeIcon> = {
   '/settings': Cog6ToothIcon,
 }
 
+// A page that says `data-fill-window` (the heatmap) is as high as the window at least, the notice over it counted, and
+// shares its height out itself. What is taken off is what the layout puts round a page (catalyst/sidebar-layout.tsx): its
+// margins, and the bar with the menu button on a narrower window. A phone's pages are as high as what is in them.
+const FILL = 'has-[[data-fill-window]]:flex has-[[data-fill-window]]:flex-col '
+  + 'sm:has-[[data-fill-window]]:min-h-[calc(100svh-7rem)] lg:has-[[data-fill-window]]:min-h-[calc(100svh-6rem)]'
+
 function isCurrent(path: string, current: string): boolean {
   return path === '/' ? current === '/' : current === path || current.startsWith(`${path}/`)
 }
@@ -102,10 +108,12 @@ export function Frame() {
   )
   return (
     <SidebarLayout navbar={navbar} sidebar={sidebar}>
-      <FreshnessNotice />
-      <Suspense fallback={<p className="text-sm text-zinc-500">Loading…</p>}>
-        <Outlet />
-      </Suspense>
+      <div className={FILL}>
+        <FreshnessNotice />
+        <Suspense fallback={<p className="text-sm text-zinc-500">Loading…</p>}>
+          <Outlet />
+        </Suspense>
+      </div>
     </SidebarLayout>
   )
 }

@@ -23,10 +23,11 @@ on is **a virtual ride**: an indoor ride whose app writes positions in its own m
 
 Where the routes go (``testing.synth``'s courses, drawn from a random generator of their own for each day, so
 that the lengths, paces and starts above are what they were before the routes had shapes): loops and
-out-and-backs from a made-up **home**, the hikes as loops from a made-up **trailhead** in the hills (a day
-trip), the trip's workouts at a made-up **park** there (its loops as laps of the park), and the virtual ride
-as laps in its world. The places were picked to be nobody's address (open country, high mountains, inside a
-large public park, open sea). The indoor rides and the pool swims have no positions.
+out-and-backs from a made-up **home**, the hikes on the paths of four made-up **trailheads** in the hills
+(day trips; ``madeup_trails``: each path is shared by several hikes), the trip's workouts at a made-up
+**park** there (its loops as laps of the park), and the virtual ride as laps in its world. The places were
+picked to be nobody's address (open country, high mountains, inside a large public park, open sea). The
+indoor rides and the pool swims have no positions.
 
 **Routes from a file, on request** (heatmap round 3; without it nothing here changes): ``plan(routes=...)``
 with what ``read_routes`` read (a JSON list of routes, each a list of [longitude, latitude]: real roads, made
@@ -89,6 +90,7 @@ from trailden_engine.testing.synth import (
     to_gpx,
     to_tcx,
 )
+from trailden_web.training import madeup_trails
 
 if TYPE_CHECKING:
     from trailden_web.training.entered import EnteredWorkout
@@ -113,9 +115,8 @@ DEFAULT_SEED = 1
 # Somewhere made up, far from anyone (a GPX file needs positions): home, where the routes start.
 ORIGIN = (46.2, 14.1)
 HOME = ORIGIN
-# Made up too: where the hikes start (a day trip into the hills), a park on the trip, and the virtual ride's
-# world (in open sea, as the apps' own worlds are).
-TRAILHEAD = (46.35, 13.85)
+# Made up too: a park on the trip, and the virtual ride's world (in open sea, as the apps' own worlds are).
+# The hikes start in the hills (madeup_trails.TRAILHEADS), a day trip from home.
 TRIP_PARK = (40.78, -73.967)
 VIRTUAL_WORLD = (-12.0, 167.0)
 PARK_LAP_M = 6000.0  # about one lap of the park: the trip's loops are whole laps of it
@@ -264,7 +265,7 @@ def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START, days: int = DEFA
             family, fmt, gzipped, scenario = workout
             # The route's shape comes from a generator of its own: the values above stay what they were.
             shapes = random.Random(f"made-up course {seed} {day}")  # noqa: S311 (made-up routes)
-            scenario = _routed(scenario, family, variant, shapes)
+            scenario = _routed(scenario, family, variant, shapes, seed)
             if routes and scenario.origin == HOME and day not in away:
                 left = left or list(routes)
                 picks = random.Random(f"made-up route {seed} {day}")  # noqa: S311 (made-up routes)
@@ -349,14 +350,15 @@ def _park_laps(scenario: Scenario) -> Course:
     return loop(lobes=2, wobble=0.05, width=0.3, heading_deg=29.0, laps=laps)
 
 
-def _routed(scenario: Scenario, family: str, variant: str, shapes: random.Random) -> Scenario:
+def _routed(scenario: Scenario, family: str, variant: str, shapes: random.Random, seed: int) -> Scenario:
     """Where the workout's route goes (the module's text). A workout without positions keeps none."""
     if scenario.origin is None:
         return scenario
     if variant == VIRTUAL_RIDE:
         return replace(scenario, origin=VIRTUAL_WORLD, course=_home_loop(shapes, laps=shapes.randint(2, 3)))
     if family == "walk_hike":
-        return replace(scenario, origin=TRAILHEAD, course=_home_loop(shapes))
+        origin, course = madeup_trails.hike(seed, _distance(scenario), shapes)
+        return replace(scenario, origin=origin, course=course)
     if variant == CAR_DRIVE:
         course = _home_loop(shapes)  # the run the first half, the car the rest (step 7b: seen on its map)
     elif shapes.random() < 0.6:
@@ -391,7 +393,8 @@ def _recorded(scenario: Scenario, family: str, fmt: str, *, abroad: bool) -> Sce
     moved = replace(scenario, start=local.astimezone(UTC), utc_offset_s=offset)
     if scenario.course is None or scenario.sub_sport == "virtual_activity":
         return moved
-    course = _park_laps(scenario) if scenario.course.kind == LOOP else scenario.course
+    in_laps = family == "walk_hike" or scenario.course.kind == LOOP  # no mountain path in the park
+    course = _park_laps(scenario) if in_laps else scenario.course
     return replace(moved, origin=TRIP_PARK, course=course)
 
 
@@ -486,8 +489,12 @@ def _day(when: date, week: int, weekday: int, block: str, j: list[float],
     if week % 4 == 0:
         hours = 2.0 if block == "easy" else 3.0
         half = _seconds(hours * 30, j[0])
+        # As many metres up as down, so a path is as high on the way back as on the way there. The second half
+        # is faster: what it has more is walked first, flat, round the farthest place.
+        descent = round(half * 1.1 / 1.3)
         parts = (Leg(half, 1.1, 118, cadence=55, climb_m=450.0), Pause(600),
-                 Leg(half, 1.3, 108, cadence=58, climb_m=-450.0))
+                 Leg(half - descent, 1.3, 108, cadence=58),
+                 Leg(descent, 1.3, 108, cadence=58, climb_m=-450.0))
         return "walk_hike", "gpx", True, Scenario(parts, "hiking", start=_start(when, 9, j[2]), origin=ORIGIN)
     minutes = 50 if block == "easy" else 85
     run = Leg(_seconds(minutes, j[0]), 3.05 + 0.05 * j[1], 146, cadence=83, climb_m=80.0)

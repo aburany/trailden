@@ -2401,10 +2401,14 @@ indoors, never on the heatmap); `madeup.car_drive_day` and `virtual_ride_day` sa
 efforts, its records and its route lines in place: the worker runs the one fitness job and the one records job
 after the files. **Its routes** are `synth.py`'s courses (step 7b), drawn from a random generator of their own
 for each day, so the lengths, paces and starts stay what they were: loops and out-and-backs from a made-up
-home, the hikes as loops from a made-up trailhead in the hills, the trip's workouts at a made-up park there
+home, the hikes on paths in the hills, the trip's workouts at a made-up park there
 (its loops as laps of the park), the virtual ride as laps in its world. A year has 209 lines (190 from home,
-13 from the trailhead, 5 at the park, the virtual ride); the indoor rides and the pool swims have no route.
-The places were picked to be nobody's address (home in open country, the trailhead in the high mountains,
+13 from the trailheads, 5 at the park, the virtual ride); the indoor rides and the pool swims have no route.
+**The hikes' paths** (`madeup_trails.py`; loops round one point looked like a flower, and like a fault of the heatmap):
+four trailheads, each with one path to a fork, two paths on from there and a round over a top. They are drawn by a rule from
+the seed, in real metres, so hikes from one trailhead walk on the same ground and then part; some go there and back,
+some round. The climb fits the ground: up to the farthest place, flat round it, and down as many metres.
+The places were picked to be nobody's address (home in open country, the trailheads in the high mountains,
 the park inside a large public park in New York, the virtual world in open sea), without a map at hand.
 **Routes on real roads** (heatmap round 3): `--routes FILE` lays the runs and the rides from home (the car drive's
 too) on routes from a file, so that a heatmap looks like one. The file is a JSON list of routes, each a list of at least two

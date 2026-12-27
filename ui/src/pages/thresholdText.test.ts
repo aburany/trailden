@@ -182,19 +182,17 @@ describe('a suggested resting heart rate', () => {
   })
 
   it('says whose load changes, and which way', () => {
-    expect(reworksText({ key, value: 51, in_force: null, reworks: hikes }, guess)).toBe('Accepting it works out the load of 11 workouts again: '
-      + 'the ones whose load comes from heart rate (walk or hike 10, run 1). The easy ones get more points than now, the hard ones hardly change. '
-      + 'Every other workout keeps its load.')
+    expect(reworksText({ key, value: 51, in_force: null, reworks: hikes }, guess)).toBe('Accepting it works out the load of 11 workouts again '
+      + '(walk or hike 10, run 1). The easy ones get more points, the hard ones hardly change.')
     expect(reworksText({ key, value: 54, in_force: 48, reworks: [{ sport: 'run', workouts: 1 }] }, own)).toBe('Accepting it works out the load of '
-      + '1 workout again: the ones whose load comes from heart rate (run 1). The easy ones get fewer points than now, the hard ones hardly change. '
-      + 'Every other workout keeps its load.')
+      + '1 workout again (run 1). The easy ones get fewer points, the hard ones hardly change.')
     expect(reworksText({ key, value: 51, in_force: null, reworks: [] }, guess)).toBe('No workout of that time has its load from heart rate, so no load changes now.')
     expect(reworksText({ key: 'ride.ftp', value: 260, in_force: 250, reworks: null }, [])).toBeNull()
   })
 
   it('doesn\'t claim that it takes the steps of the past away: they can be higher', () => {
-    expect(hidesText(key)).toMatch(/start there, from the top\.$/)
-    expect(hidesText('ride.ftp')).toMatch(/takes them off that list\.$/)
+    expect(hidesText(key)).toMatch(/further down\.$/)
+    expect(hidesText('ride.ftp')).toMatch(/takes those values off that list\.$/)
   })
 
   it('says why it is not there yet', () => {

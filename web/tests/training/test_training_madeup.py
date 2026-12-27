@@ -28,9 +28,28 @@ from trailden_engine.display import route_of
 from trailden_engine.geo import EARTH_RADIUS_M, haversine_steps
 from trailden_engine.load import prepare_activity
 from trailden_engine.pipeline import read_activity
-from trailden_engine.testing.synth import LOOP, OUT_AND_BACK, Course, Leg, Pause, Scenario, build, loop
+from trailden_engine.testing.synth import (
+    LOOP,
+    OUT_AND_BACK,
+    Course,
+    Leg,
+    Pause,
+    Point,
+    Scenario,
+    build,
+    loop,
+)
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, display_read, fitness, fitness_read, madeup, recompute, records_read
+from trailden_web.training import (
+    days,
+    display_read,
+    fitness,
+    fitness_read,
+    madeup,
+    madeup_trails,
+    recompute,
+    records_read,
+)
 from trailden_web.training.models import (
     Achievement,
     Activity,
@@ -109,10 +128,10 @@ def test_the_plan_of_three_weeks_counted_by_hand() -> None:
     assert (madeup.car_drive_day(start, 365), madeup.virtual_ride_day(start, 365)) == (76, 184)
     assert madeup.car_drive_day(start, 5) is None  # a span too short for one: none
     # Where the routes go, by name (never a position in a test's words): the trip's five outdoor workouts at
-    # the park there, the virtual ride in its world, the rest from home; a year adds the hikes' trailhead.
+    # the park there, the virtual ride in its world, the rest from home; a year adds the hikes' trailheads.
     three_weeks, year = places(plan), places(madeup.plan())
     assert three_weeks == {"home": 7, "park": 5, "virtual": 1, "indoors": 4}
-    assert year == {"home": 190, "trailhead": 13, "park": 5, "virtual": 1, "indoors": 77}
+    assert year == {"home": 190, "trailheads": 13, "park": 5, "virtual": 1, "indoors": 77}
     shapes = Counter(w.scenario.course.kind for w in plan if w.scenario.course)
     assert shapes == {"out_and_back": 7, "loop": 6}  # the car drive is a loop (step 7b)
 
@@ -187,8 +206,8 @@ def test_the_browser_checks_span_has_both_single_workouts_from_any_weekday() -> 
 
 
 def places(plan: list[madeup.PlannedWorkout]) -> Counter[str]:
-    names = {madeup.HOME: "home", madeup.TRAILHEAD: "trailhead", madeup.TRIP_PARK: "park",
-             madeup.VIRTUAL_WORLD: "virtual", None: "indoors"}
+    names = {madeup.HOME: "home", madeup.TRIP_PARK: "park", madeup.VIRTUAL_WORLD: "virtual", None: "indoors",
+             **dict.fromkeys(madeup_trails.TRAILHEADS, "trailheads")}
     return Counter(names.get(w.scenario.origin, "elsewhere") for w in plan)
 
 
@@ -256,6 +275,66 @@ def test_the_courses_through_the_engine() -> None:
             assert cut_s == 0
         assert indoor is (variant == madeup.VIRTUAL_RIDE)
     assert (loops, backs) == (6, 7)
+
+
+def flat_from(origin: tuple[float, float], points: list[Point]) -> np.ndarray:
+    """The points as metres east and north of ``origin``, one row each."""
+    lat = np.array([p.lat for p in points], dtype=float)
+    lon = np.array([p.lon for p in points], dtype=float)
+    north = np.radians(lat - origin[0]) * EARTH_RADIUS_M
+    return np.column_stack([np.radians(lon - origin[1]) * EARTH_RADIUS_M * np.cos(np.radians(lat)), north])
+
+
+def test_the_hikes_walk_on_paths_that_they_share() -> None:
+    """Five years of hikes (65): every trailhead has several, there and back and round; each walks its first
+    1.7 km at least on the same ground as all the others from there, and they part later. A path is as high on
+    the way back as on the way there, highest half way along. It bends to both sides: no straight line, no
+    circle. Asserts on yes, no and counts only."""
+    hikes = [w.scenario for w in madeup.plan(days=1826) if w.family == "walk_hike"]
+    assert len(hikes) == 65
+    walked: dict[tuple[float, float], list[np.ndarray]] = {}
+    kinds: dict[tuple[float, float], set[str]] = {}
+    for scenario in hikes:
+        origin, course = scenario.origin, scenario.course
+        assert origin is not None
+        assert course is not None
+        points = build(scenario).points
+        along = np.array([p.distance for p in points])
+        high = np.array([p.altitude for p in points], dtype=float)
+        at = flat_from(origin, points)
+        out = np.arange(0.0, along[-1] / 2, 20.0)  # the way there, and the same places on the way back
+        ways = [np.column_stack([np.interp(metres, along, column) for column in (at[:, 0], at[:, 1], high)])
+                for metres in (out, along[-1] - out)]
+        there, back = ways
+        climb_fits = bool(np.abs(there[:, 2] - back[:, 2]).max() < 1.0)
+        assert climb_fits
+        highest_half_way = bool(np.interp(along[-1] / 2, along, high) == high.max() == 550.0)
+        assert highest_half_way
+        apart = np.hypot(*(there - back)[:, :2].T)
+        round_trip = bool(apart.max() > 300.0)
+        assert round_trip is (course.kind == LOOP)
+        same_first_path = bool(apart[out < 1700.0].max() < 2.0)
+        assert same_first_path
+        steps = np.diff(there[::5, :2], axis=0)  # every 100 m
+        turns = np.sin(np.diff(np.arctan2(steps[:, 1], steps[:, 0])))
+        both_sides = bool(0.25 < (turns > 0).mean() < 0.75)
+        assert both_sides
+        bends = bool(out[-1] > 1.15 * math.hypot(*there[-1, :2]))
+        assert bends
+        walked.setdefault(origin, []).append(there[:, :2])
+        kinds.setdefault(origin, set()).add(course.kind)
+    assert len(walked) == len(madeup_trails.TRAILHEADS) == 4
+    assert all(found == {LOOP, OUT_AND_BACK} for found in kinds.values())
+    for grounds in walked.values():
+        assert len(grounds) >= 6
+        parted = []  # how far each walks with the first one, in metres
+        for other in grounds[1:]:
+            both = min(len(grounds[0]), len(other))
+            gone = np.hypot(*(grounds[0][:both] - other[:both]).T) > 50.0
+            parted.append(20 * int(np.argmax(gone)) if gone.any() else None)
+        assert None in parted  # one of them again
+        part = [metres for metres in parted if metres is not None]
+        assert min(part) >= 1700  # and none leaves before the fork
 
 
 def test_without_a_course_the_points_still_run_due_north() -> None:

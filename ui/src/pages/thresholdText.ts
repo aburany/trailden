@@ -240,7 +240,7 @@ export function basisText(offer: ThresholdOffer): string {
     case 'best_20min_speed_x095': return '95 % of the speed of your fastest 20 minutes, hills counted'
     case 'best_20min_hr_x095': return '95 % of your highest 20 minutes of heart rate'
     case 'robust_max_5s_hr': return 'the second highest peak of your workouts of a year'
-    case 'median_watch_resting_hr': return 'the middle one of the resting heart rates your watch saved with your workouts, one a day'
+    case 'median_watch_resting_hr': return 'the middle one of the resting heart rates your watch saved, one a day'
     default: return 'from your workouts'
   }
 }
@@ -269,8 +269,8 @@ export function nothingText(steps: number): string {
 /** Said by a first value of today, when the steps of the past have others: which to start with. Accepting it takes the
  * smaller steps off their list; a resting heart rate goes both ways, so its steps stay there. */
 export function hidesText(key: ThresholdKey): string {
-  const there = 'Further down, "From your past workouts" has the values of your earlier time. To have your older workouts judged by those, start there'
-  return key === 'athlete.resting_hr' ? `${there}, from the top.` : `${there}: accepting this one takes them off that list.`
+  const there = 'To judge your older workouts by what you could do then, start with "From your past workouts", further down'
+  return key === 'athlete.resting_hr' ? `${there}.` : `${there}: accepting this one takes those values off that list.`
 }
 
 /** The days a suggested resting heart rate rests on: "9 days, Mon 2 Mar 2026 to Tue 10 Mar 2026: 49 to 52 bpm". */
@@ -291,8 +291,8 @@ export function reworksText(offer: Pick<ThresholdOffer, 'key' | 'value' | 'in_fo
   if (total === 0) return 'No workout of that time has its load from heart rate, so no load changes now.'
   const sports = offer.reworks.map(({ sport, workouts }) => `${SPORTS[sport].label.toLowerCase()} ${workouts}`).join(', ')
   const old = offer.in_force ?? guessOf(offer.key, keys)
-  const way = old === null || old === offer.value ? '' : ` The easy ones get ${offer.value < old ? 'more' : 'fewer'} points than now, the hard ones hardly change.`
-  return `Accepting it works out the load of ${total === 1 ? '1 workout' : `${total} workouts`} again: the ones whose load comes from heart rate (${sports}).${way} Every other workout keeps its load.`
+  const way = old === null || old === offer.value ? '' : ` The easy ones get ${offer.value < old ? 'more' : 'fewer'} points, the hard ones hardly change.`
+  return `Accepting it works out the load of ${total === 1 ? '1 workout' : `${total} workouts`} again (${sports}).${way}`
 }
 
 /** Why there is no suggestion for the resting heart rate yet, while files are still to be read for it. */

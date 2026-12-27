@@ -39,6 +39,7 @@ import type { FeatureCollection, LineString } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ALL_YEARS, detailIsFor, useHeatmapDetail, type Heatmap, type HeatmapYear } from '../api/heatmap'
 import type { Sport } from '../sport'
+import { HEATMAP_BOX, LEGEND_BOX } from './box'
 import { HeatLayer, countedAt, widthAt, worldPixel } from './heatLayer'
 import { mercator, packLines, summaryInView, underPointer, type Packed } from './heatLines'
 import {
@@ -149,7 +150,7 @@ function countedLines(map: MapLibreMap, layer: HeatLayer): void {
 function Legend({ top }: { top: number }) {
   const ticks = legendOf(top)
   return (
-    <div className="mt-3 text-sm/6 text-zinc-700 dark:text-zinc-300" data-heatmap-legend={ticks.map((tick) => tick.label).join(' ')}>
+    <div className={`${LEGEND_BOX} text-sm/6 text-zinc-700 dark:text-zinc-300`} data-heatmap-legend={ticks.map((tick) => tick.label).join(' ')}>
       <p>Workouts that pass a place</p>
       <div className="mt-1 max-w-xs">
         <div className="rounded-full bg-white ring-1 ring-zinc-950/10 dark:ring-white/10">
@@ -298,6 +299,7 @@ export default function HeatmapMap({ data, sport, onOpen }: {
       map.jumpTo({ center: [0, 20], zoom: 1 }) // nothing to draw: the world
       fitted.current = null
     } else if (fitted.current !== drawnFor) {
+      map.resize() // the words over the map may have grown or gone by a line with this very view
       map.fitBounds(bounds, FIT)
       fitted.current = drawnFor
     }
@@ -367,7 +369,7 @@ export default function HeatmapMap({ data, sport, onOpen }: {
         data-detail-points={state.ready ? state.detailPoints : undefined}
         data-light-replaced={state.ready ? state.replaced : undefined}
         data-detail-answers={state.ready ? state.answers : undefined}
-        className="h-[28rem] w-full overflow-hidden rounded-lg ring-1 ring-zinc-950/10 sm:h-[36rem] dark:ring-white/10"
+        className={`${HEATMAP_BOX} overflow-hidden ring-1 ring-zinc-950/10 dark:ring-white/10`}
       />
       {colour === 'count' && shownLines > 0 && <Legend top={topOf(shownLines)} />}
       {lost && (

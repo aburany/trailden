@@ -16,6 +16,7 @@ import { NavigationControl, type Map as MapLibreMap } from 'maplibre-gl'
 import { useEffect, useRef, useState } from 'react'
 import type { FeatureCollection, Point } from 'geojson'
 import type { WorkoutRoute } from '../api/workout'
+import { ROUTE_BOX } from './box'
 import { pointAt, routeBounds, routeLayers } from './route'
 import { followSize, newMap } from './setup'
 
@@ -144,7 +145,7 @@ export default function RouteMap({ route, hover = null }: { route: WorkoutRoute;
       data-hover={hoverAt === null ? 'off' : 'on'}
       data-hover-at={hoverAt?.at}
       data-hover-on-line={hoverAt === null ? undefined : hoverAt.onLine ? 'yes' : 'no'}
-      className="h-72 w-full overflow-hidden rounded-lg ring-1 ring-zinc-950/10 sm:h-96 dark:ring-white/10"
+      className={`${ROUTE_BOX} overflow-hidden ring-1 ring-zinc-950/10 dark:ring-white/10`}
     />
   )
 }

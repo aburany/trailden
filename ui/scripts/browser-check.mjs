@@ -80,8 +80,9 @@
 //
 // Heatmap round 3: the colours are the counts: pixels in the middle of lines, read from a screenshot, have the colour of
 // how many workouts pass there on the scale the legend shows; a place passed once and one passed often look very different.
-// In the first view, after a pan, zoomed in, turned and tilted, with one sport, and after the graphics context was lost
-// and given back; and the plain lines when the graphics card can't count.
+// In the first view, after a pan, zoomed in, turned and tilted, with one sport (an answer that is the same every day), and
+// after the graphics context was lost and given back; and the plain lines when the graphics card can't count. The map
+// takes the height of a big window, with its legend in view; over it a low window's and a phone's page still scrolls.
 //
 // Page fixes (after his look at the pages): what an empty name and rating give in the edit form, a run's cadence in
 // steps, no distance axis on a ride of 0 m; the list by year with its first and last page, the calendar's month and
@@ -89,7 +90,7 @@
 // each page kept as it is, with the open edit form and its text, when the refresh after a recompute fails.
 //
 // The thresholds page: with nothing set, its suggestions with their reasons, links and warnings (a first max heart rate
-// always says that it may be too low), nothing to tick and no "accept all"; one accepted (that one only), one put off;
+// always says that it may be too low), the explanations folded shut, nothing to tick and no "accept all"; one accepted (that one only), one put off;
 // values typed in (a pace as 4:35, all past workouts, a day), refused at their field, a threshold heart rate over its
 // max said while it is typed; the load worked out again and the pages asked again, the swims' too once a threshold
 // swim pace is set; a slip removed; a max that a threshold needs not removed. And **every form's save that doesn't get
@@ -1079,6 +1080,17 @@ async function thresholdsPage(page, size, screens) {
     if (unlinked !== 0) throw new Error(`${unlinked} suggestions without a workout to look at`)
     // A value of today that would take the place of the smaller ones of the past says so.
     await seen(page, '[data-offers="open"] [data-offer="ride.ftp"] [data-hides-steps]', 'the steps it would hide, said')
+    // Little text at first: every explanation is folded shut, what a value means too; with each suggestion stands, without
+    // opening anything, from when it counts.
+    const folds = page.locator('[data-thresholds-page] [data-how], [data-thresholds-page] [data-meanings]')
+    const unfolded = await page.locator('[data-thresholds-page] details[open]').count()
+    if ((await folds.count()) !== 7 || unfolded !== 0) throw new Error(`${await folds.count()} explanations (7 expected), ${unfolded} folds open (none expected)`)
+    if (/you can hold for/.test(await text(page.locator('main')))) throw new Error('what a value means is not folded')
+    const silent = (await page.locator('[data-offer]').allInnerTexts()).filter((offer) => !/Counts from/.test(offer)).length
+    if (silent !== 0) throw new Error(`${silent} suggestions don't say from when they count`)
+    await page.locator('[data-card="run"] [data-meanings] summary').click()
+    await says(page.locator('[data-card="run"]'), 'The pace you can hold for about an hour', 'what a value means')
+    await page.locator('[data-card="run"] [data-meanings] summary').click()
     await noSidewaysScroll(page, 'the thresholds page')
     await shot(page, screens, size, 'thresholds-suggested')
 
@@ -1914,7 +1926,7 @@ async function notTraining(page, size, screens) {
   if (size === 'desktop') {
     await seen(page, `[data-entry="${extras.boat_marked}"][data-entry-not-training]`, 'the marked trip in its cell')
     const title = await page.locator(`[data-entry="${extras.boat_marked}"]`).getAttribute('title')
-    if (!title.endsWith('(not training)')) throw new Error(`its cell's title says ${title}`)
+    if (!title.endsWith(', not training)')) throw new Error(`its cell's title says ${title}`)
     const cell = await page.locator(`[data-entry="${extras.boat_marked}"]`).innerText()
     if (!cell.includes('not training')) throw new Error(`its cell says ${cell}`)
     await seen(page, '[data-week-not-training="1"]:visible', 'the week that leaves it out')
@@ -2817,19 +2829,24 @@ async function linePixels(page, count) {
     if (alike >= 2) found.push(one)
   }
   found.sort((a, b) => a.far - b.far)
-  const picked = Array.from({ length: Math.min(count, found.length) }, (_, i) => {
-    const from = found[0].far
-    const aim = from + ((found.at(-1).far - from) * i) / Math.max(1, count - 1) // spread over the colours, not over the pixels
-    return found.reduce((best, one) => (Math.abs(one.far - aim) < Math.abs(best.far - aim) ? one : best))
-  })
-  return { box, ground, picked: [...new Set(picked)] }
+  // Spread over the colours, not over the pixels, the darkest first; each a place of its own, a few pixels from the others
+  // (else a picture of few colours gave one pixel a colour, and how many there were depended on the day's workouts).
+  const picked = []
+  let left = found
+  for (let i = count - 1; i >= 0 && left.length > 0; i -= 1) {
+    const aim = found[0].far + ((found.at(-1).far - found[0].far) * i) / Math.max(1, count - 1)
+    const next = left.reduce((best, one) => (Math.abs(one.far - aim) < Math.abs(best.far - aim) ? one : best))
+    picked.unshift(next)
+    left = left.filter((one) => Math.hypot(one.x - next.x, one.y - next.y) >= 6)
+  }
+  return { box, ground, picked }
 }
 
 /** Heatmap round 3: the colours are the counts. On pixels in the middle of lines, read from a screenshot: the pointer put
  * there, the map says how many workouts pass (data-under, worked out apart from the picture: heatLines.ts), and the
  * pixel has that count's colour on the scale (heatScale.ts), over the map's own. A place passed once or twice and one
  * passed often are both among them, and look very different. The legend names the same scale. `often`: from how many on. */
-async function heatmapColours(page, size, what, often, thin = false) {
+async function heatmapColours(page, size, what, often) {
   const map = page.locator('[data-heatmap-page] [data-map="ready"]')
   await map.waitFor({ timeout: 30_000 })
   const said = await map.evaluate((element) => ({ ...element.dataset }))
@@ -2860,9 +2877,8 @@ async function heatmapColours(page, size, what, often, thin = false) {
   }
   const wrong = read.filter((one) => one.off > 20)
   const list = read.map((one) => `${one.under}:${one.red}${one.off > 20 ? `(off by ${Math.round(one.off)})` : ''}`).join(' ')
-  // A pixel in eight may be wrong: near a crossing a place's count changes within a pixel. One sport's lines are
-  // `thin`, and which ones depends on the day the check runs (27 December: 7 pixels, or 3 of 21): one in five there.
-  if (read.length < (thin ? 5 : 8) || wrong.length > read.length / (thin ? 5 : 8)) throw new Error(`${what}: ${wrong.length} of ${read.length} pixels don't have their count's colour (count:red ${list})`)
+  // A pixel in eight may be wrong: near a crossing a place's count changes within a pixel.
+  if (read.length < 8 || wrong.length > read.length / 8) throw new Error(`${what}: ${wrong.length} of ${read.length} pixels don't have their count's colour (count:red ${list})`)
   const few = top > 5 ? 2 : 1 // on the shortest scale 2 are nearly half way
   const once = read.filter((one) => one.under > 0 && one.under <= few && one.off <= 20)
   const usual = read.filter((one) => one.under >= often && one.off <= 20)
@@ -2872,6 +2888,84 @@ async function heatmapColours(page, size, what, often, thin = false) {
   notes.push(`${size}: ${what}: ${read.length} pixels of lines have the colour of their count (${Math.min(...read.map((one) => one.under))} to `
     + `${Math.max(...read.map((one) => one.under))} workouts, darkest from ${top} on; legend "${legend}")`)
   return top
+}
+
+/** The map takes the height the window has (his window: 2000 x 1400), with the legend still in it and nothing under it;
+ * it is never lower than it was, and in a low window and on a phone the page still scrolls over it. */
+async function heatmapHeight(page, size, screens) {
+  const read = () => page.evaluate(() => {
+    const box = (selector) => document.querySelector(selector).getBoundingClientRect()
+    const map = box('[data-heatmap-page] [data-map]')
+    return { map: Math.round(map.height), canvas: Math.round(box('[data-heatmap-page] canvas.maplibregl-canvas').height),
+      legend: Math.round(box('[data-heatmap-legend]').bottom + scrollY), page: document.documentElement.scrollHeight, window: innerHeight }
+  })
+  const problems = []
+  const holds = (found, ok, what) => { if (!ok || found.canvas !== found.map) problems.push(`${what}: ${JSON.stringify(found)}`) }
+  const { viewport } = SIZES[size]
+  if (size === 'phone') {
+    const found = await read()
+    holds(found, found.map === 448, 'on a phone')
+    const touch = await page.locator('[data-heatmap-page] .maplibregl-canvas-container').evaluate((element) => getComputedStyle(element).touchAction)
+    if (!touch.includes('pan-y')) problems.push(`on a phone one finger doesn't scroll the page over the map (${touch})`)
+  } else {
+    try {
+      await page.setViewportSize({ width: 2000, height: 1400 })
+      await page.waitForTimeout(700)
+      const big = await read()
+      holds(big, big.map > 900 && big.legend < big.window && big.page <= big.window, 'in a big window')
+      await shot(page, screens, size, 'heatmap-big-window')
+      await page.setViewportSize({ width: 1280, height: 560 })
+      await page.waitForTimeout(700)
+      const low = await read()
+      holds(low, low.map === 576, 'in a low window')
+      await page.mouse.move(700, 450) // on the map
+      await page.mouse.wheel(0, 200)
+      await page.waitForTimeout(500)
+      if ((await page.evaluate(() => scrollY)) === 0) problems.push('in a low window the wheel over the map doesn\'t scroll the page')
+      notes.push(`${size}: the heatmap's map is ${big.map} px high in a window of ${big.window}, ${low.map} in one of ${low.window}`)
+    } finally {
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await page.setViewportSize(viewport)
+      await page.waitForTimeout(700)
+    }
+  }
+  if (problems.length > 0) throw new Error(`the heatmap's height: ${problems.join('; ')}`)
+}
+
+/** The colours of one sport. The made-up athlete's few rides lie elsewhere each day the check runs, and on some days too
+ * few pixels of them were fit to read (27 December). So the page gets an answer that is the same every day: rides
+ * on streets of its own in open sea, 1, 2, 3, 4, 5, 7, 10 and 45 of them on a street, and more runs on the same
+ * streets, which must not count. The page, its map and its colours are the real ones; that the rides of the made-up
+ * athlete are drawn, and only they, is checked before. */
+async function heatmapOneSport(page, size, screens) {
+  const RIDES = 45
+  const RUNS = 60
+  const street = (n) => Array.from({ length: 21 }, (_, i) => {
+    const along = i / 20
+    return [-30 + 0.4 * along, 10 - 0.05 * n + 0.03 * along + 0.008 * Math.sin(5 * along + n)]
+  })
+  const passed = [1, 2, 3, 4, 5, 7, 10, RIDES]
+  const lines = [
+    ...Array.from({ length: RIDES }, (_, i) => ({ sport: 'ride', segments: passed.flatMap((rides, n) => (i < rides ? [street(n)] : [])) })),
+    ...Array.from({ length: RUNS }, () => ({ sport: 'run', segments: passed.map((_, n) => street(n)) })),
+  ].map((line, i) => ({ workout_id: i + 1, ...line }))
+  const isHeatmap = (url) => url.pathname === '/api/v1/heatmap'
+  const same = async (route) => {
+    const answer = await route.fetch()
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), lines, points: lines.length * 21, pending: false, missing: false, outdated: false, capped: false } })
+  }
+  await page.route(isHeatmap, same)
+  try {
+    await go(page, '/heatmap?sport=ride')
+    const map = page.locator('[data-heatmap-page] [data-map="ready"][data-drawn-for$=":ride"]')
+    await map.waitFor({ timeout: 60_000 })
+    if ((await map.getAttribute('data-lines')) !== String(RIDES)) throw new Error('one sport: the map was not given the rides of the fixed answer')
+    const top = await heatmapColours(page, size, 'one sport', 10)
+    if (top !== topOf(RIDES) || top === topOf(RIDES + RUNS)) throw new Error(`one sport: the scale ends at ${top}, the runs' too`)
+    await shot(page, screens, size, 'heatmap-one-sport')
+  } finally {
+    await page.unroute(isHeatmap, same)
+  }
 }
 
 /** Heatmap round 3: zoomed in on the place most workouts pass (the wheel on the darkest pixel) until the detailed lines are
@@ -3031,6 +3125,7 @@ async function heatmapPage(page, size, screens) {
     notes.push(`${size}: the heatmap of ${year} drew ${first.drawn.size} of its ${first.lines} workouts in the first view `
       + `(${away} on the trip are away from it); the car drive's ${facts.car_route_segments} training segments, its cut one not`)
     await shot(page, screens, size, 'heatmap')
+    await heatmapHeight(page, size, screens)
     if (size === 'desktop') {
       // A drag pans the map: the address stays as it was.
       const box = await page.locator('[data-heatmap-page] [data-map="ready"]').boundingBox()
@@ -3069,8 +3164,10 @@ async function heatmapPage(page, size, screens) {
     if (!count.startsWith(whole)) throw new Error(`one sport's count reads "${count}", not "${whole}"`)
     if ((await page.locator('[data-all-sports]').getAttribute('href')) !== atYear(busy)) throw new Error('"Show all sports" leads elsewhere')
     await noPositionKept(page, 'one sport')
-    await heatmapColours(page, size, 'one sport', 4, true)
     await shot(page, screens, size, 'heatmap-ride')
+    await heatmapOneSport(page, size, screens)
+    await go(page, atYear(busy, sport))
+    await heatmapDrawn(page, `${busy}:${sport}`, 'one sport of the year again')
     await page.locator('select[name="sport"]').selectOption('')
     await page.waitForURL((url) => url.pathname + url.search === atYear(busy))
     const again = await heatmapDrawn(page, `${busy}:all`, 'all sports again')
