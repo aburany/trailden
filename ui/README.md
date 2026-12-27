@@ -123,6 +123,12 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   answer is small (the word, and whether the records job waits), never the page: `afterChoice` sets the held
   page's word at once. **While it saves, the switch says so (`aria-disabled`) and ignores a second press; it is never
   `disabled`**, which would take the keyboard's focus away (B11; the settings' Save and the records page's buttons too).
+- **"Not training"**, above it, for any workout: a boat trip or a drive counts for nothing and stays in the lists. Its load
+  then reads "not counted", "Leave out of records" goes away (it is part of it), and a quiet badge (`NOT_TRAINING` in
+  `src/sport.ts`) marks it on the list, in the calendar's day list and on Home. The week's sums there say how many they
+  leave out. The switch shows what was pressed while it is saved and is never disabled, so the keyboard's place stays; the
+  state after it is said in a `role="status"`. Every page's numbers are asked again after it, but not its own line and
+  charts (`afterNotTrainingSettled`).
 - **A workout entered by hand** (no file, `has_file` false in the API: importer part 2): one short phrase marks it,
   `ENTERED_BY_HAND` in `src/sport.ts` ("Entered by hand"), as a badge in the list, in the calendar's day list and
   on its page, and as a hollow mark in the calendar's cells and on a phone. Its page shows its numbers, no map (its route is "none"), no charts (none asked for), no records,
@@ -713,6 +719,13 @@ time but behind it on its race clock. It fails when:
 - back on the records page, it isn't listed again (taken back from "fine").
 
 It ends as it began (nothing said, the records worked out), so the phone's walk does the same.
+
+"Not training" (step `not training`, at both sizes; screenshots `not-training-*`), on the made-up boat trip that isn't
+marked yet. It fails when: a refused save, or one without an answer, isn't said or leaves the switch on; pressed with the
+keyboard, the page doesn't say that it counts for nothing, its load doesn't read "not counted", "Leave out of records"
+stays, or the focus leaves the switch; it is still in a record once the worker has run; the calendar doesn't mark the
+other trip or its week doesn't say that it leaves one out; Home and the list don't mark one of the latest, or this week
+still counts it; taken back, its load isn't what it was.
 
 The page fixes (S2 to S5, C1, C3, C4), at both sizes (steps `workouts years`, `empty fields`, `workout cadence`,
 `workout without a distance`, `records left out`, `totals back`, `calendar choices`, `refresh that fails`; screenshots

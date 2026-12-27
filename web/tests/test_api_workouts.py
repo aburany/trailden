@@ -245,6 +245,7 @@ def test_each_weeks_totals_are_the_sum_of_the_workouts_the_answer_lists(api: Api
             "distance_m": math.fsum(w["distance_m"] for w in done if w["distance_m"] is not None),
             "moving_s": sum(w["moving_s"] for w in done),
             "load_points": math.fsum(w["load_points"] for w in done),
+            "not_training": 0,
         }, week["start"]
         assert all(w["distance_m"] != 11_500.0 for w in listed)  # never the file's summary
     assert seen > 0
@@ -278,7 +279,8 @@ def test_without_a_month_the_athletes_today_decides(api: ApiClient, owner: Athle
     assert (body["month"], body["today"]) == ("2026-04", "2026-04-01")
     assert ok(api.get("me"))["today"] == body["today"]
     assert not any(day["workouts"] for week in weeks_of(body) for day in week["days"])
-    nothing = {"workouts": 0, "pending": 0, "distance_m": 0.0, "moving_s": 0, "load_points": 0.0}
+    nothing = {"workouts": 0, "pending": 0, "distance_m": 0.0, "moving_s": 0, "load_points": 0.0,
+               "not_training": 0}
     assert all(week["totals"] == nothing for week in body["weeks"])
 
 

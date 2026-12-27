@@ -39,8 +39,8 @@ from trailden_engine.load.thresholds import (
     hr_key,
 )
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, history, thresholds, watch_values
-from trailden_web.training.models import Activity, ActivityLoad, ThresholdEntry
+from trailden_web.training import days, fitness, history, thresholds, watch_values
+from trailden_web.training.models import Activity, ThresholdEntry, is_training
 from trailden_web.training.thresholds import FROM_THE_START, OfferRef, Offers
 
 # Our own warning, next to the engine's: a first max heart rate is the highest one recorded, which may be well
@@ -176,8 +176,8 @@ def offered(athlete: Athlete, which: Offers, now: datetime) -> Offered:
 
 
 def _by_heart_rate(athlete: Athlete) -> list[tuple[datetime, str]]:
-    """The start and sport of every workout whose load comes from heart rate. One query."""
-    return list(ActivityLoad.objects.of(athlete).filter(picked_method=Method.HEART_RATE.value)
+    """The start and sport of every workout that counts whose load comes from heart rate. One query."""
+    return list(fitness.counted_loads(athlete.pk).filter(picked_method=Method.HEART_RATE.value)
                 .values_list("activity__start_time", "family"))
 
 
@@ -225,7 +225,7 @@ def _workouts_of(athlete: Athlete, made: Sequence[Suggestion]) -> dict[tuple[dat
     """The workouts the suggestions rest on, by start and sport (two may start at one instant)."""
     starts = {e.start for s in made for e in s.evidence}
     # A workout without a file has no curves, so no suggestion rests on one; it may start at the same instant.
-    rows = (Activity.objects.of(athlete).filter(start_time__in=starts, curves__isnull=False)
+    rows = (Activity.objects.of(athlete).filter(is_training(), start_time__in=starts, curves__isnull=False)
             .select_related("curves")
             .only("athlete", "start_time", "utc_offset_min", "curves__family").order_by("id"))
     return {(row.start_time, row.curves.family): row for row in rows}

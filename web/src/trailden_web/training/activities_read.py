@@ -9,7 +9,7 @@
 - ``month(athlete, year, month)``: the workouts whose local day is in one calendar month (``between`` of its
   days).
 - ``latest(athlete, count, home=...)``: the newest workouts, in the list's order, and nothing else (Home).
-- ``first_day(athlete, home=...)``: the local day of the first workout, and nothing else (Home).
+- ``first_day(athlete, home=...)``: the local day of the first workout that counts, and nothing else (Home).
 - ``detail(athlete, activity_id)``: one workout, with what its file said as an extra, and whether its rows are
   out of date (step 7b: the version recompute's own rule).
 
@@ -35,6 +35,11 @@ Three things are decided here once, so no page decides them again (design review
   its stage-A row holds its totals as the source's list gives them (``processing.derive_entered``), so its
   numbers, its sport and its day come out as any workout's. ``as_recorded`` is then what the source's list
   said (its elapsed and moving time, either may be missing; its distance; its climbing; its rating).
+
+- **A workout he marked "Not training"** (``ActivityEdit.not_training``) is in every list, marked
+  (``Workout.not_training``), with its distance and time and **no load**: it counts for nothing, so whoever
+  adds workouts up leaves it out (``calendar_read.week_totals``, ``home_read``). ``first_day`` is of the first
+  workout that counts; ``overview`` is of the whole list.
 
 A list is read in one query (the activity with its edit, load and best efforts, joined), plus the home zone:
 two queries for any size of month or range (one when the caller has the home zone already), and four for a
@@ -79,6 +84,7 @@ from trailden_web.training.models import (
     BestEffort,
     RawFile,
     SourceRecord,
+    is_training,
 )
 
 PAGE_DEFAULT = 50
@@ -117,9 +123,10 @@ class Workout:
     moving_s: int | None  # moving time, cleaned; None: pending
     climb_m: float | None  # cleaned; None: no altitude, or pending
     avg_speed_mps: float | None  # cleaned distance over moving time; None: no distance (or 0), or pending
-    load_points: float | None  # the stored load's points; None: pending
+    load_points: float | None  # the stored load's points; None: pending, or no training
     pending: bool  # its best efforts or its load wait for the worker: no numbers until both are there
     has_file: bool = True  # False: entered by hand (no file: no map, no charts, no records)
+    not_training: bool = False  # he marked it so: it is in no sum, and its load is not counted
 
 
 @dataclass(frozen=True)
@@ -182,7 +189,7 @@ class WorkoutDetail:
     rpe: float | None
     own_name: str  # the athlete's own name for it ("" none): ``workout.name`` falls back to the source's
     source_name: str  # the title it came with ("" none), also while his own name hides it
-    load_method: str | None  # which method gave the points; None: no load row
+    load_method: str | None  # which method gave the points; None: no load row, or no training
     load_confidence: str | None
     as_recorded: AsRecorded
     # Its rows are there but out of date (step 7b): read by another engine, a row of another engine version or
@@ -261,6 +268,7 @@ def _workout(activity: Activity, home: tzinfo) -> Workout:
     local = days.local_start_of(activity, home)
     own_name = edit.name if edit is not None else ""
     name = own_name or getattr(activity, "source_name", None) or ""
+    not_training = edit is not None and edit.not_training
     if efforts is None or load is None:
         # Pending: no numbers at all, also when one of the two rows is there (a half-made workout would show a
         # distance with no load, or points with no distance, and a week would add up what it can't show).
@@ -268,7 +276,7 @@ def _workout(activity: Activity, home: tzinfo) -> Workout:
             id=activity.pk, start=activity.start_time, utc_offset_min=activity.utc_offset_min,
             day=local.date(), local_start=local, sport=sport, indoor=activity.indoor, name=name,
             distance_m=None, moving_s=None, climb_m=None, avg_speed_mps=None, load_points=None, pending=True,
-            has_file=activity.has_file)
+            has_file=activity.has_file, not_training=not_training)
     # No distance (indoors, the cleaned distance is 0 or none): no speed either, never a speed of 0.
     speed = (efforts.distance_m / efforts.moving_s
              if efforts.distance_m is not None and efforts.distance_m > 0 and efforts.moving_s > 0 else None)
@@ -276,7 +284,8 @@ def _workout(activity: Activity, home: tzinfo) -> Workout:
         id=activity.pk, start=activity.start_time, utc_offset_min=activity.utc_offset_min, day=local.date(),
         local_start=local, sport=sport, indoor=activity.indoor, name=name, distance_m=efforts.distance_m,
         moving_s=efforts.moving_s, climb_m=efforts.climb_m, avg_speed_mps=speed,
-        load_points=load.picked_points, pending=False, has_file=activity.has_file)
+        load_points=None if not_training else load.picked_points, pending=False, has_file=activity.has_file,
+        not_training=not_training)
 
 
 @dataclass(frozen=True)
@@ -419,6 +428,7 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
         # and no numbers until they are worked out again (step 7b; a list shows the rows' sport until then).
         workout = replace(workout, sport=own, distance_m=None, moving_s=None, climb_m=None,
                           avg_speed_mps=None, load_points=None, pending=True)
+    shown_load = None if workout.not_training else load
     # A simple workout two sources' entries share shows one rating: the one its load counts (Strava's).
     rating = None if activity.has_file else processing.entered_rating(activity)
     recorded = AsRecorded(
@@ -433,8 +443,9 @@ def detail(athlete: Athlete | int, activity_id: int) -> WorkoutDetail | None:
         sport_override=edit.sport_override if edit is not None else "",
         rpe=edit.rpe if edit is not None else None, own_name=edit.name if edit is not None else "",
         source_name=getattr(activity, "source_name", None) or "",
-        load_method=load.picked_method if load is not None else None,
-        load_confidence=load.picked_confidence if load is not None else None, as_recorded=recorded,
+        load_method=shown_load.picked_method if shown_load is not None else None,
+        load_confidence=shown_load.picked_confidence if shown_load is not None else None,
+        as_recorded=recorded,
         outdated=bool(getattr(activity, "stale", False)) or worked_out_for != own,
         records_choice=edit.records_choice if edit is not None else "")
 
@@ -481,8 +492,8 @@ def some(athlete: Athlete | int, ids: Sequence[int], *, home: tzinfo) -> dict[in
 
 
 def first_day(athlete: Athlete | int, *, home: tzinfo) -> date | None:
-    """The local day of the first workout (``overview``'s ``first_day``), in one query; None: none yet."""
-    activities = Activity.objects.of(_athlete_id(athlete))
+    """The local day of the first workout that counts (``is_training``), in one query; None: none yet."""
+    activities = Activity.objects.of(_athlete_id(athlete)).filter(is_training())
     first = activities.order_by("start_time").values("start_time")[:1]
     near = (activities.annotate(first=Subquery(first)).filter(start_time__lte=F("first") + MARGIN)
             .values_list("start_time", "utc_offset_min"))

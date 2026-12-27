@@ -11,6 +11,8 @@ The workouts are ``activities_read.between`` of the 42 days, in one read: which 
 numbers are decided there (the cleaned numbers; a pending workout has none). **A week's totals are the sums of
 the workouts this answer lists for that week** (our choice, step 7a): distance, moving time and load points
 over the workouts that have numbers, the others counted as pending. So a week adds up to what the page shows.
+A workout he marked "Not training" is on its day and in no sum: the week counts those apart
+(``not_training``).
 The records' totals (``records_read.totals``, the engine's ``totals_of``) read the best-efforts rows instead:
 the two agree whenever no workout of the week is pending, and differ when one has its best efforts but not
 yet its load (the records' totals count its distance and time then; this week shows it as pending).
@@ -45,11 +47,12 @@ class CalendarDay:
 class WeekTotals:
     """The sums of the workouts the week lists (see the module's text)."""
 
-    workouts: int  # every workout of the week, pending ones included
+    workouts: int  # every workout of the week that counts, pending ones included
     pending: int  # those without numbers yet: they add nothing below
     distance_m: float  # the cleaned distances (a workout without one adds nothing)
     moving_s: int
     load_points: float
+    not_training: int = 0  # the ones marked "Not training": listed, and in none of the numbers above
 
 
 @dataclass(frozen=True)
@@ -85,10 +88,11 @@ def _shifted(year: int, month: int, by: int) -> tuple[int, int] | None:
 
 def week_totals(workouts: tuple[Workout, ...]) -> WeekTotals:
     """The totals of a week: the sums of the numbers of the workouts that have them (``math.fsum``, as the
-    engine's totals)."""
-    done = [w for w in workouts if not w.pending]
+    engine's totals), without the ones that are no training."""
+    counted = [w for w in workouts if not w.not_training]
+    done = [w for w in counted if not w.pending]
     return WeekTotals(
-        workouts=len(workouts), pending=len(workouts) - len(done),
+        workouts=len(counted), pending=len(counted) - len(done), not_training=len(workouts) - len(counted),
         distance_m=math.fsum(w.distance_m for w in done if w.distance_m is not None),
         moving_s=sum(w.moving_s for w in done if w.moving_s is not None),
         load_points=math.fsum(w.load_points for w in done if w.load_points is not None))

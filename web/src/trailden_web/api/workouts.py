@@ -43,7 +43,7 @@ def workout_of(found: activities_read.Workout) -> Workout:
         local_start=found.local_start, sport=Sport(found.sport), indoor=found.indoor, name=found.name,
         distance_m=found.distance_m, moving_s=found.moving_s, climb_m=found.climb_m,
         avg_speed_mps=found.avg_speed_mps, load_points=found.load_points, pending=found.pending,
-        has_file=found.has_file)
+        has_file=found.has_file, not_training=found.not_training)
 
 
 @router.get("/workouts", operation_id="workouts", response=responses(WorkoutPage, 422))
@@ -81,7 +81,7 @@ def calendar(request: HttpRequest,
               for d in week.days],
         totals=WeekTotals(workouts=week.totals.workouts, pending=week.totals.pending,
                           distance_m=week.totals.distance_m, moving_s=week.totals.moving_s,
-                          load_points=week.totals.load_points))
+                          load_points=week.totals.load_points, not_training=week.totals.not_training))
         for week in grid.weeks]
     return Calendar(month=_month_text(grid.year, grid.month), today=grid.today,
                     prev=None if grid.prev is None else _month_text(*grid.prev),

@@ -142,6 +142,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workouts/{workout_id}/not-training": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Workout Not Training
+         * @description Marks the workout as no training, or takes the mark away: it then counts for no load, fitness, record,
+         *     streak or total, or for all of them again. A change marks the fitness rows and the records for their jobs.
+         *     Nothing stored on a refusal: the athlete's lock not free within a few seconds, ``409 busy``; no such
+         *     workout of his, ``404``.
+         */
+        put: operations["set_workout_not_training"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workouts/{workout_id}/route": {
         parameters: {
             query?: never;
@@ -786,6 +809,8 @@ export interface components {
             pending: boolean;
             /** Has File */
             has_file: boolean;
+            /** Not Training */
+            not_training: boolean;
         };
         /** WorkoutPage */
         WorkoutPage: {
@@ -853,7 +878,8 @@ export interface components {
         };
         /**
          * WeekTotals
-         * @description The sums of the workouts the week lists (``calendar_read``): a week adds up to what it shows.
+         * @description The sums of the workouts the week lists (``calendar_read``): a week adds up to what it shows, but for
+         *     the ones marked "Not training", counted apart.
          */
         WeekTotals: {
             /** Workouts */
@@ -866,6 +892,8 @@ export interface components {
             moving_s: number;
             /** Load Points */
             load_points: number;
+            /** Not Training */
+            not_training: number;
         };
         /**
          * AsRecorded
@@ -1010,6 +1038,26 @@ export interface components {
          */
         RecordsChoiceIn: {
             choice: components["schemas"]["RecordsChoice"];
+        };
+        /**
+         * NotTrainingAnswer
+         * @description What the switch stored. Not the workout's page (as ``RecordsChoiceAnswer``).
+         */
+        NotTrainingAnswer: {
+            /** Workout Id */
+            workout_id: number;
+            /** Not Training */
+            not_training: boolean;
+            /** Pending */
+            pending: boolean;
+        };
+        /**
+         * NotTrainingIn
+         * @description The switch "Not training", alone (the edit form's values and his word on the records stay).
+         */
+        NotTrainingIn: {
+            /** Not Training */
+            not_training: boolean;
         };
         /**
          * RouteBox
@@ -2087,6 +2135,8 @@ export interface components {
             pending: number;
             /** Counts */
             counts: boolean;
+            /** Not Training */
+            not_training: number;
         };
         /**
          * HomeRecord
@@ -2176,6 +2226,8 @@ export interface components {
             moving_s: number;
             /** Load Points */
             load_points: number;
+            /** Not Training */
+            not_training: number;
             /** Sports */
             sports: components["schemas"]["HomeSportWeek"][];
             /** Weeks */
@@ -2668,6 +2720,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecordsChoiceAnswer"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    set_workout_not_training: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workout_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotTrainingIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotTrainingAnswer"];
                 };
             };
             /** @description Forbidden */

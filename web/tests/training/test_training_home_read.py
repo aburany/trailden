@@ -18,7 +18,7 @@ from trailden_engine.records import PERIOD_ALL, RecordEntry
 from trailden_engine.records.history import KEY_LENGTH
 from trailden_web.core.models import Athlete
 from trailden_web.training import activities_read, home_read, records_read
-from trailden_web.training.models import Activity, ActivityLoad, BestEffort
+from trailden_web.training.models import Activity, ActivityEdit, ActivityLoad, BestEffort
 from trailden_web.training.records_read import Record, SetRecord
 
 MONDAY = date(2026, 3, 2)  # the first day planted
@@ -103,6 +103,38 @@ def test_a_workout_dated_tomorrow_is_in_this_week_as_in_the_calendar(athlete: At
     assert (found.today, found.week.through) == (THURSDAY, THURSDAY + timedelta(days=1))
     assert found.week.totals.workouts == 2
     assert found.fitness.last == THURSDAY + timedelta(days=1)
+
+
+def no_training(athlete: Athlete, *ids: int) -> None:
+    for pk in ids:
+        ActivityEdit.objects.create(athlete=athlete, activity_id=pk, not_training=True)
+
+
+@pytest.mark.django_db
+def test_the_usual_week_leaves_out_what_is_no_training(athlete: Athlete) -> None:
+    """The Saturday rides of six of the eight weeks marked: the usual ride is 0 km, and the week's other usual
+    numbers are the runs' (110 to 160 points less 100, and 190 and 200)."""
+    ids = plant_workouts(athlete, MONDAY, nine_weeks())
+    no_training(athlete, *(pk for pk, (n, _) in ids.items() if n in {7 * week + 5 for week in range(6)}))
+    week = home_read.home(athlete, now=at(MONDAY + timedelta(days=62))).week
+    assert week.usual is not None
+    assert (week.usual.workouts, week.usual.load_points) == (1.0, 45.0)
+    assert {s.sport: s.usual_distance_m for s in week.sports} == {"ride": 0.0, "run": 4500.0}
+
+
+@pytest.mark.django_db
+def test_one_dated_tomorrow_that_is_no_training_moves_no_day(athlete: Athlete) -> None:
+    """The trip east again, marked: the week and the chart end today, as if it wasn't there."""
+    plant_workouts(athlete, MONDAY, nine_weeks())
+    ahead = Activity.objects.of(athlete).order_by("-start_time")[0]
+    ahead.start_time, ahead.utc_offset_min = at(THURSDAY, 17), 600
+    ahead.save()
+    BestEffort.objects.of(athlete).filter(activity=ahead).update(start=at(THURSDAY, 17), utc_offset_min=600)
+    no_training(athlete, ahead.pk)
+    found = home_read.home(athlete, now=at(THURSDAY, 19))
+    assert found.latest[0].day == THURSDAY + timedelta(days=1)  # shown
+    assert (found.week.through, found.fitness.last) == (THURSDAY, THURSDAY)
+    assert (found.week.totals.workouts, found.week.totals.not_training) == (1, 1)
 
 
 @pytest.mark.django_db

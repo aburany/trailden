@@ -50,6 +50,12 @@ too), in New York. The same clock times are read there, the runs are at 23:15 (j
 the day before in UTC and in Budapest), and the watch's files record New York's offset. GPX, TCX and the
 indoor rides record no offset anywhere, as in real life: their day comes from the home zone.
 
+**Two motorboat trips** (``plan_boats``, a list and a random generator of their own, so everything above stays
+what it was): files of his kind, sport "boating" with positions and no heart rate, which the app takes for a
+long "Other" workout. They are on Fridays without a swim, away from the trip: the first from 40 % of the span
+on, which the command marks "Not training"; the second from 90 % on, which he has not marked yet. A span of a
+few weeks can have one or none.
+
 **His resting heart rate** (batch 5): the watch writes one into every file it makes (the same files that
 carry an offset), from a generator of its own: about 56 at the start, down to 50 by the end of the hard block,
 a beat or two off on any day, and now and then a bad night's ten too high. He types none in, so the load
@@ -116,8 +122,12 @@ PARK_LAP_M = 6000.0  # about one lap of the park: the trip's loops are whole lap
 CAR_DRIVE_SHARE = 0.20  # the first long run at or after this share of the span ends with a car drive home
 VIRTUAL_RIDE_SHARE = 0.50  # the first Wednesday at or after this share is a virtual ride
 CAR_SPEED_MPS = 15.0
+BOAT_SHARES = (0.40, 0.90)  # the motorboat trips: the first free Friday at or after each share
+BOAT_WATER = (46.0, 13.85)  # a made-up lake, near enough to home that the heatmap's first view stays the same
 CAR_DRIVE = "car_drive"
 VIRTUAL_RIDE = "virtual_ride"
+BOAT_MARKED = "boat_marked"  # marked "Not training"
+BOAT_NOT_MARKED = "boat_not_marked"  # should be, and isn't yet
 # Where the athlete is: at home (the default home zone), or on the trip.
 HOME_ZONE = "Europe/Budapest"
 TRIP_ZONE = "America/New_York"
@@ -139,7 +149,7 @@ class PlannedWorkout:
     fmt: str  # "fit", "gpx" or "tcx"
     gzipped: bool
     scenario: Scenario
-    variant: str = ""  # CAR_DRIVE or VIRTUAL_RIDE for the two single workouts, else empty
+    variant: str = ""  # CAR_DRIVE or VIRTUAL_RIDE for the two single workouts, BOAT_... for a boat trip
 
     def file_bytes(self) -> bytes:
         maker = {"fit": to_fit, "gpx": to_gpx, "tcx": to_tcx}[self.fmt]
@@ -263,6 +273,28 @@ def plan(seed: int = DEFAULT_SEED, start: date = DEFAULT_START, days: int = DEFA
             if scenario.utc_offset_s is not None:  # a file of the watch
                 scenario = replace(scenario, resting_hr=resting_hr_of(day, days, seed))
             out.append(PlannedWorkout(day, family, fmt, gzipped, scenario, variant))
+    return out
+
+
+def plan_boats(seed: int = DEFAULT_SEED, start: date = DEFAULT_START,
+               days: int = DEFAULT_DAYS) -> list[PlannedWorkout]:
+    """The motorboat trips (the module's text), in order. Pure, and apart from ``plan``."""
+    rng = random.Random(f"made-up boats {seed}")  # noqa: S311 (made-up workouts, not a secret)
+    away = trip_days(days)
+    out: list[PlannedWorkout] = []
+    for share, variant in zip(BOAT_SHARES, (BOAT_MARKED, BOAT_NOT_MARKED), strict=True):
+        fast, slow, turn = rng.uniform(8.0, 11.0), rng.uniform(1.5, 2.5), rng.uniform(0.0, 360.0)
+        day = next((day for day in range(days) if day / days >= share and day not in away
+                    and (start + timedelta(days=day)).weekday() == 4 and (day // 7) % 2 == 1), None)
+        if day is None or any(day == other.day for other in out):
+            continue
+        parts = (Leg(1500, fast), Leg(1200, slow), Pause(1800), Leg(1800, fast), Leg(600, slow))
+        course = loop(lobes=3, wobble=0.1, width=0.8, heading_deg=turn)
+        scenario = Scenario(parts, "boating", start=_start(start + timedelta(days=day), 12, 0.0),
+                            origin=BOAT_WATER, start_altitude_m=0.0, course=course,
+                            serial_number=3_100_000_000 + seed)
+        out.append(PlannedWorkout(day, "other", "fit", False,
+                                  _recorded(scenario, "other", "fit", abroad=False), variant))
     return out
 
 

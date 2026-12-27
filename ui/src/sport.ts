@@ -68,6 +68,10 @@ export const SPORTS: Record<Sport, SportInfo> = {
  * hand, importer part 2) on the list, the calendar and its page: it has no map, no charts and no records. */
 export const ENTERED_BY_HAND = 'Entered by hand'
 
+/** The one phrase for a workout he marked so (`not_training`: a boat trip, a drive): the switch on its page and the
+ * quiet badge on the list, the calendar and Home. It is in none of the numbers. */
+export const NOT_TRAINING = 'Not training'
+
 /** A workout's name: the athlete's own, else the sport's default (indoors or not). */
 export function workoutName(workout: { name: string; sport: Sport; indoor: boolean }): string {
   if (workout.name.trim() !== '') return workout.name

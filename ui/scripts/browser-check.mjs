@@ -106,7 +106,9 @@
 // filters, the scroll or the records he came from; the list by sport, by name and at any page; a device without a network
 // (the menu stays, the page comes by itself) and the other pages' files loaded ahead; the records page with its check as one
 // line; the calendar's names and marks; the focus kept by a switch and a Save.
-//
+// "Not training": a boat trip marked with the keyboard: its load reads "not counted", it is in no record, "Leave out of
+// records" goes with it, the focus stays; its badge on the list, the calendar and Home, whose week leaves it out and
+// says so; a refused save and one without an answer said; taken back, its load is what it was.
 // The weight page (session 1.9): the last weight, the changes and the chart (dots and pieces of the line) as the reader
 // has them; three months and all from the address; one typed in (a word and 5 kg refused, no save lost), corrected and
 // removed; and the empty page. The Withings part of Settings in each state: connecting goes to Withings' sign-in page
@@ -1848,6 +1850,120 @@ async function leftOutRun(page, size, screens) {
     await unfold(page, `[data-left-out="${extras.run}"]`)
     await page.locator(`[data-left-out="${extras.run}"] [data-put-back]`).click()
     await seen(page, `[data-left-out="${extras.run}"]`, 'the run put back', { state: 'detached' })
+  } finally {
+    fixture('work')
+  }
+}
+
+/** The switch "Not training": a boat trip marked by the keyboard (its load "not counted", in no record, "Leave out of
+ * records" gone with it, the focus where it was), its badge on the list, the calendar and Home beside numbers that
+ * leave it out, a save that fails, and taken back: its page as it was. */
+async function notTraining(page, size, screens) {
+  const id = extras.boat
+  const load = async () => (await page.locator('[data-workout-numbers] [data-stat="load"] dd').first().innerText()).trim()
+  const toggle = page.locator('[data-not-training-switch]')
+  const onSwitch = () => page.evaluate(() => document.activeElement?.hasAttribute('data-not-training-switch') === true)
+  const focused = async (what) => { if (!(await onSwitch())) throw new Error(`${what}: the focus left the switch`) }
+  const press = async () => { await toggle.focus(); await page.keyboard.press('Space') }
+  fixture('clear')
+  await openWorkout(page, id)
+  await workoutSettled(page, id)
+  await chartReady(page)
+  const before = await load()
+  if (!/^\d+$/.test(before) || before === '0') throw new Error(`the boat trip's load is ${before}`)
+  await seen(page, '[data-load-method]', 'where its load comes from')
+  await seen(page, '[data-left-out-switch]', '"Leave out of records" beside it')
+  if ((await page.locator('[data-not-training-badge]').count()) !== 0) throw new Error('it is marked already')
+  await page.locator('[data-not-training]').scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'not-training-off')
+  // Refused, then no answer: it says so, and stands as stored.
+  const save = (url) => url.pathname === `/api/v1/workouts/${id}/not-training`
+  expected = [{ status: 409, path: `/api/v1/workouts/${id}/not-training` }]
+  await page.route(save, (route) => route.fulfill({ status: 409, contentType: 'application/json', body: '{"code":"busy"}' }))
+  try {
+    await press()
+    await seen(page, '[data-not-training] [role="alert"]', 'the refused save said')
+  } finally {
+    await page.unroute(save)
+    expected = []
+  }
+  if ((await toggle.getAttribute('aria-checked')) !== 'false') throw new Error('a refused save left the switch on')
+  await focused('refused')
+  await saveThatFails(page, 'unreachable', press, async () => (await toggle.getAttribute('aria-checked')) === 'false', 'the switch')
+  // Marked, by the keyboard.
+  await press()
+  await seen(page, '[data-not-training="true"] [data-not-training-note] p', 'the page saying it counts for nothing')
+  if ((await toggle.getAttribute('aria-checked')) !== 'true') throw new Error('the switch is off for a marked workout')
+  await focused('marked')
+  if ((await load()) !== 'not counted') throw new Error(`its load reads ${await load()}`)
+  await seen(page, '[data-not-training-badge]', 'its badge')
+  for (const gone of ['[data-load-method]', '[data-left-out-switch]']) await seen(page, gone, `${gone} to go`, { state: 'detached' })
+  await seen(page, '[data-freshness="pending"]', 'the numbers said to be on their way')
+  fixture('work')
+  await seen(page, '[data-freshness]', 'the notice to go', { state: 'detached' })
+  await seen(page, '[data-records] [data-record]', 'its record badges to go', { state: 'detached' })
+  await noSidewaysScroll(page, 'a workout marked Not training')
+  await page.locator('[data-not-training]').scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'not-training-on')
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await shotHere(page, screens, size, 'not-training-top')
+  // The calendar: the one marked by the made-up athlete, on its day, and its week that doesn't count it.
+  const day = extras.boat_marked_day
+  await go(page, `/calendar?month=${day.slice(0, 7)}`)
+  await seen(page, `[data-calendar="${day.slice(0, 7)}"]`, 'the month of the marked trip')
+  if (size === 'desktop') {
+    await seen(page, `[data-entry="${extras.boat_marked}"][data-entry-not-training]`, 'the marked trip in its cell')
+    const title = await page.locator(`[data-entry="${extras.boat_marked}"]`).getAttribute('title')
+    if (!title.endsWith('(not training)')) throw new Error(`its cell's title says ${title}`)
+    const cell = await page.locator(`[data-entry="${extras.boat_marked}"]`).innerText()
+    if (!cell.includes('not training')) throw new Error(`its cell says ${cell}`)
+    await seen(page, '[data-week-not-training="1"]:visible', 'the week that leaves it out')
+  } else {
+    await page.locator(`[data-day="${day}"]:visible`).click()
+    await seen(page, `[data-day-panel="${day}"] [data-panel-workout="${extras.boat_marked}"] [data-not-training-badge]`, 'its badge in the day\'s list')
+    await seen(page, `[data-day-panel="${day}"] [data-week-not-training="1"]`, 'the week that leaves it out')
+  }
+  await noSidewaysScroll(page, 'the calendar with a marked workout')
+  await shot(page, screens, size, 'not-training-calendar')
+  // Home and the list: one of the latest marked.
+  await go(page, '/')
+  await seen(page, '[data-home="latest"] [data-workout]', 'the latest workouts')
+  const latest = await page.locator('[data-home="latest"] [data-workout]:not([data-pending])').first().getAttribute('data-workout')
+  const weekSays = () => page.locator('[data-home="week"] [data-stat="workouts"] dd').first().innerText()
+  const thisWeek = Number(await weekSays())
+  await openWorkout(page, latest)
+  await workoutSettled(page, latest)
+  await page.locator('[data-not-training-switch]').click()
+  await seen(page, '[data-not-training="true"] [data-not-training-note] p', 'the latest one marked')
+  fixture('work')
+  try {
+    await go(page, '/')
+    await seen(page, `[data-home="latest"] [data-workout="${latest}"] [data-not-training-badge]`, 'its badge on Home')
+    const row = (await page.locator(`[data-home="latest"] [data-workout="${latest}"]`).innerText()).replace(/\s+/g, ' ')
+    if (!row.includes('not counted')) throw new Error(`its row on Home reads ${row}`)
+    if ((await page.locator('[data-week-not-training]').count()) === 1) {
+      if (Number(await weekSays()) !== thisWeek - 1) throw new Error('this week still counts it')
+      notes.push(`${size}: Home's week leaves out the one marked`)
+    } else if (Number(await weekSays()) !== thisWeek) throw new Error('this week changed for a workout of another')
+    await noSidewaysScroll(page, 'home with a marked workout')
+    await shot(page, screens, size, 'not-training-home')
+    await go(page, '/workouts')
+    await seen(page, `[data-workout="${latest}"] [data-not-training-badge]`, 'its badge on the list')
+    await noSidewaysScroll(page, 'the list with a marked workout')
+    await shot(page, screens, size, 'not-training-list')
+    // Taken back, both.
+    for (const one of [latest, id]) {
+      await openWorkout(page, one)
+      await workoutSettled(page, one)
+      await page.locator('[data-not-training-switch]').click()
+      await seen(page, '[data-not-training="false"] [data-not-training-note]:has-text("counts again")', 'the page saying it counts again')
+      fixture('work')
+      await seen(page, '[data-freshness]', 'the notice to go', { state: 'detached' })
+      await seen(page, '[data-load-method]', 'where its load comes from again')
+    }
+    if ((await load()) !== before) throw new Error(`its load was ${before}, and is ${await load()} after it was taken back`)
+    await seen(page, '[data-left-out-switch]', '"Leave out of records" back')
+    await chartReady(page)
   } finally {
     fixture('work')
   }
@@ -3747,6 +3863,7 @@ async function walk(browser, base, size, screens) {
   await step('records', () => recordsPage(page, size, screens))
   await step('records check', () => recordsCheck(page, size, screens))
   await step('records left out', () => leftOutRun(page, size, screens))
+  await step('not training', () => notTraining(page, size, screens))
   await step('totals back', () => totalsBack(page, size, screens))
   await step('totals without a day', () => totalsWithoutADay(page))
   await step('heatmap', () => heatmapPage(page, size, screens))
@@ -4220,5 +4337,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; an open page showing a name typed elsewhere with no page load, also behind an open form, back from a workout to where he was, the list by sport and by name, offline said with the menu there and the page coming by itself, the other pages\' files loaded ahead; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; a workout marked "Not training" and taken back: counted nowhere, said beside the numbers, then as it was; an open page showing a name typed elsewhere with no page load, also behind an open form, back from a workout to where he was, the list by sport and by name, offline said with the menu there and the page coming by itself, the other pages\' files loaded ahead; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
 }

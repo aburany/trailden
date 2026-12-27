@@ -1,10 +1,11 @@
 // Home's words: every number made up, every expected text worked out by hand.
 import { describe, expect, it } from 'vitest'
 import type { HomeRecord, HomeWeek } from '../api/home'
-import { betterText, homeNotes, lateNote, recordText, streakText, usualText, weekPending, weekStats } from './homeText'
+import { betterText, homeNotes, lateNote, recordText, streakText, usualText, weekNotTraining, weekPending, weekStats } from './homeText'
 
 const week: HomeWeek = {
   start: '2026-04-27', through: '2026-04-30', workouts: 2, pending: 0, distance_m: 35_000, moving_s: 5100, load_points: 77.4,
+  not_training: 0,
   sports: [
     { sport: 'ride', workouts: 1, distance_m: 30_000, usual_distance_m: 0 },
     { sport: 'run', workouts: 1, distance_m: 5000, usual_distance_m: 4500 },
@@ -40,6 +41,14 @@ describe('this week', () => {
     expect(weekPending({ ...week, pending: 2 })).toBe('This week’s workouts are still being worked out: the numbers come then.')
     expect(weekPending({ ...week, usual: { workouts: 1, moving_s: 1, load_points: 1, pending: 3 } }))
       .toBe('The usual numbers may still rise: 3 workouts of those weeks are still being worked out.')
+  })
+})
+
+describe('workouts marked "Not training"', () => {
+  it('are said beside the numbers that leave them out', () => {
+    expect(weekNotTraining(week)).toBeNull()
+    expect(weekNotTraining({ not_training: 1 })).toBe('1 workout marked “Not training” is not in these numbers.')
+    expect(weekNotTraining({ not_training: 2 })).toBe('2 workouts marked “Not training” are not in these numbers.')
   })
 })
 

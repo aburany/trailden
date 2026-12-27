@@ -1,8 +1,8 @@
 // One workout's page (step 7b): `GET /api/v1/workouts/<id>` (the workout, its edit, what its file said, its
 // records at the time, whether its rows are out of date), `.../route` (the line for its map), `.../chart` (its
-// thinned streams, for its charts; a zoom asks again for its window), `PUT .../edit` (the edit form) and `PUT
+// thinned streams, for its charts; a zoom asks again for its window), `PUT .../edit` (the edit form), `PUT
 // .../records-choice` (the switch, swim records fix part 2: his word on its records, from its page or the records
-// page's check). Typed from the contract (openapi.ts).
+// page's check) and `PUT .../not-training` (the switch "Not training"). Typed from the contract (openapi.ts).
 //
 // The route answer holds positions (where the athlete trains): it goes to the map and nowhere else (never a log,
 // never the address). While it is `pending` (no line yet, and a recompute of the athlete waits or runs: after an
@@ -35,6 +35,7 @@ export type ChartChannels = components['schemas']['ChartChannels']
 export type WorkoutEditIn = components['schemas']['WorkoutEditIn']
 export type RecordsChoice = components['schemas']['RecordsChoice']
 export type RecordsChoiceAnswer = components['schemas']['RecordsChoiceAnswer']
+export type NotTrainingAnswer = components['schemas']['NotTrainingAnswer']
 
 export const WORKOUT = 'workout'
 export const WORKOUT_ROUTE = 'workout-route'
@@ -204,4 +205,53 @@ export function choiceOptions(client: QueryClient) {
 export function useSetRecordsChoice() {
   const client = useQueryClient()
   return useMutation(choiceOptions(client))
+}
+
+export function setNotTraining(id: number, notTraining: boolean): Promise<NotTrainingAnswer> {
+  return request<NotTrainingAnswer>('PUT', `/api/v1/workouts/${id}/not-training`, { not_training: notTraining })
+}
+
+/** After the switch "Not training" answered: the workout's page, when one is held, shows it at once (its load is
+ * not counted, or comes with the next answer), and the frame's freshness answer is set to pending first when the
+ * numbers wait, as after an edit (`afterSave`). */
+export function afterNotTraining(client: QueryClient, answer: NotTrainingAnswer): void {
+  client.setQueryData<WorkoutDetail>([WORKOUT, answer.workout_id], (held) => held === undefined ? held : {
+    ...held,
+    workout: { ...held.workout, not_training: answer.not_training, load_points: null },
+    load_method: null,
+    load_confidence: null,
+    records_pending: held.records_pending || (answer.pending && held.workout.has_file),
+  })
+  if (answer.pending) {
+    client.setQueryData<Freshness>(FRESHNESS, (held) => ({
+      pending: true, stalled: false, why: [], outdated: held?.outdated ?? false, changed: held?.changed ?? '',
+    }))
+  }
+}
+
+/** After it answered or failed: every page's numbers may have changed, so all is asked again but the workout's own
+ * line and charts, which it leaves as they are. Nothing when the server said no (a 4xx: nothing was stored). */
+export function afterNotTrainingSettled(client: QueryClient, error: unknown): void {
+  if (error instanceof ApiError && error.status < 500) return
+  void client.invalidateQueries({
+    predicate: ({ queryKey: [first] }) => first !== WORKOUT_ROUTE && first !== WORKOUT_CHART,
+  })
+}
+
+/** The switch (`afterNotTraining`, `afterNotTrainingSettled`). */
+export function notTrainingOptions(client: QueryClient, id: number) {
+  return {
+    mutationFn: (notTraining: boolean) => setNotTraining(id, notTraining),
+    onSuccess: (answer: NotTrainingAnswer) => {
+      afterNotTraining(client, answer)
+    },
+    onSettled: (_answer: NotTrainingAnswer | undefined, error: unknown) => {
+      afterNotTrainingSettled(client, error)
+    },
+  }
+}
+
+export function useSetNotTraining(id: number) {
+  const client = useQueryClient()
+  return useMutation(notTrainingOptions(client, id))
 }

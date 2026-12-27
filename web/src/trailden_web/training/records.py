@@ -46,7 +46,8 @@ effort, which the streaks and the totals read; stage B leaves it out (no records
 - entries of other ``RecordSettings`` or another engine version, or rows of a step before this one, found by
   ``mark_if_outdated``, which the version recompute (every update) runs;
 - his "Leave out" coming in or going out (``processing.set_records_choice``, swim records fix part 2): a
-  workout he left out is in no record (``ranked_rows``).
+  workout he left out is in no record (``ranked_rows``);
+- "Not training" switched on or off (``processing.set_not_training``): the same.
 
 The job's priority is under every other job's (as the fitness job's), so an import of a year ends with one
 pass. It takes the athlete's lock, reads and deletes the mark, and runs the pass, in one transaction. Only
@@ -85,7 +86,13 @@ from trailden_engine.records import (
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.training import days, locks
 from trailden_web.training.codes import RECORDS_LEFT_OUT
-from trailden_web.training.models import Achievement, Activity, BestEffort, RecordsRecomputeMark
+from trailden_web.training.models import (
+    Achievement,
+    Activity,
+    BestEffort,
+    RecordsRecomputeMark,
+    is_training,
+)
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -237,7 +244,7 @@ def mark_if_outdated(athlete_id: int, *, everything: bool = False) -> bool:
         locks.lock_athlete(athlete_id)
         current = Achievement.objects.of(athlete_id).filter(retired_at__isnull=True)
         # Only the rows the records read: a workout without a file has a row, and never an entry; nor has a
-        # workout he left out of the records.
+        # workout he left out of the records or marked as no training.
         has_rows = ranked_rows(athlete_id).exists()
         outdated = (everything
                     or (has_rows and not Achievement.objects.of(athlete_id).exists())
@@ -275,11 +282,12 @@ def ranked_rows(athlete_id: int) -> QuerySet[BestEffort]:
     is left out** (Ákos, 8 Dec: no records): its row holds its totals only, for the streaks and the totals
     (``store_entered``); and **so is a workout he left out of the records** ("Leave out", swim records fix
     part 2: ``ActivityEdit.records_choice``), from every record, "longest" included. Its row stays for the
-    totals, the streaks and its own page.
+    totals, the streaks and its own page. A workout that is no training is in no record either
+    (``is_training``).
 
     ``exclude``, never a filter on the word: most workouts have no edit row, and a filter through the reverse
     one-to-one would drop them all."""
-    return (BestEffort.objects.of(athlete_id).filter(activity__has_file=True)
+    return (BestEffort.objects.of(athlete_id).filter(is_training("activity__"), activity__has_file=True)
             .exclude(activity__edit__records_choice=RECORDS_LEFT_OUT))
 
 

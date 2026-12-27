@@ -85,7 +85,8 @@ times, fewer whole seconds, rounded half up; equalling is not beating): swim tim
 the race clock against the best stored race clock of the pool swims (the records rank on swim time, so there
 is no record on the race clock); with the pool swims whose files were not read (left out of those times). **A
 swim he left out of the records** ("Leave out", swim records fix part 2: ``ActivityEdit.records_choice``) is
-in no record, so it is left out of those best times too, and of the best stored race clock, and counted.
+in no record, so it is left out of those best times too, and of the best stored race clock, and counted. So is
+one he marked "Not training".
 
 Nothing it prints or logs holds a time, a pace, a distance, a date finer than the year, a name or an id: fixed
 words and counts only, safe to paste. The times live in memory only, for the comparisons.
@@ -420,7 +421,7 @@ class Swim:
     primary: Primary | None  # None: no file, or (``has_file``) no primary found
     stored: tuple[float | None, ...]  # per ``EFFORTS``: its stored best effort, in seconds; None: none
     stored_race: tuple[float | None, ...]  # per ``EFFORTS``: the race clock stored next to it; None: none
-    left_out: bool = False  # he left it out of the records ("Leave out"): in none of the all-time times
+    left_out: bool = False  # he left it out of the records, or it is no training: in none of the best times
 
 
 @dataclass(frozen=True)
@@ -469,7 +470,8 @@ def find_swims(athlete_id: int) -> Found:
 def _find_swims(athlete_id: int) -> Found:
     overrides = dict(ActivityEdit.objects.of(athlete_id).exclude(sport_override="")
                      .values_list("activity_id", "sport_override"))
-    left_out = set(ActivityEdit.objects.of(athlete_id).filter(records_choice=RECORDS_LEFT_OUT)
+    left_out = set(ActivityEdit.objects.of(athlete_id)
+                   .filter(Q(records_choice=RECORDS_LEFT_OUT) | Q(not_training=True))
                    .values_list("activity_id", flat=True))
     to_swim = [pk for pk, family in overrides.items() if family == SWIM]
     rows = (Activity.objects.of(athlete_id).filter(Q(family=SWIM) | Q(pk__in=to_swim))

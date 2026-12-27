@@ -53,6 +53,7 @@ from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.management.commands import sweep_files
 from trailden_web.training.merge import Member
 from trailden_web.training.models import (
+    Achievement,
     Activity,
     ActivityEdit,
     ActivityLoad,
@@ -64,6 +65,7 @@ from trailden_web.training.models import (
     RawFile,
     SourceConnection,
     SourceRecord,
+    is_training,
 )
 
 STRAVA = ConnectionKind.STRAVA_ARCHIVE
@@ -1099,6 +1101,67 @@ def test_a_row_whose_only_edit_is_his_word_on_its_records_is_never_deleted(athle
     run_jobs()
     assert Activity.objects.of(other).get().pk == garmin_row.pk
     assert merge_entered.audit(other.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_a_row_marked_not_training_is_never_deleted_and_stays_marked(athlete: Athlete) -> None:
+    """"Not training" alone is his edit: the row that carries it stays when two workouts are made one, though
+    Garmin's file is the primary, and the one workout counts for nothing. Marked and named: both are left."""
+    strava_row, _ = _two_workouts_of_one_recording(athlete)
+    assert processing.set_not_training(athlete.pk, strava_row.pk, True)
+    run_jobs()
+    assert merge_store.edited(athlete.pk, [strava_row.pk]) == {strava_row.pk}
+    recompute.recompute_stale(athlete.pk)
+    run_jobs()
+    after = Activity.objects.of(athlete).get()
+    assert after.pk == strava_row.pk
+    assert after.streams_path == files.streams_path(athlete.pk, sha_of(twin(watts=210)))
+    edit = ActivityEdit.objects.of(athlete).get()
+    assert (edit.activity_id, edit.not_training) == (strava_row.pk, True)
+    assert not MetricSnapshot.objects.of(athlete).exists()
+    assert not Achievement.objects.of(athlete).filter(retired_at__isnull=True).exists()
+    assert merge_entered.audit(athlete.pk) == CLEAN
+
+    other = Athlete.objects.create(email="markandname@example.invalid")
+    strava_row, garmin_row = _two_workouts_of_one_recording(other)
+    processing.set_not_training(other.pk, strava_row.pk, True)
+    processing.save_edit(garmin_row, name="Two", sport_override="", rpe=None)
+    recompute.recompute_stale(other.pk, everything=True)
+    run_jobs()
+    assert Activity.objects.of(other).count() == 2
+    assert merge_entered.audit(other.pk) == {**CLEAN, merge.NEEDS_MERGE: 1}
+    # The mark taken away: no edit any more, the two are made one.
+    processing.set_not_training(other.pk, strava_row.pk, False)
+    recompute.recompute_stale(other.pk)
+    run_jobs()
+    assert Activity.objects.of(other).get().pk == garmin_row.pk
+    assert merge_entered.audit(other.pk) == CLEAN
+
+
+@pytest.mark.django_db
+def test_a_mark_survives_the_second_copy_and_the_split(athlete: Athlete) -> None:
+    """Marked, then a better copy of the recording comes and becomes the primary: the same row, marked. Then a
+    third file takes the pair apart: the row he marked stays marked, the two workouts split off are new and
+    count (as with a name of his, they are not his edit's)."""
+    keep(athlete, STRAVA, twin(watts=200))
+    run_jobs()
+    marked = Activity.objects.of(athlete).get()
+    processing.set_not_training(athlete.pk, marked.pk, True)
+    run_jobs()
+    keep(athlete, GARMIN, twin(watts=210))
+    run_jobs()
+    after = Activity.objects.of(athlete).get()
+    assert after.pk == marked.pk
+    assert after.streams_path == files.streams_path(athlete.pk, sha_of(twin(watts=210)))
+    assert ActivityEdit.objects.of(athlete).get().not_training is True
+    assert not MetricSnapshot.objects.of(athlete).exists()
+    keep(athlete, STRAVA, late_twin())
+    run_jobs()
+    assert Activity.objects.of(athlete).count() == 3
+    edit = ActivityEdit.objects.of(athlete).get()
+    assert (edit.activity_id, edit.not_training) == (marked.pk, True)
+    assert Activity.objects.of(athlete).filter(is_training()).count() == 2
+    assert merge_entered.audit(athlete.pk) == CLEAN
 
 
 @pytest.mark.django_db

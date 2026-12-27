@@ -51,7 +51,8 @@ def home(request: HttpRequest) -> Home:
                                    others=len(r.records) - 1, to_check=r.to_check) for r, sport in records],
         records_more=found.records_more,
         streak_weeks=streak_of(streak.weeks_current), this_week_counts=streak.this_week_counts,
-        days=[HomeDay(day=d.day, workouts=d.workouts, pending=d.pending, counts=d.counts)
+        days=[HomeDay(day=d.day, workouts=d.workouts, pending=d.pending, counts=d.counts,
+                      not_training=d.not_training)
               for d in found.squares],
         records_to_check=found.records_to_check, sync_failing=found.sync_failing,
         withings_failing=found.withings_failing,
@@ -63,6 +64,7 @@ def _week(week: home_read.Week, sports: list[tuple[home_read.SportWeek, Sport]])
     return HomeWeek(
         start=week.start, through=week.through, workouts=totals.workouts, pending=totals.pending,
         distance_m=totals.distance_m, moving_s=totals.moving_s, load_points=totals.load_points,
+        not_training=totals.not_training,
         sports=[HomeSportWeek(sport=known, workouts=s.workouts, distance_m=s.distance_m,
                               usual_distance_m=s.usual_distance_m) for s, known in sports],
         weeks=week.weeks, weeks_needed=home_read.USUAL_WEEKS_MIN,

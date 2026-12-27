@@ -12,12 +12,15 @@
 // Swim records fix, part 2: under its records, a switch "Leave out of records" (any workout from a file, any
 // sport); while it is on, the page says the workout is left out. "It's fine" (set on the records page's check)
 // shows here too, with "Take back".
+//
+// Above it the switch "Not training" (any workout): it then counts for nothing, its load reads "not counted", and
+// "Leave out of records" goes away, being part of it.
 import { MapIcon } from '@heroicons/react/20/solid'
 import { Suspense, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useFreshnessAnswer } from '../api/freshness'
-import { useSetRecordsChoice, useWorkout, useWorkoutRoute, workoutId, type WorkoutDetail, type WorkoutRoute } from '../api/workout'
+import { useSetNotTraining, useSetRecordsChoice, useWorkout, useWorkoutRoute, workoutId, type WorkoutDetail, type WorkoutRoute } from '../api/workout'
 import { EmptyState } from '../blocks/empty-state'
 import { Fold, HowItWorks } from '../blocks/fold'
 import { Stats, type Stat } from '../blocks/stats'
@@ -32,7 +35,7 @@ import { BackLink } from '../layout/BackLink'
 import { useTitle } from '../layout/titles'
 import { lazyPage } from '../lazyPage'
 import { badgeText, clocksValue } from '../records'
-import { ENTERED_BY_HAND, SPORTS, cadenceText, rateLabel, rateText, workoutName } from '../sport'
+import { ENTERED_BY_HAND, NOT_TRAINING, SPORTS, cadenceText, rateLabel, rateText, workoutName } from '../sport'
 import { saveProblemText } from './editFields'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
 import { WorkoutEdit } from './WorkoutEdit'
@@ -78,7 +81,7 @@ function numbers(found: WorkoutDetail): Stat[] {
   const rate = rateLabel(w.sport)
   if (rate && w.avg_speed_mps !== null) stats.push({ key: 'rate', name: rate, value: rateText(w.sport, w.avg_speed_mps) })
   if (w.climb_m !== null) stats.push({ key: 'climb', name: 'Climb', value: metres(w.climb_m) })
-  stats.push({ key: 'load', name: 'Load', value: points(w.load_points) })
+  stats.push({ key: 'load', name: 'Load', value: w.not_training ? 'not counted' : points(w.load_points) })
   if (found.avg_heart_rate !== null) {
     stats.push({ key: 'heart-rate', name: 'Average heart rate', value: `${Math.round(found.avg_heart_rate)} bpm` })
   }
@@ -109,6 +112,8 @@ function RowsNotice({ found, updating }: { found: WorkoutDetail; updating: boole
   )
 }
 
+const CHOICE_NOTE = 'mt-3 rounded-lg bg-zinc-50 px-4 py-3 text-sm/6 text-zinc-700 ring-1 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10'
+
 function Records({ found }: { found: WorkoutDetail }) {
   if (!found.workout.has_file) return null // entered by hand: never in the records
   if (found.records.length === 0 && !found.records_pending) return null
@@ -133,12 +138,40 @@ function Records({ found }: { found: WorkoutDetail }) {
   )
 }
 
+/** The switch "Not training". It shows what was pressed while it is saved (and is not disabled then: the keyboard's
+ * place stays on it), and the state after it, said to a screen reader too. */
+function NotTrainingSection({ found }: { found: WorkoutDetail }) {
+  const save = useSetNotTraining(found.workout.id)
+  const stored = found.workout.not_training
+  return (
+    <section className="mt-10 max-w-xl" aria-label="Does it count" data-not-training={String(stored)}>
+      <SwitchField>
+        <Label>{NOT_TRAINING}</Label>
+        <Description>
+          For a boat trip, a drive or a watch left running: it then counts for no load, fitness, record, streak or
+          total. It stays in your lists and on the heatmap.
+        </Description>
+        <Switch checked={save.isPending ? save.variables : stored} aria-busy={save.isPending} data-not-training-switch=""
+          onChange={(on: boolean) => { if (!save.isPending) save.mutate(on) }} />
+      </SwitchField>
+      <div role="status" data-not-training-note="">
+        {!save.isPending && (stored || save.isSuccess) && (
+          <p className={CHOICE_NOTE}>
+            {stored ? 'This workout counts for nothing, and is in no record. Nothing of it is deleted.' : 'This workout counts again.'}
+          </p>
+        )}
+      </div>
+      {save.isError && <div className="mt-3"><SaveProblem error={save.error} what={saveProblemText(save.error)} shows="this workout shows" /></div>}
+    </section>
+  )
+}
+
 /** His word on the workout's records: the switch "Leave out of records", and "It's fine" with "Take back". A
- * workout entered by hand has no records: no switch. */
+ * workout entered by hand has no records: no switch. Nor has one that is no training: his word is kept. */
 function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
   const choose = useSetRecordsChoice()
   const section = useRef<HTMLElement>(null)
-  if (!found.workout.has_file) return null
+  if (!found.workout.has_file || found.workout.not_training) return null
   const id = found.workout.id
   const choice = found.records_choice
   // Busy: said (`aria-disabled`), not `disabled`, which would take the focus away from under the keyboard; a second
@@ -148,7 +181,6 @@ function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
   }
   // "Take back" goes away with its note: the focus moves to the switch above it, not to nowhere.
   const toSwitch = () => section.current?.querySelector<HTMLElement>('[role="switch"]')?.focus()
-  const box = 'mt-3 rounded-lg bg-zinc-50 px-4 py-3 text-sm/6 text-zinc-700 ring-1 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10'
   return (
     <section ref={section} className="mt-10 max-w-xl" aria-label="In the records" data-records-choice={choice}>
       <SwitchField>
@@ -160,10 +192,10 @@ function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
           onChange={(on: boolean) => set(on ? 'left_out' : 'none')} />
       </SwitchField>
       {choice === 'left_out' && (
-        <p className={box} data-left-out-note="">This workout is left out of the records.</p>
+        <p className={CHOICE_NOTE} data-left-out-note="">This workout is left out of the records.</p>
       )}
       {choice === 'fine' && (
-        <div className={`${box} flex flex-wrap items-center justify-between gap-x-4 gap-y-2`} data-fine-note="">
+        <div className={`${CHOICE_NOTE} flex flex-wrap items-center justify-between gap-x-4 gap-y-2`} data-fine-note="">
           <span>You checked its records: they&apos;re fine. It stays off the list to check.</span>
           <Button plain aria-disabled={choose.isPending} data-take-back="" onClick={() => set('none', toSwitch)}>
             Take back
@@ -313,6 +345,7 @@ export default function Workout() {
         {w.name.trim() !== '' && <Badge color={sport.badge}>{sport.label}</Badge>}
         {w.indoor && <Badge color="zinc">Indoors</Badge>}
         {!w.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
+        {w.not_training && <Badge color="zinc" data-not-training-badge="">{NOT_TRAINING}</Badge>}
         <time dateTime={w.local_start}>
           {formatDay(w.day)}, {wallClock(w.local_start)}
         </time>
@@ -330,6 +363,7 @@ export default function Workout() {
         </>
       )}
       <Records found={found} />
+      <NotTrainingSection key={w.id} found={found} />
       <RecordsChoiceSection found={found} />
       <MapSection route={route.data} hover={hover} />
       {!w.pending && w.has_file && (

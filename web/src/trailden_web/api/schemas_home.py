@@ -29,11 +29,12 @@ class HomeUsualWeek(Schema):
 class HomeWeek(Schema):
     start: date  # its Monday
     through: date  # today, or a later day of this week that has a workout already (a trip east)
-    workouts: int  # pending ones included
+    workouts: int  # those that count, pending ones included
     pending: int  # those without numbers yet: they add nothing below
     distance_m: float
     moving_s: int
     load_points: float
+    not_training: int  # workouts of this week marked "Not training": in none of these numbers
     sports: list[HomeSportWeek]  # those with a distance this week or in the usual week, most distance first
     weeks: int  # how many full weeks there are to compare with, at most 8
     weeks_needed: int  # how many a usual week needs
@@ -69,9 +70,10 @@ class HomeRecordWorkout(Schema):
 
 class HomeDay(Schema):
     day: date
-    workouts: int
+    workouts: int  # those that count
     pending: int  # those without numbers yet
     counts: bool  # a workout day by the streak's rule: 10 minutes of moving time, all sports together
+    not_training: int  # the day's workouts marked "Not training": in none of the numbers above
 
 
 class Home(Schema):

@@ -24,6 +24,9 @@ pages. Tests hold Home's numbers to those pages' answers.
 - **The days** (``squares``): the last ``SQUARE_WEEKS`` weeks up to this week's Sunday. ``counts`` is the
   streak's own rule for a workout day (``STREAK_SETTINGS``).
 
+- **"Not training"**: a workout he marked so is under the latest workouts, marked, and in nothing else here.
+  The week and each day say how many of theirs that is (``not_training``).
+
 A fixed, small number of queries whatever the history (a test pins it). Nothing here writes, and nothing is
 logged.
 """
@@ -101,6 +104,7 @@ class Day:
     pending: int
     moving_s: int
     counts: bool  # a workout day by the streak's rule
+    not_training: int = 0  # the day's workouts marked "Not training": in none of the numbers above
 
 
 @dataclass(frozen=True)
@@ -143,7 +147,7 @@ def home(athlete: Athlete | int, *, now: datetime) -> Home:
         by_week.setdefault(week_start(workout.day), []).append(workout)
     latest = activities_read.latest(athlete, LATEST, home=zone)
     # Up to the newest workout's day when that is after today, as the Fitness page's range.
-    end = max(today, latest[0].day) if latest else today
+    end = max(today, next((w.day for w in latest if not w.not_training), today))
     chart = fitness_read.chart(athlete, end - timedelta(days=FITNESS_DAYS - 1), end, [SCOPE_ALL], today=today)
     since = today - timedelta(days=RECORD_DAYS - 1)
     check = records_read.records_check(athlete)
@@ -194,12 +198,14 @@ def _telling(found: SetRecord, doubted: bool) -> tuple[bool, bool, bool, int, in
 
 
 def _week(by_week: dict[date, list[Workout]], this: date, today: date, first: date | None) -> Week:
-    current = tuple(by_week.get(this, ()))
+    listed_now = tuple(by_week.get(this, ()))
+    current = tuple(w for w in listed_now if not w.not_training)
     through = max([today, *(w.day for w in current)])
     starts = [start for n in range(WEEKS_BACK, 0, -1)
               if first is not None and (start := this - n * WEEK) >= first]
     # Each week before, up to the same weekday as this one.
-    past = [tuple(w for w in by_week.get(start, ()) if w.day <= start + (through - this)) for start in starts]
+    past = [tuple(w for w in by_week.get(start, ()) if not w.not_training
+                  and w.day <= start + (through - this)) for start in starts]
     totals = [calendar_read.week_totals(listed) for listed in past]
     enough = len(past) >= USUAL_WEEKS_MIN
     usual = UsualWeek(
@@ -216,7 +222,7 @@ def _week(by_week: dict[date, list[Workout]], this: date, today: date, first: da
             sports.append(SportWeek(family, len(own), distance, middle))
     order = {family: n for n, family in enumerate(FAMILIES)}
     sports.sort(key=lambda s: (-s.distance_m, -(s.usual_distance_m or 0.0), order.get(s.sport, len(order))))
-    return Week(this, through, calendar_read.week_totals(current), tuple(sports), len(past), usual)
+    return Week(this, through, calendar_read.week_totals(listed_now), tuple(sports), len(past), usual)
 
 
 def _middle(totals: Sequence[WeekTotals], number: Callable[[WeekTotals], float]) -> float:
@@ -233,8 +239,10 @@ def _squares(by_week: dict[date, list[Workout]], this: date) -> tuple[Day, ...]:
     for n in range(SQUARE_WEEKS - 1, -1, -1):
         start = this - n * WEEK
         for day in (start + timedelta(days=i) for i in range(7)):
-            listed = [w for w in by_week.get(start, ()) if w.day == day]
+            of_day = [w for w in by_week.get(start, ()) if w.day == day]
+            listed = [w for w in of_day if not w.not_training]
             moving = sum(w.moving_s for w in listed if w.moving_s is not None)
             out.append(Day(day, len(listed), sum(w.pending for w in listed), moving,
-                           bool(listed) and moving >= records.STREAK_SETTINGS.min_day_seconds))
+                           bool(listed) and moving >= records.STREAK_SETTINGS.min_day_seconds,
+                           len(of_day) - len(listed)))
     return tuple(out)

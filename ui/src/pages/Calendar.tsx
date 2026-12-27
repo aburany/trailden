@@ -7,6 +7,8 @@
 // per workout and the chosen day's list below; on a large screen each workout by its name, and the list shows when a
 // day's "+ N more" is chosen. A sport's mark has a shape of its own, not only a colour, and the line under the grid says
 // which is which (B8). A workout entered by hand (no file) has a hollow mark, and its badge in the day's list.
+// One marked "Not training" says so in its cell and has its badge in the list, and the week says how many of those its totals
+// leave out.
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { ApiError } from '../api/client'
@@ -20,7 +22,7 @@ import { Link } from '../catalyst/link'
 import { Select } from '../catalyst/select'
 import { Text, TextLink } from '../catalyst/text'
 import { MONTHS, NONE, dayOfMonth, duration, formatDay, formatMonth, isMonth, km, points, wallClock } from '../format/units'
-import { ENTERED_BY_HAND, SPORTS, rateText, workoutName, type Sport } from '../sport'
+import { ENTERED_BY_HAND, NOT_TRAINING, SPORTS, rateText, workoutName, type Sport } from '../sport'
 import { Problem, RefreshProblem } from './Problem'
 
 function monthHref(month: string | null): string | null {
@@ -43,24 +45,32 @@ function details(workout: Workout): string {
   return parts.join(' · ')
 }
 
+/** What a workout's marks say, for a cell's title: "entered by hand, not training". */
+function marks(workout: Workout): string {
+  return [workout.has_file ? '' : ENTERED_BY_HAND, workout.not_training ? NOT_TRAINING : '']
+    .filter(Boolean).map((word) => `, ${word.toLowerCase()}`).join('')
+}
+
 /** A workout in a large cell: its name, and under it its distance or time; a link to the workout. One entered by hand
- * has a hollow mark, and says so to a screen reader and in its title (the cell has no room for a badge). */
+ * has a hollow mark, and says so to a screen reader and in its title (the cell has no room for a badge). One marked
+ * "Not training" says that in place of its distance, which the week beside it doesn't count. */
 function Entry({ workout }: { workout: Workout }) {
   const name = workoutName(workout)
   const byHand = !workout.has_file
   return (
     <Link
       href={`/workouts/${workout.id}`}
-      title={`${name} (${SPORTS[workout.sport].label}${byHand ? `, ${ENTERED_BY_HAND.toLowerCase()}` : ''})`}
+      title={`${name} (${SPORTS[workout.sport].label}${marks(workout)})`}
       data-entry={workout.id}
       data-by-hand={byHand ? '' : undefined}
+      data-entry-not-training={workout.not_training ? '' : undefined}
       className="group flex min-w-0 gap-1.5 rounded-sm hover:text-zinc-950 dark:hover:text-white"
     >
       <SportMark sport={workout.sport} hollow={byHand} className="mt-1" />
       <span className="min-w-0 leading-4">
         {byHand && <span className="sr-only">{ENTERED_BY_HAND}:</span>}
         <span className="block truncate font-medium text-zinc-950 group-hover:underline dark:text-white" data-entry-name="">{name}</span>
-        <span className="block text-zinc-500 tabular-nums dark:text-zinc-400">{measure(workout, 1)}</span>
+        <span className="block text-zinc-500 tabular-nums dark:text-zinc-400">{workout.not_training ? NOT_TRAINING.toLowerCase() : measure(workout, 1)}</span>
       </span>
     </Link>
   )
@@ -83,9 +93,10 @@ function Legend({ workouts }: { workouts: Workout[] }) {
   )
 }
 
-/** The week's totals, as the server summed them: what the week lists, the pending ones counted apart. */
+/** The week's totals, as the server summed them: what the week lists, the pending ones and the ones marked "Not
+ * training" counted apart. */
 function Totals({ totals, className }: { totals: WeekTotals; className?: string }) {
-  if (totals.workouts === 0) {
+  if (totals.workouts === 0 && totals.not_training === 0) {
     return <p className={`text-zinc-400 dark:text-zinc-500 ${className ?? ''}`} aria-label="No workouts">{NONE}</p>
   }
   const done = totals.workouts - totals.pending
@@ -105,6 +116,12 @@ function Totals({ totals, className }: { totals: WeekTotals; className?: string 
         <>
           <dt className="sr-only">Pending</dt>
           <dd className="text-amber-700 dark:text-amber-400">{totals.pending} pending</dd>
+        </>
+      )}
+      {totals.not_training > 0 && (
+        <>
+          <dt className="sr-only">Not counted</dt>
+          <dd className="text-zinc-500 dark:text-zinc-400" data-week-not-training={totals.not_training}>{totals.not_training} not training</dd>
         </>
       )}
     </dl>
@@ -138,6 +155,7 @@ function DayPanel({ calendar, day }: { calendar: CalendarAnswer; day: string }) 
                     <Badge color={sport.badge}>{sport.label}</Badge>
                     <time dateTime={workout.local_start}>{wallClock(workout.local_start)}</time>
                     {!workout.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
+                    {workout.not_training && <Badge color="zinc" data-not-training-badge="">{NOT_TRAINING}</Badge>}
                     {workout.pending && <Badge color="amber">Pending</Badge>}
                   </div>
                 </div>

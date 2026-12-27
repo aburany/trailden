@@ -1409,6 +1409,14 @@ does the same for any workout (a wrong record the list misses), and "It's fine" 
 Your choices stay on the workout through every recompute, and the merge never deletes a workout that carries
 one. Nothing to run after the update: the list reads what is stored.
 
+### A workout that is no training
+
+A motorboat trip or a drive with the watch running looks like a hard day. Open the workout and switch on **"Not
+training"**: it then counts for no load, fitness, record, streak or total. It stays in your list, the calendar and on the
+heatmap, with a small badge, and nothing of it is deleted. Switch it off and every number is as it was. The mark stays
+through every update and import. Use "Leave out of records" instead for a wrong recording of real training: that only takes
+it out of the records.
+
 ### What `swim_check` reads and prints
 
 It **changes nothing**: it reads the database (in a read-only transaction) and each swim's stored file, one at
@@ -1560,6 +1568,14 @@ accept it there.
   `ops/manage.sh migrate training 0016 --noinput` first, still on v0.5.0. Nothing of yours is lost: the values are read
   from the kept files again at the next update. **A resting heart rate you accepted stays**, as every value you set: remove
   it on the Thresholds page if you don't want it.
+
+**Back from the release with "Not training" to an older one**: your marks are kept in one new column.
+
+- A `rolled_back` update, or going back by hand with the pre-update dump: the database is as it was before the update.
+- Going back by hand without that dump: the older release runs on the database as it is, but it counts every workout
+  again, once the numbers are worked out (`ops/manage.sh recompute --all` does it at once). Your marks wait in the column
+  for the newer release, but the older one's merge may delete a workout whose only edit is the mark. To take the
+  column and the marks away, run `ops/manage.sh migrate training 0017 --noinput` first, still on the newer release.
 
 ### If an update was cut off
 

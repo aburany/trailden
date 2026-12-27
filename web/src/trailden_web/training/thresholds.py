@@ -66,7 +66,7 @@ from trailden_engine.load.thresholds import (
 )
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, history, jobs, locks, processing, recompute, watch_values
-from trailden_web.training.models import Activity, ActivityCurves, Dismissal, ThresholdEntry
+from trailden_web.training.models import Activity, ActivityCurves, Dismissal, ThresholdEntry, is_training
 
 # "All my past workouts": before any workout there can be (a file's time is after it in every format).
 FROM_THE_START = datetime(1900, 1, 1, tzinfo=UTC)
@@ -151,9 +151,10 @@ def dismiss(athlete: Athlete, key: str, value: float, at: datetime) -> EngineDis
 
 
 def stored_curves(athlete: Athlete) -> list[EngineCurves]:
-    """Every activity's curves: what the estimator reads. Each carries the offset its activity has now (the
-    one the watch recorded, or none), which with the home zone says which week the workout is in."""
-    rows = (ActivityCurves.objects.of(athlete).select_related("activity")
+    """The curves of every activity that counts (``is_training``): what the estimator reads. Each carries
+    the offset its activity has now (the one the watch recorded, or none), which with the home zone says which
+    week the workout is in."""
+    rows = (ActivityCurves.objects.of(athlete).filter(is_training("activity__")).select_related("activity")
             .order_by("activity__start_time", "activity_id"))
     return [replace(EngineCurves.from_dict(row.data), utc_offset_min=row.activity.utc_offset_min)
             for row in rows]
@@ -208,7 +209,7 @@ def _span(athlete: Athlete, day: date | None, now: datetime) -> tuple[datetime, 
     """From when a value typed in from ``day`` counts, and up to which start a value of its key gives way to
     it (the module text)."""
     if day is None:
-        first = Activity.objects.of(athlete).aggregate(first=Min("start_time"))["first"]
+        first = Activity.objects.of(athlete).filter(is_training()).aggregate(first=Min("start_time"))["first"]
         return FROM_THE_START, FROM_THE_START if first is None else first
     home = days.home_zone_of(athlete)
     if not FIRST_DAY <= day <= now.astimezone(home).date():

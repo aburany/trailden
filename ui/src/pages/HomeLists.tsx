@@ -8,7 +8,7 @@ import { Subheading } from '../catalyst/heading'
 import { Text, TextLink } from '../catalyst/text'
 import { dayOfMonth, duration, formatDay, km, points } from '../format/units'
 import { clocksValue, effortName } from '../records'
-import { ENTERED_BY_HAND, SPORTS, workoutName } from '../sport'
+import { ENTERED_BY_HAND, NOT_TRAINING, SPORTS, workoutName } from '../sport'
 import { plural, recordText, streakText, type HomeNote } from './homeText'
 
 const NEEDS_A_LOOK = 'Needs a look'
@@ -32,12 +32,13 @@ export function LatestWorkouts({ workouts }: { workouts: Workout[] }) {
                   <Badge color={SPORTS[workout.sport].badge}>{SPORTS[workout.sport].label}</Badge>
                   <time dateTime={workout.local_start}>{formatDay(workout.day)}</time>
                   {!workout.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
+                  {workout.not_training && <Badge color="zinc" data-not-training-badge="">{NOT_TRAINING}</Badge>}
                 </p>
               </div>
               {workout.pending ? <div className="flex-none"><Badge color="amber">Pending</Badge></div> : (
                 <div className={RIGHT}>
                   <p>{workout.distance_m !== null && workout.distance_m > 0 ? km(workout.distance_m) : duration(workout.moving_s)}</p>
-                  <p className={SMALL}>Load {points(workout.load_points)}</p>
+                  <p className={SMALL}>{workout.not_training ? 'not counted' : `Load ${points(workout.load_points)}`}</p>
                 </div>
               )}
             </StackedListItem>
@@ -96,6 +97,7 @@ function stateOf(day: HomeDay, today: string): { state: keyof typeof SQUARE; wor
   if (day.counts) return { state: 'counts', words: plural(day.workouts, 'workout') }
   if (day.pending > 0) return { state: 'some', words: `${plural(day.workouts, 'workout')}, still being worked out` }
   if (day.workouts > 0) return { state: 'some', words: `${plural(day.workouts, 'workout')}, under 10 minutes` }
+  if (day.not_training > 0) return { state: 'none', words: `${plural(day.not_training, 'workout')}, not training: not counted` }
   return day.day > today ? { state: 'ahead', words: 'still to come' } : { state: 'none', words: 'no workout' }
 }
 

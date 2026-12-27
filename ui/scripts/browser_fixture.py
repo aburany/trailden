@@ -230,9 +230,9 @@ def _by_hand(athlete: Athlete, day: date) -> dict[str, int]:
 
 def _made_up(athlete: Athlete, start: date, span: int) -> dict[str, int]:
     """The made-up plan's two single workouts (part 0 of step 7b) by their start: the run with a car drive and
-    the virtual ride."""
+    the virtual ride; and its two boat trips, one marked "Not training"."""
     found = {}
-    for planned in madeup.plan(start=start, days=span):
+    for planned in [*madeup.plan(start=start, days=span), *madeup.plan_boats(start=start, days=span)]:
         if planned.variant:
             found[planned.variant] = Activity.objects.of(athlete).get(start_time=planned.scenario.start).pk
     return found
@@ -272,7 +272,11 @@ def setup(athlete: Athlete, start: date, span: int) -> dict[str, object]:
     return {"crowded": crowded.isoformat(), "crowded_count": len(on_day), "markup": named["run"],
             "long": named["swim"], "pending": newest.id, "pending_day": newest.day.isoformat(),
             "markup_name": MARKUP_NAME, "long_name": LONG_NAME, "run": plain, "car": single[madeup.CAR_DRIVE],
-            "virtual": single[madeup.VIRTUAL_RIDE], "swim": by_sport["swim"].id,
+            "virtual": single[madeup.VIRTUAL_RIDE], "boat": single[madeup.BOAT_NOT_MARKED],
+            "boat_marked": single[madeup.BOAT_MARKED],
+            "boat_marked_day": (start + timedelta(days=next(
+                w.day for w in madeup.plan_boats(start=start, days=span)
+                if w.variant == madeup.BOAT_MARKED))).isoformat(), "swim": by_sport["swim"].id,
             "strength": by_sport["strength"].id, "trainer": trainer.pk,
             "records": _most_records(athlete), **by_hand}
 

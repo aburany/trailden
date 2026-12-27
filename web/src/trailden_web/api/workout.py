@@ -2,8 +2,8 @@
 records, what its file said, its records at the time, whether its rows are out of date), ``GET
 workouts/{workout_id}/route`` (the line for its map), ``GET workouts/{workout_id}/chart`` (its thinned
 streams, for its charts), ``PUT workouts/{workout_id}/edit`` (the edit form: name, sport, RPE, through
-``processing.save_edit``) and ``PUT workouts/{workout_id}/records-choice`` (the switch, swim records fix
-part 2).
+``processing.save_edit``), ``PUT workouts/{workout_id}/records-choice`` (the switch, swim records fix
+part 2) and ``PUT workouts/{workout_id}/not-training`` (the switch "Not training").
 
 **The edit is a PUT of the whole edit**, on a path of its own: ``save_edit`` stores all three values at once,
 as a form sends them, so the call replaces the edit (and asking twice changes nothing more). It answers the
@@ -17,6 +17,9 @@ records, alone: ``none``, ``fine`` ("It's fine") or ``left_out`` ("Leave out of 
 list and the workout page both set it. It answers a small answer (the word stored, and whether the records job
 waits), never the page: the page reads the streams for its averages, and the switch never reads them. The same
 wait for the lock (``409 busy``); another athlete's workout is a 404.
+
+**"Not training"** (``PUT .../not-training``, ``processing.set_not_training``) works the same way: yes or no,
+alone, a small answer, the same wait for the lock. Any workout can have it, one without a file too.
 
 A workout without a file (entered by hand, importer part 2) answers the same: its numbers are its list's, its
 route is ``none`` and its chart is ``null`` with no problem (it has no streams: never an error), and the edit
@@ -51,12 +54,15 @@ from trailden_engine.records import (
     effort_kind,
 )
 from trailden_engine.track import MAX_DURATION_S
+from trailden_web import clock
 from trailden_web.api.core import INTERNAL_ERROR, NOT_FOUND, ApiError, athlete
 from trailden_web.api.schemas import (
     AsRecorded,
     ChartChannels,
     ChartData,
     ChartSeries,
+    NotTrainingAnswer,
+    NotTrainingIn,
     RecordBadge,
     RecordsChoice,
     RecordsChoiceAnswer,
@@ -76,7 +82,15 @@ from trailden_web.api.schemas import (
 )
 from trailden_web.api.workouts import workout_of
 from trailden_web.core.models import Athlete
-from trailden_web.training import activities_read, display_read, files, locks, processing, records_read
+from trailden_web.training import (
+    activities_read,
+    display_read,
+    files,
+    freshness_read,
+    locks,
+    processing,
+    records_read,
+)
 from trailden_web.training.codes import RECORDS_AS_THEY_ARE, RECORDS_FINE, RECORDS_LEFT_OUT
 
 LOGGER = logging.getLogger("trailden_web.api")
@@ -186,6 +200,25 @@ def set_workout_records_choice(request: HttpRequest, workout_id: WorkoutId,
         raise ApiError(409, NO_RECORDS)
     return RecordsChoiceAnswer(workout_id=workout_id, records_choice=body.choice,
                                records_pending=records_read.freshness(who).pending)
+
+
+@router.put("/workouts/{int:workout_id}/not-training", operation_id="set_workout_not_training",
+            response=responses(NotTrainingAnswer, 404, 409, 422))
+def set_workout_not_training(request: HttpRequest, workout_id: WorkoutId,
+                             body: NotTrainingIn) -> NotTrainingAnswer:
+    """Marks the workout as no training, or takes the mark away: it then counts for no load, fitness, record,
+    streak or total, or for all of them again. A change marks the fitness rows and the records for their jobs.
+    Nothing stored on a refusal: the athlete's lock not free within a few seconds, ``409 busy``; no such
+    workout of his, ``404``."""
+    who = athlete(request)
+    try:
+        done = processing.set_not_training(who.pk, workout_id, body.not_training)
+    except locks.AthleteBusy:
+        raise ApiError(409, BUSY) from None
+    if done is None:
+        raise ApiError(404, NOT_FOUND)
+    return NotTrainingAnswer(workout_id=workout_id, not_training=body.not_training,
+                             pending=freshness_read.freshness(who, now=clock.now()).pending)
 
 
 def _page(who: Athlete, workout_id: int) -> WorkoutDetail:

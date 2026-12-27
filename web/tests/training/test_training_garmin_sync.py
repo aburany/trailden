@@ -65,11 +65,13 @@ from trailden_web.training.codes import (
 from trailden_web.training.importers import garmin_api
 from trailden_web.training.models import (
     Activity,
+    ActivityEdit,
     ActivityLoad,
     ActivitySource,
     GarminSync,
     GarminSyncItem,
     ImportBatch,
+    MetricSnapshot,
     RawFile,
     SourceRecord,
 )
@@ -313,6 +315,24 @@ def test_a_workout_that_came_from_strava_first_is_one_workout(on: Athlete, garmi
     primary = ActivitySource.objects.of(on).get(primary=True, raw_file__source_id="602")
     assert primary.activity.sources.count() == 2
     assert set(names(on)) == {"601", "602"}
+
+
+def test_a_workout_marked_not_training_stays_so_when_the_sync_brings_its_copy(on: Athlete,
+                                                                              garmin: FakeGarmin) -> None:
+    """Garmin's copy becomes the primary of the row he marked: his word stays, and it counts for nothing."""
+    when = days_ago(3)
+    store_all(on, ride(when, minutes=9), kind=ConnectionKind.STRAVA_ARCHIVE)
+    run_jobs()
+    marked = Activity.objects.of(on).get()
+    processing.set_not_training(on.pk, marked.pk, True)
+    run_jobs()
+    garmin.add(workout(603, when, ride(when, minutes=10)))
+    assert sync(on) == "ok"
+    run_jobs()
+    assert Activity.objects.of(on).get().pk == marked.pk
+    assert ActivitySource.objects.of(on).get(primary=True).raw_file.source_id == "603"
+    assert ActivityEdit.objects.of(on).get().not_training is True
+    assert not MetricSnapshot.objects.of(on).exists()
 
 
 def test_an_export_imported_after_the_sync_doubles_nothing(athlete: Athlete, garmin: FakeGarmin,

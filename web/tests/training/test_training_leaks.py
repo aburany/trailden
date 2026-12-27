@@ -453,6 +453,10 @@ def planted_swims(athlete: Athlete) -> tuple[bytes, bytes]:
     for outcome, word in ((outcomes[5], RECORDS_LEFT_OUT), (outcomes[4], RECORDS_FINE)):
         swim = Activity.objects.of(athlete).get(sources__raw_file_id=outcome.raw_file_id)
         assert processing.set_records_choice(athlete.pk, swim.pk, word) == processing.CHOICE_SET
+        # "Not training" and back: nothing of the workout in a log either.
+        assert processing.set_not_training(athlete.pk, swim.pk, True)
+        run_jobs()
+        assert processing.set_not_training(athlete.pk, swim.pk, False)
     run_jobs()  # the records job "left out" saved
     with transaction.atomic():
         locks.lock_athlete(athlete.pk)

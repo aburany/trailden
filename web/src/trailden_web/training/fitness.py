@@ -14,7 +14,8 @@ the stored rows depend on the loads, the home zone and the settings only, never 
 
 - Every change of a load or of a workout's day calls ``mark_from(athlete, day)`` in the transaction that made
   it, under the athlete's lock: a load row written (a file processed or read again, a threshold recompute, an
-  edit: ``processing.derive``), a load row removed, a workout whose day moved when its file was read again,
+  edit: ``processing.derive``), "Not training" switched on or off (``processing.set_not_training``), a load
+  row removed, a workout whose day moved when its file was read again,
   and a home-zone change (``days.set_home_zone``: the engine's ``first_moved_day``). The mark
   (``FitnessRecomputeMark``, one row per athlete) keeps the earliest day; ``None`` means the whole history.
   The day is in that table, never in a job's arguments: they are logged.
@@ -47,7 +48,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
 
 from django.db import connection, transaction
-from django.db.models import Max
+from django.db.models import Max, QuerySet
 from django.utils import timezone
 from procrastinate.contrib.django import app
 from procrastinate.exceptions import AlreadyEnqueued
@@ -70,7 +71,7 @@ from trailden_engine.fitness import (
     state_from_rows,
 )
 from trailden_web.training import days, locks
-from trailden_web.training.models import ActivityLoad, FitnessRecomputeMark, MetricSnapshot
+from trailden_web.training.models import ActivityLoad, FitnessRecomputeMark, MetricSnapshot, is_training
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -103,10 +104,16 @@ class FitnessRecompute:
         return f"{how} written={self.written} removed={self.removed}"
 
 
+def counted_loads(athlete_id: int) -> QuerySet[ActivityLoad]:
+    """The load rows that count: every one but those of workouts he marked "Not training" (``is_training``).
+    Their rows are kept, and kept up to date, so taking the mark away brings every number back."""
+    return ActivityLoad.objects.of(athlete_id).filter(is_training("activity__"))
+
+
 def load_rows(athlete_id: int) -> Iterable[tuple[int, datetime, int | None, str, float]]:
     """The load rows ``load_records`` is made of, oldest first: the activity's id, its start, the offset its
     watch recorded, the load row's family and picked points. One query."""
-    return (ActivityLoad.objects.of(athlete_id).order_by("activity__start_time", "activity_id")
+    return (counted_loads(athlete_id).order_by("activity__start_time", "activity_id")
             .values_list("activity_id", "activity__start_time", "activity__utc_offset_min", "family",
                          "picked_points"))
 
@@ -175,7 +182,7 @@ def mark_if_outdated(athlete_id: int, *, everything: bool = False) -> bool:
     with transaction.atomic():
         locks.lock_athlete(athlete_id)
         stored = MetricSnapshot.objects.of(athlete_id)
-        outdated = (everything or stored.exists() != ActivityLoad.objects.of(athlete_id).exists()
+        outdated = (everything or stored.exists() != counted_loads(athlete_id).exists()
                     or stored.exclude(model_version=FITNESS_SETTINGS.model_version()).exists())
         if outdated:
             mark_from(athlete_id, None)

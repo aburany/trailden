@@ -30,6 +30,9 @@ A workout without a file (entered by hand, importer part 2) is in the streaks an
 stage-A row (its totals only, as its list gives them: ``records.store_entered``), and never in the records
 (``records.stored_items`` leaves it out).
 
+A workout he marked "Not training" is in none of it (``models.is_training``): the records leave it out as they
+do one he left out, and the streaks and totals skip its row.
+
 Every result says whether it is up to date (``Freshness``): something that will change it may still wait for
 the worker (``pending``), or stored rows are of another engine version or other settings (``outdated``: the
 next update's recompute works them out again). Nothing here writes, and nothing is logged.
@@ -86,6 +89,7 @@ from trailden_web.training.models import (
     LoadRecomputeMark,
     RawFile,
     RecordsRecomputeMark,
+    is_training,
 )
 
 WHOLE_ACTIVITY = (EFFORT_LONGEST_DISTANCE, EFFORT_LONGEST_TIME, EFFORT_MOST_CLIMB)
@@ -545,7 +549,8 @@ def records_check(athlete: Athlete | int) -> RecordsCheck:
 
     A workout is checked unless he said "It's fine" or "Leave out" for it (``ActivityEdit.records_choice``):
     a left-out one is off the list at once, while its records wait for their job (``freshness`` says pending);
-    once they are worked out, the next holder is checked the same way. **Each all-time place it holds has its
+    once they are worked out, the next holder is checked the same way. One marked "Not training" is in neither
+    list (its word is kept, and counts again when the mark goes). **Each all-time place it holds has its
     own reasons**, from rows already stored; the workout is listed when one of them has one:
 
     - ``watch_distance``, on **every place the records page shows** (1 to ``RecordSettings.max_rank``, 3;
@@ -574,8 +579,15 @@ def records_check(athlete: Athlete | int) -> RecordsCheck:
     places: dict[tuple[str, str], dict[int, Achievement]] = {}
     for row in rows:
         places.setdefault((row.family, row.effort), {})[row.rank_now] = row
-    words = dict(ActivityEdit.objects.of(athlete_id).exclude(records_choice=RECORDS_AS_THEY_ARE)
-                 .values_list("activity_id", "records_choice"))
+    edits = (ActivityEdit.objects.of(athlete_id)
+             .exclude(records_choice=RECORDS_AS_THEY_ARE, not_training=False))
+    words: dict[int, str] = {}
+    not_training: set[int] = set()  # in no record and in neither list, whatever he said of its records
+    for activity_id, word, marked in edits.values_list("activity_id", "records_choice", "not_training"):
+        if marked:
+            not_training.add(activity_id)
+        else:
+            words[activity_id] = word
     seen = {row.activity_id for ranked in places.values() for row in ranked.values()}
     efforts = (BestEffort.objects.of(athlete_id).filter(activity_id__in=sorted(pk for pk in seen if pk))
                .values_list("activity_id", "data"))
@@ -584,7 +596,7 @@ def records_check(athlete: Athlete | int) -> RecordsCheck:
     for ranked in places.values():
         second = ranked.get(2)
         for place, row in sorted(ranked.items()):
-            if row.activity_id is None or row.activity_id in words:
+            if row.activity_id is None or row.activity_id in words or row.activity_id in not_training:
                 continue  # his word on it: not checked
             record = record_of(row)
             kind = kinds.get(row.activity_id)
@@ -647,6 +659,11 @@ _COLUMNS = ("activity_id", "start", "utc_offset_min", "family", "moving_s", "dis
 _POINTS = "activity__load__picked_points"  # a left join: None when the activity has no load row
 
 
+def _counted_rows(athlete_id: int) -> QuerySet[BestEffort]:
+    """The stage-A rows the streaks and the totals are made of: every workout's that is training."""
+    return BestEffort.objects.of(athlete_id).filter(is_training("activity__"))
+
+
 @dataclass(frozen=True)
 class StreaksNow:
     streaks: Streaks  # the engine's: today, the current and the longest streaks of days and of weeks
@@ -658,7 +675,7 @@ def streaks(athlete: Athlete | int, *, now: datetime | None = None) -> StreaksNo
     from every stored stage-A row. Rules: the engine's ``streaks_of`` (a workout day is 10 minutes of moving
     time, all sports together)."""
     athlete_id = _athlete_id(athlete)
-    rows = BestEffort.objects.of(athlete_id).values_list(*_COLUMNS)  # no points: streaks don't read them
+    rows = _counted_rows(athlete_id).values_list(*_COLUMNS)  # no points: streaks don't read them
     found = streaks_of(_items(rows), days.home_zone_of(athlete_id), timezone.now() if now is None else now,
                        records.STREAK_SETTINGS)
     return StreaksNow(found, freshness(athlete_id))
@@ -739,7 +756,7 @@ def totals(athlete: Athlete | int, period: str, first: date, last: date, scope: 
     # The margin must not leave the calendar (a page of totals far back, ``SKIP_MAX``).
     since = datetime.combine(max(low, date.min + MARGIN), time.min, tzinfo=UTC) - MARGIN
     until = datetime.combine(_next_start(period, high), time.min, tzinfo=UTC) + MARGIN
-    rows = BestEffort.objects.of(athlete_id).filter(start__gte=since, start__lt=until)
+    rows = _counted_rows(athlete_id).filter(start__gte=since, start__lt=until)
     if scope != SCOPE_ALL:
         rows = rows.filter(family=family_of(scope))  # one sport's totals need only its own rows
     found = tuple(t for t in totals_of(_items(rows.values_list(*_COLUMNS, _POINTS)),

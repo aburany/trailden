@@ -10,6 +10,8 @@ import {
   WORKOUT_ROUTE,
   afterChoice,
   afterChoiceSettled,
+  afterNotTraining,
+  afterNotTrainingSettled,
   afterSave,
   afterSettled,
   choiceOptions,
@@ -17,6 +19,7 @@ import {
   saveEditOptions,
   workoutId,
   type ChoiceSent,
+  type NotTrainingAnswer,
   type RecordsChoiceAnswer,
   type WorkoutDetail,
   type WorkoutEditIn,
@@ -163,5 +166,49 @@ describe('the switch "Leave out of records" (swim records fix, part 2)', () => {
     expect(client.getQueryState([WORKOUT, ID])?.isInvalidated).toBe(true)
     expect(client.isFetching()).toBeGreaterThan(0)
     for (const stop of stops) stop()
+  })
+})
+
+describe('the switch "Not training"', () => {
+  const SET: NotTrainingAnswer = { workout_id: ID, not_training: true, pending: true }
+  const PAGE = {
+    records_choice: 'left_out', records_pending: false, load_method: 'heart_rate', load_confidence: 'high',
+    workout: { id: ID, has_file: true, not_training: false, load_points: 71, distance_m: 9000 },
+  } as unknown as WorkoutDetail
+
+  it('shows it on the workout\'s page at once, with no load, and "updating" while the numbers wait', () => {
+    const client = newClient()
+    client.setQueryData(FRESHNESS, FRESH)
+    client.setQueryData([WORKOUT, ID], PAGE)
+    afterNotTraining(client, SET)
+    expect(client.getQueryData<WorkoutDetail>([WORKOUT, ID])).toEqual({
+      ...PAGE, records_pending: true, load_method: null, load_confidence: null,
+      workout: { ...PAGE.workout, not_training: true, load_points: null },
+    })
+    expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: false, changed: 'a' })
+    // One entered by hand is in no record: none is being worked out. A page not held is not made up.
+    client.setQueryData([WORKOUT, ID], { ...PAGE, workout: { ...PAGE.workout, has_file: false } })
+    afterNotTraining(client, SET)
+    expect(client.getQueryData<WorkoutDetail>([WORKOUT, ID])?.records_pending).toBe(false)
+    client.setQueryData(FRESHNESS, FRESH)
+    afterNotTraining(client, { workout_id: ID + 1, not_training: false, pending: false })
+    expect(client.getQueryData([WORKOUT, ID + 1])).toBeUndefined()
+    expect(client.getQueryData(FRESHNESS)).toEqual(FRESH)
+  })
+
+  it('asks every page\'s numbers again, never its line and charts, also after a failure that may have stored it', () => {
+    const asked: QueryKey[] = [FRESHNESS, [WORKOUT, ID], [RECORDS_CHECK], [RECORDS, null, null], [CALENDAR, null], ['home'], ['fitness'], ['a page to come']]
+    const kept: QueryKey[] = [[WORKOUT_ROUTE, ID], [WORKOUT_CHART, ID, 400, null, null]]
+    for (const error of [null, new ApiError(500, 'internal_error'), new ServerUnreachable('no answer from the server')]) {
+      const client = newClient()
+      for (const key of [...asked, ...kept]) client.setQueryData(key, {})
+      afterNotTrainingSettled(client, error)
+      expect(asked.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual(asked.map(() => true))
+      expect(kept.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([false, false])
+    }
+    const client = newClient()
+    client.setQueryData([CALENDAR, null], {})
+    afterNotTrainingSettled(client, new ApiError(409, 'busy'))
+    expect(client.getQueryState([CALENDAR, null])?.isInvalidated).toBe(false)
   })
 })

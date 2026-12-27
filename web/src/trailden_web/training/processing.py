@@ -31,6 +31,10 @@ one by the rule (never one that carries the athlete's edit).
 from the form's three: "It's fine" or "Leave out". Setting it works nothing out again: "Leave out" coming in
 or going out only marks the records (``records``), and the form's edit leaves it as it is.
 
+**"Not training"** (``set_not_training``) is his edit too, and works as cheaply: the workout's rows are kept
+as they are and left out where numbers are made (``models.is_training``), so switching it on or off only marks
+the fitness rows from the workout's day and the records.
+
 **A workout without a file** (importer part 2, ``training.entered``) has no streams to read: its rows are its
 stage-A row (its totals only, which the records leave out) and its load, from its duration and a rating
 (``derive_entered``, the engine's ``load_from_duration``). ``rederive``, and so an edit and a threshold
@@ -567,6 +571,38 @@ def set_records_choice(athlete_id: int, activity_id: int, choice: str) -> str | 
         if RECORDS_LEFT_OUT in (was, choice):
             records.mark_stale(athlete_id)
     return CHOICE_SET
+
+
+def set_not_training(athlete_id: int, activity_id: int, not_training: bool) -> bool | None:
+    """Store whether the athlete's workout ``activity_id`` is no training: a boat trip, a drive, a watch left
+    running. It then counts for nothing (``models.is_training``), and nothing of it is deleted: its rows stay
+    and are kept up to date, so taking the mark away brings every number back. Any workout, one without a file
+    too. His other edits, his word on its records included, stay as they are.
+
+    A change marks the fitness rows from the workout's day and, for a workout from a file, the records; no
+    rederive, no read of the streams file. The same again writes nothing. Waits at most ``EDIT_LOCK_WAIT_S``
+    for the athlete's lock (``locks.AthleteBusy``: nothing stored). Returns whether it changed; None when the
+    athlete has no such workout (another athlete's too)."""
+    if type(athlete_id) is not int or type(activity_id) is not int:
+        raise TypeError("the ids of an athlete and an activity")
+    if type(not_training) is not bool:
+        raise TypeError("yes or no")
+    with transaction.atomic():
+        locks.lock_athlete(athlete_id, wait_s=EDIT_LOCK_WAIT_S)
+        activity = (Activity.objects.of(athlete_id).filter(pk=activity_id)
+                    .only("id", "athlete_id", "has_file", "start_time", "utc_offset_min").first())
+        if activity is None:
+            return None
+        stored = edit_of(activity)
+        if (stored is not None and stored.not_training) == not_training:
+            return False
+        ActivityEdit.objects.update_or_create(
+            athlete_id=athlete_id, activity=activity,
+            defaults={"not_training": not_training, "updated_at": timezone.now()})
+        fitness.mark_workouts(athlete_id, [(activity.start_time, activity.utc_offset_min)])
+        if activity.has_file:
+            records.mark_stale(athlete_id)
+    return True
 
 
 def edit_workout(athlete_id: int, activity_id: int, *, name: str, sport_override: str,

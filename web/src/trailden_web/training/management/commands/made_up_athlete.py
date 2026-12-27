@@ -4,8 +4,8 @@ It creates the athlete (a fixed made-up email under ``example.invalid``), types 
 workouts with ``trailden_engine.testing.synth`` and stores them through the real store path, stores the
 workouts entered by hand (no file: ``madeup.plan_entered``) through the real path of a source's list
 (``entered.create``), writes its weights (``madeup.plan_weights``: as a scale would have sent them, a few
-typed in; no connection to Withings), then runs the real jobs (a worker that stops when the queue is empty).
-Every value is made up.
+typed in; no connection to Withings), then runs the real jobs (a worker that stops when the queue is empty)
+and marks one of its two motorboat trips "Not training" (``madeup.plan_boats``). Every value is made up.
 
 It refuses:
 - unless the settings allow made-up data (only ``settings_dev`` does, ``TRAILDEN_MADE_UP_DATA_ALLOWED``), and
@@ -35,9 +35,9 @@ from django.db import transaction
 
 from trailden_web.core.models import Athlete
 from trailden_web.envconf import normalize_email
-from trailden_web.training import batches, entered, files, locks, store, thresholds
+from trailden_web.training import batches, entered, files, locks, processing, store, thresholds
 from trailden_web.training.codes import ConnectionKind, WeightSource
-from trailden_web.training.models import BodyMeasurement, ImportBatch, SourceConnection
+from trailden_web.training.models import Activity, BodyMeasurement, ImportBatch, SourceConnection
 
 DEFAULT_EMAIL = "made-up-athlete@example.invalid"
 ALLOWED_DOMAIN = "example.invalid"
@@ -110,6 +110,9 @@ class Command(BaseCommand):
         batch = batches.open_batch(athlete, ConnectionKind.MADE_UP)
         for number, workout in enumerate(workouts, start=1):
             store.store_file(athlete, workout.file_bytes(), batch, source_id=f"made-up-{number}")
+        boats = madeup.plan_boats(int(options["seed"]), start, days)
+        for number, boat in enumerate(boats, start=1):
+            store.store_file(athlete, boat.file_bytes(), batch, source_id=f"made-up-boat-{number}")
         batches.close_batch(athlete, batch)
         by_hand = madeup.plan_entered(int(options["seed"]), start, days)
         with transaction.atomic():
@@ -127,6 +130,10 @@ class Command(BaseCommand):
             for number, one in enumerate(weights, start=1)])
         # The real jobs, by a real worker that stops when the queue is empty.
         call_command("procrastinate", "worker", "--one-shot")
+        marked = [boat.scenario.start for boat in boats if boat.variant == madeup.BOAT_MARKED]
+        for trip in Activity.objects.of(athlete).filter(start_time__in=marked):
+            processing.set_not_training(athlete.pk, trip.pk, True)  # his word, as the switch stores it
+            call_command("procrastinate", "worker", "--one-shot")
         report = ImportBatch.objects.of(athlete).get(pk=batch.pk).report
         counts = " ".join(f"{key}={report[key]}" for key in ("received", "new", "duplicate", "processed",
                                                               "failed", "waiting"))

@@ -577,6 +577,101 @@
         }
       }
     },
+    "/api/v1/workouts/{workout_id}/not-training": {
+      "put": {
+        "operationId": "set_workout_not_training",
+        "summary": "Set Workout Not Training",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workout_id",
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Workout Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotTrainingAnswer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Marks the workout as no training, or takes the mark away: it then counts for no load, fitness, record,\nstreak or total, or for all of them again. A change marks the fitness rows and the records for their jobs.\nNothing stored on a refusal: the athlete's lock not free within a few seconds, ``409 busy``; no such\nworkout of his, ``404``.",
+        "tags": [
+          "workout"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotTrainingIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/v1/workouts/{workout_id}/route": {
       "get": {
         "operationId": "workout_route",
@@ -2836,6 +2931,10 @@
           "has_file": {
             "title": "Has File",
             "type": "boolean"
+          },
+          "not_training": {
+            "title": "Not Training",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2853,7 +2952,8 @@
           "avg_speed_mps",
           "load_points",
           "pending",
-          "has_file"
+          "has_file",
+          "not_training"
         ],
         "title": "Workout",
         "type": "object"
@@ -3051,7 +3151,7 @@
         "type": "object"
       },
       "WeekTotals": {
-        "description": "The sums of the workouts the week lists (``calendar_read``): a week adds up to what it shows.",
+        "description": "The sums of the workouts the week lists (``calendar_read``): a week adds up to what it shows, but for\nthe ones marked \"Not training\", counted apart.",
         "properties": {
           "workouts": {
             "title": "Workouts",
@@ -3072,6 +3172,10 @@
           "load_points": {
             "title": "Load Points",
             "type": "number"
+          },
+          "not_training": {
+            "title": "Not Training",
+            "type": "integer"
           }
         },
         "required": [
@@ -3079,7 +3183,8 @@
           "pending",
           "distance_m",
           "moving_s",
-          "load_points"
+          "load_points",
+          "not_training"
         ],
         "title": "WeekTotals",
         "type": "object"
@@ -3563,6 +3668,45 @@
           "choice"
         ],
         "title": "RecordsChoiceIn",
+        "type": "object"
+      },
+      "NotTrainingAnswer": {
+        "description": "What the switch stored. Not the workout's page (as ``RecordsChoiceAnswer``).",
+        "properties": {
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "not_training": {
+            "title": "Not Training",
+            "type": "boolean"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "workout_id",
+          "not_training",
+          "pending"
+        ],
+        "title": "NotTrainingAnswer",
+        "type": "object"
+      },
+      "NotTrainingIn": {
+        "additionalProperties": false,
+        "description": "The switch \"Not training\", alone (the edit form's values and his word on the records stay).",
+        "properties": {
+          "not_training": {
+            "title": "Not Training",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "not_training"
+        ],
+        "title": "NotTrainingIn",
         "type": "object"
       },
       "RouteBox": {
@@ -6755,13 +6899,18 @@
           "counts": {
             "title": "Counts",
             "type": "boolean"
+          },
+          "not_training": {
+            "title": "Not Training",
+            "type": "integer"
           }
         },
         "required": [
           "day",
           "workouts",
           "pending",
-          "counts"
+          "counts",
+          "not_training"
         ],
         "title": "HomeDay",
         "type": "object"
@@ -6994,6 +7143,10 @@
             "title": "Load Points",
             "type": "number"
           },
+          "not_training": {
+            "title": "Not Training",
+            "type": "integer"
+          },
           "sports": {
             "items": {
               "$ref": "#/components/schemas/HomeSportWeek"
@@ -7028,6 +7181,7 @@
           "distance_m",
           "moving_s",
           "load_points",
+          "not_training",
           "sports",
           "weeks",
           "weeks_needed",

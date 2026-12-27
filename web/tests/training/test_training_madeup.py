@@ -35,6 +35,7 @@ from trailden_web.training.models import (
     Achievement,
     Activity,
     ActivityCurves,
+    ActivityEdit,
     ActivityLoad,
     ActivityRoute,
     BestEffort,
@@ -132,6 +133,41 @@ def test_the_workouts_entered_by_hand_counted_by_hand() -> None:
     workout = three_weeks[0].workout()
     shape = (workout.family, workout.indoor, workout.elapsed_s == workout.moving_s)
     assert shape == ("strength", False, True)
+
+
+def test_the_boat_trips_are_apart_from_everything_else() -> None:
+    """Two in a year and in the browser check's 200 days from any weekday, on free Fridays (no other file that
+    day); none in three weeks. As the owner's own trips: "Other", with positions and no heart rate."""
+    boats = madeup.plan_boats()
+    assert [(w.day, w.variant) for w in boats] == [(151, madeup.BOAT_MARKED), (333, madeup.BOAT_NOT_MARKED)]
+    assert not {w.day for w in boats} & {w.day for w in madeup.plan()}
+    assert madeup.plan_boats(days=DAYS) == []
+    for weekday in range(7):
+        start = madeup.DEFAULT_START + timedelta(days=weekday)
+        found = madeup.plan_boats(start=start, days=200)
+        assert [w.variant for w in found] == [madeup.BOAT_MARKED, madeup.BOAT_NOT_MARKED]
+        assert not {w.day for w in found} & {w.day for w in madeup.plan(start=start, days=200)}
+    read = read_activity(boats[0].file_bytes())
+    shape = (read.sport, read.sport_family, read.indoor, read.summary.avg_heart_rate)
+    assert shape == ("boating", "other", False, None)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("allowed")
+def test_the_command_marks_the_first_boat_trip_and_leaves_the_second() -> None:
+    days_ = 40  # the shortest span with both
+    make("--days", str(days_))
+    athlete = Athlete.objects.get(email=EMAIL)
+    trips = {w.variant: Activity.objects.of(athlete).get(start_time=w.scenario.start)
+             for w in madeup.plan_boats(days=days_)}
+    assert set(trips) == {madeup.BOAT_MARKED, madeup.BOAT_NOT_MARKED}
+    marked = ActivityEdit.objects.of(athlete).get()
+    assert (marked.activity_id, marked.not_training) == (trips[madeup.BOAT_MARKED].pk, True)
+    counted = {ref for ref, *_ in fitness.load_rows(athlete.pk)}
+    assert trips[madeup.BOAT_MARKED].pk not in counted
+    assert trips[madeup.BOAT_NOT_MARKED].pk in counted
+    assert not FitnessRecomputeMark.objects.of(athlete).exists()
+    assert not RecordsRecomputeMark.objects.of(athlete).exists()
 
 
 def test_the_browser_checks_span_has_both_single_workouts_from_any_weekday() -> None:
@@ -542,7 +578,8 @@ def test_the_command_takes_a_routes_file(tmp_path: Path) -> None:
     at_sea = display_read.heatmap(athlete, box_around(SEA)).lines
     planned = [w for w in madeup.plan(days=14) if w.scenario.origin == madeup.HOME]
     assert len(at_sea) == len(planned) > 0
-    assert display_read.heatmap(athlete, box_around(madeup.HOME)).lines == ()
+    left = display_read.heatmap(athlete, box_around(madeup.HOME)).lines  # the boats keep their lake
+    assert [line.family for line in left] == ["other"] * len(madeup.plan_boats(days=14))
 
 
 def test_the_development_settings_allow_it_and_keep_files_in_an_ignored_folder_of_the_checkout() -> None:

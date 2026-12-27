@@ -114,11 +114,14 @@ class Workout(Schema):
     moving_s: int | None  # None: pending
     climb_m: float | None  # None: no altitude, or pending
     avg_speed_mps: float | None  # cleaned distance over moving time; None: no distance (or 0), or pending
-    load_points: float | None  # None: pending
+    load_points: float | None  # None: pending, or no training (``not_training``): not counted
     pending: bool  # its rows wait for the worker: no numbers until they are there
     # False: a workout without a file, entered by hand (a row of Strava's list): its numbers are the list's,
     # and it has no map, no charts and no records.
     has_file: bool
+    # True: he marked it "Not training" (a boat trip, a drive): in the lists and on the heatmap, and in no
+    # load, fitness, record, streak or total.
+    not_training: bool
 
 
 class WorkoutPage(Schema):
@@ -144,13 +147,15 @@ class CalendarDay(Schema):
 
 
 class WeekTotals(Schema):
-    """The sums of the workouts the week lists (``calendar_read``): a week adds up to what it shows."""
+    """The sums of the workouts the week lists (``calendar_read``): a week adds up to what it shows, but for
+    the ones marked "Not training", counted apart."""
 
-    workouts: int  # every workout of the week, pending ones included
+    workouts: int  # every workout of the week that counts, pending ones included
     pending: int  # those without numbers yet: they add nothing below
     distance_m: float
     moving_s: int
     load_points: float
+    not_training: int  # the workouts it lists that are marked "Not training": in none of the numbers above
 
 
 class CalendarWeek(Schema):
@@ -294,6 +299,22 @@ class RecordsChoiceAnswer(Schema):
     records_pending: bool  # the records job waits ("left out" came in or went out): the records may change
 
 
+class NotTrainingIn(Schema):
+    """The switch "Not training", alone (the edit form's values and his word on the records stay)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    not_training: Annotated[bool, Field(strict=True)]  # true or false only: never 1 or "yes"
+
+
+class NotTrainingAnswer(Schema):
+    """What the switch stored. Not the workout's page (as ``RecordsChoiceAnswer``)."""
+
+    workout_id: int
+    not_training: bool
+    pending: bool  # the fitness rows and the records wait for the worker (``Freshness.pending``)
+
+
 class WorkoutDetail(Schema):
     """One workout's page. The numbers are the cleaned ones (``workout``); a pending workout has none. The
     averages of heart rate and power are the chart reader's whole-workout mean of the cleaned streams, on the
@@ -306,7 +327,7 @@ class WorkoutDetail(Schema):
     as_recorded: AsRecorded
     avg_heart_rate: float | None
     avg_power: float | None
-    load_method: str | None  # which method gave the load points; None: no load row yet
+    load_method: str | None  # which method gave the load points; None: no load row yet, or no training
     load_confidence: str | None
     # Its rows are out of date: another engine version or settings, or worked out for another sport than its
     # own now (then ``workout`` names its own sport, with no numbers). The next recompute works them out

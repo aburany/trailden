@@ -509,7 +509,7 @@ argument. A test sets it with the `clock_at` fixture.
 |---|---|
 | `GET /api/v1/me` (`me`) | `email`, `home_zone`, `today` (in the home zone), `first_workout_day` and `last_workout_day` (local days; null without workouts), `counts` (`workouts`, `files_waiting`, `files_failed`), `release` (`vN.N.N`, null when unknown), `csrf_token` |
 | `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused`; the athlete's lock not free within a few seconds: 409 `busy` |
-| `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`); `records_to_check`; `pending`, `outdated`. Takes nothing |
+| `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `not_training`: how many of the week's are marked so and in none of these, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above, those marked "Not training" too); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`, `not_training`); `records_to_check`; `pending`, `outdated`. Takes nothing |
 | `GET /api/v1/thresholds` (`thresholds`) | the thresholds page (below): `today`, `keys` (each `key`, `in_force`: null or its `value`, `source` (`typed`, `accepted`, a copy of another sport's, or the guess for the resting heart rate) and since when; and `entries`, its history, oldest first, each with an `id`) |
 | `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, whether it `fits`, the `days` it rests on (the resting heart rate's only) and `reworks` (the same: how many workouts of each sport get another load when it is accepted; null for the others); `resting_hr_files`: `read`, `reading` or `unread` (below, "Thresholds") |
 | `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `beats_not_whole` (half a heart beat), `repeated_key`, `day_refused`, `threshold_not_under_max`; a `since` that is not a `YYYY-MM-DD` text: 422 |
@@ -526,6 +526,7 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`, `missing`: below), `outdated`, `indoor` (null without a row), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
 | `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does (worked out again when the sport or the RPE changed). `name` at most 300 characters, one line: no control character (Cc), line or paragraph separator (Zl, Zp) or bidi control, anywhere (`string_pattern_mismatch`); stored without white space at its ends, `""` when nothing in it shows; `sport_override` from `Sport`; `rpe` a JSON number (strict: not `true`, not `"7"`, `float_type`) above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; the athlete's lock not free within a few seconds: 409 `busy`; streams gone or broken: 409 `streams_missing` or `streams_unreadable`; its file's row gone: 409 `no_source`; any other storage failure: 500 (logged with its code) |
 | `PUT /api/v1/workouts/{workout_id}/records-choice` (`set_workout_records_choice`) | the switch (swim records fix, part 2, below): takes `{"choice": "none" \| "fine" \| "left_out"}`, nothing else; answers `workout_id`, `records_choice` and `records_pending` (the records job waits), never the workout's page (that reads the streams; the switch never does). Another athlete's workout, or none: 404; "fine" or "left_out" for a workout without a file (it has no records): 409 `no_records`, nothing stored; the athlete's lock not free within a few seconds: 409 `busy`; anything else: 422 |
+| `PUT /api/v1/workouts/{workout_id}/not-training` (`set_workout_not_training`) | the switch "Not training" (below): takes `{"not_training": true}` or `false`, nothing else; answers `workout_id`, `not_training` and `pending` (the fitness rows and the records wait for the worker), never the workout's page. Any workout, one without a file too. Another athlete's, or none: 404; the athlete's lock not free within a few seconds: 409 `busy`; anything else: 422 |
 | `GET /api/v1/fitness?first=&last=&scope=` (`fitness_chart`) | the form chart (step 7c, below): one scope's numbers for the local days `first` to `last` (`YYYY-MM-DD`, both included), one value a day: `scope`, `form_unit` (`points` for `all`, `percent` for a sport), `first`, `last`, `today`, `days`, `load`, `fitness`, `fatigue`, `form`, `form_reason`, `settled_from` (`fitness`, `fatigue`, `form`), `usual` and `usual_reason` (a sport's usual level of form; null for `all`), `scopes` (every scope the athlete has numbers of), `form_floor` (the fitness, in points, under which a sport's form has no value: the model's setting, for the page to say), `pending`, `outdated`. `scope` one of `all` and `sport:<family>` (default `all`; anything else a 422 `enum`); a day that isn't one, or outside 1900 to 9998: 422 `day_refused`; `last` before `first`: 422 `range_refused` on `last`; more than 7320 days: 422 `range_refused` on `first` |
 | `GET /api/v1/fitness/day?day=&scope=&limit=` (`fitness_day`) | one day of a scope explained (step 7c, below): `day`, `scope`, `form_unit`, `today`, `stored` (false: a rest day worked out on read; null: no numbers), `load` (`value`, `workouts`, `fitness_input`, `fatigue_input`), `fitness` and `fatigue` (`value`, `settled`, `previous`, `input`, `time_constant_days`, and `by`: `value`, `carried`, `workouts` (each `workout_id`, `day`, `days_ago`, `sport`, `load_points`, `weight`, `share`; largest first, at most `limit`), `others`, `others_share`, `adds_up`: whether they add up to the number shown), `form` (`value`, `settled`, `reason`, `made_from_day`, `fitness`, `fatigue`), `usual` (`value`, `reason`, `fitness`, `slow_fatigue`; null for `all`), each number with the engine's sentence as `explain_en`, `form_floor`, `pending`, `outdated`. `limit` 1 to 200 (default 20); a day that isn't one: 422 `day_refused`; a day without numbers (before the first workout, after today) answers with none |
 | `GET /api/v1/records?sport=&year=` (`records`) | each sport's records (step 7c, below): `sport` (null: every sport with records), `year` (null: all-time), `sports` (each `sport` and its `efforts`: `effort`, the engine's code, and `entries`, today's best three: `rank_now`, `rank_at_time`, `value` with its `unit`, `day`, `workout_id`, `new`), `index` (every sport with records and the `years` it has records of), `pending`, `outdated`. `sport` from `Sport` (422 `enum` otherwise); `year` 1900 to 9998 |
@@ -819,13 +820,14 @@ families, `Sport`: the front end's sport module must name every one), `indoor`, 
 and the **cleaned numbers** of its best-efforts row: `distance_m`, `moving_s`, `climb_m`, `avg_speed_mps` (that
 distance over that moving time; null without a distance or with a distance of 0) and the load's `load_points`.
 Never the file's own summary. A workout whose best efforts **or** load are not there yet is `pending`, with **no
-numbers at all** (step 7a: also when one of the two rows is there, so a page never shows a half).
+numbers at all** (step 7a: also when one of the two rows is there, so a page never shows a half). One he marked "Not
+training" has `not_training` true and no `load_points`; its other numbers stay.
 
 **The calendar's weeks** (`training/calendar_read.py`): six weeks from the Monday on or before the month's first
 day (`trailden_engine.days.week_start`, in the home zone's calendar), read with one `activities_read.between` of
 the 42 days (a range is capped at 92 days). **A week's totals are the sums of the workouts the same answer lists
-for it**: `workouts` (all), `pending` (those without numbers), `distance_m`, `moving_s`, `load_points` over the
-others (`math.fsum`). A test holds each week's totals to what the answer lists, on the history fixture. The
+for it**, but for the ones marked "Not training" (`not_training`: how many): `workouts` (the others), `pending` (those
+without numbers), `distance_m`, `moving_s`, `load_points` over the rest (`math.fsum`). A test holds each week's totals to what the answer lists, on the history fixture. The
 records' totals (`records_read.totals`, the engine's `totals_of`) read the best-efforts rows instead: the two
 agree when no workout of the week is pending, and differ when one has its best efforts but not yet its load
 (theirs count its distance and time; the calendar shows it as pending and adds nothing). Two queries (the home
@@ -1493,6 +1495,7 @@ Procrastinate's queueing lock `trailden.recompute_records:<athlete id>`, priorit
 | a home-zone change that moves the local day of a stored row (an entry stores its day, and a day can cross New Year) | `days.set_home_zone` (`records.mark_if_days_move`); nothing when no day moves |
 | entries of other record settings or another engine version, best-efforts rows without entries (or entries without rows), `recompute --all` | `records.mark_if_outdated`, run by the version recompute (every update) |
 | his "Leave out" coming in or going out (swim records fix, part 2) | `processing.set_records_choice`; "It's fine" marks nothing |
+| "Not training" switched on or off, on a workout from a file | `processing.set_not_training` |
 
 An import of a year saves one records job, which runs once after the files. **Totals are not stored**, so a
 load row written alone (a threshold recompute, an RPE edit) marks nothing here.
@@ -1541,6 +1544,28 @@ record settings; the next update works them out again):
   have entries, and of which years: one query), `is_new(record, now)` (the rule of `new_entries` for one entry:
   announced, and found within 7 days) and `last_periods(period, last, count)` (the first days of the last
   weeks, months or years up to a day: the server lists them, so a page does no day arithmetic).
+
+**"Not training"** (a motorboat trip, a drive, a watch left running; tests in
+`tests/training/test_training_not_training.py`, the merge's in `test_training_merge.py`, the sync's in
+`test_training_garmin_sync.py`). He marks such a workout on its page. It stays in the list, the calendar, on its page and
+on the heatmap, and counts for no load, fitness, record, streak, total or threshold suggestion:
+
+- **Stored** in his edit, `ActivityEdit.not_training` (migration 0018; the database's default is false, so the release
+  before this one can still write an edit row). As with every edit: the form and his word on the records leave it, and
+  the merge never deletes a row that carries it.
+- **One rule**, `models.is_training("activity__")`, asked by whatever makes a number: `fitness.counted_loads` (so
+  `load_rows`), `records.ranked_rows`, `records_read`'s streaks, totals and check, `thresholds.stored_curves` and
+  `_span`, `thresholds_read`, `activities_read.first_day`. Read through those, or ask the rule yourself.
+- **A new reader can't forget it**: `test_every_reader_of_workouts_was_looked_at` lists every function that reads
+  workouts, with what it does about the marked ones, and fails for one that isn't in the list. Another test compares
+  every page's numbers with those of the same history without the workout.
+- **The lists show them, marked** (`Workout.not_training`, with no load), and whoever adds a list up leaves them out:
+  `calendar_read.week_totals` and Home. A week and a day of Home say how many they leave out (`not_training`).
+- **The switch**, `processing.set_not_training`, is a flag and two marks: the fitness rows from the workout's own day,
+  and the records. Its own rows (load, best efforts, curves, route) are kept and kept up to date, also through an
+  update or a changed threshold, so taking the mark away works nothing out again and gives back every number.
+- **Beside "Leave out of records"**: that is for a wrong recording of real training (in no record, everything else
+  stays). "Not training" includes it; his word on the records is kept underneath.
 
 **His word on a workout's records** (swim records fix, part 2; tests in
 `tests/training/test_training_records_choice.py`, `test_training_records_check.py`, the merge's in
@@ -2394,6 +2419,9 @@ stay what they were): every Monday, through the real path of a source's list (`e
 `made_up`): a gym session with a rating in even weeks, a walk without one (a distance, some climbing) in the weeks
 after them, a circuit with a rating and no distance in the weeks before. A year has 53 (27 gym sessions, 13 walks,
 13 circuits); the command prints how many (`entered=N`).
+**Two motorboat trips** (`madeup.plan_boats`, a list of their own so the files stay what they were): "Other", with
+positions and no heart rate. The command marks the first "Not training"; the second is left as he would find it. A span
+of 40 days or more has both.
 **His resting heart rate** (batch 5): the watch's FIT files carry one, from about 56 down to 50 by the end of the hard
 block, with a bad night's ten too high now and then (a generator of its own). He types none in, so the thresholds page
 shows the guess of 60 and the suggestion that takes its place.

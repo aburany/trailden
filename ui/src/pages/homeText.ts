@@ -49,6 +49,11 @@ export function weekPending(week: HomeWeek): string | null {
   return said.length === 0 ? null : said.join(' ')
 }
 
+/** The workouts of this week he marked "Not training", which its numbers leave out, or null. */
+export function weekNotTraining({ not_training: count }: Pick<HomeWeek, 'not_training'>): string | null {
+  return count === 0 ? null : `${plural(count, 'workout')} marked “Not training” ${count === 1 ? 'is' : 'are'} not in these numbers.`
+}
+
 /** How much better a record is than the one before it, from the numbers as they are shown (so 25:10 to 24:58 is
  * 12 s): "0:12 faster than before". The first of its list, and two that can't be compared, say so. */
 export function betterText(record: HomeRecord): string {

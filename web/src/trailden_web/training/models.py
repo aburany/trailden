@@ -251,6 +251,18 @@ def with_file() -> Q:
     return Q(has_file=True)
 
 
+def is_training(activity: str = "") -> Q:
+    """The workouts that count: all but the ones he marked "Not training" (``ActivityEdit.not_training``: a
+    boat trip, a drive, a watch left running). **One test for "does it count"**: whatever works out load,
+    fitness, records, streaks, totals or suggestions asks it, so a marked workout counts for nothing there;
+    the list, the calendar, its own page and the heatmap show it. ``activity``: the way from the model asked
+    to its activity (``"activity__"`` for a load row). ``test_training_not_training.py`` fails for a new
+    reader that was not looked at for it.
+
+    Negated, never ``not_training=False``: most workouts have no edit row, and that would drop them all."""
+    return ~Q(**{f"{activity}edit__not_training": True})
+
+
 class Activity(models.Model):
     """One workout: the canonical record. The values are the engine's; the athlete's own are apart
     (ActivityEdit).
@@ -373,7 +385,11 @@ class ActivityEdit(models.Model):
     are real) or ``left_out`` (in no record, "longest" included: ``records.stored_items``). A row may hold
     this alone, and it is still his edit: the merge never deletes it (``merge_store.edited``). The database's
     default is ``""`` too, so a release before this one can still write an edit row on a database that has the
-    column."""
+    column.
+
+    ``not_training``: he said the workout is no training (``processing.set_not_training``): it stays in the
+    lists and on the heatmap and counts for nothing (``is_training``, the one rule). Kept as
+    ``records_choice`` is: by the form, by the merge, and with a database default."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     activity = models.OneToOneField(Activity, on_delete=models.CASCADE, related_name="edit")
@@ -382,6 +398,7 @@ class ActivityEdit(models.Model):
     rpe = models.FloatField(null=True, blank=True)
     records_choice = models.CharField(max_length=16, blank=True, default=RECORDS_AS_THEY_ARE,
                                       db_default=RECORDS_AS_THEY_ARE, choices=choices(RECORDS_CHOICES))
+    not_training = models.BooleanField(default=False, db_default=False)
     updated_at = models.DateTimeField(default=timezone.now)
 
     objects = ScopedQuerySet.as_manager()

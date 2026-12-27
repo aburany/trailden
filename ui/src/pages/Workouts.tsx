@@ -1,6 +1,6 @@
 // Workouts: the list, newest first, a page at a time (step 7a). Every number is the server's cleaned one; a
 // workout still being worked out is pending, with no numbers. A workout without a file (entered by hand) is marked
-// so, with the numbers its list gave.
+// so, with the numbers its list gave; one he marked "Not training" too, with no load.
 //
 // The year ("All years", or one that has workouts: page fixes, S5), the sport, the words looked for in the names and the
 // page are in the address (`/workouts?year=2025&sport=run&name=loop&page=2`), with absolute links, so a view can be
@@ -24,7 +24,7 @@ import { Select } from '../catalyst/select'
 import { Text, TextLink } from '../catalyst/text'
 import { NONE, duration, formatDay, km, metres, points, wallClock } from '../format/units'
 import { listText } from '../filterText'
-import { ENTERED_BY_HAND, SPORTS, rateLabel, rateText, workoutName, type Sport } from '../sport'
+import { ENTERED_BY_HAND, NOT_TRAINING, SPORTS, rateLabel, rateText, workoutName, type Sport } from '../sport'
 import { Problem, RefreshProblem } from './Problem'
 
 // The numbers' columns: their widths, so a header (on a large screen) lines up with every row.
@@ -81,6 +81,7 @@ function Row({ workout }: { workout: Workout }) {
               {formatDay(workout.day)}, {wallClock(workout.local_start)}
             </time>
             {!workout.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
+            {workout.not_training && <Badge color="zinc" data-not-training-badge="">{NOT_TRAINING}</Badge>}
             {workout.pending && <Badge color="amber">Pending</Badge>}
           </div>
         </div>
