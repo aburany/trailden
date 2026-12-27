@@ -402,22 +402,23 @@ def walking_cost(grade: FloatArray) -> FloatArray:
     return out
 
 
-def _climb(kind: str, activity: Activity, p: PreparedActivity, s: MarkerSettings) -> Marker | str:
-    if p.indoor:
-        return INDOOR
-    if p.implausible_speed or p.implausible_climb:
-        return CUT
-    if p.hr is None:
-        return NO_HEART_RATE
-    altitude = activity.streams.channels.get("altitude")
-    if altitude is None or not bool(np.isfinite(altitude[p.active]).any()):
-        return NO_ALTITUDE
-    if p.steps is None or p.speed is None or not bool(np.isfinite(p.steps).any()):
-        return NO_OUTPUT
+@dataclass(frozen=True, repr=False)
+class Ground:
+    """A workout on foot or by bike, second by second, from its height and its distance."""
+
+    output: FloatArray  # what moving costs there, uphill and down (W per kg)
+    grade: FloatArray
+    along: FloatArray  # metres since the start
+    height: FloatArray
+
+
+def climb_ground(kind: str, altitude: FloatArray, p: PreparedActivity, s: MarkerSettings) -> Ground | None:
+    """None: the file has a height for less than a minute. ``p`` has its steps."""
+    assert p.steps is not None
     n = int(p.active.shape[0])
     known = np.flatnonzero(p.active & np.isfinite(altitude))
     if known.shape[0] < 60:
-        return NO_ALTITUDE
+        return None
     height = smooth_centered(np.interp(np.arange(n), known, altitude[known]), 7)
     along = distance_from_steps(p.steps)
     # The output of a second comes from the height and the distance gained over the minute around it.
@@ -432,6 +433,26 @@ def _climb(kind: str, activity: Activity, p: PreparedActivity, s: MarkerSettings
         else:
             drag = 0.5 * s.air_drag * speed**3 / s.ride_mass_kg
             output = _G * (grade + s.rolling) * speed + drag
+    return Ground(output, grade, along, height)
+
+
+def _climb(kind: str, activity: Activity, p: PreparedActivity, s: MarkerSettings) -> Marker | str:
+    if p.indoor:
+        return INDOOR
+    if p.implausible_speed or p.implausible_climb:
+        return CUT
+    if p.hr is None:
+        return NO_HEART_RATE
+    altitude = activity.streams.channels.get("altitude")
+    if altitude is None or not bool(np.isfinite(altitude[p.active]).any()):
+        return NO_ALTITUDE
+    if p.steps is None or p.speed is None or not bool(np.isfinite(p.steps).any()):
+        return NO_OUTPUT
+    ground = climb_ground(kind, altitude, p, s)
+    if ground is None:
+        return NO_ALTITUDE
+    output, grade = ground.output, ground.grade
+    with np.errstate(invalid="ignore", divide="ignore"):
         low, high = s.climb_grade[kind]
         output = np.where(p.active & (grade >= low) & (grade <= high) & (output > 0), output, np.nan)
         moving: BoolArray = ~(p.speed < s.climb_min_mps[kind])

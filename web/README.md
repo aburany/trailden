@@ -2443,6 +2443,11 @@ sets it by hand). Otherwise the page shows its line, no comparison, and says why
 made from, how many workouts of each sport can be compared and why the others can't, and one plain line per sport. Counts,
 shares and fixed words: safe to paste. It writes nothing. For him: `ops/README.md`, "Checking the progress answers".
 
+**`trailden-web climb_check`** (`training/climb_check.py`) says why so few hikes, walks and rides have a marker, and which rule
+would change it: today's rule, the same with one condition eased at a time, and the engine's trial of whole stretches
+(`trailden_engine.progress.stretches`), each with the number that count and the back-test's shares. It works from the stored
+streams, in a read-only transaction, prints counts and fixed words, and changes nothing. Tests: `test_training_climb_check.py`.
+
 **Private**: the two words, a pace, a change and a day are never in a log line, an error or that report
 (`test_training_progress.py`, `test_api_progress.py`).
 

@@ -2073,6 +2073,10 @@ steep trails, nothing over 2,000 m, no e-bike. A workout without a marker says w
 `has_power`, `too_hilly`, `miscounted`, `mixed_strokes`, `e_bike`, `too_high`, `by_hand`, `not_read`). Next to the value
 stand its conditions: effort, hills, how late in the workout, indoors.
 
+**On trial, used by nothing the app shows:** `stretches.py` reads a climb as whole stretches of five or ten minutes, flat
+bits and short stops in the mean, because real hikes are seldom uphill for minutes on end. `trailden-web climb_check` holds
+it against today's rule on an athlete's own workouts. Taking it over means new settings, so every marker is made again.
+
 **Swims.** No heart rate: under water it is often missing or wrong. So a swim is about pace, and the answer
 says so. Its conditions are how long the stretches without a rest were, the share of the time at the wall, and
 how long the whole swim was. Lengths over 1.55 or under 0.62 times the middle one, or faster than 2.5 m/s, are
