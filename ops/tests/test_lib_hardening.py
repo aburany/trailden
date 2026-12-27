@@ -602,11 +602,20 @@ def test_only_one_bootstrap_runs_at_a_time(box: Sandbox) -> None:
         stop_holder(holder)
 
 
+def holds_lock(pid: int, lock: Path) -> bool:
+    """Whether this process has the lock, only looked up: taking it for a moment, as ``flock -n`` does, makes
+    the script under test say that an update is running."""
+    for fd in Path(f"/proc/{pid}/fd").iterdir():
+        if fd.resolve() == lock.resolve():
+            return "FLOCK" in Path(f"/proc/{pid}/fdinfo/{fd.name}").read_text()
+    return False
+
+
 def test_the_bootstrap_lock_is_given_back_before_the_setup_waits_for_a_person(box: Sandbox) -> None:
     # The Garmin key prompt is the last step and may stay open for hours: nothing after it needs the lock.
     lock = box.locks / "trailden-bootstrap.lock"
     script = (
-        f"source {BOOTSTRAP}; take_lock bootstrap 0 || exit 9; echo LOCKED; "
+        f"source {BOOTSTRAP}; take_lock bootstrap 0 || exit 9; echo LOCKED; read -r _; "
         'step_secrets; echo "step=$?"'
     )
     job = subprocess.Popen(
@@ -621,11 +630,13 @@ def test_the_bootstrap_lock_is_given_back_before_the_setup_waits_for_a_person(bo
         assert job.stdout is not None
         assert job.stdin is not None
         assert job.stdout.readline() == "LOCKED\n"
-        assert subprocess.run(["flock", "-n", str(lock), "true"], check=False).returncode == 1  # held
+        assert holds_lock(job.pid, lock)
+        job.stdin.write("go on\n")  # not before the line above has looked
+        job.stdin.flush()
         assert job.stdout.readline().startswith("Last step: the Garmin key.")  # it now waits for the key
         free = False
         for _ in range(50):
-            if subprocess.run(["flock", "-n", str(lock), "true"], check=False).returncode == 0:
+            if not holds_lock(job.pid, lock):
                 free = True
                 break
             time.sleep(0.1)
