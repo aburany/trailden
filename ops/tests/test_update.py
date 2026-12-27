@@ -455,6 +455,8 @@ def test_a_migrate_unit_that_cannot_be_stopped_does_not_stop_the_rollback_and_is
 ) -> None:
     bad, settings = world_with_a_slow_migrate(tmp_path)
     bad.box.switch("migrate-cannot-be-stopped")
+    # Longer than the rollback can need on a busy machine: one that ended by itself needs no stop, no note.
+    (bad.box.fake / "migrate-takes").write_text("60.25")
     try:
         reply = bad.update("v0.10.0", **settings)
         assert reply.returncode == 1
