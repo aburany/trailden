@@ -509,7 +509,7 @@ argument. A test sets it with the `clock_at` fixture.
 |---|---|
 | `GET /api/v1/me` (`me`) | `email`, `home_zone`, `today` (in the home zone), `first_workout_day` and `last_workout_day` (local days; null without workouts), `counts` (`workouts`, `files_waiting`, `files_failed`), `release` (`vN.N.N`, null when unknown), `csrf_token` |
 | `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused`; the athlete's lock not free within a few seconds: 409 `busy` |
-| `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `not_training`: how many of the week's are marked so and in none of these, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above, those marked "Not training" too); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`, `not_training`); `records_to_check`; `pending`, `outdated`. Takes nothing |
+| `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `not_training`: how many of the week's are marked so and in none of these, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above, those marked "Not training" too); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`, `not_training`); `progress` (the sports with a word on the page "Progress" now: `sport`, `words`); `records_to_check`; `pending`, `outdated`. Takes nothing |
 | `GET /api/v1/thresholds` (`thresholds`) | the thresholds page (below): `today`, `keys` (each `key`, `in_force`: null or its `value`, `source` (`typed`, `accepted`, a copy of another sport's, or the guess for the resting heart rate) and since when; and `entries`, its history, oldest first, each with an `id`) |
 | `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, whether it `fits`, the `days` it rests on (the resting heart rate's only) and `reworks` (the same: how many workouts of each sport get another load when it is accepted; null for the others); `resting_hr_files`: `read`, `reading` or `unread` (below, "Thresholds") |
 | `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `beats_not_whole` (half a heart beat), `repeated_key`, `day_refused`, `threshold_not_under_max`; a `since` that is not a `YYYY-MM-DD` text: 422 |
@@ -1169,6 +1169,7 @@ so. A job's arguments are integer ids only: Procrastinate logs them.
 | `trailden.recompute_load(athlete_id)` | after a threshold change: the load from the athlete's mark on |
 | `trailden.recompute_fitness(athlete_id)` | after a load or a workout's day changed: the fitness rows from the athlete's mark on. At most one waits per athlete, and it runs after the other jobs (see "Fitness, fatigue and form") |
 | `trailden.recompute_records(athlete_id)` | after a best-efforts row was written or removed, a day moved, or a setting or the engine version changed: the athlete's records, from every stored best-efforts row. At most one waits per athlete, and it runs after the other jobs (see "Best efforts, records, streaks and totals") |
+| `trailden.progress_look()` | every hour: are the answers of the page "Progress" of this Monday and of these workouts? (see "Progress") |
 | `trailden.recompute(athlete_id, everything)` | rows of another engine version (or all) |
 
 Only the file itself can be refused: the engine's verdict, our stored copy gone or changed
@@ -2377,6 +2378,51 @@ the code: no setting or variable points the app at another one. `made_up_athlete
 **Sleep (session 2.8)** needs `user.activity`, which the sign-in asks for already; the login, the renewal, the waits and the section in
 Settings are the same. If he left it out, the sleep call will be refused, and he connects again.
 
+### Progress: "am I getting better?" (batch 6)
+
+The page "Progress" and Home's lines of it. The maths and nearly all sentences are the engine's
+(`engine/README.md`, "Progress"); this is what is stored, when it is made, and who may see what.
+
+**What is stored** (migration 0019, `training/progress.py`):
+
+| Where | What |
+|---|---|
+| `ActivityProgress` | one row per workout with a file: what of it can be compared, or why nothing (`ActivityMarkers.to_dict()`), the settings version, the sport it was made for. Written with the curves: at an upload, an import, a sync, a change of sport, a merge, a recompute. A workout the engine refuses here has a row that says so. Deleted with its workout by the database itself, so the release before this one can still delete workouts |
+| `RawFile.sensor_word`, `meter_word` | a word for the watch or strap and one for the power meter: hashes, only to tell "another one". Empty `sensor_word`: the file was not looked at yet |
+| `SourceRecord.e_bike` | Strava's list calls the ride an e-bike ride (its file often says "cycling"). It counts as training, and nothing of it is compared. A list imported before this release is put right by the next import of it |
+| the streams file | a fifth column in the stored pool lengths: the stroke. Files with four columns are read as before |
+| `ProgressAnswers` | one row per athlete: the answers, ready to show, with what they were made from |
+
+**The one read of the old files** (`progress.read_missing`, at the end of every recompute): each workout without a row
+has its primary file read once more, for the words, the strokes and the row; the same read brings the resting heart
+rate when that is missing too. No number of any other page changes and no page says "outdated" meanwhile. A run that is
+cut off goes on where it was; `recompute` ends its line in `watch_values=N progress=N`. **While a file is left there is
+no answer at all**, on the page and on Home: half the files could say something else. Cost: about 0.12 s a file of 1.2 hours on the dev box.
+
+**The answers are kept, not made for each page**: twelve years of his rhythm (some 800 workouts) take 1.6 s on the dev
+box, most of it the check of the ranges on his own past. `progress.refresh` makes them, after every fitness job and once an hour
+(`trailden.progress_look`), and only when something they rest on changed: a hash over the counted workouts, the settings and the
+engine (a look that finds nothing new: 14 ms). They are told **as of Monday 0:00 in his home zone**, so a word can't
+flicker between two visits, and "held for four weeks" is asked four times; a workout of this week shows next Monday. A page
+asked in between shows the older answers and says so (`state: updating`).
+
+**A sport gets words only when the engine's check of the ranges on his own past says they fit** (`ranges_fit`; nobody
+sets it by hand). Otherwise the page shows its line, no comparison, and says why. Home has a sport only when it has a word now.
+
+| Call | Answers |
+|---|---|
+| `GET progress` | how far the files are read, how fresh the answers are, and per sport: a sentence, the line (every two weeks, in per cent against its last day), the comparisons with range and reasons (a workout by its id), what the numbers can't see; the sports with too few workouts |
+
+**`trailden-web progress_check`** (`training/progress_check.py`) prints the engine's back-test on the very rows the answers are
+made from, how many workouts of each sport can be compared and why the others can't, and one plain line per sport. Counts,
+shares and fixed words: safe to paste. It writes nothing. For him: `ops/README.md`, "Checking the progress answers".
+
+**Private**: the two words, a pace, a change and a day are never in a log line, an error or that report
+(`test_training_progress.py`, `test_api_progress.py`).
+
+**Back to the release before** (a rollback of the code): its pages work on the new database. Only the pool swims read since
+have streams files with five columns, which it refuses to read; its own `recompute --all` writes them anew.
+
 ### The made-up athlete
 
 `trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
@@ -2426,6 +2472,9 @@ after them, a circuit with a rating and no distance in the weeks before. A year 
 **Two motorboat trips** (`madeup.plan_boats`, a list of their own so the files stay what they were): "Other", with
 positions and no heart rate. The command marks the first "Not training"; the second is left as he would find it. A span
 of 40 days or more has both.
+**Years for the page "Progress"** (`madeup.plan_years`, only with `--progress-years N`): N years up to the last day of short
+swims, rides, hikes and five runs, with one true change: the swims 12 % faster in the last 240 days. A break of 220 days
+without a swim, and a new power meter 200 days before the end. Three years are some 440 files and take about 45 s.
 **His resting heart rate** (batch 5): the watch's FIT files carry one, from about 56 down to 50 by the end of the hard
 block, with a bad night's ten too high now and then (a generator of its own). He types none in, so the thresholds page
 shows the guess of 60 and the suggestion that takes its place.

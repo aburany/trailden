@@ -1,6 +1,7 @@
 // The app frame: Catalyst's sidebar layout. The status page is a server page (a plain link, no script), so it
 // still works when a release ships a broken bundle.
 import {
+  ArrowTrendingUpIcon,
   AdjustmentsHorizontalIcon,
   CalendarDaysIcon,
   ChartBarIcon,
@@ -40,6 +41,7 @@ const ICONS: Record<string, typeof HomeIcon> = {
   '/fitness': ChartBarIcon,
   '/records': TrophyIcon,
   '/heatmap': MapIcon,
+  '/progress': ArrowTrendingUpIcon,
   '/weight': ScaleIcon,
   '/thresholds': AdjustmentsHorizontalIcon,
   '/settings': Cog6ToothIcon,

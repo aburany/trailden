@@ -18,7 +18,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin, or a ZIP of the ResMed card) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
 | `import.sh` | Imports your export ZIPs (Strava's and Garmin's). `strava N --dry-run`, `garmin N --dry-run` and `both --strava N --garmin M --dry-run` are **dry runs**: they write nothing and print counts and fixed codes only (safe to paste). `both --strava N --garmin M --import-for-real` is **the real import of both exports together** (a backup of the database first, then the import, a wait for the worker and the merge's check). One export alone is never imported for real. Without an argument it lists the inbox. See "Importing an export". |
-| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"). No terminal, so not for commands that ask questions. |
+| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"), `ops/manage.sh progress_check` checks the page Progress on your data (see "Checking the progress answers"). No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
 | `keys/cloudflare-main.gpg` | The key that signs Cloudflare's package repository. The NAS copies it from here and never downloads it (see "The signing key" below). |
 
@@ -1450,6 +1450,28 @@ none); and whether the best time from all the pool swims' lengths would beat it 
 say): swim time against the record, the race clock against the best stored race clock of the pool swims. A
 swim you left out of the records (above) is in neither of those best times, and one line counts them. A file it
 can't read is counted by its code. With more than one athlete, add `--athlete-id N`.
+
+## Checking the progress answers
+
+The page **Progress** says for each sport whether you are getting better, against your own past only. After the update that
+brings it, every file is read once more, in the background: about 7 minutes for 900 workouts on the NAS (our guess from
+the dev box). The page says how many files are left, and shows its answers when that is done.
+
+Then run this once and paste all of it into the chat:
+
+    ops/manage.sh progress_check
+
+It **changes nothing** and takes a few seconds. It prints counts, shares and fixed words only: no value, no day, no place, no
+name. For each sport it says how many workouts can be compared and why the others can't, how often the app's ranges held your
+next workouts (about 80 % is right), and what could point at a wrong cause (another watch, another pool length). The last
+lines say it plainly: "the ranges fit your data", or that they are not shown to fit. A sport where they don't fit
+shows its line on the page, without words.
+
+If it says "Files still to be read for this", the update's recompute hasn't ended: wait and run it again. If the number
+stays the same, run `ops/manage.sh recompute`.
+
+**If you go back to a release before v0.5.0** after this one: run `ops/manage.sh recompute --all` there once. Such a
+release can't read the pool swims this one has stored in the meantime until it has written them anew. v0.5.0 reads them.
 
 ## After a disaster
 

@@ -670,3 +670,38 @@ def test_the_development_settings_allow_it_and_keep_files_in_an_ignored_folder_o
         assert repo / "data" / "dev" == dev.TRAILDEN_DATA_DIR
     assert "/data/" in (repo / ".gitignore").read_text().splitlines()
     assert date(2025, 12, 1) == madeup.DEFAULT_START
+
+
+def test_the_years_for_the_progress_page_hold_the_one_true_change() -> None:
+    """``plan_years``: the same arguments give the same plan, its counts are his rhythm, the break is one, and
+    the swims are ``YEARS_BETTER`` faster at the end, as the lengths in the files say."""
+    last = date(2026, 12, 27)
+    made = madeup.plan_years(1, last, 3)
+    assert made == madeup.plan_years(1, last, 3)
+    assert made != madeup.plan_years(2, last, 3)
+    assert madeup.plan_years(1, last, 0) == []
+    counts = Counter(workout.family for workout in made)
+    assert (counts["ride"], counts["walk_hike"], counts["run"]) == (91, 91, 5)
+    assert 240 < counts["swim"] < 260
+    swims = [w for w in made if w.family == "swim"]
+    gaps = [b.day - a.day for a, b in pairwise(swims)]
+    assert max(gaps) >= madeup.YEARS_BREAK[0] - madeup.YEARS_BREAK[1]
+    assert sum(gap > 4 for gap in gaps) == 1
+
+    def pace(workouts: list[madeup.PlannedWorkout]) -> float:
+        return float(np.median([seconds for w in workouts for seconds in w.scenario.length_times_s or ()
+                                if seconds != 20.0]))
+
+    days_in_all = 3 * 365
+    late = [w for w in swims if w.day >= days_in_all - madeup.YEARS_BETTER_DAYS]
+    before = [w for w in swims if w.day < days_in_all - madeup.YEARS_BETTER_DAYS]
+    assert pace(before) / pace(late) == pytest.approx(1 + madeup.YEARS_BETTER["swim"], abs=0.02)
+    assert read_activity(late[-1].file_bytes()).streams.pool is not None
+    assert max(w.scenario.start.date() for w in made) <= last
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("years", ["-1", "13"])
+def test_the_command_refuses_too_many_years(allowed: None, years: str) -> None:
+    with pytest.raises(CommandError, match="--progress-years"):
+        call_command("made_up_athlete", "--progress-years", years)

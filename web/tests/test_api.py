@@ -151,7 +151,7 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "thresholds/accept", "post"), (API + "thresholds/dismiss", "post"),
                      (API + "garmin-sync", "get"), (API + "garmin-sync", "put"),
                      (API + "garmin-sync/run", "post"),
-                     (API + "weight", "get"), (API + "weight/typed", "put"),
+                     (API + "progress", "get"), (API + "weight", "get"), (API + "weight/typed", "put"),
                      (API + "weight/typed", "delete"), (API + "withings", "get"),
                      (API + "withings/connect", "post"), (API + "withings/run", "post"),
                      (API + "withings/disconnect", "post")}

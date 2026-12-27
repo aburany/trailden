@@ -33,6 +33,7 @@ from trailden_engine.progress.markers import (
     REASONS,
     ActivityMarkers,
     Marker,
+    as_e_bike,
     by_hand,
     markers_of,
     sensor_key,
@@ -44,6 +45,6 @@ __all__ = [
     "AGAINST", "CAUSES", "DOUBTS", "FOLLOWED", "KINDS", "KIND_FAMILY", "REASONS", "REASON_CODES", "VERDICTS",
     "WHY_NOT", "WORDS", "ActivityMarkers", "AnswerSettings", "AskCheck", "BacktestReport", "Comparison",
     "Followed", "KindNumbers", "Level", "LevelPoint", "Marker", "MarkerSettings", "ModelSettings", "Reason",
-    "SportAnswer", "SportCheck", "TileRule", "backtest", "by_hand", "follow", "markers_of", "reason_en",
-    "sensor_key", "too_few_en", "verdict_en", "why_not_en",
+    "SportAnswer", "SportCheck", "TileRule", "as_e_bike", "backtest", "by_hand", "follow", "markers_of",
+    "reason_en", "sensor_key", "too_few_en", "verdict_en", "why_not_en",
 ]

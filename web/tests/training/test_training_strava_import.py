@@ -290,6 +290,33 @@ def test_a_renamed_workout_in_a_later_export_updates_the_source_name_only(unpack
     assert SourceRecord.objects.of(athlete).get(source_id=_by_id(unpacked, 0)).name == "Later name"
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("word", ["E-Bike Ride", "EBikeRide", "E-Mountain Bike Ride"])
+def test_a_ride_the_list_calls_an_e_bike_ride_is_kept_as_one(unpacked: Unpacked, athlete: Athlete,
+                                                             word: str) -> None:
+    """Its file often says "cycling" (progress: a motor's help is nothing to compare). A list read before the
+    app knew it is put right by the next import, and the other way round."""
+    real_run(unpacked.folder)
+    records = SourceRecord.objects.of(athlete).filter(raw_file__isnull=False)
+    before = set(records.filter(e_bike=True).values_list("source_id", flat=True))
+    changed = _by_id(unpacked, 1)
+    assert changed not in before
+    old: list[str] = []
+
+    def call(name: str) -> None:
+        def change(rows: list[list[str]]) -> list[list[str]]:
+            old.append(rows[2][3])
+            return [*rows[:2], [*rows[2][:3], name, *rows[2][4:]], *rows[3:]]
+        rewrite_csv(unpacked.folder, change)
+
+    call(word)
+    assert "records_updated: 1" in real_run(unpacked.folder)
+    assert set(records.filter(e_bike=True).values_list("source_id", flat=True)) == {*before, changed}
+    call(old[0])
+    assert "records_updated: 1" in real_run(unpacked.folder)
+    assert set(records.filter(e_bike=True).values_list("source_id", flat=True)) == before
+
+
 def _shown(athlete: Athlete) -> dict[int, str]:
     return {w.id: w.name for w in activities_read.page(athlete, 0, 200).items}
 

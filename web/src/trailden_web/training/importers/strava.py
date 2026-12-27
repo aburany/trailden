@@ -73,7 +73,7 @@ from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.importers import strava_csv
 from trailden_web.training.importers.compare import WorkoutSpan, span_of
 from trailden_web.training.importers.strava_csv import DateCode, Flag, HeaderCheck, NumberCode
-from trailden_web.training.importers.strava_types import family_of, is_indoor
+from trailden_web.training.importers.strava_types import family_of, is_e_bike, is_indoor
 from trailden_web.training.models import RawFile, SourceConnection, SourceRecord
 from trailden_web.training.names import CheckedName, NameCheck, checked_source_name
 
@@ -163,6 +163,7 @@ class RowFacts:
     pairs: dict[str, str]  # strava_csv.pair_outcome, by pair
     commute_shapes: tuple[Flag, Flag]
     entered: EnteredFacts | None = None  # a row without a file (part 2); None for a row naming a file
+    e_bike: bool = False  # the list calls it an e-bike ride; its file often says "cycling"
 
     @property
     def importable(self) -> bool:
@@ -298,7 +299,8 @@ def _row_facts(cells: dict[str, str], repeated: set[str], listing: dict[str, Pat
         commute_shapes=(strava_csv.flag(cells.get("commute_1", ""))[0],
                         strava_csv.flag(cells.get("commute_2", ""))[0]),
         entered=(_entered_facts(cells, source_id, id_repeated, moment, family) if file_state == NO_FILE
-                 else None))
+                 else None),
+        e_bike=is_e_bike(activity_type))
 
 
 def _routes(folder: Path) -> tuple[Counter[str], int | None]:
@@ -585,12 +587,14 @@ def _winner_key(source_id: str) -> tuple[int, str]:
 
 @dataclass(frozen=True)
 class _Item:
-    """A row the real import stores: its id, its file, the file's content and the name to keep."""
+    """A row the real import stores: its id, its file, the file's content, the name to keep and whether the
+    list calls it an e-bike ride."""
 
     source_id: str
     relative: str
     sha256: str
     name: str
+    e_bike: bool
 
 
 def _items(analysis: Analysis) -> list[_Item]:
@@ -599,7 +603,7 @@ def _items(analysis: Analysis) -> list[_Item]:
         if row.importable and row.source_id is not None and row.relative is not None:
             sha256 = analysis.files[row.relative].sha256
             if sha256:  # a file that couldn't be read at all is not stored (counted by the dry run)
-                items.append(_Item(row.source_id, row.relative, sha256, row.name.stored))
+                items.append(_Item(row.source_id, row.relative, sha256, row.name.stored, row.e_bike))
     return items
 
 
@@ -695,18 +699,20 @@ def _keep_records(athlete: Athlete, items: list[_Item], stored: dict[str, int], 
             record = current.get(item.source_id)
             if record is None:
                 SourceRecord.objects.create(athlete=athlete, connection=connection, source_id=item.source_id,
-                                            raw_file_id=raw_file_id, name=item.name, created_at=now,
-                                            updated_at=now)
+                                            raw_file_id=raw_file_id, name=item.name, e_bike=item.e_bike,
+                                            created_at=now, updated_at=now)
                 counts["records_new"] += 1
             elif (record.raw_file_id != raw_file_id or record.name != item.name
-                  or record.perceived_exertion is not None):
+                  or record.e_bike != item.e_bike or record.perceived_exertion is not None):
                 record.raw_file_id = raw_file_id
                 record.name = item.name
+                record.e_bike = item.e_bike
                 # An entry with a file keeps its name only: a rating kept from a workout without a file (since
                 # deleted) goes.
                 record.perceived_exertion = None
                 record.updated_at = now
-                record.save(update_fields=["raw_file", "name", "perceived_exertion", "updated_at"])
+                record.save(update_fields=["raw_file", "name", "e_bike", "perceived_exertion",
+                                           "updated_at"])
                 counts["records_updated"] += 1
             else:
                 counts["records_unchanged"] += 1

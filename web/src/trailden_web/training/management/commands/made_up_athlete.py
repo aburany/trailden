@@ -18,6 +18,9 @@ It refuses:
 routes, each a list of [longitude, latitude] (``madeup.read_routes``). Without it the routes are the invented
 ones. Such a file never goes into the repo.
 
+``--progress-years N``: N years of swims, rides and hikes up to the last day besides, with a known change in
+them, for the page "Progress" (``madeup.plan_years``). Some minutes for ten years.
+
 Prints counts only.
 """
 
@@ -74,6 +77,8 @@ class Command(BaseCommand):
         parser.add_argument("--start", type=date.fromisoformat, default=madeup.DEFAULT_START,
                             help="the first day, YYYY-MM-DD (default: the fixed start of the made-up year)")
         parser.add_argument("--days", type=int, default=madeup.DEFAULT_DAYS)
+        parser.add_argument("--progress-years", type=int, default=0, metavar="N",
+                            help="N years of workouts up to the last day besides, for the page Progress")
         parser.add_argument("--routes", type=Path, default=None, metavar="FILE",
                             help="a JSON list of routes, each a list of [longitude, latitude]: the outdoor "
                                  "workouts from home follow them (default: invented routes)")
@@ -84,6 +89,9 @@ class Command(BaseCommand):
         days = int(options["days"])
         if not 1 <= days <= 3660:
             raise CommandError("refused: --days must be between 1 and 3660")
+        years = int(options["progress_years"])
+        if not 0 <= years <= 12:
+            raise CommandError("refused: --progress-years must be between 0 and 12")
         from trailden_web.training import madeup  # the synth code is loaded only here
 
         start: date = options["start"]
@@ -113,6 +121,9 @@ class Command(BaseCommand):
         boats = madeup.plan_boats(int(options["seed"]), start, days)
         for number, boat in enumerate(boats, start=1):
             store.store_file(athlete, boat.file_bytes(), batch, source_id=f"made-up-boat-{number}")
+        for number, workout in enumerate(
+                madeup.plan_years(int(options["seed"]), start + timedelta(days=days - 1), years), start=1):
+            store.store_file(athlete, workout.file_bytes(), batch, source_id=f"made-up-years-{number}")
         batches.close_batch(athlete, batch)
         by_hand = madeup.plan_entered(int(options["seed"]), start, days)
         with transaction.atomic():

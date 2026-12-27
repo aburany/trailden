@@ -26,6 +26,7 @@ from trailden_engine.fitness import FitnessSettings, LoadRecord, MetricRow, dail
 from trailden_engine.load import ActivityLoad as EngineLoad
 from trailden_engine.load import prepare_activity
 from trailden_engine.pipeline import read_activity
+from trailden_engine.progress import ActivityMarkers, markers_of
 from trailden_engine.records import ActivityEfforts, HistoryItem, RecordEntry, RecordSettings
 from trailden_engine.records import records_of as engine_records_of
 from trailden_engine.testing.synth import Leg, Pause, Scenario, to_fit, to_gpx, to_tcx
@@ -422,3 +423,37 @@ def plant_workouts(athlete: Athlete, first: date, workouts: list[Planted], *,
         locks.lock_athlete(athlete.pk)
         records.recompute(athlete.pk, now=now)
     return planted
+
+
+def plant_markers(athlete: Athlete, markers: list[ActivityMarkers]) -> list[int]:
+    """Workouts with only their row for the page "Progress" (``ActivityProgress``), written straight into the
+    tables: twelve years of made-up markers in a second. Those without a marker because they were typed in
+    (``by_hand``) become workouts without a file. Returns the activities' ids, in the markers' order."""
+    from trailden_engine.version import ENGINE_VERSION
+    from trailden_web.training.models import Activity, ActivityProgress
+
+    typed = [set(m.reasons.values()) == {"by_hand"} for m in markers]
+    made = Activity.objects.bulk_create([Activity(
+        athlete=athlete, start_time=m.start, utc_offset_min=m.utc_offset_min, sport=m.family, sub_sport=None,
+        family=m.family, indoor=False, elapsed_s=3_600.0, timer_s=3_600.0, distance_m=None,
+        distance_source="none", ascent_m=None, descent_m=None, avg_speed_mps=None, avg_heart_rate=None,
+        max_heart_rate=None, avg_power=None, max_power=None, avg_cadence=None, has_gps=False,
+        has_file=not by_hand, sample_count=0 if by_hand else 3_600,
+        streams_path="" if by_hand else f"made/up/{n}.npz", engine_version=ENGINE_VERSION)
+        for n, (m, by_hand) in enumerate(zip(markers, typed, strict=True))])
+    ActivityProgress.objects.bulk_create([ActivityProgress(
+        athlete=athlete, activity=activity, family=m.family, data=m.to_dict(),
+        settings_version=m.settings_version)
+        for activity, m, by_hand in zip(made, markers, typed, strict=True) if not by_hand])
+    return [activity.pk for activity in made]
+
+
+def fresh_markers(athlete: Athlete, activity: Activity) -> dict[str, Any]:
+    """What a workout's row for the page "Progress" holds when it is made from nothing: its primary file read
+    now, his sport applied, nothing of the app's rows or streams used."""
+    raw = ActivitySource.objects.of(athlete).get(activity=activity, primary=True).raw_file
+    engine = read_activity(files.read_bytes(raw.stored_path or "", 10**8))
+    edit = processing.edit_of(activity)
+    if edit is not None and edit.sport_override:
+        engine = replace(engine, sport_family=edit.sport_override)
+    return markers_of(engine).to_dict()

@@ -76,6 +76,13 @@ class HomeDay(Schema):
     not_training: int  # the day's workouts marked "Not training": in none of the numbers above
 
 
+class HomeProgress(Schema):
+    """A sport that has a word on the page "Progress"."""
+
+    sport: Sport
+    words: str  # "Faster than a year ago."
+
+
 class Home(Schema):
     """The first page: this week, fitness, the latest workouts, new records, the streak, what needs a look."""
 
@@ -89,6 +96,7 @@ class Home(Schema):
     streak_weeks: StreakDays  # the current streak of weeks, as ``GET streaks`` says it
     this_week_counts: bool  # this week is in it already
     days: list[HomeDay]  # four whole weeks, Monday to Sunday, oldest first: days after today too
+    progress: list[HomeProgress]  # the sports that have a word now, the most trained first; mostly none
     records_to_check: int  # workouts under "Check these records" on the records page
     sync_failing: bool  # the Garmin sync has failed for more than a day (Settings says why)
     withings_failing: bool  # the fetches from Withings have failed for more than a day (Settings says why)

@@ -166,6 +166,11 @@ class Scenario:
     # FIT only: the resting heart rate the watch writes into its user_profile message (any number up to 255:
     # tests write broken ones too). None: no such message, as before.
     resting_hr: int | None = None
+    # FIT only, each None as before. ``stroke``: what the watch calls every active length (with ``lengths``).
+    # ``hr_from``: "strap" or "wrist", what measured the heart rate. ``meter_serial``: a power meter's number.
+    stroke: str | None = None
+    hr_from: str | None = None
+    meter_serial: int | None = None
 
 
 def pool_lengths(count: int, pool_m: float, seconds: int, *, rest_every: int = 0, rest_s: int = 0,
@@ -326,6 +331,16 @@ def to_fit(scenario: Scenario) -> bytes:
     if scenario.resting_hr is not None:
         encoder.write_mesg({"mesg_num": mesg["USER_PROFILE"], "resting_heart_rate": scenario.resting_hr})
 
+    for source, kind, serial in (
+            *([("antplus", 120, 1)] if scenario.hr_from == "strap" else []),
+            *([("local", 10, None)] if scenario.hr_from == "wrist" else []),
+            *([("antplus", 11, scenario.meter_serial)] if scenario.meter_serial is not None else [])):
+        device: dict[str, object] = {"mesg_num": mesg["DEVICE_INFO"], "timestamp": scenario.start,
+                                     "source_type": source, "device_type": kind}
+        if serial is not None:
+            device["serial_number"] = serial
+        encoder.write_mesg(device)
+
     events = built.timer if scenario.timer_events else []
     pending = list(events)
     for point in built.points:
@@ -397,6 +412,8 @@ def _write_lengths(encoder: Encoder, scenario: Scenario) -> tuple[int, int]:
                 del length[name]
             if moving:
                 length["avg_speed"] = part.speed_mps
+                if scenario.stroke is not None:
+                    length["swim_stroke"] = scenario.stroke
                 active += 1
             encoder.write_mesg(length)
             written += 1

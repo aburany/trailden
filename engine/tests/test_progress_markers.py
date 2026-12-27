@@ -11,12 +11,19 @@ from typing import Any
 
 import numpy as np
 import pytest
-from progress_helpers import on, steady_run
+from progress_helpers import marked, on, steady_run
 
 from trailden_engine.errors import EngineError, Stage
 from trailden_engine.model import Activity, PoolLength, PoolSwim
 from trailden_engine.pipeline import read_activity
-from trailden_engine.progress.markers import ActivityMarkers, by_hand, markers_of, sensor_key, walking_cost
+from trailden_engine.progress.markers import (
+    ActivityMarkers,
+    as_e_bike,
+    by_hand,
+    markers_of,
+    sensor_key,
+    walking_cost,
+)
 from trailden_engine.progress.settings import (
     HIKE_CLIMB_HR,
     RIDE_CLIMB_HR,
@@ -155,8 +162,9 @@ def test_a_ride_without_power_counts_only_uphill() -> None:
 
 
 @pytest.mark.parametrize(("sport", "sub_sport"), [("cycling", "e_bike_fitness"), ("e_biking", "generic"),
-                                                  ("cycling", "e_bike_mountain")])
-def test_a_ride_by_e_bike_is_not_read_and_says_so(sport: str, sub_sport: str) -> None:
+                                                  ("cycling", "e_bike_mountain"),
+                                                  ("ebikeride", None), ("emountainbikeride", None)])
+def test_a_ride_by_e_bike_is_not_read_and_says_so(sport: str, sub_sport: str | None) -> None:
     ride = replace(_climb("cycling", 4.0, 0.06), sport=sport, sub_sport=sub_sport)
     made = markers_of(ride)
     assert made.markers == ()
@@ -394,3 +402,12 @@ def _timed(what: Callable[[], object]) -> float:
     begun = time.perf_counter()
     what()
     return time.perf_counter() - begun
+
+
+def test_a_ride_a_list_calls_an_e_bike_ride_is_training_without_a_marker() -> None:
+    ride = marked(3, 1.04, kind=RIDE_POWER_HR)
+    made = as_e_bike(ride)
+    assert (made.markers, made.reasons) == ((), {RIDE_POWER_HR: "e_bike", RIDE_CLIMB_HR: "e_bike"})
+    assert (made.start, made.family, made.settings_version) == (ride.start, "ride", ride.settings_version)
+    swim = marked(3, 0.1, kind=SWIM_PACE)
+    assert as_e_bike(swim) is swim

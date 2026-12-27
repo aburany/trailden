@@ -32,10 +32,12 @@ def family(sport: str | None, sub_sport: str | None) -> str:
 # An electric bike: the motor does part of the work, so its speed uphill says nothing about the rider. FIT
 # words (Garmin profile); a ride the file calls plain cycling can't be told.
 _E_BIKE_SUB = {"e_bike_fitness", "e_bike_mountain", "e_bike_enduro"}
+# ``ebikeride`` and ``emountainbikeride`` are how Strava names it in a GPX or TCX file.
+_E_BIKE = {"e_biking", "ebikeride", "emountainbikeride"}
 
 
 def is_e_bike(sport: str | None, sub_sport: str | None) -> bool:
-    return sport == "e_biking" or sub_sport in _E_BIKE_SUB
+    return sport in _E_BIKE or sub_sport in _E_BIKE_SUB
 
 
 def is_indoor(sub_sport: str | None, has_gps: bool) -> bool:

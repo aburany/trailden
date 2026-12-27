@@ -20,7 +20,7 @@ def test_the_heartbeat_task_is_registered_and_periodic() -> None:
     periodic = app.periodic_registry.periodic_tasks
     assert {task.task.name: task.cron for task in periodic.values()} == {
         jobs.HEARTBEAT_TASK: "* * * * *", "trailden.garmin_sync": "*/5 * * * *",
-        WITHINGS_LOOK_TASK: "*/5 * * * *"}
+        WITHINGS_LOOK_TASK: "*/5 * * * *", "trailden.progress_look": "7 * * * *"}
 
 
 def test_nothing_else_is_searched_for_tasks() -> None:

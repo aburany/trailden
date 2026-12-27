@@ -696,3 +696,21 @@ def test_ten_years_of_workouts_take_seconds() -> None:
     begun = time.perf_counter()
     follow(markers).answer("run", on(3600))
     assert time.perf_counter() - begun < 12.0
+
+
+def test_the_fine_line_goes_through_the_points_of_the_years_after_a_pause() -> None:
+    """The chart draws ``line``, the answer tells ``years``: one zero for both, also when the last workouts
+    are weeks ago. A day after that zero has no level."""
+    followed = follow(history(lambda d: 0.05 * d / 365.25, EVERY_4))
+    last = EVERY_4[-1]
+    for pause in (0.5, 60.0, 100.0, 200.0):
+        level = followed.years("run", on(last + pause))
+        assert level is not None
+        line = followed.line("run", on(last + pause), [p.day for p in level.points], as_years=True)
+        for fine, year in zip(line, level.points, strict=True):
+            assert (fine.day, fine.sessions) == (year.day, year.sessions)
+            assert fine.change == pytest.approx(year.change, abs=1e-3)
+            assert fine.high == pytest.approx(year.high, abs=1e-3)
+        if pause > 90.0:
+            assert followed.line("run", on(last + pause), [on(last + 80.0)],
+                                 as_years=True)[0].change is None

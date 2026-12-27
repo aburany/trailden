@@ -47,7 +47,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -557,3 +557,13 @@ def by_hand(start: datetime, utc_offset_min: int | None, family: str,
     return ActivityMarkers(start=start, utc_offset_min=utc_offset_min, family=family, sensor=UNTOLD,
                            markers=(), reasons=dict.fromkeys(kinds, BY_HAND),
                            settings_version=(settings or MarkerSettings()).version())
+
+
+@guard(Stage.PROGRESS)
+def as_e_bike(markers: ActivityMarkers) -> ActivityMarkers:
+    """The same ride when a source's list says it was on an electric bike and the file doesn't: training, and
+    nothing to compare. Another sport stays as it is."""
+    expect(isinstance(markers, ActivityMarkers), Stage.PROGRESS)
+    if markers.family != "ride":
+        return markers
+    return replace(markers, markers=(), reasons={k: E_BIKE for k in KINDS if KIND_FAMILY[k] == "ride"})

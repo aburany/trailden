@@ -22,6 +22,7 @@ from trailden_web.training import (
     garmin_sync_state,
     merge_store,
     processing,
+    progress,
     recompute,
     records,
     withings_state,
@@ -39,6 +40,7 @@ RECOMPUTE_RECORDS_TASK = records.RECOMPUTE_RECORDS_TASK
 GARMIN_SYNC_TASK = "trailden.garmin_sync"
 GARMIN_SYNC_NOW_TASK = garmin_sync_state.SYNC_NOW_TASK
 WITHINGS_LOOK_TASK = "trailden.withings_look"
+PROGRESS_LOOK_TASK = "trailden.progress_look"
 INTERNAL = "internal_error"
 
 
@@ -125,6 +127,14 @@ def recompute_fitness(athlete_id: int) -> None:
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("recompute_fitness failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None
+    # Every change of a workout saves this job: the moment to look at what the page "Progress" says too. A
+    # failure there is not this job's: the look of every hour (``progress_look``) tries again.
+    try:
+        progress.refresh(athlete_id)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("progress after fitness failed: %s", type(exc).__name__)
+        if lost_jobs.cut_off():
+            raise JobFailed(INTERNAL) from None
 
 
 @app.task(name=RECOMPUTE_RECORDS_TASK, priority=records.RECORDS_PRIORITY, retry=lost_jobs.AGAIN)
@@ -140,8 +150,27 @@ def recompute_records(athlete_id: int) -> None:
 
 
 # The jobs of every five minutes do what one of these left undone, and both parts say themselves how it goes.
+# The look at the progress answers comes every hour, and the page says when they are not up to date.
 lost_jobs.COMES_AGAIN.update((GARMIN_SYNC_TASK, GARMIN_SYNC_NOW_TASK, WITHINGS_LOOK_TASK,
-                              withings_state.FETCH_TASK))
+                              withings_state.FETCH_TASK, PROGRESS_LOOK_TASK))
+
+
+@app.periodic(cron="7 * * * *")
+@app.task(name=PROGRESS_LOOK_TASK, queueing_lock=PROGRESS_LOOK_TASK, priority=fitness.FITNESS_PRIORITY)
+def progress_look(timestamp: int) -> None:
+    """Every hour: are the answers of the page "Progress" of this Monday and of these workouts
+    (``progress.refresh``)? Mostly yes: a few small queries. ``timestamp`` is the scheduled time."""
+    failed = False
+    for athlete_id in recompute.athletes_with_data():
+        try:
+            progress.refresh(athlete_id)
+        except Exception as exc:  # noqa: BLE001 (one athlete's failure stops no other: its class name only)
+            LOGGER.error("progress_look failed: %s", type(exc).__name__)
+            if lost_jobs.cut_off():
+                raise JobFailed(INTERNAL) from None
+            failed = True
+    if failed:
+        raise JobFailed(INTERNAL)
 
 
 @app.periodic(cron="*/5 * * * *")

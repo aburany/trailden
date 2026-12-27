@@ -1,7 +1,8 @@
 // Home's lists: the notes that need him, the latest workouts, the records of the last 30 days, and the streak with its
 // four weeks of days.
-import type { HomeAnswer, HomeDay, HomeRecordWorkout } from '../api/home'
+import type { HomeAnswer, HomeDay, HomeProgress, HomeRecordWorkout } from '../api/home'
 import type { Workout } from '../api/workouts'
+import { SportMark } from '../blocks/sport-mark'
 import { StackedList, StackedListItem, StackedListLink } from '../blocks/stacked-list'
 import { Badge } from '../catalyst/badge'
 import { Subheading } from '../catalyst/heading'
@@ -15,6 +16,25 @@ const NEEDS_A_LOOK = 'Needs a look'
 const TITLE = 'truncate text-sm/6 font-semibold text-zinc-950 dark:text-white'
 const SMALL = 'text-xs/5 text-zinc-500 dark:text-zinc-400'
 const RIGHT = 'flex-none text-right text-sm/6 text-zinc-950 tabular-nums dark:text-white'
+
+/** The sports that have a word on the page "Progress" now, a line each; mostly there is none, and nothing shows. */
+export function ProgressLines({ lines }: { lines: HomeProgress[] }) {
+  if (lines.length === 0) return null
+  return (
+    <section aria-labelledby="progress-heading" data-home="progress">
+      <Subheading id="progress-heading">Progress</Subheading>
+      <ul className="mt-2 space-y-1">
+        {lines.map(({ sport, words }) => (
+          <li key={sport} className="flex items-center gap-x-2 text-sm/6 text-zinc-950 dark:text-white" data-progress-line={sport}>
+            <SportMark sport={sport} />
+            <span>{SPORTS[sport].label}: {words}</span>
+          </li>
+        ))}
+      </ul>
+      <Text className="mt-2"><TextLink href="/progress">Over the years</TextLink></Text>
+    </section>
+  )
+}
 
 export function LatestWorkouts({ workouts }: { workouts: Workout[] }) {
   return (

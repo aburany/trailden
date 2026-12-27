@@ -16,3 +16,13 @@ export const WEIGHT_COLOURS = {
   smoothed: '#2563eb', // blue-600
   day: '#a1a1aa', // zinc-400: a dot, one day's weight
 } as const
+
+// The progress charts' (batch 6): one colour for the level, the same one light for its range. No colour that judges.
+export const PROGRESS_COLOURS = {
+  level: '#2563eb', // blue-600
+  range: 'rgba(37, 99, 235, 0.2)',
+  // Greys that read on the light page and on the dark one.
+  words: '#71717a', // zinc-500
+  zero: 'rgba(113, 113, 122, 0.9)',
+  grid: 'rgba(113, 113, 122, 0.25)',
+} as const

@@ -380,6 +380,13 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   and its day, the change over four weeks and a year ("0.4 kg less, smoothed", since which day), and the chart (`chart/WeightChart.tsx`): a dot a
   day and the server's smoothed line, broken where the server says it begins again; the axis goes up to today, and shows 4 kg at least. No goal, no advice, no colour for more or less. A form to
   type one in (a comma works), to correct and to remove it. The words, the ranges and the cut are in `weightText.ts` (pure, tested).
+- **The progress page** (batch 6; `src/pages/Progress.tsx`, `/progress`): per sport, his most trained one first, one sentence, the level over
+  the years with its range (`chart/ProgressChart.tsx`), what the numbers can't see (always shown, never folded), and the comparisons with a year, three
+  and five years ago, each with its range and, folded, what it rests on, with links to workouts. **The sentences are the server's**; `progressText.ts`
+  (pure, tested) only writes numbers and cuts the axis. "Can't say" looks like any other answer: no colour, no warning. 0 % is the last day, up is always
+  better or faster; for swims each mark of the axis also says its pace. Where there were too few workouts the line stops. The range is two stacked lines,
+  the room between them filled; a range many times higher than the line is cut off at the plot's edge, which the page says. No score, no traffic light, no praise.
+  Home has a line per sport that has a word now (`ProgressLines` in `HomeLists.tsx`), else nothing.
 - **Withings in Settings** (`src/pages/WithingsSection.tsx`, words in `withingsText.ts`, calls in `api/withings.ts`): "Connect Withings" goes only to
   an address that begins with `https://account.withings.com/`; how the sign-in ended comes back as one word in the address, is said once and
   taken out again; one that failed next to a connection that works only says that nothing changed. "Last fetched" is the last good one; a
@@ -813,6 +820,15 @@ The weight page and the Withings part of Settings (steps `weight`, `withings`; s
 - a running fetch isn't noticed when it ends; trouble isn't said, or not when the last good fetch was; an answer that came twice says "Not
   connected" next to a connection that works; disconnecting doesn't ask about the weights, takes them when they are to be kept, or doesn't
   say that Withings wasn't told; Home doesn't name it when it fails.
+
+The page "Progress" and Home's lines (step `progress`; screenshots `progress*`, `home-progress`): an athlete of its own with three made-up years
+(`made_up_athlete --progress-years 3`, about 50 s) on a server of its own. It fails when:
+
+- Home's line isn't the swims' word alone, or stays while files are still to be read;
+- a sport's sentence, notes or comparisons aren't the server's, a "can't say" has no reason beside it, or the hikes are compared;
+- the level or its range isn't drawn (their pixels on the canvas), or the break without swims is no gap;
+- the swims' true change (12 %) isn't about what is said; a reason has no link to a workout, or it doesn't open;
+- older answers aren't said to be older, or any answer shows while files are unread.
 
 `TRAILDEN_PYTHON`, when set, is the Python the check starts every process with (default the repo's `.venv`):
 on a box whose own Python is slowed by something outside it, a copy of the same Python over the same packages.

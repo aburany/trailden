@@ -11,12 +11,14 @@ rebuilt from the kept raw file, so a later switch is a recompute. What is in the
   (float64, one row per length in file order: 1 or 0 for active or idle, its start in epoch seconds, its
   elapsed and its timer time; NaN where the file has none). The best efforts of a pool swim are whole
   lengths, and every derived row is worked out from this file alone (an edit, a recompute), so the lengths
-  are kept here. The next release adds a fifth column, the length's stroke: this one reads such a file and
-  leaves the column out, so going back from that release loses no swim. All three or none. A file without
-  them is laid out exactly as before. A release older than the one that added them does not read a file that
-  has them (``streams_unreadable``). That only matters when the update to this release is rolled back after
-  its recompute has started rewriting files (web README, "Where files go"): the old release's
-  ``recompute --all`` writes them again its own way.
+  are kept here. All three or none. A file without them is laid out exactly as before.
+- **a fifth column of ``pool_lengths``, only when the watch named a stroke** (batch 6): the length's stroke,
+  as its place in ``STROKE_ORDER``; NaN for none. A file with four columns is read as one that names none.
+
+Release v0.5.0 reads the fifth column and leaves it out. One older than that does not read a file that has it,
+and one older than the lengths none that has those (``streams_unreadable``). That only matters when the update
+to this release is rolled back after its recompute has started rewriting files (web README, "Where files go"):
+the old release's ``recompute --all`` writes them again its own way.
 
 Read with ``allow_pickle=False``: nothing in the file can run code.
 """
@@ -28,7 +30,13 @@ from typing import BinaryIO
 
 import numpy as np
 
-from trailden_engine.model import CHANNELS, POOL_UNITS, PoolLength, PoolSwim, Streams1Hz
+from trailden_engine.model import (
+    CHANNELS,
+    POOL_UNITS,
+    PoolLength,
+    PoolSwim,
+    Streams1Hz,
+)
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.training import files
 
@@ -37,7 +45,10 @@ FORMAT_VERSION = 1
 MAX_STREAMS_BYTES = 256 * 1024 * 1024
 _PREFIX = "channel_"
 _POOL_KEYS = frozenset({"pool_m", "pool_unit", "pool_lengths"})
-_LENGTH_COLUMNS = 4  # active (1 or 0), start, elapsed, timer; read with a fifth one too (the module text)
+_LENGTH_COLUMNS = 4  # active (1 or 0), start, elapsed, timer; then the stroke, when any length names one
+# A stored stroke is its place in here. Only ever added to, at the end (a test holds it to the engine's list).
+STROKE_ORDER = ("freestyle", "backstroke", "breaststroke", "butterfly", "drill", "mixed", "im", "im_by_round",
+                "rimo")
 
 
 def _or_nan(value: float | None) -> float:
@@ -49,11 +60,15 @@ def _or_none(value: float) -> float | None:
 
 
 def _pool_arrays(pool: PoolSwim) -> dict[str, np.ndarray]:
-    rows = [[1.0 if length.active else 0.0, _or_nan(length.start), _or_nan(length.elapsed_s),
-             _or_nan(length.timer_s)] for length in pool.lengths]
+    rows = np.asarray([[1.0 if length.active else 0.0, _or_nan(length.start), _or_nan(length.elapsed_s),
+                        _or_nan(length.timer_s)] for length in pool.lengths], dtype=np.float64)
+    rows = rows.reshape(len(pool.lengths), _LENGTH_COLUMNS)
+    if any(length.stroke is not None for length in pool.lengths):
+        strokes = [np.nan if length.stroke is None else float(STROKE_ORDER.index(length.stroke))
+                   for length in pool.lengths]
+        rows = np.column_stack([rows, np.asarray(strokes, dtype=np.float64)])
     return {"pool_m": np.array(float(pool.pool_m), dtype=np.float64),
-            "pool_unit": np.array(pool.unit or ""),
-            "pool_lengths": np.asarray(rows, dtype=np.float64).reshape(len(rows), _LENGTH_COLUMNS)}
+            "pool_unit": np.array(pool.unit or ""), "pool_lengths": rows}
 
 
 def _pool(pool_m: np.ndarray, unit: np.ndarray, lengths: np.ndarray) -> PoolSwim:
@@ -65,9 +80,14 @@ def _pool(pool_m: np.ndarray, unit: np.ndarray, lengths: np.ndarray) -> PoolSwim
             or lengths.shape[1] not in (_LENGTH_COLUMNS, _LENGTH_COLUMNS + 1)
             or not bool(np.isin(lengths[:, 0], (0.0, 1.0)).all()) or not bool((lengths[:, 0] == 1.0).any())):
         raise files.StorageError("streams_unreadable")
+    named = lengths[:, _LENGTH_COLUMNS:]
+    if not bool((np.isnan(named) | np.isin(named, np.arange(len(STROKE_ORDER)))).all()):
+        raise files.StorageError("streams_unreadable")
+    strokes = [STROKE_ORDER[int(row[0])] if row.size and not np.isnan(row[0]) else None for row in named]
     return PoolSwim(pool_m=float(pool_m), unit=text or None, lengths=tuple(
         PoolLength(active=bool(row[0] == 1.0), start=_or_none(row[1]), elapsed_s=_or_none(row[2]),
-                   timer_s=_or_none(row[3])) for row in lengths))
+                   timer_s=_or_none(row[3]), stroke=stroke)
+        for row, stroke in zip(lengths, strokes, strict=True)))
 
 
 def write(relative: str, streams: Streams1Hz) -> bool:

@@ -79,7 +79,8 @@ def recomputed(athlete: Athlete) -> str:
 
 def everything_else(athlete: Athlete) -> list[Any]:
     """Every row a page reads, with when it was written: what the light reading must leave alone."""
-    raw = [{k: v for k, v in row.items() if k not in ("fit_resting_hr", "watch_values_read")}
+    words = ("fit_resting_hr", "watch_values_read", "sensor_word", "meter_word")
+    raw = [{k: v for k, v in row.items() if k not in words}
            for row in RawFile.objects.of(athlete).order_by("id").values()]
     return [raw, list(Activity.objects.of(athlete).order_by("id").values()),
             list(ActivityLoad.objects.of(athlete).order_by("id").values())]

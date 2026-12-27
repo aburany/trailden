@@ -32,6 +32,7 @@ from trailden_web.training.models import (
     ActivityCurves,
     ActivityEdit,
     ActivityLoad,
+    ActivityProgress,
     ActivityRoute,
     ActivitySource,
     AthleteProfile,
@@ -45,6 +46,7 @@ from trailden_web.training.models import (
     ImportBatch,
     LoadRecomputeMark,
     MetricSnapshot,
+    ProgressAnswers,
     RawFile,
     RecordsRecomputeMark,
     SourceConnection,
@@ -62,6 +64,7 @@ NOT_SEEN = {
     SourceConnection: "behind the workouts, not on a page", ImportBatch: "the same",
     FileOrigin: "the same", ActivitySource: "the same",
     ActivityCurves: "written with the best efforts",
+    ActivityProgress: "the same; the page shows the answers made from them",
 }
 
 
@@ -80,6 +83,7 @@ def seen(athlete_id: int) -> tuple[QuerySet[Any], ...]:
         BodyMeasurement.objects.of(athlete_id),
         AthleteProfile.objects.of(athlete_id),
         RawFile.objects.of(athlete_id),
+        ProgressAnswers.objects.of(athlete_id),
     )
 
 

@@ -56,6 +56,15 @@ def family_of(activity_type: str) -> str | None:
     return TYPE_FAMILY.get(_key(activity_type))
 
 
+# A motor does part of the work: training, but nothing to compare (``training.progress``).
+E_BIKE_TYPES = frozenset(_key(name) for name in ("EBikeRide", "EMountainBikeRide"))
+
+
+def is_e_bike(activity_type: str) -> bool:
+    """Whether a type Strava has is a ride on an electric bike. False for any other text."""
+    return family_of(activity_type) is not None and _key(activity_type) in E_BIKE_TYPES
+
+
 def is_indoor(activity_type: str) -> bool:
     """Whether a type Strava has is done indoors (a virtual ride, run or row). False for any other text."""
     return family_of(activity_type) is not None and _key(activity_type) in INDOOR_TYPES

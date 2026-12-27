@@ -574,7 +574,7 @@ export interface paths {
         /**
          * Home
          * @description This week next to the usual one, fitness, the latest workouts, the records of the last 30 days, the
-         *     streak, and how many records need a look.
+         *     streak, the sports with a word on the page Progress, and how many records need a look.
          */
         get: operations["home"];
         put?: never;
@@ -682,6 +682,23 @@ export interface paths {
         put?: never;
         /** Disconnect Withings */
         post: operations["disconnect_withings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Progress */
+        get: operations["progress"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2111,6 +2128,8 @@ export interface components {
             this_week_counts: boolean;
             /** Days */
             days: components["schemas"]["HomeDay"][];
+            /** Progress */
+            progress: components["schemas"]["HomeProgress"][];
             /** Records To Check */
             records_to_check: number;
             /** Sync Failing */
@@ -2137,6 +2156,15 @@ export interface components {
             counts: boolean;
             /** Not Training */
             not_training: number;
+        };
+        /**
+         * HomeProgress
+         * @description A sport that has a word on the page "Progress".
+         */
+        HomeProgress: {
+            sport: components["schemas"]["Sport"];
+            /** Words */
+            words: string;
         };
         /**
          * HomeRecord
@@ -2359,6 +2387,109 @@ export interface components {
         WithingsDisconnectIn: {
             /** Keep Weights */
             keep_weights: boolean;
+        };
+        /** Progress */
+        Progress: {
+            files: components["schemas"]["ProgressFiles"];
+            /** Files Left */
+            files_left: number;
+            state: components["schemas"]["ProgressState"];
+            /** As Of */
+            as_of: string | null;
+            /** Sports */
+            sports: components["schemas"]["ProgressSport"][];
+            /** Too Few */
+            too_few: components["schemas"]["ProgressTooFew"][];
+        };
+        /**
+         * ProgressAgainst
+         * @enum {string}
+         */
+        ProgressAgainst: "90_days" | "a_year" | "three_years" | "five_years";
+        /** ProgressComparison */
+        ProgressComparison: {
+            against: components["schemas"]["ProgressAgainst"];
+            /** Words */
+            words: string;
+            /** Has Word */
+            has_word: boolean;
+            /** Why Not */
+            why_not: string | null;
+            /** Change */
+            change: number | null;
+            /** Low */
+            low: number | null;
+            /** High */
+            high: number | null;
+            /** Reasons */
+            reasons: components["schemas"]["ProgressReason"][];
+        };
+        /**
+         * ProgressFiles
+         * @description How far his files are read for this. Only ``read`` gives answers.
+         * @enum {string}
+         */
+        ProgressFiles: "read" | "reading" | "unread";
+        /**
+         * ProgressLine
+         * @description ``days``, ``changes``, ``lows`` and ``highs`` go together, oldest first, two weeks apart; the last one
+         *     is ``told_for``. None: too few workouts around that day (a gap).
+         */
+        ProgressLine: {
+            /** Days */
+            days: string[];
+            /** Changes */
+            changes: (number | null)[];
+            /** Lows */
+            lows: (number | null)[];
+            /** Highs */
+            highs: (number | null)[];
+        };
+        /** ProgressReason */
+        ProgressReason: {
+            /** Text */
+            text: string;
+            /** Workout Id */
+            workout_id: number | null;
+            /** Day */
+            day: string | null;
+        };
+        /** ProgressSport */
+        ProgressSport: {
+            sport: components["schemas"]["Sport"];
+            /** Headline */
+            headline: string;
+            /** Has Word */
+            has_word: boolean;
+            /** Measured */
+            measured: string;
+            /** Pace */
+            pace: boolean;
+            /**
+             * Told For
+             * Format: date
+             */
+            told_for: string;
+            line: components["schemas"]["ProgressLine"];
+            /** Pace S Per 100M */
+            pace_s_per_100m: number | null;
+            /** Comparisons */
+            comparisons: components["schemas"]["ProgressComparison"][];
+            /** No Words */
+            no_words: string | null;
+            /** Notes */
+            notes: string[];
+        };
+        /**
+         * ProgressState
+         * @enum {string}
+         */
+        ProgressState: "current" | "updating" | "waiting";
+        /** ProgressTooFew */
+        ProgressTooFew: {
+            sport: components["schemas"]["Sport"];
+            /** Text */
+            text: string;
         };
     };
     responses: never;
@@ -4267,6 +4398,44 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    progress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Progress"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -86,6 +86,7 @@ from trailden_engine.testing.synth import (
     Scenario,
     loop,
     out_and_back,
+    pool_lengths,
     to_fit,
     to_gpx,
     to_tcx,
@@ -593,4 +594,65 @@ def plan_weights(seed: int, start: date, days: int) -> list[PlannedWeight]:
         if rng.random() < 0.08:
             out.append(PlannedWeight(day, (morning + timedelta(hours=14)).astimezone(UTC),
                                      round(value + 0.9, 2)))
+    return out
+
+
+# --- years for the page "Progress" --------------------------------------------------------------------------
+
+# What is true in them, by sport: how much better (a share) the last ``YEARS_BETTER_DAYS`` are than all
+# before. The swims get plainly faster, the rides a little, with a new power meter in between: no word. The
+# hikes stay the same.
+YEARS_BETTER = {"swim": 0.12, "ride": 0.04, "walk_hike": 0.0}
+YEARS_BETTER_DAYS = 240
+YEARS_BREAK = (800, 580)  # no swim from this many days before the end to this many: a break to see
+YEARS_WATCHES = (3_000_000_021, 3_000_000_022)  # the watch, and the one after the break
+YEARS_METERS = (3_000_000_031, 3_000_000_032)  # the bike's power meter, and the one of the last ...
+YEARS_NEW_METER_DAYS = 200  # ... this many days: so the rides of a year ago can't be told from today's
+
+
+def plan_years(seed: int, last: date, years: int) -> list[PlannedWorkout]:
+    """``years`` years of workouts up to ``last``, for the page "Progress": two swims a week in a 25 m pool
+    (every length named), a ride with a power meter and a hike up a hill every twelve days, and five
+    runs in all (too few to follow), with what ``YEARS_BETTER`` says as the one true change. Short, so that
+    years of them are made in minutes. Pure, and apart from ``plan``: made only when asked for
+    (``made_up_athlete --progress-years``)."""
+    rng = random.Random(f"made-up years {seed}")  # noqa: S311 (made-up workouts, not a secret)
+    days = 365 * years
+    first = last - timedelta(days=days - 1)
+    out: list[PlannedWorkout] = []
+
+    def add(day: int, family: str, hour: int, parts: tuple[Leg | Pause, ...], sport: str, **more: object
+            ) -> None:
+        start = _start(first + timedelta(days=day), hour, rng.uniform(-1.0, 1.0))
+        watch = YEARS_WATCHES[days - day <= YEARS_BREAK[1]]
+        scenario = replace(Scenario(parts, sport, start=start, serial_number=watch), **more)  # type: ignore[arg-type]
+        out.append(PlannedWorkout(day, family, "fit", False, scenario))
+
+    for day in range(days):
+        left = days - 1 - day
+        weekday = (first + timedelta(days=day)).weekday()
+
+        def able(family: str, scatter: float, left: int = left) -> float:
+            better = YEARS_BETTER[family] if left < YEARS_BETTER_DAYS else 0.0
+            return (1.0 + better) * (1.0 + rng.gauss(0.0, scatter))
+
+        if weekday in (1, 4) and not YEARS_BREAK[1] <= left < YEARS_BREAK[0]:
+            each = 31.0 / able("swim", 0.02)
+            legs = pool_lengths(40, 25.0, round(each), rest_every=8, rest_s=20)
+            times = tuple(round(each * (1.0 + rng.gauss(0.0, 0.02)), 1) if leg.speed_mps else 20.0
+                          for leg in legs)
+            add(day, "swim", 6, legs, "swimming", sub_sport="lap_swimming", origin=None,
+                start_altitude_m=None, lengths=True, length_times_s=times, pool_length_m=25.0,
+                device_distance=False, device_speed=False, stroke="freestyle")
+        if day % 12 == 3:
+            watts = round(170 * able("ride", 0.04))
+            add(day, "ride", 15, (Leg(600, 7.5, 118, 120, 85), Leg(2400, 8.3, 138, watts, 88)), "cycling",
+                origin=ORIGIN, hr_from="strap", record_every_s=2,
+                meter_serial=YEARS_METERS[left < YEARS_NEW_METER_DAYS])
+        if day % 12 == 7:
+            up = 480.0 * able("walk_hike", 0.03)
+            add(day, "walk_hike", 8, (Leg(600, 1.2, 100, climb_m=10.0), Leg(3600, 0.9, 128, climb_m=up)),
+                "hiking", origin=ORIGIN, hr_from="wrist", record_every_s=2)
+        if day % (days // 5) == 50:
+            add(day, "run", 9, (Leg(1800, 3.0, 148),), "running", origin=ORIGIN, record_every_s=2)
     return out

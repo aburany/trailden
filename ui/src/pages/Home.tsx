@@ -1,5 +1,5 @@
 // Home: the page he opens each morning. One question, `GET home` (api/home.ts): what needs him, this week next to the
-// usual one, fitness, the latest workouts, new records, and the streak. A first, fixed version: nothing to
+// usual one, fitness, the sports with a word on the page "Progress", the latest workouts, new records, and the streak. A first, fixed version: nothing to
 // arrange. In the entry chunk, so it loads no chart library. The account's facts are in Settings (AccountFacts.tsx).
 import { QueueListIcon } from '@heroicons/react/20/solid'
 import { useHome } from '../api/home'
@@ -10,7 +10,7 @@ import { Heading } from '../catalyst/heading'
 import { Text } from '../catalyst/text'
 import { formatDay } from '../format/units'
 import { HomeFitness } from './HomeFitness'
-import { HomeNotes, LatestWorkouts, NewRecords, Streak } from './HomeLists'
+import { HomeNotes, LatestWorkouts, NewRecords, ProgressLines, Streak } from './HomeLists'
 import { HomeWeek } from './HomeWeek'
 import { homeNotes, lateNote, plural } from './homeText'
 import { Problem, RefreshProblem } from './Problem'
@@ -51,6 +51,7 @@ export default function Home() {
           <div className="grid grid-cols-1 gap-x-12 gap-y-12 lg:grid-cols-2">
             <div className="lg:col-span-2"><HomeWeek week={home.week} /></div>
             <div className="lg:col-span-2"><HomeFitness chart={home.fitness} today={home.today} /></div>
+            {home.progress.length > 0 && <div className="lg:col-span-2"><ProgressLines lines={home.progress} /></div>}
             <LatestWorkouts workouts={home.latest} />
             <NewRecords rows={home.records} more={home.records_more} days={home.records_days} />
             <div className="lg:col-span-2"><Streak home={home} /></div>

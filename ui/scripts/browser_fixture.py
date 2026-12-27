@@ -72,6 +72,9 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   ``thresholds-restore EMAIL JSON`` puts exactly that back (and takes away what the check set).
 - ``resting-files EMAIL unread|reading|read``: how far the files are read for the resting heart rate the watch
   wrote (``watch_values``).
+- ``progress-files EMAIL unread|reading|read`` (the page "Progress"): the last five files with nothing kept for the
+  page, as an older release left them; the same with the update's recompute on its way; or all read again and the
+  answers worked out. ``progress-older EMAIL``: the answers said to be from before a change.
 - ``threshold-facts EMAIL``: what the page must show, as JSON: the values stored (key, value, day), and how many
   suggestions each list has.
 - ``garmin-sync EMAIL STATE``: the Garmin sync's row as the worker would leave it (nothing here ever asks Garmin):
@@ -116,6 +119,7 @@ from trailden_web.training import (
     locks,
     madeup,
     processing,
+    progress,
     records,
     records_read,
     store,
@@ -131,6 +135,7 @@ from trailden_web.training.models import (
     Achievement,
     Activity,
     ActivityLoad,
+    ActivityProgress,
     ActivityRoute,
     ActivitySource,
     BestEffort,
@@ -140,6 +145,7 @@ from trailden_web.training.models import (
     GarminSyncItem,
     LoadRecomputeMark,
     MetricSnapshot,
+    ProgressAnswers,
     RawFile,
     RecordsRecomputeMark,
     SourceConnection,
@@ -641,6 +647,18 @@ def resting_files(athlete: Athlete, state: str) -> None:
         jobs.recompute_stale.defer(athlete_id=athlete.pk)
 
 
+def progress_files(athlete: Athlete, state: str) -> None:
+    clear(athlete)
+    if state == "read":
+        progress.read_missing(athlete.pk)
+        progress.refresh(athlete.pk)
+        return
+    last = ActivityProgress.objects.of(athlete).order_by("-activity__start_time")[:5]
+    ActivityProgress.objects.filter(pk__in=list(last.values_list("pk", flat=True))).delete()
+    if state == "reading":
+        jobs.recompute_stale.defer(athlete_id=athlete.pk)
+
+
 def garmin_sync_as(athlete: Athlete, state: str) -> None:
     now = timezone.now()
     GarminSyncItem.objects.of(athlete).delete()
@@ -761,6 +779,10 @@ def main(mode: str, email: str, *rest: str) -> None:
         garmin_sync_as(athlete, rest[0])
     elif mode == "resting-files":
         resting_files(athlete, rest[0])
+    elif mode == "progress-files":
+        progress_files(athlete, rest[0])
+    elif mode == "progress-older":
+        ProgressAnswers.objects.of(athlete).update(made_from="made-up")
     elif mode == "threshold-facts":
         print(json.dumps(threshold_facts(athlete)))
     elif mode == "weight-facts":

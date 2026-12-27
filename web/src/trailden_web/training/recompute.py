@@ -50,7 +50,8 @@ rule that is not stored as such, and files stored in one workout that the rule p
 
 **The watch's resting heart rate** of files read before the app took it (release v0.5.0) is read last,
 from the kept files, and nothing else of them changes (``watch_values``): no engine version is bumped for it,
-so no page's numbers are out of date meanwhile.
+so no page's numbers are out of date meanwhile. So is what the page "Progress" needs of files read before it
+(``progress.read_missing``); a file that both want is read once. Then its answers (``progress.refresh``).
 
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
@@ -78,6 +79,7 @@ from trailden_web.training import (
     locks,
     merge_store,
     processing,
+    progress,
     records,
     routes,
     watch_values,
@@ -108,7 +110,8 @@ class Counts:
     retried: int = 0  # raw files without an activity that were read again
     failed: int = 0  # files refused or failing (nothing of theirs changed)
     errors: dict[str, int] = field(default_factory=dict)
-    watch_values: int = 0  # files read once more for what the watch wrote into them, and for nothing else
+    watch_values: int = 0  # files read once more for what the watch wrote into them
+    progress: int = 0  # files read once more for the page "Progress"
 
     def add_error(self, code: str) -> None:
         self.failed += 1
@@ -116,7 +119,8 @@ class Counts:
 
     def line(self) -> str:
         errors = ", ".join(f"{code}={n}" for code, n in sorted(self.errors.items())) or "none"
-        looked = f" watch_values={self.watch_values}" if self.watch_values else ""
+        looked = "".join(f" {name}={count}" for name, count in (("watch_values", self.watch_values),
+                                                                ("progress", self.progress)) if count)
         return (f"activities={self.activities} retried={self.retried} failed={self.failed} errors={errors}"
                 f"{looked}")
 
@@ -360,8 +364,12 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
     # ``everything``. The activities read again above marked them already.
     fitness.mark_if_outdated(athlete_id, everything=everything)
     records.mark_if_outdated(athlete_id, everything=everything)
-    # Last: it changes no number, and takes a while the first time.
-    counts.watch_values = watch_values.read_missing(athlete_id)
+    # Last: they change no number of another page, and take a while the first time. A file that both want is
+    # read once.
+    looked = progress.read_missing(athlete_id)
+    counts.progress = looked.workouts
+    counts.watch_values = looked.resting_hr + watch_values.read_missing(athlete_id)
+    progress.refresh(athlete_id)
     LOGGER.info("recompute: %s", counts.line())
     return counts
 

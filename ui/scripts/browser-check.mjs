@@ -151,6 +151,8 @@ const BROWSER = join(homedir(), '.cache/ms-playwright/chromium_headless_shell-11
 const TILE_HOST = 'tiles.openfreemap.org'
 const ATHLETE = 'made-up-athlete@example.invalid'
 const EMPTY_ATHLETE = 'no-workouts@example.invalid' // signed in by a second server: the empty states
+const YEARS_ATHLETE = 'made-up-years@example.invalid' // three years for the page "Progress", on a server of its own
+const PROGRESS_YEARS = 3 // madeup.plan_years: its one true change, its break
 const FIXTURE = join(REPO, 'ui/scripts/browser_fixture.py')
 const PAGE_SIZE = 25 // src/api/workouts.ts
 const SIZES = {
@@ -1397,6 +1399,7 @@ async function refreshThatFails(page, size, screens) {
     ['/fitness', '[data-chart="ready"]', '[data-problem]'],
     ['/settings', 'input[name="home_zone"]', NOTICE],
     ['/thresholds', '[data-threshold="ride.ftp"]', NOTICE],
+    ['/progress', '[data-progress-page]', NOTICE],
     ['/weight', '[data-last]', NOTICE],
   ]) {
     await waiting(path, shown)
@@ -4216,6 +4219,126 @@ async function pageFileGone(browser, base, chunk, { forGood }, screens) {
   await context.close()
 }
 
+/** The page "Progress" and Home's lines of it (batch 6): three years of files with a known change (madeup.plan_years:
+ * the swims 12 % faster, the rides too little to tell, the hikes the same, a break without swims, five runs), an athlete
+ * and a server of their own. */
+async function progressPages(browser, env, today, screens) {
+  const begun = Date.now()
+  run(PYTHON, django(['made_up_athlete', '--email', YEARS_ATHLETE, '--start', today, '--days', '1', '--progress-years', String(PROGRESS_YEARS)]),
+    { env, cwd: REPO })
+  const as = (mode, ...args) => run(PYTHON, djangoScript(FIXTURE, [mode, YEARS_ATHLETE, ...args]), { env, cwd: REPO })
+  as('progress-files', 'read')
+  notes.push(`${PROGRESS_YEARS} years for the page Progress made in ${Math.round((Date.now() - begun) / 1000)} s`)
+  const { base } = await startServer(env, YEARS_ATHLETE)
+  for (const size of Object.keys(SIZES)) {
+    currentStep = 'progress'
+    const where = `${size}, progress`
+    const context = await browser.newContext({ ...SIZES[size], baseURL: base, serviceWorkers: 'block' })
+    await watch(context, base, where)
+    const page = await context.newPage()
+    tracked(page)
+    try {
+      await progressPage(page, size, screens, as)
+    } catch (error) {
+      fail(where, error.message.split('\n')[0])
+      await shot(page, screens, size, 'progress-failed').catch(() => undefined)
+      as('progress-files', 'read')
+    }
+    for (const v of await violations(page).catch(() => [])) fail(where, `policy violation: ${v}`)
+    await Promise.all(policyChecks.splice(0))
+    await context.close()
+  }
+}
+
+/** The pixels of a sport's chart in the level's colour, and those in the range's (the same blue, light). */
+async function progressPixels(page, sport) {
+  return page.evaluate((name) => {
+    const count = { level: 0, range: 0 }
+    for (const canvas of document.querySelectorAll(`[data-progress-sport="${name}"] [data-chart] canvas`)) {
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.abs(data[i] - 37) > 12 || Math.abs(data[i + 1] - 99) > 12 || Math.abs(data[i + 2] - 235) > 12) continue
+        if (data[i + 3] > 200) count.level += 1
+        else if (data[i + 3] > 35 && data[i + 3] < 70) count.range += 1
+      }
+    }
+    return count
+  }, sport)
+}
+
+async function progressPage(page, size, screens, as) {
+  await go(page, '/')
+  await seen(page, '[data-progress-line="swim"]', 'the swims\' word on Home')
+  const said = (await page.locator('[data-progress-line="swim"]').innerText()).trim()
+  if (said !== 'Swim: Faster than a year ago.') throw new Error(`Home says "${said}"`)
+  if ((await page.locator('[data-progress-line]').count()) !== 1) throw new Error('Home has a line for a sport without a word')
+  await noSidewaysScroll(page, 'home with a line of Progress')
+  await shot(page, screens, size, 'home-progress')
+  await page.locator('[data-home="progress"] a').click()
+  await seen(page, '[data-progress-page="3"]', 'the page Progress')
+  if ((await page.title()) !== 'Progress - Trailden') throw new Error(`its title is ${JSON.stringify(await page.title())}`)
+  const answer = await page.evaluate(async () => (await fetch('/api/v1/progress')).json())
+  const order = await page.evaluate(() => [...document.querySelectorAll('[data-progress-sport]')].map((part) => part.dataset.progressSport))
+  if (order.join() !== 'swim,ride,walk_hike' || order.join() !== answer.sports.map((s) => s.sport).join()) throw new Error(`the sports: ${order}`)
+  for (const sport of answer.sports) {
+    const part = page.locator(`[data-progress-sport="${sport.sport}"]`)
+    await seen(page, `[data-progress-sport="${sport.sport}"] [data-chart="ready"]`, `the chart of ${sport.sport}`)
+    if ((await part.locator('[data-headline]').innerText()).trim() !== sport.headline) throw new Error(`${sport.sport}: not its headline`)
+    const notes_ = await part.locator('[data-notes] li').allInnerTexts()
+    if (notes_.length === 0 || notes_.join() !== sport.notes.join()) throw new Error(`${sport.sport}: its notes are not all shown`)
+    const words = await part.locator('[data-against]').evaluateAll((rows) => rows.map((row) => row.querySelector('p').textContent))
+    if (words.join() !== sport.comparisons.map((c) => c.words).join()) throw new Error(`${sport.sport}: ${words.join()}`)
+    const silent = sport.comparisons.filter((c) => c.why_not !== null).length
+    if ((await part.locator('[data-why-not]').count()) !== silent) throw new Error(`${sport.sport}: a "can't say" without its reason`)
+    const drawn = await progressPixels(page, sport.sport)
+    if (drawn.level < 300 || drawn.range < 2000) throw new Error(`${sport.sport}: drawn ${JSON.stringify(drawn)}`)
+  }
+  const [swim, ride, hike] = answer.sports
+  if (!swim.has_word || ride.has_word || hike.has_word) throw new Error('not the words the made-up years were made for')
+  if (Math.abs(swim.comparisons[0].change - 12) > 5) throw new Error(`the swims' change is ${swim.comparisons[0].change}, not about 12`)
+  if (Number(await page.locator('[data-progress-sport="swim"] [data-chart]').getAttribute('data-gaps')) < 2) throw new Error('the break is no gap')
+  if (hike.comparisons.length !== 0) throw new Error('the hikes are compared')
+  if (answer.too_few.length !== 1 || (await page.locator('[data-too-few] p').innerText()) !== answer.too_few[0].text) throw new Error('the runs are not said to be too few')
+  await noSidewaysScroll(page, 'the page Progress')
+  await shot(page, screens, size, 'progress')
+  // The tooltip, drawn in the canvas: the policy holds, and its pace is there.
+  const chart = page.locator('[data-progress-sport="swim"] [data-chart]')
+  await chart.scrollIntoViewIfNeeded()
+  const box = await chart.boundingBox()
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2)
+  await shotHere(page, screens, size, 'progress-tooltip')
+  await page.mouse.move(1, 1)
+  // What a comparison rests on, folded, with links to workouts.
+  const reasons = page.locator('[data-progress-sport="swim"] [data-reasons="a_year"]')
+  await reasons.locator('summary').click()
+  const links = await reasons.locator('a').evaluateAll((found) => found.map((a) => a.getAttribute('href')))
+  if (links.length < 2 || links.some((href) => !/^\/workouts\/\d+$/.test(href))) throw new Error(`the reasons' links: ${links}`)
+  await shotHere(page, screens, size, 'progress-reasons')
+  await page.locator('[data-how] summary').click()
+  await noSidewaysScroll(page, 'the page Progress unfolded')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await shot(page, screens, size, 'progress-dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await reasons.locator('a').first().click()
+  await seen(page, '[data-workout-numbers]', 'the workout a reason links to')
+  // Answers from before a change; then files still to be read: no answer, here or on Home.
+  as('progress-older')
+  await go(page, '/progress')
+  await seen(page, '[data-progress-state="updating"]', 'the answers said to be older')
+  await seen(page, '[data-progress-sport="swim"] [data-chart="ready"]', 'the older answers')
+  for (const state of ['unread', 'reading']) {
+    as('progress-files', state)
+    await go(page, '/progress')
+    await seen(page, `[data-progress-state="${state}"]`, `the files said to be ${state}`)
+    if ((await page.locator('[data-progress-sport], [data-too-few]').count()) !== 0) throw new Error(`answers while the files are ${state}`)
+    await shot(page, screens, size, `progress-${state}`)
+  }
+  await go(page, '/')
+  await seen(page, '[data-home="week"]', 'home')
+  if ((await page.locator('[data-home="progress"]').count()) !== 0) throw new Error('Home has a word while files are read')
+  as('progress-files', 'read')
+}
+
 /** An athlete without workouts (a second server, signed in as another made-up email): the list's and the
  * calendar's empty states, at both sizes. */
 async function noWorkouts(browser, base, screens) {
@@ -4247,6 +4370,10 @@ async function noWorkouts(browser, base, screens) {
       await page.locator('[data-empty="heatmap"]').waitFor()
       if ((await page.locator('[data-map]').count()) !== 0) throw new Error('the heatmap without workouts shows a map')
       await shot(page, screens, size, 'heatmap-empty')
+      await go(page, '/progress')
+      await page.locator('[data-empty="progress"]').waitFor()
+      if ((await page.locator('[data-chart]').count()) !== 0) throw new Error('a progress chart without a workout')
+      await shot(page, screens, size, 'progress-empty')
       // Values can be typed in before the first workout; there is nothing to suggest, and no list of the past.
       await go(page, '/thresholds')
       await page.locator('[data-offers="open"][data-offers-count="0"]').waitFor()
@@ -4387,6 +4514,7 @@ async function main() {
       await walk(browser, base, size, screens)
       if (ONLY === null || ONLY.includes('offline')) await offline(browser, base, size, screens)
     }
+    if (ONLY === null || ONLY.includes('progress')) await progressPages(browser, env, today, screens)
     const gone = 'page file gone' // a step of its own: --only 'page file gone' runs it
     if (ONLY === null || ONLY.includes(gone)) {
       await pageFileGone(browser, base, chunk, { forGood: false }, screens)

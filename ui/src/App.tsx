@@ -23,6 +23,7 @@ const Fitness = lazyPage(() => import('./pages/Fitness'))
 const Records = lazyPage(() => import('./pages/Records'))
 const Heatmap = lazyPage(() => import('./pages/Heatmap'))
 const Thresholds = lazyPage(() => import('./pages/Thresholds'))
+const Progress = lazyPage(() => import('./pages/Progress'))
 const Weight = lazyPage(() => import('./pages/Weight'))
 
 const HELD_MS = 30 * 60_000 // back from a workout after a while, the list is still there as he left it
@@ -56,6 +57,7 @@ const children: RouteObject[] = [
   { path: 'records', element: <Records /> },
   { path: 'heatmap', element: <Heatmap /> },
   { path: 'thresholds', element: <Thresholds /> },
+  { path: 'progress', element: <Progress /> },
   { path: 'weight', element: <Weight /> },
   ...PAGES.filter((page) => page.step).map((page) => ({ path: page.path.slice(1), element: <Placeholder page={page} /> })),
   { path: '*', element: <NotFound /> },
@@ -81,7 +83,7 @@ router.subscribe(({ location, historyAction }) => {
 // Once the first page has its answers, the other pages' files load quietly, so they open at once, also offline; the maps
 // and the charts load with their pages. After a failure: once more when the browser is back online.
 const QUIET_AFTER_MS = 2_000
-const AHEAD = [Workouts, Workout, Calendar, Fitness, Records, Heatmap, Weight, Thresholds]
+const AHEAD = [Workouts, Workout, Calendar, Fitness, Progress, Records, Heatmap, Weight, Thresholds]
 function loadAhead(): void {
   if (queries.isFetching() > 0) window.setTimeout(loadAhead, QUIET_AFTER_MS)
   else void loadQuietly(AHEAD)

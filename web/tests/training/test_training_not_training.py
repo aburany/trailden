@@ -578,6 +578,13 @@ READERS: dict[str, str] = {
     "training/thresholds._span": RULE,  # from when "all my past workouts" counts
     "training/thresholds_read._workouts_of": RULE,  # the workouts a suggestion rests on
     "training/activities_read.first_day": RULE,  # Home: how many weeks the usual one is of
+    "training/progress._counted": RULE,  # the page Progress: the answers, and whether they are of now
+    "training/progress_read.progress": RULE,  # whether there is a workout to wait for
+    "training/progress_read._workouts": RULE,  # the workouts a comparison rests on
+    "training/progress_check.check": ALL + "counts, the marked ones apart",
+    "training/progress.store": ROWS + "written here",
+    "training/progress._write": ROWS + "written here",
+    "training/progress.unread": ROWS + "which files are still to be read",
     "training/calendar_read.month_grid": MARKED + "week_totals leaves them out and counts them apart",
     "training/home_read.home": MARKED + "the latest; its week, squares and usual week leave them out",
     "training/home_read._record_workouts": ALL + "the workouts of stored records, which hold none of them",
@@ -627,7 +634,7 @@ READERS: dict[str, str] = {
     "training/management/commands/sweep_files.referenced": ALL + "whose files are kept",
     "training/management/commands/sweep_files.named": ALL + "whose files are kept",
 }
-WATCHED = {"Activity", "ActivityLoad", "BestEffort", "ActivityCurves", "ActivityRoute"}
+WATCHED = {"Activity", "ActivityLoad", "BestEffort", "ActivityCurves", "ActivityRoute", "ActivityProgress"}
 LISTS = {"page", "between", "latest", "some"}  # of activities_read
 
 

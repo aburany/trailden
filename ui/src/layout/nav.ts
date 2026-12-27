@@ -8,6 +8,7 @@ export const PAGES: Page[] = [
   { path: '/workouts', label: 'Workouts' },
   { path: '/calendar', label: 'Calendar' },
   { path: '/fitness', label: 'Fitness' },
+  { path: '/progress', label: 'Progress' },
   { path: '/records', label: 'Records' },
   { path: '/heatmap', label: 'Heatmap' },
   { path: '/weight', label: 'Weight' },

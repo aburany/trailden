@@ -527,10 +527,10 @@ def test_the_streams_file_keeps_its_layout_and_refuses_broken_lengths(athlete: A
         assert written(broken) == "streams_unreadable"
     assert written(stored) == "read"
     assert streams.read(swim.streams_path).pool == good.pool
-    # The next release stores a stroke per length in a fifth column: read here as well, without it, so going
-    # back from that release loses no swim. A sixth column is nobody's.
+    # A stroke per length in a fifth column; a sixth column is nobody's.
     strokes = np.full((len(rows), 1), np.nan)
     strokes[0] = 2.0
     assert written({**stored, "pool_lengths": np.hstack([rows, strokes])}) == "read"
-    assert streams.read(swim.streams_path).pool == good.pool
+    read = streams.read(swim.streams_path).pool
+    assert [length.stroke for length in read.lengths][:2] == ["breaststroke", None]
     assert written({**stored, "pool_lengths": np.hstack([rows, strokes, strokes])}) == "streams_unreadable"

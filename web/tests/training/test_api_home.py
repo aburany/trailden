@@ -27,7 +27,7 @@ from training_helpers import T0, days, plant_workouts
 from trailden_web.api.core import UNKNOWN_VALUE
 from trailden_web.api.schemas import Sport
 from trailden_web.core.models import Athlete
-from trailden_web.training import fitness, locks, processing, records
+from trailden_web.training import fitness, locks, processing, progress, records
 from trailden_web.training.codes import RECORDS_FINE, RECORDS_LEFT_OUT, SyncResult
 from trailden_web.training.models import Activity, GarminSync, RecordsRecomputeMark, WithingsLink
 
@@ -321,11 +321,14 @@ def test_withings_that_fails_for_over_a_day_is_named(api: ApiClient, owner: Athl
 
 @pytest.mark.django_db
 def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted: dict[int, tuple[int, str]],
-                                         clock_at: Callable[[datetime], None]) -> None:
+                                         clock_at: Callable[[datetime], None],
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
     """The most there can be: rest days to continue, records with one before them, swims with two clocks, a
     records mark."""
     stored(owner, old_swim(NOW - timedelta(days=20), 1.2, 600), lengths_swim(NOW - timedelta(days=10)))
     RecordsRecomputeMark.objects.get_or_create(athlete=owner)
+    # As when every file has been read for the page Progress: its words are asked for too.
+    monkeypatch.setattr(progress, "unread", lambda who: Activity.objects.of(who).filter(pk=0))
     api.token()
     with CaptureQueriesContext(connection) as context:
         found = body(api.get("home"))
@@ -335,7 +338,7 @@ def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted
 
 
 # One more pair when he left workouts out of the records (their days and the home zone).
-QUERIES = 26
+QUERIES = 28
 
 
 def test_the_endpoint_is_in_the_contract() -> None:

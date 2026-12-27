@@ -669,26 +669,46 @@ class Followed:
         s, history = self.s, self.lead(family, _day(as_of))
         if history is None:
             return None
-        now = self._anchor(history, _day(as_of))
-        part, n, _ = history.comparable(history.before(now)) if now is not None else (history, 0, None)
-        if now is None or n < s.line_min:
+        found = self._told_from(history, _day(as_of))
+        if found is None:
             return None
+        part, n, now = found
         back = [k for k in range(1, 60) if now - 365.25 * k >= part.day[0] - s.around_days / 2]
         points = self._points(part, n, now, [now - 365.25 * k for k in reversed(back)])
         points.append(LevelPoint(_moment(now), 0.0, 0.0, 0.0, len(part.around(now, n, after=False))))
         return Level(history.kind, history.group, _moment(now), tuple(points))
 
     @guard(Stage.PROGRESS)
-    def line(self, family: str, as_of: datetime, days: Iterable[datetime]) -> tuple[LevelPoint, ...]:
-        """The level on any past days as it looks from ``as_of``, for a finer chart."""
-        expect(family in FOLLOWED and is_aware(as_of), Stage.PROGRESS)
+    def line(self, family: str, as_of: datetime, days: Iterable[datetime], *, as_years: bool = False
+             ) -> tuple[LevelPoint, ...]:
+        """The level on any past days as it looks from ``as_of``, for a finer chart. ``as_years``: against the
+        same day as ``years`` (``Level.now``: the last workouts, when they are weeks ago), so the two lines
+        are one; a day after it has no level, and there is no line where ``years`` is None."""
+        expect(family in FOLLOWED and is_aware(as_of) and isinstance(as_years, bool), Stage.PROGRESS)
         wanted = list(days)
         expect(all(isinstance(d, datetime) and is_aware(d) and d <= as_of for d in wanted), Stage.PROGRESS)
         now, history = _day(as_of), self.lead(family, _day(as_of))
         if history is None:
             return ()
+        if not as_years:
+            part, n, _ = history.comparable(history.before(now))
+            return tuple(self._points(part, n, now, [_day(d) for d in wanted])) \
+                if n >= self.s.min_around else ()
+        found = self._told_from(history, now)
+        if found is None:
+            return ()
+        part, n, now = found
+        told = iter(self._points(part, n, now, [_day(d) for d in wanted if _day(d) <= now + 1e-6]))
+        return tuple(next(told) if _day(d) <= now + 1e-6
+                     else LevelPoint(d.astimezone(UTC), None, None, None, 0) for d in wanted)
+
+    def _told_from(self, history: KindHistory, day: float) -> tuple[KindHistory, int, float] | None:
+        """The workouts a level rests on, and the day it is told for. None: too few, or too long ago."""
+        now = self._anchor(history, day)
+        if now is None:
+            return None
         part, n, _ = history.comparable(history.before(now))
-        return tuple(self._points(part, n, now, [_day(d) for d in wanted])) if n >= self.s.min_around else ()
+        return None if n < self.s.line_min else (part, n, now)
 
     def _points(self, part: KindHistory, n: int, now: float, days: list[float]) -> list[LevelPoint]:
         fit, start = part.fit(n)

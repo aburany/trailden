@@ -2223,7 +2223,7 @@
             }
           }
         },
-        "description": "This week next to the usual one, fitness, the latest workouts, the records of the last 30 days, the\nstreak, and how many records need a look.",
+        "description": "This week next to the usual one, fitness, the latest workouts, the records of the last 30 days, the\nstreak, the sports with a word on the page Progress, and how many records need a look.",
         "tags": [
           "home"
         ]
@@ -2620,6 +2620,48 @@
           },
           "required": true
         }
+      }
+    },
+    "/api/v1/progress": {
+      "get": {
+        "operationId": "progress",
+        "summary": "Progress",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Progress"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "progress"
+        ]
       }
     }
   },
@@ -6840,6 +6882,13 @@
             "title": "Days",
             "type": "array"
           },
+          "progress": {
+            "items": {
+              "$ref": "#/components/schemas/HomeProgress"
+            },
+            "title": "Progress",
+            "type": "array"
+          },
           "records_to_check": {
             "title": "Records To Check",
             "type": "integer"
@@ -6872,6 +6921,7 @@
           "streak_weeks",
           "this_week_counts",
           "days",
+          "progress",
           "records_to_check",
           "sync_failing",
           "withings_failing",
@@ -6913,6 +6963,24 @@
           "not_training"
         ],
         "title": "HomeDay",
+        "type": "object"
+      },
+      "HomeProgress": {
+        "description": "A sport that has a word on the page \"Progress\".",
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "words": {
+            "title": "Words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sport",
+          "words"
+        ],
+        "title": "HomeProgress",
         "type": "object"
       },
       "HomeRecord": {
@@ -7550,6 +7618,363 @@
           "keep_weights"
         ],
         "title": "WithingsDisconnectIn",
+        "type": "object"
+      },
+      "Progress": {
+        "properties": {
+          "files": {
+            "$ref": "#/components/schemas/ProgressFiles"
+          },
+          "files_left": {
+            "title": "Files Left",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProgressState"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "sports": {
+            "items": {
+              "$ref": "#/components/schemas/ProgressSport"
+            },
+            "title": "Sports",
+            "type": "array"
+          },
+          "too_few": {
+            "items": {
+              "$ref": "#/components/schemas/ProgressTooFew"
+            },
+            "title": "Too Few",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files",
+          "files_left",
+          "state",
+          "as_of",
+          "sports",
+          "too_few"
+        ],
+        "title": "Progress",
+        "type": "object"
+      },
+      "ProgressAgainst": {
+        "enum": [
+          "90_days",
+          "a_year",
+          "three_years",
+          "five_years"
+        ],
+        "title": "ProgressAgainst",
+        "type": "string"
+      },
+      "ProgressComparison": {
+        "properties": {
+          "against": {
+            "$ref": "#/components/schemas/ProgressAgainst"
+          },
+          "words": {
+            "title": "Words",
+            "type": "string"
+          },
+          "has_word": {
+            "title": "Has Word",
+            "type": "boolean"
+          },
+          "why_not": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Why Not"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/ProgressReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "against",
+          "words",
+          "has_word",
+          "why_not",
+          "change",
+          "low",
+          "high",
+          "reasons"
+        ],
+        "title": "ProgressComparison",
+        "type": "object"
+      },
+      "ProgressFiles": {
+        "description": "How far his files are read for this. Only ``read`` gives answers.",
+        "enum": [
+          "read",
+          "reading",
+          "unread"
+        ],
+        "title": "ProgressFiles",
+        "type": "string"
+      },
+      "ProgressLine": {
+        "description": "``days``, ``changes``, ``lows`` and ``highs`` go together, oldest first, two weeks apart; the last one\nis ``told_for``. None: too few workouts around that day (a gap).",
+        "properties": {
+          "days": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "changes": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "lows": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Lows",
+            "type": "array"
+          },
+          "highs": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Highs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "days",
+          "changes",
+          "lows",
+          "highs"
+        ],
+        "title": "ProgressLine",
+        "type": "object"
+      },
+      "ProgressReason": {
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "workout_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workout Id"
+          },
+          "day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day"
+          }
+        },
+        "required": [
+          "text",
+          "workout_id",
+          "day"
+        ],
+        "title": "ProgressReason",
+        "type": "object"
+      },
+      "ProgressSport": {
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "headline": {
+            "title": "Headline",
+            "type": "string"
+          },
+          "has_word": {
+            "title": "Has Word",
+            "type": "boolean"
+          },
+          "measured": {
+            "title": "Measured",
+            "type": "string"
+          },
+          "pace": {
+            "title": "Pace",
+            "type": "boolean"
+          },
+          "told_for": {
+            "format": "date",
+            "title": "Told For",
+            "type": "string"
+          },
+          "line": {
+            "$ref": "#/components/schemas/ProgressLine"
+          },
+          "pace_s_per_100m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pace S Per 100M"
+          },
+          "comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/ProgressComparison"
+            },
+            "title": "Comparisons",
+            "type": "array"
+          },
+          "no_words": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Words"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sport",
+          "headline",
+          "has_word",
+          "measured",
+          "pace",
+          "told_for",
+          "line",
+          "pace_s_per_100m",
+          "comparisons",
+          "no_words",
+          "notes"
+        ],
+        "title": "ProgressSport",
+        "type": "object"
+      },
+      "ProgressState": {
+        "enum": [
+          "current",
+          "updating",
+          "waiting"
+        ],
+        "title": "ProgressState",
+        "type": "string"
+      },
+      "ProgressTooFew": {
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sport",
+          "text"
+        ],
+        "title": "ProgressTooFew",
         "type": "object"
       }
     }

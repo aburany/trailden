@@ -9,6 +9,7 @@ export type HomeAnswer = components['schemas']['Home']
 export type HomeWeek = components['schemas']['HomeWeek']
 export type HomeRecord = components['schemas']['HomeRecord']
 export type HomeRecordWorkout = components['schemas']['HomeRecordWorkout']
+export type HomeProgress = components['schemas']['HomeProgress']
 export type HomeDay = components['schemas']['HomeDay']
 
 export const HOME = 'home'

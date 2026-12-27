@@ -330,6 +330,7 @@ def test_home_asks_the_same_few_queries_for_a_long_history(athlete: Athlete) -> 
 
 # The home zone (once here and once in the chart and the streaks), the nine weeks, the latest, the first day,
 # the chart, today's records, the ones before and their workouts, their check, the streaks, the freshness
-# reads, and the Garmin sync. The API test (``test_api_home``) pins the most there can be: with fitness rows
-# to continue to today, and with swims.
-QUERIES = 23
+# reads, the Garmin sync and whether files are left for the page Progress. The API test (``test_api_home``)
+# pins the most there can be: with fitness rows to continue to today, with swims, and
+# with all files read for it.
+QUERIES = 24

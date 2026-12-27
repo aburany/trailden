@@ -5,8 +5,8 @@ last 30 days, the streak with four weeks of days, and how many records need a lo
 
 **No number is worked out in a second way here.** The workouts are ``activities_read``'s, a week's totals
 ``calendar_read.week_totals``, fitness ``fitness_read.chart``, the records ``records_read.records_since``
-and ``records_check``, the streak ``records_read.streaks``: the readers of the Calendar, Fitness and Records
-pages. Tests hold Home's numbers to those pages' answers.
+and ``records_check``, the streak ``records_read.streaks``, progress ``progress_read.home_lines``: the readers
+of the Calendar, Fitness, Records and Progress pages. Tests hold Home's numbers to those pages' answers.
 
 - **This week** is Monday to today at home (``week``). A workout already dated later in the week (a trip east)
   is in it, as in the Calendar's week, and the week then runs up to its day (``through``).
@@ -23,6 +23,7 @@ pages. Tests hold Home's numbers to those pages' answers.
   beat an earlier record come first, the newest first within each; at most ``RECORD_WORKOUTS``.
 - **The days** (``squares``): the last ``SQUARE_WEEKS`` weeks up to this week's Sunday. ``counts`` is the
   streak's own rule for a workout day (``STREAK_SETTINGS``).
+- **Progress**: the sentence of each sport that has a word on that page (``progress_read.home_lines``).
 
 - **"Not training"**: a workout he marked so is under the latest workouts, marked, and in nothing else here.
   The week and each day say how many of theirs that is (``not_training``).
@@ -50,6 +51,7 @@ from trailden_web.training import (
     days,
     fitness_read,
     garmin_sync_state,
+    progress_read,
     records,
     records_read,
     withings_state,
@@ -125,6 +127,7 @@ class Home:
     records_since: date
     records: tuple[RecordWorkout, ...]  # at most ``RECORD_WORKOUTS``
     records_more: int  # the workouts with records of those days not in ``records``
+    progress: tuple[tuple[str, str], ...]  # (family, its sentence): the sports that have a word now
     records_to_check: int  # the workouts the records page lists under "Check these records"
     sync_failing: bool  # the Garmin sync is on and has failed for more than a day
     withings_failing: bool  # Withings is connected and its fetches have failed for more than a day
@@ -159,7 +162,7 @@ def home(athlete: Athlete | int, *, now: datetime) -> Home:
     return Home(
         today=today, week=_week(by_week, this, today, activities_read.first_day(athlete, home=zone)),
         fitness=chart, latest=latest, records_since=since, records=listed, records_more=more,
-        records_to_check=len(check.suspects),
+        progress=progress_read.home_lines(athlete, now=now), records_to_check=len(check.suspects),
         sync_failing=garmin_sync_state.failing(athlete_id, now),
         withings_failing=withings_state.failing(athlete_id, now),
         streaks=streaks, squares=_squares(by_week, this),

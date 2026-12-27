@@ -2041,7 +2041,7 @@ wrong "you are getting better" is worse than "no clear change", so every doubt g
 markers = markers_of(activity)                 # one workout: small, stored (to_dict)
 followed = follow(all_markers)                 # an athlete's stored markers, in any order
 answer = followed.answer("swim", now)          # .level (the line), .comparisons, .notes
-line = followed.line("swim", now, days)        # the level on any past days against now, for a finer chart
+line = followed.line("swim", now, days, as_years=True)  # the level on any past days, for a finer chart
 report = backtest(all_markers)                 # do the ranges fit, what could point at a wrong cause? No value
 ```
 
@@ -2347,9 +2347,12 @@ The back-test tells all of these without a value.
   stored lengths, or none); the word of `sensor_key(activity)`; the word `activity.power_meter` (or none).
   `markers_of(..., sensor=, meter=)` takes the last two back.
 - An e-bike ride that comes from a source without a FIT file must keep that word in `sub_sport`
-  (`e_bike_fitness`), or it is read as a ride without power.
+  (`e_bike_fitness`), or it is read as a ride without power. Where only a list says so: `as_e_bike(markers)`
+  takes a ride's markers away and names the reason.
 - The words of the sensors are hashes of serial numbers: database only.
-- Answers can be worked out when asked; they need no table.
+- Answers can be worked out when asked; they need no table. The app keeps them all the same: with the back-test, which
+  decides whether a sport gets words, ten years take seconds on a small server. `line(..., as_years=True)` is told against
+  the same day as the points of the years, so the two are one line, also in a pause.
 
 ## Tests
 

@@ -6,8 +6,8 @@ The import chain (named in the plan): ``SourceConnection`` -> ``ImportBatch`` (h
 recording from two sources, the merge: ``training.merge``), which one of them is its **primary** (the one its
 values and streams come from), and why they are together. The athlete's own values (``ActivityEdit``) are
 kept apart, so a recompute or a merge never overwrites them. Derived rows (``ActivityCurves``,
-``ActivityLoad``, ``BestEffort``, ``ActivityRoute``) hold the engine's results as jsonb and store the
-``engine_version`` that made them.
+``ActivityLoad``, ``BestEffort``, ``ActivityRoute``, ``ActivityProgress``) hold the
+engine's results as jsonb and store the ``engine_version`` that made them.
 
 A child row's athlete is always its parent's: besides Django's foreign key, the database has a second one on
 (parent id, athlete id) (migration 0002), so a row can never point at another athlete's row.
@@ -170,6 +170,12 @@ class RawFile(models.Model):
     # release can still store files on a database that has the column.
     fit_resting_hr = models.SmallIntegerField(null=True, blank=True)
     watch_values_read = models.BooleanField(default=False, db_default=False)
+    # Which watch and heart-rate sensor, and which power meter, recorded this file: the engine's opaque words
+    # (``progress.sensor_key``, ``Activity.power_meter``), hashes of serial numbers. Database only: never in a
+    # log, an answer or a report. ``sensor_word`` empty: the file was not looked at for them (``progress``
+    # does that once); the engine's own word is never empty. ``meter_word`` empty: no meter named.
+    sensor_word = models.CharField(max_length=32, blank=True, default="", db_default="")
+    meter_word = models.CharField(max_length=32, blank=True, default="", db_default="")
     status = models.CharField(max_length=16, choices=choices(tuple(s.value for s in RawFileStatus)),
                               default=RawFileStatus.WAITING.value)
     error_code = models.CharField(max_length=40, blank=True, choices=choices(ERROR_CODES))
@@ -450,6 +456,9 @@ class SourceRecord(models.Model):
     name = models.TextField(blank=True)
     perceived_exertion = models.FloatField(null=True, blank=True)
     entered = models.JSONField(null=True, blank=True)  # this entry's own list values (no file); None: none
+    # The list calls the entry a ride on an electric bike (Strava's types; its file often says "cycling"). The
+    # progress answers leave such a ride out of the comparisons (``progress``); nothing else reads it.
+    e_bike = models.BooleanField(default=False, db_default=False)
     tier = models.CharField(max_length=24, default=TIER_ALONE, choices=choices(RECORD_TIERS))
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(default=timezone.now)
@@ -638,6 +647,56 @@ class ActivityRoute(models.Model):
 
     def __str__(self) -> str:
         return f"ActivityRoute {self.pk}"  # never a position: it would end up in logs
+
+
+class ActivityProgress(models.Model):
+    """What one workout from a file says about his level: the engine's ``ActivityMarkers.to_dict()``
+    (``progress.markers_of``: output per heart beat on steady stretches, the pace of a swim). Written with the
+    best efforts (``progress.store``). One row per workout with a file, also when nothing in it can be
+    compared (the reasons are in it): no row means "its file is still to be read"
+    (``progress.read_missing``). A workout without a file has none (``by_hand`` is made with the answers).
+
+    It holds health data and a sensor's word: never in a log, and the row prints as its id."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    # The database's own foreign key is the one on (activity, athlete) of migration 0019, with ON DELETE
+    # CASCADE: the release before this table deletes a workout without knowing its row here.
+    activity = models.OneToOneField(Activity, on_delete=models.CASCADE, related_name="progress",
+                                    db_constraint=False)
+    family = models.CharField(max_length=16, choices=choices(SPORT_FAMILIES))  # the one used (edits count)
+    data = models.JSONField()
+    settings_version = models.CharField(max_length=32)  # ``MarkerSettings.version()``: the engine's is in it
+    computed_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.CheckConstraint(condition=Q(family__in=list(SPORT_FAMILIES)),
+                                   name="training_progress_family_known"),
+        ]
+
+    def __str__(self) -> str:
+        return f"ActivityProgress {self.pk}"
+
+
+class ProgressAnswers(models.Model):
+    """The answers of the page "Progress", as the worker last worked them out (``progress.refresh``): one row
+    per athlete. ``as_of``: the Monday they were asked for (only workouts before it count). ``made_from``: a
+    hash of the workouts and rows they were made from; ``made_with``: the versions of the engine's settings
+    and of ``data``'s layout. Either differs from now: worked out again."""
+
+    athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
+    as_of = models.DateTimeField()
+    made_from = models.CharField(max_length=64)
+    made_with = models.CharField(max_length=96)
+    data = models.JSONField()
+    computed_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    def __str__(self) -> str:
+        return f"ProgressAnswers {self.pk}"
 
 
 class Achievement(models.Model):

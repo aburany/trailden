@@ -12,7 +12,8 @@ RPE scores a strength session.
 Every load row written here marks the athlete's fitness rows as stale from the workout's local day
 (``fitness.mark_workouts``), in the same transaction; a workout whose day moved when its file was read again
 marks its old day too. With the curves, the activity's best efforts (stage A of the records, step 5c) are
-written too, and the athlete's records are marked as stale (``records``); and its route line (``routes``).
+written too, and the athlete's records are marked as stale (``records``); its route line (``routes``); and
+what it says about his level (``progress``).
 
 **The same recording from two sources** (importer part 4a, ``training.merge``, ``merge_store``): a workout
 can have several files (``ActivitySource``), one of them its **primary**. The join is made here, where the
@@ -84,6 +85,7 @@ from trailden_web.training import (
     history,
     locks,
     merge_store,
+    progress,
     records,
     routes,
     streams,
@@ -201,14 +203,14 @@ def worked_out_as(engine: EngineActivity, edit: ActivityEdit | None) -> EngineAc
     return engine
 
 
-def derive(activity: Activity, engine: EngineActivity, threshold_history: ThresholdHistory,
+def derive(activity: Activity, raw: RawFile, engine: EngineActivity, threshold_history: ThresholdHistory,
            edit: ActivityEdit | None, *, curves: bool = True) -> None:
-    """Write the activity's curves, best efforts and route line (unless ``curves`` is False: a threshold
-    recompute, which changes none of them) and its load, and mark the athlete's fitness rows as stale from the
-    activity's local day, and the records when the best efforts were written. Raises ``EngineError`` (the
-    curves or the load); best efforts or a route the engine refuses leave the activity without them
-    (``records.store_efforts``, ``routes.store_route``). The caller holds the athlete's lock, in a
-    transaction."""
+    """Write the activity's curves, best efforts, route line and progress row (unless ``curves`` is False: a
+    threshold recompute, which changes none of them) and its load, and mark the athlete's fitness rows as
+    stale from the activity's local day, and the records when the best efforts were written. ``raw``: its
+    primary file (``progress.store``). Raises ``EngineError`` (the curves or the load); best efforts or a
+    route the engine refuses leave the activity without them (``records.store_efforts``,
+    ``routes.store_route``). The caller holds the athlete's lock, in a transaction."""
     engine = worked_out_as(engine, edit)
     prepared = prepare_activity(engine)
     now = timezone.now()
@@ -220,6 +222,7 @@ def derive(activity: Activity, engine: EngineActivity, threshold_history: Thresh
                       "computed_at": now})
         records.store_efforts(activity, engine, prepared, found, now)
         routes.store_route(activity, engine, prepared, now)
+        progress.store(activity, raw, engine, prepared, now)
     rpe = edit.rpe if edit is not None else None
     in_force = thresholds_at(threshold_history, prepared.start)
     load = compute_load(prepared, in_force, LOAD_SETTINGS, LOAD_POLICY, rpe=rpe)
@@ -298,7 +301,7 @@ def rederive(activity: Activity, threshold_history: ThresholdHistory, *, curves:
         return
     raw = source_raw_file(activity)
     engine = rebuilt(activity, raw, streams.read(activity.streams_path))
-    derive(activity, engine, threshold_history, edit_of(activity), curves=curves)
+    derive(activity, raw, engine, threshold_history, edit_of(activity), curves=curves)
 
 
 def process_raw_file(athlete_id: int, raw_file_id: int, *, force: bool = False) -> Outcome:
@@ -395,6 +398,7 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> tuple[bool, bo
     raw.read_samples = int(engine.summary.sample_count)
     raw.fit_resting_hr = engine.watch_resting_hr
     raw.watch_values_read = True
+    raw.sensor_word, raw.meter_word = progress.words_of(engine)
     raw.status = RawFileStatus.PROCESSED.value
     raw.error_code = ""
     raw.engine_version = ENGINE_VERSION
@@ -422,7 +426,7 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> tuple[bool, bo
         activity = Activity.objects.create(athlete_id=raw.athlete_id, **values)
         ActivitySource.objects.create(athlete_id=raw.athlete_id, activity=activity, raw_file=raw,
                                       fields=list(SOURCE_FIELDS), primary=True, tier=TIER_ALONE)
-    derive(activity, rebuilt(activity, raw, engine.streams), history.history_for(raw.athlete_id),
+    derive(activity, raw, rebuilt(activity, raw, engine.streams), history.history_for(raw.athlete_id),
            edit_of(activity))
     if moved_from is not None:
         fitness.mark_workouts(raw.athlete_id, [moved_from])

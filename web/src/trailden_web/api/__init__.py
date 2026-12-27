@@ -10,6 +10,7 @@ from trailden_web.api import (
     heatmap,
     home,
     me,
+    progress,
     records,
     thresholds,
     weight,
@@ -24,4 +25,5 @@ PREFIX = "/api/v1/"
 api = make_api("api-1", [("", me.router), ("", workouts.router), ("", workout.router),
                           ("", freshness.router), ("", fitness.router), ("", records.router),
                            ("", heatmap.router), ("", thresholds.router), ("", garmin_sync.router),
-                           ("", home.router), ("", weight.router), ("", withings.router)])
+                           ("", home.router), ("", weight.router), ("", withings.router),
+                           ("", progress.router)])

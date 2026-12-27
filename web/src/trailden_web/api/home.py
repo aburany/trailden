@@ -17,6 +17,7 @@ from trailden_web.api.schemas import FitnessScope, Sport, responses
 from trailden_web.api.schemas_home import (
     Home,
     HomeDay,
+    HomeProgress,
     HomeRecord,
     HomeRecordWorkout,
     HomeSportWeek,
@@ -34,13 +35,16 @@ router = Router(tags=["home"])
 @router.get("/home", operation_id="home", response=responses(Home))
 def home(request: HttpRequest) -> Home:
     """This week next to the usual one, fitness, the latest workouts, the records of the last 30 days, the
-    streak, and how many records need a look."""
+    streak, the sports with a word on the page Progress, and how many records need a look."""
     found = home_read.home(athlete(request), now=clock.now())
     # A sport the contract no longer names (rows of an older engine) is left out, and logged.
     records = [(r, known) for r in found.records
                if (known := as_known(Sport, r.records[0].record.entry.family)) is not None]
     sports = [(s, known) for s in found.week.sports if (known := as_known(Sport, s.sport)) is not None]
-    log_unknown("home", "sport", len(found.records) + len(found.week.sports) - len(records) - len(sports))
+    better = [(known, words) for family, words in found.progress
+              if (known := as_known(Sport, family)) is not None]
+    log_unknown("home", "sport", len(found.records) + len(found.week.sports) + len(found.progress)
+                - len(records) - len(sports) - len(better))
     streak = found.streaks.streaks
     return Home(
         today=found.today, week=_week(found.week, sports),
@@ -54,6 +58,7 @@ def home(request: HttpRequest) -> Home:
         days=[HomeDay(day=d.day, workouts=d.workouts, pending=d.pending, counts=d.counts,
                       not_training=d.not_training)
               for d in found.squares],
+        progress=[HomeProgress(sport=known, words=words) for known, words in better],
         records_to_check=found.records_to_check, sync_failing=found.sync_failing,
         withings_failing=found.withings_failing,
         pending=found.pending, outdated=found.outdated)
