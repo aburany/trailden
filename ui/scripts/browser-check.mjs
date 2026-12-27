@@ -3786,17 +3786,24 @@ async function workoutSearch(page, size, screens) {
     if (badges.some((badge) => badge !== 'Run')) throw new Error(`the runs list ${badges.join()}`)
     await page.locator('select[name="sport"]').selectOption('')
     await page.waitForURL(/\/workouts$/)
-    const calls = () => appRequests.get('GET /api/v1/workouts') ?? 0
+    // What is asked for by name. The list alone may be asked again at any moment, when a workout has just changed.
+    const names = []
+    let refreshed = false
+    page.on('request', (request) => {
+      const url = new URL(request.url())
+      if (url.pathname === '/api/v1/freshness') refreshed = true
+      if (url.pathname === '/api/v1/workouts' && url.searchParams.has('name')) names.push(url.searchParams.get('name'))
+    })
     await settle(page)
-    const before = calls()
     const field = page.locator('[data-name-search] input')
     await field.pressSequentially('KORUT', { delay: 40 })
     await page.waitForTimeout(500)
-    if (calls() !== before) throw new Error('typing asked the server')
+    if (names.length > 0) throw new Error(`typing asked the server for ${names.join()}`)
+    refreshed = false
     await field.press('Enter')
     await page.waitForURL(/\/workouts\?name=KORUT$/)
     await page.waitForFunction(() => document.querySelectorAll('[data-workout]').length === 1)
-    if (calls() !== before + 1) throw new Error(`a search asked ${calls() - before} times`)
+    if (names.some((name) => name !== 'KORUT') || (names.length !== 1 && !refreshed)) throw new Error(`a search asked for ${names.join()}`)
     if ((await attributes(page, '[data-workout]', 'data-workout')).join() !== String(id)) throw new Error('the search found another workout')
     if ((await page.evaluate(() => document.activeElement?.getAttribute('name'))) !== 'name') throw new Error('the search lost the focus')
     await noSidewaysScroll(page, 'a search')
