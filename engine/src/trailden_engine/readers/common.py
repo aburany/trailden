@@ -62,6 +62,8 @@ class ReaderOutput:
     session_count: int = 0
     # FIT only: the resting heart rate the watch wrote into the file (``readers.fit.watch_resting_hr``).
     watch_resting_hr: int | None = None
+    # FIT only: what measured the heart rate (``readers.fit.hr_sensor``).
+    hr_sensor: str | None = None
 
 
 def number(value: object) -> float | None:

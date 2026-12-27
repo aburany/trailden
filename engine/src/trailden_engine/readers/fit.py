@@ -200,6 +200,7 @@ def read_fit_messages(messages: dict[str, list[dict[str, Any]]]) -> ReaderOutput
         pool_unit=_pool_unit(sessions),
         session_count=len(sessions),
         watch_resting_hr=watch_resting_hr(messages.get("user_profile_mesgs") or []),
+        hr_sensor=hr_sensor(messages.get("device_info_mesgs") or []),
     )
 
 
@@ -303,6 +304,24 @@ def watch_resting_hr(profiles: Iterable[Mapping[str, Any]]) -> int | None:
              if (value := number(profile.get("resting_heart_rate"))) is not None
              and value.is_integer() and RESTING_HR_MIN <= value <= RESTING_HR_MAX}
     return found.pop() if len(found) == 1 else None
+
+
+HR_STRAP, HR_WRIST = "strap", "wrist"
+
+
+def hr_sensor(devices: Iterable[Mapping[str, Any]]) -> str | None:
+    """What measured the heart rate, from the ``device_info`` messages: ``strap`` when a heart-rate sensor was
+    connected by radio (ANT+ or Bluetooth), else ``wrist`` when the watch lists its own optical one, else None
+    (the file doesn't say). Only these two words leave: no name and no number of the device. A strap that was
+    connected and not worn reads as a strap."""
+    kinds: set[str] = set()
+    for device in devices:
+        radio = {_text(device.get("antplus_device_type")), _text(device.get("ble_device_type"))}
+        if radio & {"heart_rate"}:
+            kinds.add(HR_STRAP)
+        elif _text(device.get("local_device_type")) == "whr":
+            kinds.add(HR_WRIST)
+    return HR_STRAP if HR_STRAP in kinds else HR_WRIST if HR_WRIST in kinds else None
 
 
 def _first_number(message: Mapping[str, Any], *names: str) -> float | None:

@@ -248,6 +248,9 @@ class Activity:
     # number of that day, not measured in this workout. None: GPX, TCX, and a FIT file without one. Health
     # data: never in a log line or a report.
     watch_resting_hr: int | None = None
+    # What measured the heart rate, as the file says it (``readers.fit.hr_sensor``): ``strap`` or ``wrist``.
+    # None: GPX, TCX, and a FIT file that doesn't say.
+    hr_sensor: str | None = None
 
     def __repr__(self) -> str:  # never a value, a time, an offset or the device: the positions are among them
         streams, track = self.streams, self.track

@@ -54,6 +54,7 @@ class Stage(StrEnum):
     RECORDS = "records"  # best efforts, records, streaks and totals
     ROUTE = "route"  # the route line of a workout, for a map
     CHART = "chart"  # the streams of a workout thinned for a chart
+    PROGRESS = "progress"  # "am I getting better?": markers, the level over time, the answer
 
 
 class EngineError(Exception):

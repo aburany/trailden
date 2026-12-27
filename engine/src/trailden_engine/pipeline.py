@@ -99,6 +99,7 @@ def _read_loaded(loaded: LoadedFile, fit_messages: dict[str, list[dict[str, Any]
         engine_version=ENGINE_VERSION,
         utc_offset_min=out.utc_offset_min,
         watch_resting_hr=out.watch_resting_hr,
+        hr_sensor=out.hr_sensor,
     )
 
 
