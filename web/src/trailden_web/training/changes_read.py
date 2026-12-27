@@ -47,6 +47,7 @@ from trailden_web.training.models import (
     LoadRecomputeMark,
     MetricSnapshot,
     ProgressAnswers,
+    ProgressDue,
     RawFile,
     RecordsRecomputeMark,
     SourceConnection,
@@ -65,6 +66,7 @@ NOT_SEEN = {
     FileOrigin: "the same", ActivitySource: "the same",
     ActivityCurves: "written with the best efforts",
     ActivityProgress: "the same; the page shows the answers made from them",
+    ProgressDue: "says pending; that the answers fail shows after a day, which only time changes",
 }
 
 
