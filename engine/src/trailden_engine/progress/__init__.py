@@ -24,6 +24,7 @@ from trailden_engine.progress.answer import (
     SportAnswer,
     follow,
     reason_en,
+    too_few,
     too_few_en,
     verdict_en,
     why_not_en,
@@ -46,5 +47,5 @@ __all__ = [
     "WHY_NOT", "WORDS", "ActivityMarkers", "AnswerSettings", "AskCheck", "BacktestReport", "Comparison",
     "Followed", "KindNumbers", "Level", "LevelPoint", "Marker", "MarkerSettings", "ModelSettings", "Reason",
     "SportAnswer", "SportCheck", "TileRule", "as_e_bike", "backtest", "by_hand", "follow", "markers_of",
-    "reason_en", "sensor_key", "too_few_en", "verdict_en", "why_not_en",
+    "reason_en", "sensor_key", "too_few", "too_few_en", "verdict_en", "why_not_en",
 ]

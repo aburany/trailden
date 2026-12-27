@@ -32,6 +32,7 @@ from trailden_engine.progress import (
     backtest,
     follow,
     reason_en,
+    too_few,
     too_few_en,
     verdict_en,
     why_not_en,
@@ -140,7 +141,7 @@ def test_the_page_says_what_the_engine_says(api: ApiClient, planted: list[int],
     assert 60 < swims["pace_s_per_100m"] < 240
     assert found["sports"][1]["pace_s_per_100m"] is None
     assert {t["sport"]: t["text"] for t in found["too_few"]} == {
-        f: too_few_en(f) for f in ("run",) if any(m.family == f for m in before)}
+        f: too_few_en(f, too_few(before, f)) for f in ("run",) if any(m.family == f for m in before)}
 
 
 @pytest.mark.django_db

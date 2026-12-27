@@ -27,6 +27,7 @@ of the break.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -50,7 +51,23 @@ from trailden_engine.load.serial import (
     req_int,
     req_str,
 )
-from trailden_engine.progress.markers import ActivityMarkers, Marker
+from trailden_engine.progress.markers import (
+    BY_HAND,
+    CADENCE_LOCK,
+    E_BIKE,
+    HAS_POWER,
+    INDOOR,
+    MISCOUNTED,
+    MIXED_STROKES,
+    NO_ALTITUDE,
+    NO_HEART_RATE,
+    NO_OUTPUT,
+    NO_STEADY_STRETCH,
+    TOO_HIGH,
+    TOO_HILLY,
+    ActivityMarkers,
+    Marker,
+)
 from trailden_engine.progress.model import Change, Fit, ModelSettings, seen_of
 from trailden_engine.progress.pools import ALONE, LAST, same_time_other_setting, settings_seen
 from trailden_engine.progress.settings import (
@@ -955,11 +972,65 @@ def verdict_en(comparison: Comparison) -> str:
     return f"{comparison.verdict.capitalize()} than {when}."
 
 
-def too_few_en(family: str) -> str:
+@dataclass(frozen=True)
+class TooFew:
+    """How many workouts a sport has, how many of them can be compared, and the commonest reason of the
+    others (a code of ``markers.REASONS``; None: no single one holds for more than half of them)."""
+
+    workouts: int
+    compared: int
+    why: str | None = None
+
+
+FEW_NEEDED = 12  # ``AnswerSettings.line_min``, as the sentence says it (a test holds the two together)
+_FEW_WHY = {
+    NO_HEART_RATE: "Most have no heart rate.",
+    CADENCE_LOCK: "In most, the watch counted steps instead of heartbeats.",
+    INDOOR: "Most were indoors.",
+    NO_ALTITUDE: "Most of the files hold no altitude.",
+    NO_STEADY_STRETCH: "Most are too short, or never steady for long.",
+    TOO_HILLY: "Most were too hilly.",
+    MISCOUNTED: "In most, the watch lost count of the lengths.",
+    MIXED_STROKES: "In most, no single stroke was swum for long.",
+    E_BIKE: "Most were on an e-bike.",
+    TOO_HIGH: "Most were too high up, in thin air.",
+    BY_HAND: "Most have no file to read.",
+}
+_FEW_NO_OUTPUT = {"swim": "Most of the files don't hold the single lengths."}
+
+
+def _why_none(reasons: Mapping[str, str]) -> str:
+    """Why a workout can't be compared. A ride has two reasons: that of its power when it has any, else that
+    of its climbs."""
+    if reasons.get(RIDE_CLIMB_HR) == HAS_POWER:
+        return reasons.get(RIDE_POWER_HR, "")
+    return reasons.get(RIDE_CLIMB_HR) or next(iter(reasons.values()), "")
+
+
+def too_few(markers: Iterable[ActivityMarkers], family: str) -> TooFew:
+    """The counts for ``too_few_en``."""
+    ours = [m for m in markers if m.family == family]
+    without = [m for m in ours if not m.markers]
+    whys = Counter(_why_none(m.reasons) for m in without)
+    why, count = whys.most_common(1)[0] if whys else ("", 0)
+    return TooFew(len(ours), len(ours) - len(without), why if why and 2 * count > len(without) else None)
+
+
+def too_few_en(family: str, found: TooFew) -> str:
     """What stands there instead of a level."""
     expect(family in FOLLOWED, Stage.PROGRESS)
-    return f"Too few {_SPORT[family]}s to follow. It takes twelve that can be compared, three of them " \
-           "within 90 days."
+    first = f"Too few {_SPORT[family]}s to follow"
+    if found.workouts < FEW_NEEDED:
+        return f"{first}: {found.workouts} so far. It takes twelve that can be compared, three of them " \
+               "within 90 days."
+    if found.compared >= FEW_NEEDED:
+        return f"{first}: {found.compared} of {found.workouts} can be compared, but it takes twelve of the " \
+               "same kind, three of them within 90 days."
+    some = "none" if found.compared == 0 else f"only {found.compared}"
+    why = _FEW_NO_OUTPUT.get(family, "Most of the files hold no speed.") if found.why == NO_OUTPUT \
+        else _FEW_WHY.get(found.why or "")
+    return f"{first}: {some} of {found.workouts} can be compared. {why + ' ' if why else ''}" \
+           "It takes twelve, three of them within 90 days."
 
 
 def _pace(seconds: float) -> str:

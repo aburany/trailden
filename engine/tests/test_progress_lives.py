@@ -10,7 +10,7 @@ from datetime import timedelta
 
 import pytest
 
-from trailden_engine.progress.answer import Followed, follow, too_few_en
+from trailden_engine.progress.answer import Followed, TooFew, follow, too_few_en
 from trailden_engine.testing.lives import HIS_YEARS, LIVES, MadeLife, make_life
 
 UP, DOWN = {"better", "faster"}, {"worse", "slower"}
@@ -68,7 +68,7 @@ def test_his_runs_are_too_few_and_his_hikes_have_a_line_only() -> None:
     end = made.first + timedelta(days=made.days - 1)
     runs = followed.answer("run", end)
     assert (runs.level, runs.comparisons) == (None, ())
-    assert too_few_en("run").startswith("Too few runs")
+    assert too_few_en("run", TooFew(5, 5)).startswith("Too few runs")
     hikes = followed.answer("walk_hike", end)
     assert hikes.level is not None
     assert hikes.comparisons == ()

@@ -17,6 +17,7 @@ from trailden_engine.progress.answer import (
     AGAINST_5,
     AGAINST_90,
     AGAINST_YEAR,
+    FEW_NEEDED,
     FOLLOWED,
     REASON_CODES,
     WHY_NOT,
@@ -25,13 +26,15 @@ from trailden_engine.progress.answer import (
     LevelPoint,
     Reason,
     SportAnswer,
+    TooFew,
     follow,
     reason_en,
+    too_few,
     too_few_en,
     verdict_en,
     why_not_en,
 )
-from trailden_engine.progress.markers import ActivityMarkers, by_hand
+from trailden_engine.progress.markers import REASONS, ActivityMarkers, by_hand
 from trailden_engine.progress.model import Fit, ModelSettings, seen_of
 from trailden_engine.progress.pools import ALONE, settings_seen
 from trailden_engine.progress.settings import (
@@ -193,8 +196,37 @@ def test_twelve_runs_in_ten_years_are_simply_too_few() -> None:
     days = [30.0, 400, 420, 800, 1300, 1310, 1800, 2200, 2700, 3000, 3300, 3600]
     answer = follow(history(flat, days)).answer("run", on(3650))
     assert (answer.level, answer.comparisons, answer.notes) == (None, (), ())
-    assert too_few_en("run") == \
-        "Too few runs to follow. It takes twelve that can be compared, three of them within 90 days."
+    found = too_few(history(flat, days), "run")
+    assert found == TooFew(12, 12)
+    assert too_few_en("run", found) == (
+        "Too few runs to follow: 12 of 12 can be compared, but it takes twelve of the same kind, three of "
+        "them within 90 days.")
+
+
+def test_too_few_says_how_many_there_are_and_why_they_do_not_count() -> None:
+    # "Too few swims" over 131 swims without a word why: he asked what that means.
+    assert AnswerSettings().line_min == FEW_NEEDED == 12
+    swims = history(flat, [float(d) for d in range(0, 400, 10)], kind=SWIM_PACE)
+    bare = [replace(m, markers=(), reasons={SWIM_PACE: "no_output"}) for m in swims]
+    assert too_few([*bare, *history(flat, [1.0, 2.0])], "swim") == TooFew(40, 0, "no_output")
+    assert too_few_en("swim", too_few(bare, "swim")) == (
+        "Too few swims to follow: none of 40 can be compared. Most of the files don't hold the single "
+        "lengths. It takes twelve, three of them within 90 days.")
+    assert too_few([*swims[:5], *bare[5:]], "swim") == TooFew(40, 5, "no_output")
+    mixed = [replace(m, reasons={SWIM_PACE: ("miscounted", "by_hand")[i % 2]}) for i, m in enumerate(bare)]
+    assert too_few(mixed, "swim") == TooFew(40, 0, None)  # no single reason for more than half
+    assert too_few_en("swim", TooFew(40, 5)) == (
+        "Too few swims to follow: only 5 of 40 can be compared. It takes twelve, three of them within 90 "
+        "days.")
+    assert too_few_en("run", TooFew(5, 5)) == (
+        "Too few runs to follow: 5 so far. It takes twelve that can be compared, three of them within 90 "
+        "days.")
+    # A ride with power is asked for its power, one without for its climbs.
+    ride = replace(bare[0], family="ride")
+    power = replace(ride, reasons={RIDE_CLIMB_HR: "has_power", RIDE_POWER_HR: "no_heart_rate"})
+    climbs = replace(ride, reasons={RIDE_CLIMB_HR: "too_hilly", RIDE_POWER_HR: "no_output"})
+    assert too_few([power], "ride").why == "no_heart_rate"
+    assert too_few([climbs], "ride").why == "too_hilly"
 
 
 def test_four_swims_in_a_row_make_a_wrong_setting_and_one_alone_a_slip() -> None:
@@ -615,7 +647,8 @@ def test_the_sentences_are_plain_and_right() -> None:
                for sentence in told_all)
     assert len(set(told_all)) == len(REASON_CODES)
     assert "Your last swim was 1 week ago. This is how you were then." in told_all
-    assert all(too_few_en(family).endswith(".") for family in FOLLOWED)
+    told = {too_few_en(family, TooFew(40, 3, why)) for family in FOLLOWED for why in (None, *REASONS)}
+    assert all(one.endswith("within 90 days.") and "  " not in one for one in told)
 
 
 @pytest.mark.parametrize(("verdict", "change", "kind", "told"), [

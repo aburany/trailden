@@ -38,7 +38,7 @@ import hashlib
 import logging
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, time, timedelta, tzinfo
 from statistics import median
 from typing import Any
@@ -83,6 +83,7 @@ from trailden_engine.progress import (
     follow,
     markers_of,
     sensor_key,
+    too_few,
     verdict_en,
 )
 from trailden_engine.progress.answer import AGAINST_YEAR, CANT_SAY
@@ -112,7 +113,7 @@ LOGGER = logging.getLogger("trailden_web.training")
 MARKER_SETTINGS = MarkerSettings()
 ANSWER_SETTINGS = AnswerSettings()
 MARKERS_VERSION = MARKER_SETTINGS.version()
-LAYOUT = 2  # of ``ProgressAnswers.data``: another number, and the answers are worked out again
+LAYOUT = 3  # of ``ProgressAnswers.data``: another number, and the answers are worked out again
 MADE_WITH = f"{LAYOUT}|{MARKERS_VERSION}|{ANSWER_SETTINGS.version()}"
 
 LINE_STEP = timedelta(days=14)  # between two points of the chart's line
@@ -441,7 +442,8 @@ def work_out(markers: Sequence[ActivityMarkers], as_of: datetime,
             "answer": answer.to_dict(), "workouts": ever[family],
             "line": [p.to_dict() for p in _line(followed, answer)],
             "pace_s_per_100m": _pace_now(markers, answer.level),
-            "ranges_fit": check.ranges_fit, "doubts": list(check.doubts)})
+            "ranges_fit": check.ranges_fit, "doubts": list(check.doubts),
+            "few": asdict(too_few(markers, family)) if answer.level is None else None})
         told = headline(answer.comparisons)
         if check.ranges_fit and told is not None and told.verdict != CANT_SAY:
             home.append({"family": family, "words": verdict_en(told)})

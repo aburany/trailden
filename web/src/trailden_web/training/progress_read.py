@@ -38,7 +38,7 @@ from trailden_engine.progress import (
     verdict_en,
     why_not_en,
 )
-from trailden_engine.progress.answer import CANT_SAY, R_WORKOUT
+from trailden_engine.progress.answer import CANT_SAY, R_WORKOUT, TooFew
 from trailden_engine.progress.backtest import TOO_LITTLE
 from trailden_engine.progress.settings import (
     HIKE_CLIMB_HR,
@@ -159,8 +159,8 @@ def progress(athlete: Athlete, *, now: datetime) -> ProgressPage:
     return ProgressPage(
         files=FilesRead.READ, files_left=0, state=state, failing=failing and state != State.CURRENT,
         as_of=stored.as_of.astimezone(home).date(), sports=sports,
-        too_few=tuple((answer.family, too_few_en(answer.family)) for answer, _ in answers
-                      if answer.level is None))
+        too_few=tuple((answer.family, too_few_en(answer.family, TooFew(**sport["few"])))
+                      for answer, sport in answers if answer.level is None))
 
 
 def _state(athlete: Athlete, stored: ProgressAnswers, as_of: datetime) -> State:
