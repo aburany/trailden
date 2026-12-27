@@ -461,8 +461,17 @@ def test_a_stop_between_the_two_unpackings_removes_the_first_folder(box: Box, ar
             assert time.monotonic() < deadline, "the second folder's name was never picked"
             assert process.poll() is None, process.communicate()
             time.sleep(0.05)
-        os.killpg(process.pid, signal.SIGINT)  # Ctrl-C: the terminal sends it to the whole group
-        out, _ = process.communicate(timeout=30)
+        # Ctrl-C: the terminal sends it to the whole group. Bash itself misses one now and then, when it comes
+        # in the moment a $(command) starts (5 of 150 in a script of three lines). Pressed again, as he would.
+        for _ in range(10):
+            os.killpg(process.pid, signal.SIGINT)
+            try:
+                out, _ = process.communicate(timeout=6)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            pytest.fail("ten Ctrl-C and still running")
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
