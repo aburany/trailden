@@ -11,10 +11,12 @@ rebuilt from the kept raw file, so a later switch is a recompute. What is in the
   (float64, one row per length in file order: 1 or 0 for active or idle, its start in epoch seconds, its
   elapsed and its timer time; NaN where the file has none). The best efforts of a pool swim are whole
   lengths, and every derived row is worked out from this file alone (an edit, a recompute), so the lengths
-  are kept here. All three or none. A file without them is laid out exactly as before. A release older than
-  the one that added them does not read a file that has them (``streams_unreadable``). That only matters
-  when the update to this release is rolled back after its recompute has started rewriting files (web README,
-  "Where files go"): the old release's ``recompute --all`` writes them again its own way.
+  are kept here. The next release adds a fifth column, the length's stroke: this one reads such a file and
+  leaves the column out, so going back from that release loses no swim. All three or none. A file without
+  them is laid out exactly as before. A release older than the one that added them does not read a file that
+  has them (``streams_unreadable``). That only matters when the update to this release is rolled back after
+  its recompute has started rewriting files (web README, "Where files go"): the old release's
+  ``recompute --all`` writes them again its own way.
 
 Read with ``allow_pickle=False``: nothing in the file can run code.
 """
@@ -35,7 +37,7 @@ FORMAT_VERSION = 1
 MAX_STREAMS_BYTES = 256 * 1024 * 1024
 _PREFIX = "channel_"
 _POOL_KEYS = frozenset({"pool_m", "pool_unit", "pool_lengths"})
-_LENGTH_COLUMNS = 4  # active (1 or 0), start, elapsed, timer
+_LENGTH_COLUMNS = 4  # active (1 or 0), start, elapsed, timer; read with a fifth one too (the module text)
 
 
 def _or_nan(value: float | None) -> float:
@@ -59,7 +61,8 @@ def _pool(pool_m: np.ndarray, unit: np.ndarray, lengths: np.ndarray) -> PoolSwim
     text = str(unit[()]) if unit.shape == () and unit.dtype.kind == "U" else None
     if (pool_m.shape != () or pool_m.dtype != np.float64 or not np.isfinite(pool_m) or float(pool_m) <= 0
             or text is None or text not in ("", *POOL_UNITS)
-            or lengths.dtype != np.float64 or lengths.ndim != 2 or lengths.shape[1] != _LENGTH_COLUMNS
+            or lengths.dtype != np.float64 or lengths.ndim != 2
+            or lengths.shape[1] not in (_LENGTH_COLUMNS, _LENGTH_COLUMNS + 1)
             or not bool(np.isin(lengths[:, 0], (0.0, 1.0)).all()) or not bool((lengths[:, 0] == 1.0).any())):
         raise files.StorageError("streams_unreadable")
     return PoolSwim(pool_m=float(pool_m), unit=text or None, lengths=tuple(
