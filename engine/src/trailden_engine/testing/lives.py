@@ -1,4 +1,4 @@
-"""Made-up athletes with a known truth, for the progress model: whole training lives of 2 to 6 years.
+"""Made-up athletes with a known truth, for the progress model: whole training lives of 2 to 12 years.
 
 Every workout is made second by second (heart rate that lags and drifts, hills, wind, stops at lights, a bad
 sensor now and then) and goes through the engine's own cleaning and marker code. The one thing a life knows
@@ -14,12 +14,13 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import numpy as np
 
 from trailden_engine.load.grade import cost_ratio
 from trailden_engine.model import Activity, FloatArray, PoolLength, PoolSwim
-from trailden_engine.progress.markers import ActivityMarkers, markers_of, walking_cost
+from trailden_engine.progress.markers import ActivityMarkers, by_hand, markers_of, walking_cost
 from trailden_engine.progress.settings import MarkerSettings
 from trailden_engine.testing.arrays import make_activity
 
@@ -52,6 +53,11 @@ class Sport:
     rests: Curve = lambda _d: 1.0  # swims: how long the rests at the wall are, against the usual
     lost_turns: float = 0.01  # swims: how often the watch loses a turn
     drills: float = 0.12  # swims: repeats swum slowly on purpose
+    breast: Curve = lambda _d: 0.15  # swims: the share of repeats in breaststroke, a fifth slower
+    named: bool = True  # swims: whether the file names the stroke of a length
+    set_to: Callable[[float], float | None] = lambda _d: None  # swims: a pool the watch is wrongly set to
+    meter: Callable[[float], tuple[str, float]] = lambda _d: ("meter", 0.0)  # rides: the power meter's name,
+    # and how much more it reads (ln)
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,7 @@ class Life:
     sports: tuple[Sport, ...]
     heat: float | None = None  # beats added at the height of summer; None: each athlete draws their own
     note: str = ""
+    first: datetime = FIRST_DAY
 
 
 @dataclass
@@ -76,6 +83,7 @@ class Traits:
     ground: float  # wind, ground and GPS, per workout
     form: float  # how much a good or bad fortnight does
     mood_bpm: float  # sleep, stress, coffee, medicine: beats that come and go over a month or two
+    swim_habit: float  # how much harder or easier they choose to swim for weeks on end, without a plan
 
     @staticmethod
     def draw(rng: np.random.Generator, heat: float | None) -> Traits:
@@ -84,7 +92,7 @@ class Traits:
                       heat=float(rng.uniform(0, 5)) if heat is None else heat,
                       heat_peak=float(rng.normal(200, 12)), day_bpm=float(rng.uniform(2.0, 4.5)),
                       ground=float(rng.uniform(0.01, 0.03)), form=float(rng.uniform(0.004, 0.012)),
-                      mood_bpm=float(rng.uniform(0.5, 1.8)))
+                      mood_bpm=float(rng.uniform(0.5, 1.8)), swim_habit=float(rng.uniform(0.01, 0.04)))
 
 
 @dataclass
@@ -210,7 +218,7 @@ def _run(rng: np.random.Generator, t: Traits, ability: float, effort: str, hills
 
 
 def _ride(rng: np.random.Generator, t: Traits, ability: float, effort: str, hills: float, extra: float,
-          start: datetime, *, power: bool, bad: bool, indoor: bool) -> Activity:
+          start: datetime, *, power: bool, bad: bool, indoor: bool, reads: float) -> Activity:
     minutes = float(rng.uniform(50, 75) if indoor else {"long": rng.uniform(150, 240), "race": 60.0}.get(
         effort, rng.uniform(60, 130)))
     want = _plan(rng, effort, minutes) * 0.95
@@ -247,7 +255,7 @@ def _ride(rng: np.random.Generator, t: Traits, ability: float, effort: str, hill
     base = t.base + 18
     hr = _heart(rng, load, t, base, 162 - base, extra + (4.0 if indoor else 0.0), bad)
     altitude = 200 + np.cumsum(_fine(speed * grade, seconds)) + _fine(_wobble(rng, n, 0.6, 30), seconds)
-    shown = np.round(np.clip(_fine(watts, seconds) * math.exp(rng.normal(0, 0.012)), 0, None))
+    shown = np.round(np.clip(_fine(watts, seconds) * math.exp(reads + rng.normal(0, 0.012)), 0, None))
     return make_activity(
         sport="cycling", sub_sport="indoor_cycling" if indoor else "generic", seconds=seconds, start=start,
         power=shown if power else None, heart_rate=np.round(_fine(hr, seconds)),
@@ -307,9 +315,12 @@ def _hike(rng: np.random.Generator, t: Traits, ability: float, hills: float, ext
 
 
 def _swim(rng: np.random.Generator, ability: float, shift: float, start: datetime, *, pool_m: float,
-          rests: float, lost: float, drills: float) -> Activity:
+          rests: float, lost: float, drills: float, breast: float, named: bool,
+          set_to: float | None) -> Activity:
     """``rests``: how long the rests are against the usual; ``lost``: how often the watch loses a turn;
-    ``drills``: how many repeats are swum slowly on purpose (kickboard, technique, another stroke)."""
+    ``drills``: how many repeats are swum slowly on purpose (kickboard, technique); ``breast``: how many in
+    breaststroke. A watch guesses the stroke from the arms: mostly right for the two strokes, anything for a
+    drill (``named``: it writes its guess into the file). ``set_to``: the pool it is wrongly set to."""
     total = float(rng.uniform(700, 2400))
     effort = 0.86 * math.exp(shift + rng.normal(0, 0.028))
     lengths: list[PoolLength] = []
@@ -321,26 +332,37 @@ def _swim(rng: np.random.Generator, ability: float, shift: float, start: datetim
     shown = pool_m
     if rng.uniform() < 0.02:  # the watch was set to another pool
         shown = 50.0 if pool_m < 30 else 25.0
+    if set_to is not None:
+        shown = set_to
     owed = 0.0
     while swum < total:
         repeat = max(pool_m, float(rng.choice([usual, usual, usual / 2])))
-        slow = float(rng.uniform(1.12, 1.6)) if rng.uniform() < drills else 1.0
+        drawn = float(rng.uniform())
+        slow, really = 1.0, "freestyle"
+        if drawn < drills:
+            slow, really = float(rng.uniform(1.12, 1.6)), "drill"
+        elif drawn < drills + breast:
+            slow, really = 1.25, "breaststroke"
         for number in range(int(repeat / pool_m)):
             speed = 1.10 * math.exp(ability) * effort * (repeat / 100) ** -0.05
             speed *= math.exp(0.10 * (usual_rest / 40 - 0.6)) * (0.975 if pool_m > 30 else 1.0)
             took = slow * pool_m / speed * math.exp(rng.normal(0, 0.035)) * (0.94 if number == 0 else 1.0)
             clock += took
             swum += pool_m
+            seen = really if really != "drill" else str(rng.choice(["drill", "mixed", "freestyle"]))
+            if rng.uniform() < 0.04:
+                seen = str(rng.choice(["freestyle", "breaststroke", "backstroke", "mixed"]))
+            stroke = seen if named else None
             if rng.uniform() < bad_day:  # the turn is missed: this length and the next are one
                 owed += took
                 continue
             took, owed = took + owed, 0.0
             if rng.uniform() < bad_day / 2:  # a turn too many
                 part = took * float(rng.uniform(0.3, 0.7))
-                lengths.append(PoolLength(True, clock - took, part, part))
-                lengths.append(PoolLength(True, clock - took + part, took - part, took - part))
+                lengths.append(PoolLength(True, clock - took, part, part, stroke))
+                lengths.append(PoolLength(True, clock - took + part, took - part, took - part, stroke))
             else:
-                lengths.append(PoolLength(True, clock - took, took, took))
+                lengths.append(PoolLength(True, clock - took, took, took, stroke))
         rest = usual_rest * float(rng.uniform(0.6, 1.6)) if slow == 1.0 else usual_rest
         lengths.append(PoolLength(False, clock, rest, rest))
         clock += rest
@@ -401,6 +423,89 @@ def _uneven(seed: int, a_year: float, summer: float = 0.0) -> Curve:
 
 def _watch(at: float, reads: float, before: str, after: str) -> Callable[[float], tuple[str, float]]:
     return lambda d: (before, 0.0) if d < at else (after, reads)
+
+
+# Workouts a year of the athlete this app is made for: swims, rides, hikes and walks, runs.
+HIS_YEARS: dict[int, tuple[int, int, int, int]] = {
+    2015: (1, 29, 0, 0), 2016: (10, 6, 1, 5), 2017: (10, 4, 5, 4), 2018: (2, 8, 6, 1), 2019: (0, 3, 8, 0),
+    2020: (8, 15, 19, 1), 2021: (39, 27, 10, 1), 2022: (41, 12, 19, 0), 2023: (53, 50, 8, 0),
+    2024: (104, 11, 19, 0), 2025: (112, 6, 19, 0), 2026: (98, 26, 25, 0)}
+HIS_FIRST = datetime(2015, 1, 1, tzinfo=UTC)
+HIS_ILL = (3865, 3865 + 84)  # ``his_illness``: from 1 August 2025
+TYPED_IN = 0.21  # of his swims have no file
+
+
+def his_days(seed: int, sport: int, typed_in: float = TYPED_IN) -> tuple[set[int], set[int]]:
+    """The days of one of his sports, exactly as many a year as ``HIS_YEARS`` says, some months full and some
+    nearly empty, and none in the last month (he is ill). Swims typed in without a file come second."""
+    rng = np.random.default_rng([seed, sport, 77])
+    found: list[int] = []
+    for year, counts in HIS_YEARS.items():
+        a = (datetime(year, 1, 1, tzinfo=UTC) - HIS_FIRST).days
+        b = (datetime(year, 11, 27, tzinfo=UTC) - HIS_FIRST).days if year == max(HIS_YEARS) \
+            else (datetime(year + 1, 1, 1, tzinfo=UTC) - HIS_FIRST).days
+        busy = np.exp(rng.normal(0, 0.45, 13))[(np.arange(a, b) - a) // 30]
+        if sport in (1, 2):  # rides and hikes: more in summer
+            busy = busy * (1 + 0.7 * np.sin(2 * math.pi * (np.arange(b - a) - 105) / 365.25))
+        found += rng.choice(np.arange(a, b), min(counts[sport], b - a), replace=False,
+                            p=busy / busy.sum()).tolist()
+    if sport != 0:
+        return set(found), set()
+    typed = set(rng.choice(found, round(typed_in * len(found)), replace=False).tolist())
+    return set(found) - typed, typed
+
+
+def _on(days: set[int]) -> Curve:
+    return lambda day: 7.0 if int(day) in days else 0.0
+
+
+def _his(seed: int) -> dict[str, Life]:
+    """His rhythm (``HIS_YEARS``), twelve years of it, with one thing going on in each life."""
+    swims, rides, hikes, runs = (_on(his_days(seed, i)[0]) for i in range(4))
+    at = (datetime(2025, 2, 1, tzinfo=UTC) - HIS_FIRST).days  # when it happens: 22 months before the end
+    ill, back = HIS_ILL
+
+    def swim(ability: Curve = flat, **more: Any) -> Sport:
+        return Sport("swim", ability, more.pop("per_week", swims), **more)
+
+    def ride(ability: Curve = flat, **more: Any) -> Sport:
+        return Sport("ride", ability, more.pop("per_week", rides),
+                     **{"hills": lambda _d: 0.02, "power_share": lambda _d: 0.7, **more})
+
+    def hike(ability: Curve = flat, **more: Any) -> Sport:
+        return Sport("walk_hike", ability, more.pop("per_week", hikes), **more)
+
+    def pause(curve: Curve) -> Curve:
+        return lambda d: 0.0 if ill <= d < back and int(d) % 25 else curve(d)
+
+    def lost(size: float) -> Curve:  # down while ill, back at the old level four months after
+        return ramp([(ill, 0.0), (back, -size), (back + 120, 0.0)])
+
+    def summer(day: float) -> float:
+        return 0.04 * math.sin(2 * math.pi * (day - 105) / 365.25)
+
+    lives = [
+        ("his_flat", (swim(), ride(), hike(), Sport("run", per_week=runs)), "nothing changes"),
+        ("his_better", (swim(_shift({at: 0.06})), ride(_shift({at: 0.08})), hike(_shift({at: 0.12}))),
+         "swims +6 %, rides +8 %, hikes +13 % in early 2025"),
+        ("his_worse", (swim(_shift({at: -0.06})), ride(_shift({at: -0.08}))), "swims -6 %, rides -8 %"),
+        ("his_slowly", (swim(lambda d: 0.02 * d / 365.25), ride(lambda d: 0.02 * d / 365.25),
+                        hike(lambda d: 0.02 * d / 365.25)), "+2 % a year in all three"),
+        ("his_illness", (swim(lost(0.08), per_week=pause(swims)), ride(lost(0.08), per_week=pause(rides)),
+                         hike(lost(0.06), per_week=pause(hikes))),
+         "ill for 12 weeks in autumn 2025, 8 % lost, back after four months"),
+        ("his_to_crawl", (swim(breast=lambda d: 0.6 if d < at else 0.1),), "breaststroke, then front crawl"),
+        ("his_to_crawl_unnamed", (swim(breast=lambda d: 0.6 if d < at else 0.1, named=False),),
+         "the same, the files don't name the stroke"),
+        ("his_pool_set_wrong", (swim(pool=lambda d: 100 / 3 if at <= d < at + 120 else 25.0,
+                                     set_to=lambda d: 25.0 if at <= d < at + 120 else None),),
+         "four months in a 33 m pool, the watch at 25 m"),
+        ("his_club", (swim(effort_shift=lambda d: 0.05 if d >= at else 0.0),), "swims 5 % harder: a club"),
+        ("his_new_meter", (ride(meter=lambda d: ("m1", 0.0) if d < at else ("m2", 0.05)),),
+         "a new power meter that reads 5 % more"),
+        ("his_summer_form", (ride(summer), hike(summer)), "4 % fitter every summer"),
+    ]
+    return {name: Life(name, 11.99, sports, note=note, first=HIS_FIRST) for name, sports, note in lives}
 
 
 def _runners(seed: int) -> dict[str, Life]:
@@ -496,10 +601,12 @@ def _mixed(seed: int) -> dict[str, Life]:
 
 
 def _lives(seed: int) -> dict[str, Life]:
-    return {**_mixed(seed), **_runners(seed)}
+    return {**_his(seed), **_mixed(seed), **_runners(seed)}
 
 
-# The mix of sports, and the few workouts, this app is made for; two runners are the check.
+# The athlete this app is made for; then the same sports with few workouts a year, and two runners, as
+# a check.
+HIS: tuple[str, ...] = tuple(_his(0))
 MIXED: tuple[str, ...] = (*_mixed(0), "injury", "run_wander")
 LIVES: tuple[str, ...] = tuple(_lives(0))
 
@@ -513,14 +620,14 @@ def make_life(name: str, seed: int, settings: MarkerSettings | None = None,
     drawn = Traits.draw(rng, life.heat)
     traits = replace(drawn, heat=drawn.heat * rough, day_bpm=drawn.day_bpm * rough, form=drawn.form * rough,
                      ground=drawn.ground * rough, mood_bpm=drawn.mood_bpm * rough)
-    made = MadeLife(life)
+    made = MadeLife(life, first=life.first)
     s = settings or MarkerSettings()
     days = made.days
     for sport in life.sports:
         made.truth[sport.family] = np.asarray([sport.ability(float(d)) for d in range(days)])
         form = _wobble(rng, days, traits.form, 10)
         mood = _wobble(rng, days, traits.mood_bpm, 40)
-        habit = _wobble(rng, days, 0.015, 60) if sport.family == "swim" else np.zeros(days)
+        habit = _wobble(rng, days, traits.swim_habit, 60) if sport.family == "swim" else np.zeros(days)
         for day in range(days):
             if rng.uniform() >= sport.per_week(day) / 7:
                 continue
@@ -537,21 +644,28 @@ def make_life(name: str, seed: int, settings: MarkerSettings | None = None,
             indoor = bool(rng.uniform() < sport.indoor_share(day))
             hills = sport.hills(day) * float(rng.uniform(0.4, 1.6))
             a = level + good_day
+            meter = None
             if sport.family == "run":
                 activity = _run(rng, traits, a, effort, hills, extra, start, shift=sport.effort_shift(day),
                                 lock=bool(rng.uniform() < sport.lock_share), bad=bad, indoor=indoor)
             elif sport.family == "ride":
+                meter, more = sport.meter(day)
                 activity = _ride(rng, traits, a, effort, hills, extra, start, bad=bad, indoor=indoor,
-                                 power=indoor or bool(rng.uniform() < sport.power_share(day)))
+                                 reads=more, power=indoor or bool(rng.uniform() < sport.power_share(day)))
             elif sport.family == "swim":
                 home = sport.pool(day)
                 pool_m = home if rng.uniform() < 0.88 else (50.0 if home < 30 else 25.0)
                 activity = _swim(rng, a, sport.effort_shift(day) + float(habit[day]), start, pool_m=pool_m,
-                                 rests=sport.rests(day), lost=sport.lost_turns, drills=sport.drills)
+                                 rests=sport.rests(day), lost=sport.lost_turns, drills=sport.drills,
+                                 breast=sport.breast(day), named=sport.named, set_to=sport.set_to(day))
             else:
                 activity = _hike(rng, traits, a, hills, extra, start, bad=bad, walk=bool(rng.uniform() < 0.3))
             if watcher is not None:
                 watcher(activity)
-            made.markers.append(markers_of(activity, s, sensor=name_))
+            made.markers.append(markers_of(activity, s, sensor=name_, meter=meter))
+    if name.startswith("his_") and name in HIS:
+        made.markers += [by_hand(made.first + timedelta(days=day, hours=8), None, "swim", s)
+                         for day in sorted(his_days(seed, 0)[1])
+                         if name != "his_illness" or not HIS_ILL[0] <= day < HIS_ILL[1]]
     made.markers.sort(key=lambda m: m.start)
     return made

@@ -147,6 +147,11 @@ class RawTrack:
 # The words of a pool length's unit (the FIT profile's ``display_measure``). It only says how the watch shows
 # the pool: the length itself is always in metres (25 yd is 22.86).
 POOL_UNITS: tuple[str, ...] = ("metric", "statute", "nautical")
+# What a length can be called (``PoolLength.stroke``): the FIT profile's words. ``freestyle`` is front crawl
+# to a watch; ``drill`` is a length swum with the watch's drill mode on.
+CRAWL = "freestyle"
+SWIM_STROKES: tuple[str, ...] = (CRAWL, "backstroke", "breaststroke", "butterfly", "drill", "mixed", "im",
+                                 "im_by_round", "rimo")
 
 
 @dataclass(frozen=True, repr=False)
@@ -156,12 +161,14 @@ class PoolLength:
     The times are the file's own, each None when the file has none: ``start`` is the length's ``start_time``
     (epoch seconds, whole seconds in a real file), ``elapsed_s`` its ``total_elapsed_time`` and ``timer_s``
     its ``total_timer_time`` (milliseconds in a real file). The message's own ``timestamp`` is not kept: a
-    watch writes it some seconds after the length ended (``pool.py``). Prints no time."""
+    watch writes it some seconds after the length ended (``pool.py``). ``stroke`` is the watch's own guess
+    from the arms (FIT only; a ``SWIM_STROKES`` word); None: the file names none. Prints no time."""
 
     active: bool
     start: float | None = None
     elapsed_s: float | None = None
     timer_s: float | None = None
+    stroke: str | None = None
 
     def __repr__(self) -> str:
         return f"PoolLength(active={self.active is True})"
@@ -251,6 +258,9 @@ class Activity:
     # What measured the heart rate, as the file says it (``readers.fit.hr_sensor``): ``strap`` or ``wrist``.
     # None: GPX, TCX, and a FIT file that doesn't say.
     hr_sensor: str | None = None
+    # Which power meter or trainer was connected (``readers.fit.power_meter``): an opaque word. None: none, or
+    # the file doesn't name it.
+    power_meter: str | None = None
 
     def __repr__(self) -> str:  # never a value, a time, an offset or the device: the positions are among them
         streams, track = self.streams, self.track

@@ -23,6 +23,7 @@ Traps found while building it (Garmin SDK 21.221):
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,7 +33,7 @@ from garmin_fit_sdk import CrcCalculator, Decoder, Stream
 
 from trailden_engine.days import offset_min_from_seconds
 from trailden_engine.errors import EngineError, ErrorCode, Stage
-from trailden_engine.model import POOL_UNITS, DeviceTotals, PauseSource, PoolLength
+from trailden_engine.model import POOL_UNITS, SWIM_STROKES, DeviceTotals, PauseSource, PoolLength
 from trailden_engine.readers.common import ReaderOutput, SampleBuffer, TimerEventKind, epoch, number
 from trailden_engine.sports import family
 
@@ -201,24 +202,26 @@ def read_fit_messages(messages: dict[str, list[dict[str, Any]]]) -> ReaderOutput
         session_count=len(sessions),
         watch_resting_hr=watch_resting_hr(messages.get("user_profile_mesgs") or []),
         hr_sensor=hr_sensor(messages.get("device_info_mesgs") or []),
+        power_meter=power_meter(messages.get("device_info_mesgs") or []),
     )
 
 
 def pool_lengths(lengths: Iterable[Mapping[str, Any]]) -> tuple[PoolLength, ...]:
-    """The ``length`` messages of a pool swim, in file order: each one's type and its own times, a time the
-    message lacks as None. A message that is neither active nor idle is left out. Never raises on odd
-    values."""
+    """The ``length`` messages of a pool swim, in file order: each one's type, its own times and, for a length
+    swum, the stroke the watch names; what the message lacks is None. A message that is neither active nor
+    idle is left out. Never raises on odd values."""
     found: list[PoolLength] = []
     for length in lengths:
         kind = length.get("length_type")
         if kind not in (LENGTH_ACTIVE, LENGTH_IDLE):
             continue
-        start = length.get("start_time")
+        start, stroke = length.get("start_time"), length.get("swim_stroke")
         found.append(PoolLength(
             active=kind == LENGTH_ACTIVE,
             start=epoch(start) if isinstance(start, datetime) else None,
             elapsed_s=_duration(length.get("total_elapsed_time")),
-            timer_s=_duration(length.get("total_timer_time"))))
+            timer_s=_duration(length.get("total_timer_time")),
+            stroke=stroke if kind == LENGTH_ACTIVE and stroke in SWIM_STROKES else None))
     return tuple(found)
 
 
@@ -322,6 +325,32 @@ def hr_sensor(devices: Iterable[Mapping[str, Any]]) -> str | None:
         elif _text(device.get("local_device_type")) == "whr":
             kinds.add(HR_WRIST)
     return HR_STRAP if HR_STRAP in kinds else HR_WRIST if HR_WRIST in kinds else None
+
+
+_POWER_DEVICES = {"bike_power", "fitness_equipment", "bike_trainer"}
+
+
+def power_meter(devices: Iterable[Mapping[str, Any]]) -> str | None:
+    """Which power meter or trainer was connected by radio, from the ``device_info`` messages: an opaque word
+    of 16 letters, the same for the same device in every file. None: none was, or the file doesn't name it.
+    Several (pedals and a trainer) make one word together, as nothing says which of them the watts are from.
+    The word is a hash: no name and no number can be read back."""
+    known: dict[str, dict[str, str]] = {}  # by the device's place in the file: a later message may say less
+    for device in devices:
+        radio = {_text(device.get("antplus_device_type")), _text(device.get("ble_device_type"))}
+        if not radio & _POWER_DEVICES:
+            continue
+        told = known.setdefault(str(device.get("device_index")), {})
+        for name in ("manufacturer", "product", "serial_number", "ant_device_number"):
+            value = _text(device.get(name))
+            if value is not None:
+                told.setdefault(name, value)
+    words = {"|".join(told.get(name, "") for name in ("manufacturer", "product", "serial_number",
+                                                      "ant_device_number"))
+             for told in known.values() if {"serial_number", "ant_device_number"} & set(told)}
+    if not words:
+        return None
+    return hashlib.sha256("\n".join(sorted(words)).encode()).hexdigest()[:16]
 
 
 def _first_number(message: Mapping[str, Any], *names: str) -> float | None:

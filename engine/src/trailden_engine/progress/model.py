@@ -55,7 +55,6 @@ from trailden_engine.progress.settings import (
     RIDE_POWER_HR,
     RUN_HR,
     SWIM_PACE,
-    UNTOLD,
 )
 
 YEAR = 365.25
@@ -103,11 +102,12 @@ def _kinds() -> dict[str, KindNumbers]:
         RIDE_CLIMB_HR: KindNumbers(-3.28, {"effort": effort, "hills": (0.0, 1.0), "late": late}, 0.05, 0.035),
         HIKE_CLIMB_HR: KindNumbers(
             -2.48, {"effort": effort, "hills": (0.0, 0.7), "late": (-0.005, 0.006)}, 0.05, 0.035),
-        # The "sensor" of a swim is the pool: each pool length has an offset of its own.
+        # A swim has no heart rate, so how hard someone chooses to swim is in the pace: a plan, company, a
+        # tired month move it by some percent for weeks. Hence twice the habit of the others. No sensor is
+        # involved; a wrongly set pool is met before the model reads the swims (``pools.py``).
         SWIM_PACE: KindNumbers(
-            0.0, {"repeat": (-0.05, 0.03), "rest": (0.08, 0.10), "long": (-0.02, 0.02),
-                  "pool": (-0.04, 0.04)},
-            0.03, 0.01, habit=0.018, unsaid=False),
+            0.0, {"repeat": (-0.05, 0.03), "rest": (0.08, 0.10), "long": (-0.02, 0.02)},
+            0.03, 0.01, habit=0.03, unsaid=False),
     }
 
 
@@ -124,8 +124,9 @@ class ModelSettings:
     habit_days: float = 45.0
     second_wave: float = 0.35  # the season's half-year wave, against the yearly one
     step_size: float = 0.045  # an unsaid change of sensor: about this large ...
-    steps_told: float = 0.04  # ... and this often a year where the files name the watch and the sensor
-    steps_untold: float = 2.5  # ... or don't
+    steps_told: float = 0.04  # ... and this often a year where the files name the watch and the sensor,
+    steps_meter: float = 0.3  # ... don't name the power meter (one is bought, or serviced, every few years),
+    steps_untold: float = 2.5  # ... or don't name what measured the heart (a strap today, the wrist tomorrow)
     step_gap_days: float = 21.0  # after a break longer than this a step may be real
     step_side: int = 6  # workouts needed on both sides
     season_doubt: float = 0.5  # half of a yearly wave may be real: see ``Fit.change``
@@ -139,7 +140,7 @@ class ModelSettings:
         expect(all(is_number(v) and v >= 0 for v in single) and is_whole(self.step_side)
                and self.step_side >= 1
                and min(self.slow_days, self.level_days, self.wobble_days, self.habit_days, self.step_size,
-                       self.steps_told, self.steps_untold, self.wild, self.tail) > 0
+                       self.steps_told, self.steps_meter, self.steps_untold, self.wild, self.tail) > 0
                and isinstance(self.level_sizes, tuple) and self.level_sizes
                and all(is_number(v) and v > 0 for v in self.level_sizes)
                and isinstance(self.kinds, dict) and set(self.kinds) == set(KINDS)
@@ -183,7 +184,7 @@ class Seen:
     noise: FloatArray
     conditions: dict[str, FloatArray]
     sensor: FloatArray  # a number per sensor
-    told: Any  # whether the file names the watch and what measured the heart rate
+    often: FloatArray  # how often a year a sensor may have changed without the file telling
 
 
 @dataclass(frozen=True, repr=False)
@@ -195,6 +196,9 @@ class Change:
     season: float  # the share of the spread (as variance) that is doubt about the season
     step: float  # how likely a sudden step between the two days is a sensor the files don't tell of
     pull: FloatArray  # how much each workout's value counts for ``mean`` (its weight, with a sign)
+    # Of a real change that comes evenly between the two days, the share that ``mean`` shows: the model leans
+    # towards "no change", the more so the fewer workouts there are and the shorter the time is.
+    told: float = 1.0
 
 
 class Fit:
@@ -355,8 +359,10 @@ class Fit:
             near_now, near_then = np.exp(-np.abs(a) / 30.0), np.exp(-np.abs(b) / 30.0)
             gap = float(f @ near_now / max(near_now.sum(), 1e-9) - f @ near_then / max(near_then.sum(), 1e-9))
             var += (s.effort_doubt * gap) ** 2
+        pull = np.sum(pulls, axis=0)
+        evenly = np.clip((day - then) / (now - then), 0.0, 1.0) if now != then else np.zeros(n)
         return Change(mean, math.sqrt(var), float(np.dot(weight, seasons)) / var,
-                      float(np.dot(weight, steps)), np.sum(pulls, axis=0))
+                      float(np.dot(weight, steps)), pull, min(max(float(pull @ evenly), 0.0), 1.0))
 
     def _candidates(self, n: int) -> Any:
         side = self.s.step_side
@@ -375,7 +381,7 @@ class Fit:
         ahead, fits, size = self._step(h)
         b, c = fits[n - 1, at], size[n - 1, at] + 1.0 / s.step_size**2
         years = max(float(self.seen.day[n - 1] - self.seen.day[0]) / YEAR, 0.5)
-        often = np.where(self.seen.told[at] & self.seen.told[at - 1], s.steps_told, s.steps_untold)
+        often = np.maximum(self.seen.often[at], self.seen.often[at - 1])
         log_odds = 0.5 * b**2 / c - 0.5 * np.log(s.step_size**2 * c) + np.log(often * years / at.shape[0])
         top = max(float(log_odds.max()), 0.0)
         odds = np.exp(log_odds - top)
@@ -389,11 +395,12 @@ class Fit:
 
 
 def seen_of(days: Sequence[float], values: Sequence[float], noise: Sequence[float],
-            conditions: Sequence[dict[str, float]], sensors: Sequence[str], numbers: KindNumbers) -> Seen:
+            conditions: Sequence[dict[str, float]], sensors: Sequence[str], often: Sequence[float],
+            numbers: KindNumbers) -> Seen:
     names: dict[str, int] = {}
     return Seen(np.asarray(days, dtype=np.float64), np.asarray(values, dtype=np.float64),
                 np.asarray(noise, dtype=np.float64),
                 {name: np.asarray([c.get(name, 0.0) for c in conditions], dtype=np.float64)
                  for name in numbers.conditions},
                 np.asarray([names.setdefault(w, len(names)) for w in sensors], dtype=np.float64),
-                np.asarray([not w.endswith(UNTOLD) for w in sensors], dtype=bool))
+                np.asarray(often, dtype=np.float64))

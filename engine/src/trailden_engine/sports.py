@@ -29,5 +29,14 @@ def family(sport: str | None, sub_sport: str | None) -> str:
     return _FAMILY.get(sport, "other")
 
 
+# An electric bike: the motor does part of the work, so its speed uphill says nothing about the rider. FIT
+# words (Garmin profile); a ride the file calls plain cycling can't be told.
+_E_BIKE_SUB = {"e_bike_fitness", "e_bike_mountain", "e_bike_enduro"}
+
+
+def is_e_bike(sport: str | None, sub_sport: str | None) -> bool:
+    return sport == "e_biking" or sub_sport in _E_BIKE_SUB
+
+
 def is_indoor(sub_sport: str | None, has_gps: bool) -> bool:
     return sub_sport in _INDOOR_SUB or not has_gps

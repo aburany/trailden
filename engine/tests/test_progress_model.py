@@ -9,30 +9,48 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from progress_helpers import A_WATCH, B_WATCH, FIRST, history, marked, on
+from progress_helpers import A_METER, A_WATCH, B_METER, B_WATCH, FIRST, history, marked, on
 
 from trailden_engine.errors import EngineError, Stage
 from trailden_engine.progress.answer import (
+    AGAINST_3,
+    AGAINST_5,
     AGAINST_90,
     AGAINST_YEAR,
+    FOLLOWED,
+    REASON_CODES,
     WHY_NOT,
     AnswerSettings,
     Comparison,
+    LevelPoint,
     Reason,
     SportAnswer,
     follow,
     reason_en,
+    too_few_en,
+    verdict_en,
     why_not_en,
 )
-from trailden_engine.progress.markers import ActivityMarkers
+from trailden_engine.progress.markers import ActivityMarkers, by_hand
 from trailden_engine.progress.model import Fit, ModelSettings, seen_of
-from trailden_engine.progress.settings import HIKE_CLIMB_HR, RIDE_CLIMB_HR, RIDE_POWER_HR, RUN_HR, SWIM_PACE
+from trailden_engine.progress.pools import ALONE, settings_seen
+from trailden_engine.progress.settings import (
+    HIKE_CLIMB_HR,
+    RIDE_CLIMB_HR,
+    RIDE_POWER_HR,
+    RUN_HR,
+    SWIM_PACE,
+)
 
 EVERY_4 = [float(d) for d in range(0, 800, 4)]
 
 
 def flat(_day: float) -> float:
     return 0.0
+
+
+def ramp(at: float, size: float, days: float):  # type: ignore[no-untyped-def]
+    return lambda day: size * min(max((day - at) / days, 0.0), 1.0)
 
 
 def step(at: float, size: float):  # type: ignore[no-untyped-def]
@@ -85,33 +103,77 @@ def test_without_scatter_the_model_finds_the_level_itself() -> None:
 
 def test_nothing_is_said_without_enough_workouts_on_both_sides() -> None:
     assert ask([], 100).why_not == "no_markers"
-    few_now = ask(history(flat, [*np.arange(0.0, 680, 4), 760.0, 770.0]), 780)
+    few_now = ask(history(flat, [*np.arange(0.0, 660, 4), 760.0, 770.0]), 780)
     assert (few_now.verdict, few_now.why_not, few_now.change) == ("cant_say", "few_now", None)
     few_then = ask(history(flat, np.arange(600.0, 780, 4).tolist()), 780)
     assert (few_then.verdict, few_then.why_not) == ("cant_say", "few_then")
 
 
-def test_a_swim_is_never_called_worse() -> None:
-    slower = history(step(560, math.log(0.80)), EVERY_4, kind=SWIM_PACE, scatter=0.005)
-    found = ask(slower, 780, family="swim")
-    assert found.change is not None
-    assert found.change < -5
-    assert (found.verdict, found.why_not) == ("cant_say", "slower_or_easier")
-    faster = history(step(560, math.log(1.25)), EVERY_4, kind=SWIM_PACE, scatter=0.005)
-    assert ask(faster, 780, family="swim").verdict == "better"
+def test_a_swim_is_faster_or_slower_never_better_or_worse() -> None:
+    for size, word in ((1.25, "faster"), (0.80, "slower")):
+        found = ask(history(ramp(500, math.log(size), 200), EVERY_4, kind=SWIM_PACE, scatter=0.005), 780,
+                    family="swim")
+        assert found.verdict == word
+        assert verdict_en(found) == f"{word.capitalize()} than a year ago."
 
 
-def test_another_pool_is_no_progress_and_says_so() -> None:
-    """From a 25 m to a 50 m pool, where he swims 6 % slower: fewer turns. The pool gets the blame."""
-    rng = np.random.default_rng(5)
-    markers = [marked(d, (-0.06 if d >= 500 else 0.0) + float(rng.normal(0, 0.02)), kind=SWIM_PACE,
-                      pool=50.0 if d >= 500 else 25.0) for d in EVERY_4]
+def test_a_word_waits_until_it_has_held_for_four_weeks() -> None:
+    markers = history(ramp(500, 0.10, 100), EVERY_4)
+    followed = follow(markers)
+    at_once = follow(markers, AnswerSettings(hold_days=0.0))
+    first = next(d for d in range(500, 770, 2)
+                 if at_once.compare("run", on(d), AGAINST_YEAR).verdict == "better")
+    new = followed.compare("run", on(first), AGAINST_YEAR)
+    assert (new.verdict, new.why_not) == ("cant_say", "just_now")
+    assert followed.compare("run", on(first + 28), AGAINST_YEAR).verdict == "better"
+
+
+def test_same_needs_a_range_that_rules_a_real_change_out() -> None:
+    """The same flat life: with little scatter it is "about the same", with much it is "can't say"."""
+    calm = ask(history(flat, EVERY_4, scatter=0.02), 780)
+    rough = ask(history(flat, EVERY_4[::4], scatter=0.12), 780)
+    assert calm.verdict == "same"
+    assert (rough.verdict, rough.why_not) == ("cant_say", "wide")
+
+
+def test_swims_of_another_pool_length_are_not_compared() -> None:
+    """From a 25 m to a 50 m pool: no number at all until there are two winters in the new one."""
+    markers = [marked(d, 0.0, kind=SWIM_PACE, pool=50.0 if d >= 500 else 25.0) for d in EVERY_4]
     found = ask(markers, 780, family="swim")
-    assert found.verdict in {"same", "cant_say"}
-    assert found.change == pytest.approx(0.0, abs=1.5)
-    assert any(r.code == "pool" for r in found.reasons)
-    back = [m for m in markers if m.start < on(500)]
-    assert width(found) > 1.1 * width(ask(back, 480, family="swim"))
+    assert (found.verdict, found.why_not, found.change) == ("cant_say", "other_pool", None)
+    assert ask(markers, 480, family="swim").verdict == "same"
+
+
+def test_a_change_from_breaststroke_to_front_crawl_is_not_faster() -> None:
+    """25 % faster because it is another stroke. While both are swum, the one swum most is followed."""
+    markers = [marked(d, 0.0 if d >= 500 else -0.25, kind=SWIM_PACE,
+                      stroke="freestyle" if d >= 500 else "breaststroke") for d in EVERY_4]
+    found = ask(markers, 780, family="swim")
+    assert (found.verdict, found.why_not, found.change) == ("cant_say", "other_stroke", None)
+
+
+def test_swims_whose_files_name_no_stroke_get_a_line_but_no_word() -> None:
+    markers = history(ramp(500, 0.25, 200), EVERY_4, kind=SWIM_PACE, scatter=0.005, stroke="?")
+    answer = follow(markers).answer("swim", on(780))
+    assert answer.level is not None
+    year = answer.comparisons[0]
+    assert year.change is not None
+    assert year.change > 10
+    assert (year.verdict, year.why_not) == ("cant_say", "stroke_untold")
+    assert "stroke_not_named" in [n.code for n in answer.notes]
+
+
+def test_a_watch_set_to_the_wrong_pool_makes_no_slower_swimmer() -> None:
+    """A 33 m pool with the watch at 25 m from day 600: every swim 29 % too slow."""
+    rng = np.random.default_rng(5)
+    markers = [marked(d, (-math.log(4 / 3) if 600 <= d < 690 else 0.0) + float(rng.normal(0, 0.02)),
+                      kind=SWIM_PACE) for d in EVERY_4]
+    answer = follow(markers).answer("swim", on(780))
+    year = answer.comparisons[0]
+    assert year.verdict == "same"
+    assert year.change == pytest.approx(0.0, abs=2.0)
+    note = next(n for n in answer.notes if n.code == "pool_set")
+    assert note.values == {"swims": 23.0}  # days 600 to 688
 
 
 def test_more_rest_at_the_wall_is_taken_out_and_said() -> None:
@@ -130,10 +192,66 @@ def test_more_rest_at_the_wall_is_taken_out_and_said() -> None:
 def test_twelve_runs_in_ten_years_are_simply_too_few() -> None:
     days = [30.0, 400, 420, 800, 1300, 1310, 1800, 2200, 2700, 3000, 3300, 3600]
     answer = follow(history(flat, days)).answer("run", on(3650))
-    assert [c.verdict for c in answer.comparisons] == ["cant_say", "cant_say"]
-    assert [why_not_en(str(c.why_not)) for c in answer.comparisons] == [
-        "Too few comparable workouts lately. It takes three."] * 2
-    assert all(c.change is None for c in answer.comparisons)
+    assert (answer.level, answer.comparisons, answer.notes) == (None, (), ())
+    assert too_few_en("run") == \
+        "Too few runs to follow. It takes twelve that can be compared, three of them within 90 days."
+
+
+def test_four_swims_in_a_row_make_a_wrong_setting_and_one_alone_a_slip() -> None:
+    off = -math.log(4 / 3)
+
+    def seen(values: list[float], apart: float = 3.0) -> list[int]:
+        return settings_seen(values, [apart * i for i in range(len(values))])
+    calm = [0.0, 0.01, -0.01, 0.02, 0.0]
+    there_and_back = [*calm, off, off + 0.05, off - 0.05, off, 0.0, 0.01, 0.02, 0.0]
+    assert seen(there_and_back) == [0] * 5 + [-3] * 4 + [0] * 4
+    assert seen([*calm, off, off, off]) == [0] * 5 + [ALONE] * 3  # not sure yet: left out for now
+    assert seen([*calm, off, 0.0, 0.01]) == [0] * 5 + [ALONE, 0, 0]
+    # A slow change of any size, a hard month (8 %) and yards for metres (9 %) are not taken for one.
+    assert set(seen([0.01 * i for i in range(40)])) == {0}
+    assert set(seen([*calm, *[-0.08, -0.09] * 5])) == {0}
+    # Nor is 25 % slower after half a year without a swim: that can be true.
+    assert settings_seen([*calm, *[off] * 6], [*range(5), *range(200, 206)]) == [0] * 11
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_what_scatters_like_a_swimmer_is_not_taken_for_another_pool(seed: int) -> None:
+    """300 swims with 7 % of scatter from one to the next and a mood that comes and goes over weeks."""
+    rng = np.random.default_rng(seed)
+    mood = np.convolve(rng.normal(0, 0.03, 320), np.exp(-np.arange(20) / 7.0) / 1.9, "valid")[:300]
+    seen = settings_seen((mood + rng.normal(0, 0.07, 300)).tolist(), [3.0 * i for i in range(300)])
+    assert set(seen) <= {0, ALONE}
+    assert seen.count(ALONE) <= 9
+
+
+def test_soon_after_a_change_of_pool_the_new_swims_are_followed_and_the_old_ones_explained() -> None:
+    markers = [marked(d, 0.0, kind=SWIM_PACE, pool=50.0 if d >= 600 else 25.0) for d in EVERY_4]
+    early = follow(markers).answer("swim", on(640))  # ten swims in the new pool: too few for a level
+    late = follow(markers).answer("swim", on(790))
+    assert early.level is not None
+    assert late.level is not None
+    assert (early.level.group, late.level.group) == ("25.00|freestyle", "50.00|freestyle")
+    assert len(late.level.points) == 1  # today only: nothing older in this pool
+    assert late.comparisons[0].why_not == "other_pool"
+
+
+def test_another_pool_setting_with_the_same_time_for_a_length_is_told() -> None:
+    """The setting went from 25 m to 50 m, and a length still takes 25 s: one of the two is wrong."""
+    def notes(speed_after: float) -> list[str]:
+        markers = [marked(d, math.log(speed_after) if d >= 600 else 0.0, kind=SWIM_PACE,
+                          pool=50.0 if d >= 600 else 25.0) for d in EVERY_4]
+        return [n.code for n in follow(markers).answer("swim", on(790)).notes]
+    assert "same_time" in notes(2.0)
+    assert notes(0.95) == ["pace_only"]
+
+
+def test_a_likely_jump_is_told_next_to_the_level() -> None:
+    def notes(size: float) -> list[str]:
+        markers = history(step(560, size), EVERY_4, kind=RIDE_POWER_HR, meter="?")
+        return [n.code for n in follow(markers).answer("ride", on(780)).notes]
+    assert "jump" in notes(0.10)
+    assert "jump" not in notes(0.0)
+    assert "meter" in notes(0.0)  # that the files name no power meter is told either way
 
 
 # ---------------------------------------------------------------- honest width
@@ -141,14 +259,13 @@ def test_twelve_runs_in_ten_years_are_simply_too_few() -> None:
 
 def test_a_gap_widens_the_range_and_makes_no_decline() -> None:
     before = [d for d in EVERY_4 if d < 560]
-    markers = history(flat, before)
-    followed = follow(markers)
-    days = [on(d) for d in (560, 620, 700, 800, 1000)]
-    from_there = [followed.line("run", day, [on(500)])[0] for day in days]
-    widths = [high - low for _, low, high in from_there]
+    followed = follow(history(flat, before))
+    from_there = [followed.line("run", on(d), [on(400)])[0] for d in (560, 620, 700, 800, 900)]
+    widths = [p.high - p.low for p in from_there if p.high is not None and p.low is not None]
+    assert len(widths) == 5
     assert widths == sorted(widths)
-    assert widths[-1] > 1.5 * widths[0]
-    assert all(abs(middle) < 2.0 for middle, _, _ in from_there)
+    assert widths[-1] > 1.3 * widths[0]
+    assert all(p.change is not None and abs(p.change) < 2.0 for p in from_there)
 
 
 def test_a_new_named_watch_that_reads_differently_is_no_progress() -> None:
@@ -161,12 +278,26 @@ def test_a_new_named_watch_that_reads_differently_is_no_progress() -> None:
     assert width(told) > 1.2 * width(alone)
 
 
-def test_a_jump_from_one_day_to_the_next_counts_less_when_the_files_name_no_sensor() -> None:
+def test_a_jump_gets_no_word_when_the_files_name_no_sensor() -> None:
     named = ask(history(step(560, 0.05), EVERY_4), 780)
     unnamed = ask(history(step(560, 0.05), EVERY_4, sensor=lambda _d: "c" * 16 + "?"), 780)
     assert named.verdict == "better"
-    assert unnamed.verdict == "cant_say"
-    assert width(unnamed) > 1.2 * width(named)
+    assert (unnamed.verdict, unnamed.why_not) == ("cant_say", "wide_step")
+
+
+def test_a_new_power_meter_is_no_progress() -> None:
+    """The new one reads 5 % more. Named: the range is wide enough for it. Not named: the jump is met."""
+    def rides(first: str, second: str) -> list[ActivityMarkers]:
+        rng = np.random.default_rng(4)
+        return [marked(d, 1.04 + (0.05 if d >= 560 else 0.0) + float(rng.normal(0, 0.02)), kind=RIDE_POWER_HR,
+                       meter=second if d >= 560 else first) for d in EVERY_4]
+    told = ask(rides(A_METER, B_METER), 780, family="ride")
+    assert (told.verdict, told.why_not) == ("cant_say", "wide_sensor")
+    assert "sensor" in [r.code for r in told.reasons]
+    untold = ask(rides("?", "?"), 780, family="ride")
+    assert (untold.verdict, untold.why_not) == ("cant_say", "wide_step")
+    # The one thing it can't see: the files name one meter and it was replaced by one that says the same.
+    assert ask(rides(A_METER, A_METER), 780, family="ride").verdict == "better"
 
 
 def test_harder_running_is_taken_out_by_his_own_history() -> None:
@@ -209,7 +340,8 @@ def _same(one: Comparison, two: Comparison) -> bool:
     numbers = ("change", "low", "high")
     return ([a[k] for k in ("verdict", "why_not", "sessions_now", "sessions_then")]
             == [b[k] for k in ("verdict", "why_not", "sessions_now", "sessions_then")]
-            and all(a[k] == pytest.approx(b[k], rel=1e-7, abs=1e-7) for k in numbers)
+            and all(a[k] == (b[k] if b[k] is None else pytest.approx(b[k], rel=1e-7, abs=1e-7))
+                    for k in numbers)
             and [r["code"] for r in a["reasons"]] == [r["code"] for r in b["reasons"]])
 
 
@@ -224,6 +356,18 @@ def test_later_workouts_change_no_earlier_answer(day: float) -> None:
         alone = ask(past, day, against)
         assert _same(alone, ask(whole, day, against))
         assert _same(alone, ask(wilder, day, against))
+
+
+@pytest.mark.parametrize("day", [585, 602, 606, 610, 613, 700, 706, 713, 760])
+def test_later_swims_change_no_earlier_answer_around_a_wrongly_set_pool(day: float) -> None:
+    rng = np.random.default_rng(5)
+    whole = [marked(d, (-math.log(4 / 3) if 600 <= d < 700 else 0.0) + float(rng.normal(0, 0.05)),
+                    kind=SWIM_PACE) for d in EVERY_4]
+    past = [m for m in whole if m.start < on(day)]
+    alone, later = (follow(m).answer("swim", on(day)) for m in (past, whole))
+    assert [n.values for n in alone.notes] == [n.values for n in later.notes]
+    for one, two in zip(alone.comparisons, later.comparisons, strict=True):
+        assert _same(one, two)
 
 
 def test_a_workout_that_starts_at_the_very_moment_is_not_read() -> None:
@@ -248,24 +392,172 @@ def test_the_order_the_markers_come_in_does_not_matter() -> None:
     assert _same(ask(markers, 780), ask(markers[::-1], 780))
 
 
-# ---------------------------------------------------------------- more than one marker of a sport
+# ---------------------------------------------------------------- one marker leads
 
 
-def test_a_sport_leans_on_the_marker_that_scatters_less() -> None:
-    good = history(flat, EVERY_4, kind=RIDE_POWER_HR, scatter=0.015)
-    poor = history(flat, [d + 1 for d in EVERY_4[::3]], kind=RIDE_CLIMB_HR, scatter=0.09, seed=2)
-    found = ask([*good, *poor], 780, family="ride")
-    assert set(found.shares) == {RIDE_POWER_HR, RIDE_CLIMB_HR}
-    assert found.shares[RIDE_POWER_HR] > 0.6
-    assert sum(found.shares.values()) == pytest.approx(1.0)
+def test_a_sport_is_followed_by_one_kind_and_the_one_without_words_counts_half() -> None:
+    power = history(ramp(500, 0.12, 200), EVERY_4[::2], kind=RIDE_POWER_HR)
+    climbs = history(flat, [d + 1 for d in EVERY_4[::2]], kind=RIDE_CLIMB_HR, seed=2)
+    found = ask([*power, *climbs], 780, family="ride")
+    assert (found.kind, found.verdict) == (RIDE_POWER_HR, "better")
+    # Three times as many climbs as rides with power: then the climbs lead, and there is no word.
+    many = history(flat, [d + 0.5 * i for d in EVERY_4 for i in range(2)], kind=RIDE_CLIMB_HR, seed=2)
+    answer = follow([*power, *many]).answer("ride", on(780))
+    assert answer.level is not None
+    assert answer.level.kind == RIDE_CLIMB_HR
+    assert answer.comparisons == ()
 
 
-def test_two_markers_that_disagree_make_the_range_wider() -> None:
-    power = history(step(560, 0.10), EVERY_4, kind=RIDE_POWER_HR)
-    agree = history(step(560, 0.10), [d + 1 for d in EVERY_4], kind=RIDE_CLIMB_HR, seed=2)
-    differ = history(step(560, -0.10), [d + 1 for d in EVERY_4], kind=RIDE_CLIMB_HR, seed=2)
-    assert width(ask([*power, *differ], 780, family="ride")) > 1.5 * width(
-        ask([*power, *agree], 780, family="ride"))
+@pytest.mark.parametrize(("kind", "family", "note"), [(RIDE_CLIMB_HR, "ride", "climbs"),
+                                                      (HIKE_CLIMB_HR, "walk_hike", "hikes")])
+def test_climbs_and_hikes_get_the_level_and_never_a_word(kind: str, family: str, note: str) -> None:
+    followed = follow(history(ramp(500, 0.30, 200), EVERY_4, kind=kind))
+    answer = followed.answer(family, on(780))
+    assert answer.comparisons == ()
+    assert answer.level is not None
+    assert answer.level.points[0].change is not None
+    assert answer.level.points[0].change < -10  # a year ago he was that much lower
+    assert [n.code for n in answer.notes] == [note]
+    asked = followed.compare(family, on(780), AGAINST_YEAR)
+    assert (asked.verdict, asked.why_not) == ("cant_say", "line_only")
+
+
+# ---------------------------------------------------------------- the level over the years
+
+
+def test_the_level_over_the_years_has_a_point_for_each_year_back() -> None:
+    days = [float(d) for d in range(0, 1500, 7)]
+    level = follow(history(lambda d: 0.04 * d / 365.25, days, scatter=0.015)).years("run", on(1500))
+    assert level is not None
+    assert [round((level.now - p.day).days / 365.25) for p in level.points] == [4, 3, 2, 1, 0]
+    assert level.points[-1] == LevelPoint(level.now, 0.0, 0.0, 0.0, 13)
+    for point, back in zip(level.points, (4, 3, 2, 1), strict=False):
+        real = 100 * math.expm1(-0.04 * back)
+        assert point.low is not None
+        assert point.high is not None
+        assert point.low <= real <= point.high
+    changes = [p.change for p in level.points if p.change is not None]
+    assert changes == sorted(changes)
+
+
+def test_a_year_with_too_few_workouts_is_a_gap_in_the_line() -> None:
+    days = [float(d) for d in range(0, 1500, 7) if not 650 < d < 900]
+    level = follow(history(flat, days)).years("run", on(1500))
+    assert level is not None
+    assert [p.change is None for p in level.points] == [False, False, True, False, False]
+
+
+def test_the_level_stands_at_the_last_workouts_when_there_are_none_lately() -> None:
+    followed = follow(history(flat, EVERY_4))  # the last one on day 796
+    level = followed.years("run", on(1000))
+    assert level is not None
+    assert level.now.date() == on(796).date()
+    assert followed.years("run", on(796 + 370)) is None  # and after a year there is nothing to show
+    assert followed.compare("run", on(1000), AGAINST_YEAR).why_not == "few_now"
+    # One run since: still a year after the last three that make a level.
+    one_more = follow(history(flat, [*EVERY_4, 1100.0]))
+    assert one_more.years("run", on(1150)) is not None
+    assert one_more.years("run", on(1170)) is None
+
+
+def test_five_years_ago_is_only_asked_when_there_is_something() -> None:
+    days = [float(d) for d in range(0, 2100, 7)]
+    asked = [c.against for c in follow(history(flat, days)).answer("run", on(2100)).comparisons]
+    assert asked == [AGAINST_YEAR, AGAINST_3, AGAINST_5]
+    asked = [c.against for c in follow(history(flat, EVERY_4)).answer("run", on(780)).comparisons]
+    assert asked == [AGAINST_YEAR, AGAINST_3]
+    unnamed = history(flat, days, sensor=lambda _d: "c" * 16 + "?")
+    asked = [c.against for c in follow(unnamed).answer("run", on(2100)).comparisons]
+    assert asked == [AGAINST_YEAR, AGAINST_3]
+
+
+# ---------------------------------------------------------------- 90 days: only where it can be seen
+
+
+def test_ninety_days_is_asked_only_where_a_real_change_would_be_seen() -> None:
+    """Calm runs, two a day: asked. Once in eight days and with more scatter: not. For
+    swims at three a week it can't be: how hard someone swims comes and goes over the same weeks."""
+    often = [0.5 * i for i in range(1600)]
+    calm = follow(history(flat, often, scatter=0.02))
+    seldom = follow(history(flat, EVERY_4[::2], scatter=0.05))
+    assert calm.chance("run", on(790), AGAINST_90) > 1 / 3 > seldom.chance("run", on(790), AGAINST_90)
+    assert calm.answer("run", on(790)).comparisons[0].against == AGAINST_90
+    assert seldom.answer("run", on(790)).comparisons[0].against == AGAINST_YEAR
+    swims = follow(history(flat, [7 / 3 * i for i in range(340)], kind=SWIM_PACE))
+    assert swims.chance("swim", on(790), AGAINST_90) < 0.15
+    assert AGAINST_90 not in [c.against for c in swims.answer("swim", on(790)).comparisons]
+
+
+def test_the_chance_of_a_word_is_what_repeated_histories_show() -> None:
+    """A real 6 % within the year, many times over: about as often as foretold it gets its word."""
+    days = [float(d) for d in range(0, 790, 9)]
+    s = AnswerSettings(hold_days=0.0)
+    told = follow(history(flat, days, scatter=0.03), s).chance("run", on(790), AGAINST_YEAR)
+    seen = [ask(history(ramp(425, 0.06, 365), days, scatter=0.03, seed=i), 790, settings=s).verdict
+            for i in range(40)]
+    assert 0.2 < told < 0.95
+    assert seen.count("better") / 40 == pytest.approx(told, abs=0.25)
+
+
+# ---------------------------------------------------------------- breaks
+
+
+def ill(day: float) -> bool:
+    return 600 <= day < 690
+
+
+def test_after_a_break_there_is_no_word_and_a_plain_sentence() -> None:
+    """Three months off, 10 % lost, back at the old level four months later: never "worse" meanwhile."""
+    def lost(day: float) -> float:
+        return -0.10 * min(max((day - 600) / 90, 0.0), 1.0) + 0.10 * min(max((day - 690) / 120, 0.0), 1.0)
+    followed = follow(history(lost, [float(d) for d in range(0, 1300, 3) if not ill(d)]))
+    codes = {}
+    for day in range(700, 1300, 10):
+        answer = followed.answer("run", on(day))
+        codes[day] = [n.code for n in answer.notes]
+        assert all(c.verdict != "worse" for c in answer.comparisons)
+        if day <= 770:
+            assert answer.comparisons[0].why_not == "after_break"
+    back = next(n for n in followed.answer("run", on(720)).notes if n.code == "back")
+    assert reason_en(back) == (
+        "You are back after 13 weeks with few or no runs. The first weeks are slower for nearly everyone and "
+        "don't say where you will be.")
+    assert "back" in codes[770]
+    assert "back" not in codes[800]
+    # A year later the comparison says what that time was.
+    later = followed.compare("run", on(690 + 365), AGAINST_YEAR)
+    then = next(r for r in later.reasons if r.code == "break_then")
+    assert reason_en(then) == (
+        "Around that time you had 13 weeks with few or no runs, so it wasn't your usual level.")
+
+
+def test_an_illness_with_a_workout_now_and_then_is_a_break_too() -> None:
+    days = [float(d) for d in range(0, 800, 3) if not ill(d) or d in (621, 645, 669)]
+    notes = follow(history(flat, days)).answer("run", on(720)).notes
+    back = [n for n in notes if n.code == "back"]
+    assert [n.values["weeks"] for n in back] == [13.0]
+
+
+def test_a_holiday_or_a_quiet_month_is_no_break() -> None:
+    days = [float(d) for d in range(0, 800, 3) if not 660 <= d < 690]  # a month
+    quiet = [float(d) for d in range(0, 800, 3) if not 640 <= d < 700 or d % 12 == 0]  # less often
+    for given in (days, quiet):
+        assert "back" not in [n.code for n in follow(history(flat, given)).answer("run", on(720)).notes]
+
+
+def test_workouts_typed_in_by_hand_are_no_break() -> None:
+    files = history(flat, [float(d) for d in range(0, 800, 3) if not ill(d)], kind=SWIM_PACE)
+    typed = [by_hand(on(d), None, "swim") for d in range(600, 690, 3)]
+    typed = [replace(m, settings_version=files[0].settings_version) for m in typed]
+    assert "back" in [n.code for n in follow(files).answer("swim", on(720)).notes]
+    assert "back" not in [n.code for n in follow([*files, *typed]).answer("swim", on(720)).notes]
+
+
+def test_while_ill_it_says_how_long_ago_the_last_one_was() -> None:
+    answer = follow(history(flat, [float(d) for d in range(0, 700, 3)])).answer("run", on(698 + 31))
+    note = next(n for n in answer.notes if n.code == "break_now")
+    assert reason_en(note) == "Your last run was 4 weeks ago. This is how you were then."
+    assert answer.comparisons[0].verdict == "same"  # as of the last runs
 
 
 # ---------------------------------------------------------------- reasons
@@ -284,16 +576,17 @@ def test_the_sentences_are_plain_and_right() -> None:
     def told(kind: str, output: float, hr: float | None, apart: float) -> str:
         return reason_en(Reason("workout", {
             "start": "2030-01-07T07:00:00+00:00", "kind": kind, "output": output, "heart_rate": hr,
-            "minutes": 27.0, "apart": apart}))
+            "minutes": 27.0, "apart": apart,
+            "stroke": "freestyle" if kind == SWIM_PACE else None}))
     assert told(RUN_HR, 1000 / 330, 147.6, 4.4) == \
         "5:30 per km, hills taken out at 148 beats for 27 minutes: 4 % above your level then."
     assert told(SWIM_PACE, 100 / 125, None, -3.0) == \
-        "2:05 per 100 m for 27 minutes: 3 % below your level then."
+        "2:05 per 100 m, the middle length of 27 minutes of front crawl: 3 % slower than you were then."
     assert told(RIDE_POWER_HR, 181.0, 140.0, 0.2) == \
         "181 W at 140 beats for 27 minutes: 0 % above your level then."
     assert "walking uphill" in told(HIKE_CLIMB_HR, 5.5, 120.0, 1.0)
-    assert reason_en(Reason("sessions", {"days": 90.0, "now": 9.0, "then": 14.0})) == \
-        "9 comparable workouts in the last 90 days, 14 around that time."
+    assert reason_en(Reason("sessions", {"family": "swim", "days": 90.0, "now": 9.0, "then": 14.0})) == \
+        "9 comparable swims in the last 90 days, 14 in the 180 days around that day."
     assert reason_en(Reason("hills", {"kind": RUN_HR, "more": 0.04})) == \
         "There were more hills than then. That is taken out."
     assert reason_en(Reason("effort", {"kind": RUN_HR, "more": -0.04})) == \
@@ -303,6 +596,36 @@ def test_the_sentences_are_plain_and_right() -> None:
     assert reason_en(Reason("repeat", {"kind": SWIM_PACE, "more": -0.5})) == \
         "You swam shorter stretches without a rest than then. That is taken out."
     assert all(why_not_en(code).endswith(".") for code in WHY_NOT)
+    values = {"family": "swim", "days": 90.0, "now": 9.0, "then": 14.0, "more": 1.0, "weeks": 1.0,
+              "swims": 1.0, "kind": SWIM_PACE, "output": 1.0, "heart_rate": None, "minutes": 9.0,
+              "apart": 1.0, "stroke": "freestyle"}
+    told_all = [reason_en(Reason(code, dict(values))) for code in REASON_CODES]
+    assert all(sentence.endswith(".") and sentence[0] in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+               for sentence in told_all)
+    assert len(set(told_all)) == len(REASON_CODES)
+    assert "Your last swim was 1 week ago. This is how you were then." in told_all
+    assert all(too_few_en(family).endswith(".") for family in FOLLOWED)
+
+
+@pytest.mark.parametrize(("verdict", "change", "kind", "told"), [
+    ("faster", 6.0, SWIM_PACE, "Faster than a year ago."),
+    ("same", 1.0, SWIM_PACE, "About the same pace as a year ago."),
+    ("same", 1.0, RIDE_POWER_HR, "About the same as a year ago."),
+    ("worse", -6.0, RIDE_POWER_HR, "Worse than a year ago."),
+    ("cant_say", 1.0, RIDE_POWER_HR, "No clear change from a year ago."),
+    ("cant_say", None, RIDE_POWER_HR, "No comparison with a year ago."),
+])
+def test_the_answer_in_a_few_words(verdict: str, change: float | None, kind: str, told: str) -> None:
+    low, high = (None, None) if change is None else (change - 1, change + 1)
+    why = "few_then" if verdict == "cant_say" else None
+    assert verdict_en(Comparison(AGAINST_YEAR, verdict, why, change, low, high, 3, 3, kind, ())) == told
+
+
+def test_a_range_must_hold_its_own_middle() -> None:
+    with pytest.raises(EngineError):
+        Comparison(AGAINST_YEAR, "same", None, 5.0, -1.0, 1.0, 3, 3, SWIM_PACE, ())
+    with pytest.raises(EngineError):
+        LevelPoint(on(1), 1.0, None, 2.0, 3)
 
 
 # ---------------------------------------------------------------- stored and read again
@@ -322,7 +645,9 @@ def test_answers_and_settings_come_back_from_what_is_stored() -> None:
 
 @pytest.mark.parametrize("wrong", [
     lambda: AnswerSettings(sure=-1.0), lambda: AnswerSettings(sure=float("nan")),
-    lambda: AnswerSettings(segment=10, segment_step=20), lambda: ModelSettings(level_sizes=()),
+    lambda: AnswerSettings(segment=10, segment_step=20), lambda: AnswerSettings(questions=("a_decade",)),
+    lambda: AnswerSettings(maybe=(AGAINST_YEAR,)), lambda: AnswerSettings(back_days=(120.0, 56.0)),
+    lambda: ModelSettings(level_sizes=()),
     lambda: ModelSettings(level_days=0.0), lambda: follow([1]),  # type: ignore[list-item]
     lambda: follow([]).compare("run", FIRST.replace(tzinfo=None), AGAINST_YEAR),
     lambda: follow([]).compare("run", FIRST, "a_decade"), lambda: follow([]).answer("flying", FIRST),
@@ -335,12 +660,19 @@ def test_wrong_input_is_refused_with_a_code(wrong) -> None:  # type: ignore[no-u
     assert caught.value.stage is Stage.PROGRESS
 
 
+def test_markers_of_two_settings_are_refused() -> None:
+    """After an update of the markers' numbers, old and new ones side by side would look like a change."""
+    markers = history(flat, EVERY_4)
+    with pytest.raises(EngineError):
+        follow([*markers[:-1], replace(markers[-1], settings_version="another")])
+
+
 def test_the_foretelling_of_one_workout_is_the_plain_formula() -> None:
     """Two workouts, one size, one scatter: the second one's foretelling worked out by hand from the first."""
     s = ModelSettings(level_sizes=(0.05,), kinds={k: replace(v, scatter=(0.03,), conditions={})
                                                   for k, v in ModelSettings().kinds.items()})
     numbers = s.kinds[RUN_HR]
-    seen = seen_of([0.0, 30.0], [-3.30, -3.35], [1.0, 1.0], [{}, {}], [A_WATCH, A_WATCH], numbers)
+    seen = seen_of([0.0, 30.0], [-3.30, -3.35], [1.0, 1.0], [{}, {}], [A_WATCH, A_WATCH], [0.0, 0.0], numbers)
     fit = Fit(seen, numbers, s)
 
     def matern(gap: float, scale: float) -> float:

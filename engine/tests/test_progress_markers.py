@@ -11,12 +11,12 @@ from typing import Any
 
 import numpy as np
 import pytest
-from progress_helpers import steady_run
+from progress_helpers import on, steady_run
 
 from trailden_engine.errors import EngineError, Stage
 from trailden_engine.model import Activity, PoolLength, PoolSwim
 from trailden_engine.pipeline import read_activity
-from trailden_engine.progress.markers import ActivityMarkers, markers_of, sensor_key, walking_cost
+from trailden_engine.progress.markers import ActivityMarkers, by_hand, markers_of, sensor_key, walking_cost
 from trailden_engine.progress.settings import (
     HIKE_CLIMB_HR,
     RIDE_CLIMB_HR,
@@ -25,7 +25,7 @@ from trailden_engine.progress.settings import (
     SWIM_PACE,
     MarkerSettings,
 )
-from trailden_engine.readers.fit import decode_fit, hr_sensor, read_fit_messages
+from trailden_engine.readers.fit import decode_fit, hr_sensor, pool_lengths, power_meter, read_fit_messages
 from trailden_engine.testing.arrays import make_activity
 from trailden_engine.testing.synth import Leg, Scenario, to_fit
 
@@ -121,10 +121,22 @@ def test_a_ride_indoors_with_power_counts_and_says_so() -> None:
     assert marker.conditions["indoor"] == 1.0
 
 
-def _climb(sport: str, speed: float, grade: float, seconds: int = 3600) -> Activity:
+def test_a_ride_keeps_the_word_of_its_power_meter_and_says_when_the_file_names_none() -> None:
+    n = 3600
+    ride = make_activity(sport="cycling", power=np.full(n, 180.0), heart_rate=np.full(n, 138.0))
+    assert markers_of(ride).meter == "?"
+    assert markers_of(replace(ride, power_meter="e" * 16)).meter == "e" * 16
+    assert markers_of(ride, meter="f" * 16).meter == "f" * 16  # the caller's own, from its database
+    assert markers_of(replace(ride, power_meter="e" * 16), meter=None).meter == "e" * 16
+    assert markers_of(_climb("cycling", 4.0, 0.06)).meter == ""  # no power at all
+    assert markers_of(replace(steady_run(), power_meter="e" * 16)).meter == ""
+
+
+def _climb(sport: str, speed: float, grade: float, seconds: int = 3600, sub_sport: str = "generic",
+           start_m: float = 200.0) -> Activity:
     along = speed * np.arange(seconds)
-    return make_activity(sport=sport, speed=np.full(seconds, speed), heart_rate=np.full(seconds, 140.0),
-                         altitude=200.0 + grade * along)
+    return make_activity(sport=sport, sub_sport=sub_sport, speed=np.full(seconds, speed),
+                         heart_rate=np.full(seconds, 140.0), altitude=start_m + grade * along)
 
 
 def test_a_ride_without_power_counts_only_uphill() -> None:
@@ -142,6 +154,26 @@ def test_a_ride_without_power_counts_only_uphill() -> None:
     assert level.reasons == {RIDE_POWER_HR: "no_output", RIDE_CLIMB_HR: "no_steady_stretch"}
 
 
+@pytest.mark.parametrize(("sport", "sub_sport"), [("cycling", "e_bike_fitness"), ("e_biking", "generic"),
+                                                  ("cycling", "e_bike_mountain")])
+def test_a_ride_by_e_bike_is_not_read_and_says_so(sport: str, sub_sport: str) -> None:
+    ride = replace(_climb("cycling", 4.0, 0.06), sport=sport, sub_sport=sub_sport)
+    made = markers_of(ride)
+    assert made.markers == ()
+    assert made.reasons == {RIDE_POWER_HR: "e_bike", RIDE_CLIMB_HR: "e_bike"}
+
+
+def test_nothing_is_read_above_two_thousand_metres() -> None:
+    """The same climb, from 2,100 m on: thin air, not a worse athlete. From 1,700 m: only its lower part."""
+    assert markers_of(_climb("hiking", 1.0, 0.15, start_m=2100.0)).reasons == {HIKE_CLIMB_HR: "too_high"}
+    low = markers_of(_climb("hiking", 1.0, 0.15, start_m=1000.0)).marker(HIKE_CLIMB_HR)
+    part = markers_of(_climb("hiking", 1.0, 0.15, start_m=1700.0)).marker(HIKE_CLIMB_HR)
+    assert low
+    assert part
+    assert part.value == pytest.approx(low.value)
+    assert part.minutes < low.minutes  # 300 m of climbing at 0.15 m/s are 33 minutes
+
+
 def test_a_hike_counts_only_uphill_and_by_what_walking_costs() -> None:
     marker = markers_of(_climb("hiking", 1.0, 0.15)).marker(HIKE_CLIMB_HR)
     cost = float(walking_cost(np.asarray([0.15]))[0])
@@ -157,16 +189,18 @@ def test_a_hike_without_altitude_says_so() -> None:
     assert markers_of(walk).reasons == {HIKE_CLIMB_HR: "no_altitude"}
 
 
-def _pool_swim(times: list[float], every: int, rest: float = 20.0) -> Activity:
+def _pool_swim(times: list[float], every: int, rest: float = 20.0, *, pool_m: float = 25.0,
+               strokes: list[str | None] | None = None) -> Activity:
+    """Front crawl, when ``strokes`` says nothing else."""
     lengths, at = [], 0.0
     for i, seconds in enumerate(times):
-        lengths.append(PoolLength(True, at, seconds, seconds))
+        lengths.append(PoolLength(True, at, seconds, seconds, strokes[i] if strokes else "freestyle"))
         at += seconds
         if (i + 1) % every == 0:
             lengths.append(PoolLength(False, at, rest, rest))
             at += rest
     swim = make_activity(sport="swimming", sub_sport="lap_swimming", seconds=int(at), has_gps=False)
-    pool = PoolSwim(pool_m=25.0, unit="metric", lengths=tuple(lengths))
+    pool = PoolSwim(pool_m=pool_m, unit="metric", lengths=tuple(lengths))
     return replace(swim, streams=replace(swim.streams, pool=pool))
 
 
@@ -176,9 +210,10 @@ def test_a_pool_swim_is_the_pace_of_its_middle_length() -> None:
     assert marker
     assert marker.output == pytest.approx(1.0)
     assert marker.heart_rate is None
-    # Repeats of 100 m, a 25 m pool, 140 of 1000 s at the wall (nothing after the last length), 800 m.
+    assert marker.group == "25.00|freestyle"
+    # Repeats of 100 m, 140 of 1000 s at the wall (nothing after the last length), 800 m.
     assert marker.conditions == {
-        "repeat": pytest.approx(0.0), "pool": pytest.approx(0.0), "rest": pytest.approx(0.14 - 0.2),
+        "repeat": pytest.approx(0.0), "rest": pytest.approx(0.14 - 0.2),
         "long": pytest.approx(math.log(800 / 1500))}
     assert marker.noise == pytest.approx(math.sqrt(1 + 8 / 28))
     assert markers_of(_pool_swim([25.0] * 11, 4)).reasons == {SWIM_PACE: "no_steady_stretch"}
@@ -211,6 +246,47 @@ def test_longer_rests_are_kept_as_a_condition() -> None:
     assert long_.conditions["rest"] == pytest.approx(540 / 1540 - 0.2)
 
 
+def test_only_front_crawl_is_read_from_a_mixed_swim() -> None:
+    """Crawl at 25 s, breaststroke at 34 s, drills at 45 s: the middle of all lengths would be neither."""
+    strokes: list[str | None] = ["freestyle"] * 16 + ["breaststroke"] * 14 + ["drill"] * 10
+    times = [25.0] * 16 + [34.0] * 14 + [45.0] * 10
+    marker = markers_of(_pool_swim(times, 4, strokes=strokes)).marker(SWIM_PACE)
+    assert marker
+    assert marker.output == pytest.approx(1.0)
+    assert marker.group == "25.00|freestyle"
+
+
+def test_a_swim_in_another_stroke_is_followed_in_that_stroke() -> None:
+    marker = markers_of(_pool_swim([34.0] * 40, 4, strokes=["breaststroke"] * 40)).marker(SWIM_PACE)
+    assert marker
+    assert marker.group == "25.00|breaststroke"
+    assert marker.output == pytest.approx(25 / 34)
+
+
+def test_drills_and_a_medley_have_no_marker() -> None:
+    drills = markers_of(_pool_swim([45.0] * 40, 4, strokes=["drill"] * 40))
+    assert drills.reasons == {SWIM_PACE: "mixed_strokes"}
+    each = ["freestyle", "breaststroke", "backstroke", "butterfly", "mixed", "drill"]
+    medley: list[str | None] = [each[i % 6] for i in range(40)]
+    assert markers_of(_pool_swim([30.0] * 40, 4, strokes=medley)).reasons == {SWIM_PACE: "mixed_strokes"}
+
+
+def test_a_file_without_strokes_gives_the_pace_of_all_lengths_in_a_group_of_its_own() -> None:
+    marker = markers_of(_pool_swim([25.0] * 40, 4, strokes=[None] * 40)).marker(SWIM_PACE)
+    assert marker
+    assert marker.group == "25.00|?"
+    yards = markers_of(_pool_swim([25.0] * 40, 4, pool_m=22.86)).marker(SWIM_PACE)
+    assert yards
+    assert yards.group == "22.86|freestyle"
+
+
+def test_a_workout_without_a_file_is_kept_as_training() -> None:
+    made = by_hand(on(0), 60, "swim")
+    assert (made.family, made.markers, made.reasons) == ("swim", (), {SWIM_PACE: "by_hand"})
+    assert made.settings_version == markers_of(steady_run()).settings_version
+    assert ActivityMarkers.from_dict(made.to_dict()) == made
+
+
 def test_strength_and_the_like_have_no_marker_and_no_reason() -> None:
     made = markers_of(make_activity(sport="training", sub_sport="strength_training",
                                     heart_rate=np.full(3000, 110.0)))
@@ -229,12 +305,40 @@ def test_what_measured_the_heart_rate_comes_from_the_file() -> None:
     assert hr_sensor([]) is None
 
 
+def test_the_power_meter_is_a_word_that_stays_the_same_and_shows_nothing() -> None:
+    pedals = {"device_index": 2, "antplus_device_type": "bike_power", "manufacturer": "acme", "product": 7,
+              "serial_number": 7654321}
+    strap = {"device_index": 1, "antplus_device_type": "heart_rate", "serial_number": 1}
+    word = power_meter([strap, pedals])
+    assert word is not None
+    assert len(word) == 16
+    assert "7654321" not in word
+    assert word == power_meter([pedals])  # the strap has no part in it
+    # The battery message at the end names less: still the same meter.
+    assert word == power_meter([pedals, {"device_index": 2, "antplus_device_type": "bike_power"}])
+    assert word != power_meter([{**pedals, "serial_number": 7654322}])
+    assert power_meter([strap]) is None
+    assert power_meter([{"device_index": 2, "antplus_device_type": "bike_power"}]) is None  # without a number
+    assert power_meter([]) is None
+
+
+def test_the_stroke_of_a_length_comes_from_the_file() -> None:
+    read = pool_lengths([
+        {"length_type": "active", "swim_stroke": "breaststroke"}, {"length_type": "active"},
+        {"length_type": "active", "swim_stroke": "doggy paddle"}, {"length_type": "active", "swim_stroke": 7},
+        {"length_type": "idle", "swim_stroke": "freestyle"}])
+    assert [length.stroke for length in read] == ["breaststroke", None, None, None, None]
+
+
 def test_the_sensor_reaches_the_activity_of_a_real_read() -> None:
     """Through the reader and the pipeline: a made-up FIT file, its messages given a strap."""
     data = to_fit(Scenario((Leg(120, 3.0, heart_rate=150),)))
     messages = decode_fit(data)
     messages["device_info_mesgs"] = [{"antplus_device_type": "heart_rate"}]
     assert read_fit_messages(messages).hr_sensor == "strap"
+    messages["device_info_mesgs"] = [{"antplus_device_type": "bike_power", "serial_number": 5}]
+    assert read_fit_messages(messages).power_meter == power_meter([{"antplus_device_type": "bike_power",
+                                                                    "serial_number": 5}])
     assert read_activity(data).hr_sensor is None
     assert "strap" not in repr(replace(read_activity(data), hr_sensor="strap"))
 
@@ -268,7 +372,8 @@ def test_markers_and_settings_come_back_from_what_is_stored() -> None:
     lambda d: d.pop("family"), lambda d: d.update(start="yesterday"), lambda d: d.update(family="flying"),
     lambda d: d["markers"][0].update(value=float("nan")), lambda d: d["markers"][0].update(kind="best"),
     lambda d: d["markers"].append(d["markers"][0]), lambda d: d.update(reasons={"run_hr": "because"}),
-    lambda d: d["markers"][0]["conditions"].update(moon=1.0),
+    lambda d: d["markers"][0]["conditions"].update(moon=1.0), lambda d: d.pop("meter"),
+    lambda d: d["markers"][0].update(group="x" * 40), lambda d: d["markers"][0].pop("group"),
 ])
 def test_damaged_markers_are_refused_with_a_code(hurt: Callable[[Any], Any]) -> None:
     told = markers_of(steady_run()).to_dict()

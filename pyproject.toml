@@ -38,6 +38,8 @@ dev = [
 [tool.ruff]
 line-length = 110
 target-version = "py312"
+# The reviewer's own made-up athletes, kept as they were written.
+extend-exclude = ["engine/scripts/review_lives.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "RET", "SIM", "PT", "RUF"]

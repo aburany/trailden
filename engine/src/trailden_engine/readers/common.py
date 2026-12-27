@@ -64,6 +64,8 @@ class ReaderOutput:
     watch_resting_hr: int | None = None
     # FIT only: what measured the heart rate (``readers.fit.hr_sensor``).
     hr_sensor: str | None = None
+    # FIT only: which power meter was connected, as an opaque word (``readers.fit.power_meter``).
+    power_meter: str | None = None
 
 
 def number(value: object) -> float | None:

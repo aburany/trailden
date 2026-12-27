@@ -32,10 +32,15 @@ SWIM_PACE = "swim_pace"
 KINDS: tuple[str, ...] = (RUN_HR, RIDE_POWER_HR, RIDE_CLIMB_HR, HIKE_CLIMB_HR, SWIM_PACE)
 KIND_FAMILY: dict[str, str] = {RUN_HR: "run", RIDE_POWER_HR: "ride", RIDE_CLIMB_HR: "ride",
                                HIKE_CLIMB_HR: "walk_hike", SWIM_PACE: "swim"}
-EFFORT_KNOWN: dict[str, bool] = {RUN_HR: True, RIDE_POWER_HR: True, RIDE_CLIMB_HR: True,
-                                 HIKE_CLIMB_HR: True, SWIM_PACE: False}
+# The two words a change may get, by kind. None: no word at all, only the level over the years. A swim is
+# about pace, so its words are. Bags, another bike, a heavy pack, snow or a child along change what a climb
+# costs far more than a year of training does, and no file tells of them.
+WORDS: dict[str, tuple[str, str] | None] = {
+    RUN_HR: ("better", "worse"), RIDE_POWER_HR: ("better", "worse"), SWIM_PACE: ("faster", "slower"),
+    RIDE_CLIMB_HR: None, HIKE_CLIMB_HR: None}
 
-# The end of a sensor's word when the file doesn't say which watch, or what measured the heart rate.
+# The end of a sensor's word when the file doesn't say which watch, or what measured the heart rate; the whole
+# word of a power meter the file doesn't name; the stroke of a swim whose file names none.
 UNTOLD = "?"
 
 VERSION_MAX = 32  # as wide as the web app's version columns
@@ -105,6 +110,7 @@ class MarkerSettings:
         RUN_HR: 145.0, RIDE_POWER_HR: 138.0, RIDE_CLIMB_HR: 142.0, HIKE_CLIMB_HR: 125.0})
     middle_minute: float = 30.0
     min_over_base: float = 20.0  # a tile whose heart rate is not this far over the base says nothing
+    high_m: float = 2000.0  # seconds over this altitude aren't read: thin air alone costs output per beat
     few_tiles: float = 4.0  # a marker of n tiles scatters sqrt(1 + few_tiles / n) times as wide
     run_min_mps: float = 1.6  # slower is a stop or a walk
     run_max_hills: float = 0.35  # mean |ln(grade-adjusted / real speed)|: about 6 % grade all the way
@@ -119,6 +125,8 @@ class MarkerSettings:
     swim_min_m: float = 400.0
     swim_min_lengths: int = 12
     swim_skip_lengths: int = 4  # the first lengths are the warm-up
+    swim_min_read: int = 8  # so many lengths of one stroke are needed after the warm-up
+    swim_named: float = 0.5  # a file that names the stroke of fewer lengths than this share names none
     swim_few_lengths: float = 8.0  # a marker of n lengths scatters sqrt(1 + this / n) times as wide
     swim_missed: float = 1.55  # a length this many times as long as the middle one hides a missed turn ...
     swim_doubled: float = 0.62  # ... and one this short is a turn counted twice: neither is read
@@ -136,8 +144,9 @@ class MarkerSettings:
                and set(self.climb_min_mps) == set(self.climb_grade) == {RIDE_CLIMB_HR, HIKE_CLIMB_HR}
                and all(is_number(getattr(self, f.name)) and getattr(self, f.name) >= 0
                        for f in fields(self) if f.type in ("float", "int"))
-               and self.swim_min_lengths > self.swim_skip_lengths and self.swim_missed > 1 > self.swim_doubled
-               and self.ride_mass_kg > 0, Stage.PROGRESS)
+               and self.swim_min_lengths > self.swim_skip_lengths and self.swim_min_read > 0
+               and self.swim_missed > 1 > self.swim_doubled and self.ride_mass_kg > 0 and self.high_m > 0,
+               Stage.PROGRESS)
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)

@@ -67,8 +67,8 @@ is: the `record` messages carry none (Ákos' archive, the swim check of 12 Dec: 
 engine 0.1.1 the reader took the distance from the records alone, so those swims had no distance, no pace and
 no best efforts. Since 0.1.2 (`trailden_engine.pool`, `tests/test_pool_lengths.py`):
 
-- **Read**: the reader keeps every length (its type, `start_time`, `total_elapsed_time`, `total_timer_time`)
-  and the session's `pool_length` with its unit (`ReaderOutput.lengths`, `pool_length_m`, `pool_unit`). A file
+- **Read**: the reader keeps every length (its type, `start_time`, `total_elapsed_time`, `total_timer_time`,
+  and the stroke the watch names) and the session's `pool_length` with its unit (`ReaderOutput.lengths`, `pool_length_m`, `pool_unit`). A file
   without them reads exactly as before.
 - **Which files**: an indoor swim (the file's own sport; `sports.is_indoor`: lap swimming, or a swim without
   positions) whose file has **one session**, whose session names a pool length **from 10 to 150 m** (both ends
@@ -2031,196 +2031,325 @@ be worth a rule. How big ten years of lines are in the database.
 
 ## Progress: am I getting better?
 
-`trailden_engine.progress` answers one question per sport: better than 90 days ago, and better than this time
-last year? Against the athlete's own past only. The answer is a change in percent with the range that should
-hold the truth 4 times in 5, one of four words (`better`, `worse`, `same`, `cant_say`), and reasons. A wrong
-"you are getting better" is worse than "can't say", so every doubt goes into the range.
+`trailden_engine.progress` answers one question per sport, against the athlete's own past only: how has my
+level moved over the years? The main result is a **line**: one point for each year back, against today, each
+with the range that should hold the truth 4 times in 5. Next to it stand **questions**: than a year ago, than
+three and five years ago. Each has a change in percent, its range, and a word where the numbers carry one. A
+wrong "you are getting better" is worse than "no clear change", so every doubt goes into the range.
 
 ```
 markers = markers_of(activity)                 # one workout: small, stored (to_dict)
 followed = follow(all_markers)                 # an athlete's stored markers, in any order
-answer = followed.answer("run", now)           # two comparisons, with reasons; reason_en(reason) is a sentence
-line = followed.line("run", now, days)         # the level on past days against now, with its range
-report = backtest(all_markers)                 # would the answers have held? No value in it
+answer = followed.answer("swim", now)          # .level (the line), .comparisons, .notes
+line = followed.line("swim", now, days)        # the level on any past days against now, for a finer chart
+report = backtest(all_markers)                 # do the ranges fit, what could point at a wrong cause? No value
 ```
+
+`verdict_en`, `why_not_en`, `reason_en` (reasons and notes) and `too_few_en` make the sentences. All of them,
+the questions (`AnswerSettings.questions`) and the words by kind (`settings.WORDS`) stand in one place each.
+
+### What each sport gets
+
+| sport | what is measured | the line | a word |
+|---|---|---|---|
+| pool swims | the pace of the middle length of front crawl | yes | faster / slower / about the same pace |
+| rides with power | watts for each heart beat above 78 | yes | better / worse / about the same |
+| rides without power | climbing power for each beat above 78, on climbs over 3 % | yes | never |
+| hikes and walks | what walking uphill costs for each beat above 65, over 6 % | yes | never |
+| runs | speed with the hills taken out, for each beat above 60 | from twelve runs on, three of them within 90 days | better / worse / about the same |
+
+Rides without power and hikes never get a word: bags, another bike, an e-bike recorded as a normal one, a
+heavy pack, snow or a child along change what a climb costs more than a year of training does, and no file
+tells of them. The line says so. A sport is followed by one kind of marker at a time (and one pool setting and
+stroke): the one with the most workouts in the last year, where a kind that can get a word counts double.
 
 ### The markers
 
-- **Pool swims** (`swim_pace`): the pace of the middle length. Lengths the watch miscounted are not read. No
-  heart rate: under water it is often missing or wrong. So a swim can't see effort, says so, and is never
-  called worse.
-- **Rides with power** (`ride_power_hr`): watts for each heart beat above 78, on steady stretches of five
-  minutes.
-- **Rides without power** (`ride_climb_hr`): the same, but only on climbs over 3 %, where speed is mostly work
-  against the hill. On the flat, wind, company and the bike decide the speed, so nothing is said there.
-- **Hikes and walks** (`hike_climb_hr`): only uphill over 6 %: what walking costs at that speed and slope, for
-  each beat above 65.
-- **Runs** (`run_hr`): speed with the hills taken out, for each beat above 60, on steady stretches of three
-  minutes. Not the first ten minutes, not after 70 minutes, not for a while after a stop. No treadmill, no
-  steep trails.
-
 A marker is `ln(output) - ln(heart rate - base)` (a swim: `ln(speed)`): 0.05 more is 5 % more output at the
-same heart rate. Heart rate is read 30 seconds after the output, as the heart follows the legs. A marker needs
-four such stretches. A workout without one says why, with a fixed code (`no_heart_rate`, `cadence_lock`,
-`no_output`, `indoor`, `cut`, `no_altitude`, `no_steady_stretch`, `has_power`, `too_hilly`, `miscounted`).
-Next to the value stand its conditions: effort, hills, how late in the workout, indoors.
+same heart rate. It is read on steady stretches of three to five minutes, heart rate 30 seconds later than the
+output; not the first ten minutes, not late in a long workout, not for a while after a stop. No treadmill, no
+steep trails, nothing over 2,000 m, no e-bike. A workout without a marker says why, with a fixed code
+(`no_heart_rate`, `cadence_lock`, `no_output`, `indoor`, `cut`, `no_altitude`, `no_steady_stretch`,
+`has_power`, `too_hilly`, `miscounted`, `mixed_strokes`, `e_bike`, `too_high`, `by_hand`). Next to the value
+stand its conditions: effort, hills, how late in the workout, indoors.
 
-**A swim's conditions** are how long the repeats were, the share of the time spent at the wall, how long the
-whole swim was, and the pool. **Its traps:** a missed turn makes one length of double time, a turn counted
-twice two short ones. Such lengths (over 1.55 or under 0.62 times the middle one, or faster than 2.5 m/s) are
-left out, and with them the slowest drills; with more than a quarter of them the watch lost count and the swim
-has no marker. Each pool length has an offset of its own, so going from a 25 m to a 50 m pool is no progress
-and no loss.
+**Swims.** No heart rate: under water it is often missing or wrong. So a swim is about pace, and the answer
+says so. Its conditions are how long the stretches without a rest were, the share of the time at the wall, and
+how long the whole swim was. Lengths over 1.55 or under 0.62 times the middle one, or faster than 2.5 m/s, are
+miscounted turns and left out; with more than a quarter of them the swim has no marker.
+
+- **The stroke** is the watch's own guess per length (`PoolLength.stroke`, FIT only: Garmin's `swim_stroke`).
+  Front crawl is read when eight or more lengths have it, else the stroke that most have. Lengths named as
+  drill, medley or mixed are never read (`mixed_strokes` when nothing else is left). A drill the watch takes
+  for crawl is read as crawl: it counts little, as the middle length is taken. A file that names no stroke
+  gives the pace of all lengths, in a group of its own: a line with a note, never a word.
+- **Only swims of the same pool setting and the same stroke are compared** (`Marker.group`, `25.00|freestyle`).
+  After a change the new swims are followed once there are twelve, and the answer says that the older ones were
+  in another pool, or in another stroke.
+- **A watch set to the wrong pool** (`pools.py`): four swims in a row whose pace is off by about the ratio of
+  two pool lengths (25 m for 33 m, 50 m for 25 m) are taken for another setting and left out, a single one for
+  a slip. After 90 days without a swim nothing is claimed. 25 m for 25 yards (9 %) is too small to be told
+  from a hard month. When the setting changes and the time for a length doesn't, a note says one is wrong.
+
+**Which sensor.** `sensor_key` is an opaque word for the watch and what measured the heart (strap or wrist);
+`Activity.power_meter` one for the power meter or trainer. Another one gets an offset of its own, so its
+difference is no progress, and nothing is called "about the same" across the two. Where the file doesn't name
+them, the model looks for sudden jumps.
 
 ### The level
 
 Every marker is seen as: the level (what we want) + a wobble of days + a habit of weeks + the season + the
 conditions + an offset of the sensor + scatter. All of them are Gaussian, so the change between two days has
-an exact answer and an exact width (`model.py`). In practice:
+an exact answer and an exact width (`model.py`). Conditions are taken out by the athlete's own history. A gap
+widens the range and makes no decline. Half of a yearly wave counts as change, as heart rate can't tell heat
+from form. A wild value can't pull far. Nothing later is read: the answer for a day never changes when later
+workouts come in, and there is no state to store. **The habit of a swim is 3 %**, twice that of the others:
+how hard someone chooses to swim comes and goes for weeks, and nothing in the file tells.
 
-- **Conditions are taken out by his own history.** How much a harder run gives per beat is learned from his
-  runs, from a cautious first guess.
-- **A gap widens the range** and makes no decline.
-- **Another watch, or a strap for a wrist,** gets an offset of its own, so its difference is no progress. The
-  word for the sensor (`sensor_key`) comes from the file: the watch, and whether a strap or the watch's own
-  eye measured the heart (`Activity.hr_sensor`, new, from the FIT `device_info`). Where a file doesn't say,
-  the word ends in `?` and the model looks for sudden jumps itself.
-- **The season.** Heat raises the heart rate, and most people are fitter in summer. Heart rate alone can't
-  tell the two apart, so half of a yearly wave counts and the doubt goes into the range.
-- **A wild value** can't pull the level far.
-- **Nothing later is read.** Workouts are taken in one at a time; the answer for a day never changes when
-  later workouts come in, and a full run equals one continued day by day. There is no state to store.
+### When there is a word
 
-Several markers of one sport count by how little each has scattered (`Comparison.shares`); where they
-disagree, the range is wider. A word needs three comparable workouts in the last 45 days and three within 45
-days of the other day; against a year ago it is 90 days, because some sports have twenty workouts a year.
-`better` or `worse` needs a change of 1.5 % and of 1.6 times its spread; `same` needs the whole range within 4
-%.
+- `better` / `faster` (or `worse` / `slower`): at least 1.5 %, 1.6 times its spread, and the same four weeks
+  earlier.
+- `same`: only where the workouts themselves rule out a real change of 6 % either way.
+- Else "No clear change", with the reason: too few workouts now or then (three within 90 days are needed on
+  both sides), another pool or stroke, another sensor, a range too wide.
+- **No word at all when a new sensor may have come in** (likelier than 1 in 10): nobody gets fitter from one
+  day to the next. So five years ago is hardly asked but for swims, which need no sensor.
+- **After a break** there is no word for as long as the break was, two months at least and four at most, and a
+  note says "You are back after 12 weeks with few or no swims. The first weeks are slower for nearly everyone
+  and don't say where you will be." A break is six weeks without a workout of the sport, or eight with only a
+  few, against what is usual for him. Workouts typed in without a file (`by_hand`) count as training.
+- **Against 90 days ago** is asked only where a real 6 % would be seen in a third of the cases
+  (`Followed.can_answer`, from the workouts there are and their scatter). For swims that is never reached: at
+  100 swims a year such a change would be seen in 5 % of the cases, at 350 in 10 %, because a hard or an easy
+  month looks the same. A made-up runner with three runs a week sees the question in 1 to 3 % of the weeks.
 
-### How right is it? Made-up athletes
+### How right is it? Two generators of made-up athletes
 
-`engine/scripts/progress_lives.py` lives made-up lives, second by second, through the engine's own cleaning
-(`testing/lives.py`), with days, moods, heat, wind, plans, watches and a known truth. The main ones have the
-mix the app is made for: about 35 swims, 20 rides and 20 hikes a year, unevenly spread, with breaks of two to
-five months. The table is from 20 athletes per life that were not used while the model was built, asked every
-two weeks. *Held*: how often the 80 % range held the truth. *False*: how often it said better or worse when
-nothing had changed.
+`engine/scripts/progress_lives.py` measures on two generators. **Ours** (`testing/lives.py`) lives made-up
+lives second by second, through the engine's own cleaning. **The reviewer's** (`scripts/review_lives.py`, kept
+as it was written) was made without knowing ours, and is mostly about wrong causes: things that change the
+numbers and not the athlete. Both are given the same calendar: the number of swims, rides, hikes and runs of
+each year from 2015 to 2026 of the athlete the app is made for, a fifth of the swims typed in by hand, none of
+anything in the last month. 20 athletes per life that were not looked at before, asked every four weeks.
+Percent of the asks, against a year / three / five years ago.
 
-| life (6 years) | sport | 90 days: had a range | held | false | a year: had a range | held | false | a real 4 % or more: said so |
+| life | sport | had a range | range held | half of the range | false word | athletes ever told wrong | flat: the same | real 4 %+: right word | any word |
+|---|---|---|---|---|---|---|---|---|---|
+| his_flat | swim | 100 / 100 / 50 | 98 / 96 / 96 | 4.2 / 4.3 / 4.5 | 0 / 0 / 1 | 2 of 20 | 28 / 42 / 23 | - / - / - | 28 / 42 / 23 |
+| his_flat | ride | 40 / 52 / 32 | 97 / 92 / 96 | 4.8 / 4.8 / 5.1 | 0 / 0 / 0 | 0 of 20 | 2 / 6 / 0 | - / - / - | 2 / 6 / 0 |
+| his_flat | walk_hike | 65 / 60 / 59 | 95 / 94 / 90 | 5.4 / 5.9 / 6.0 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| his_flat | run | 0 / 0 / 0 | - / - / - | - / - / - | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| his_better | swim | 100 / 100 / 79 | 89 / 90 / 86 | 4.3 / 4.6 / 4.7 | 2 / - / - | 2 of 20 | 24 / - / - | 16 / 35 / 23 | 23 / 40 / 27 |
+| his_better | ride | 24 / 46 / 45 | 77 / 91 / 81 | 5.0 / 5.1 / 5.5 | 2 / - / - | 1 of 20 | 1 / - / - | 0 / 20 / 0 | 1 / 20 / 0 |
+| his_better | walk_hike | 72 / 60 / 68 | 80 / 83 / 86 | 6.2 / 7.0 / 7.2 | 0 / - / - | 0 of 20 | 0 / - / - | 0 / 0 / 0 | 0 / 0 / 0 |
+| his_worse | swim | 100 / 100 / 78 | 90 / 92 / 94 | 4.1 / 4.1 / 4.3 | 1 / - / - | 1 of 20 | 22 / - / - | 15 / 46 / 34 | 20 / 49 / 36 |
+| his_worse | ride | 29 / 47 / 47 | 91 / 88 / 95 | 4.9 / 4.5 / 4.8 | 0 / - / - | 1 of 20 | 2 / - / - | 2 / 21 / 0 | 2 / 21 / 0 |
+| his_slowly | swim | 100 / 100 / 51 | 92 / 87 / 90 | 4.3 / 4.7 / 5.0 | - / - / - | 1 of 20 | - / - / - | - / 34 / 44 | 18 / 38 / 44 |
+| his_slowly | ride | 41 / 53 / 30 | 90 / 85 / 86 | 4.7 / 5.1 / 5.6 | - / - / - | 0 of 20 | - / - / - | - / 6 / 0 | 1 / 8 / 0 |
+| his_slowly | walk_hike | 65 / 59 / 58 | 87 / 89 / 91 | 5.4 / 6.1 / 6.6 | - / - / - | 0 of 20 | - / - / - | - / 0 / 0 | 0 / 0 / 0 |
+| his_illness | swim | 99 / 99 / 84 | 82 / 87 / 85 | 4.4 / 4.5 / 4.6 | 0 / 2 / 2 | 8 of 20 | 20 / 35 / 29 | 2 / 0 / 0 | 14 / 28 / 24 |
+| his_illness | ride | 8 / 38 / 37 | 78 / 85 / 87 | 4.7 / 4.5 / 4.9 | 0 / 0 / 0 | 0 of 20 | 0 / 9 / 0 | 0 / 0 / 0 | 0 / 6 / 0 |
+| his_illness | walk_hike | 57 / 51 / 56 | 82 / 88 / 88 | 5.3 / 5.8 / 5.7 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| his_to_crawl | swim | 100 / 100 / 75 | 90 / 94 / 96 | 4.3 / 4.4 / 4.6 | 3 / 1 / 1 | 5 of 20 | 20 / 38 / 32 | - / - / - | 23 / 39 / 33 |
+| his_to_crawl_unnamed | swim | 94 / 79 / 62 | 41 / 5 / 3 | 5.4 / 5.9 / 6.0 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| his_pool_set_wrong | swim | 94 / 94 / 74 | 93 / 93 / 89 | 4.3 / 4.4 / 4.5 | 1 / 3 / 3 | 5 of 20 | 19 / 38 / 26 | - / - / - | 20 / 41 / 29 |
+| his_club | swim | 100 / 100 / 78 | 76 / 52 / 60 | 4.2 / 4.5 / 4.6 | 8 / 24 / 15 | 18 of 20 | 10 / 12 / 11 | - / - / - | 18 / 36 / 27 |
+| his_new_meter | ride | 30 / 50 / 48 | 92 / 96 / 96 | 5.4 / 7.7 / 7.9 | 0 / 0 / 0 | 1 of 20 | 1 / 0 / 0 | - / - / - | 1 / 0 / 0 |
+| his_summer_form | ride | 37 / 50 / 30 | 93 / 87 / 92 | 4.9 / 4.9 / 5.1 | 0 / 1 / 0 | 5 of 20 | 1 / 6 / 0 | - / - / - | 1 / 7 / 0 |
+| his_summer_form | walk_hike | 61 / 56 / 59 | 89 / 90 / 93 | 5.5 / 6.0 / 6.2 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+
+The reviewer's lives. `after`: from early 2025 on; `unsaid`: the files don't tell.
+
+| life | sport | had a range | range held | half of the range | false word | athletes ever told wrong | flat: the same | real 4 %+: right word | any word |
+|---|---|---|---|---|---|---|---|---|---|
+| swim flat | swim | 100 / 100 / 54 | 99 / 99 / 100 | 3.9 / 4.0 / 4.2 | 0 / 0 / 0 | 0 of 20 | 42 / 67 / 35 | - / - / - | 42 / 67 / 35 |
+| swim pool33_as_25 | swim | 58 / 0 / 0 | 100 / - / - | 4.5 / - / - | 0 / 0 / 0 | 0 of 20 | 18 / 0 / 0 | - / - / - | 18 / 0 / 0 |
+| swim yd_until_E | swim | 70 / 12 / 6 | 100 / 95 / 100 | 4.4 / 4.4 / 4.8 | 0 / 0 / 0 | 1 of 20 | 20 / 6 / 1 | - / - / - | 20 / 6 / 1 |
+| swim pool25_as_33_after | swim | 70 / 12 / 6 | 100 / 100 / 100 | 4.4 / 4.5 / 5.0 | 0 / 0 / 0 | 0 of 20 | 21 / 4 / 1 | - / - / - | 21 / 4 / 1 |
+| swim crawl_after | swim | 100 / 100 / 84 | 99 / 98 / 97 | 3.9 / 4.0 / 4.1 | 0 / 0 / 0 | 1 of 20 | 44 / 63 / 46 | - / - / - | 44 / 63 / 47 |
+| swim breast_winter | swim | 100 / 100 / 85 | 99 / 99 / 100 | 3.9 / 4.0 / 4.1 | 0 / 0 / 0 | 0 of 20 | 45 / 72 / 60 | - / - / - | 45 / 72 / 60 |
+| swim pull_after | swim | 100 / 100 / 85 | 85 / 59 / 56 | 3.9 / 4.1 / 4.3 | 4 / 15 / 16 | 15 of 20 | 22 / 10 / 11 | - / - / - | 25 / 25 / 27 |
+| swim club_after | swim | 100 / 100 / 85 | 73 / 33 / 28 | 4.0 / 4.3 / 4.4 | 10 / 35 / 35 | 19 of 20 | 19 / 3 / 2 | - / - / - | 29 / 38 / 37 |
+| swim event_prep | swim | 100 / 100 / 85 | 98 / 99 / 99 | 3.9 / 4.0 / 4.2 | 0 / 0 / 0 | 1 of 20 | 37 / 59 / 55 | - / - / - | 37 / 59 / 55 |
+| swim rest_unseen_after | swim | 100 / 100 / 85 | 97 / 94 / 91 | 4.1 / 4.5 / 4.7 | 1 / 1 / 3 | 4 of 20 | 29 / 36 / 27 | - / - / - | 30 / 36 / 30 |
+| swim rest_unseen_before | swim | 100 / 100 / 85 | 98 / 96 / 94 | 4.1 / 4.5 / 4.6 | 0 / 1 / 0 | 3 of 20 | 27 / 31 / 24 | - / - / - | 27 / 32 / 25 |
+| swim drills_after | swim | 100 / 100 / 85 | 98 / 96 / 95 | 4.6 / 4.7 / 4.9 | 0 / 0 / 1 | 2 of 20 | 17 / 28 / 24 | - / - / - | 18 / 28 / 25 |
+| swim drills_before | swim | 100 / 100 / 85 | 97 / 90 / 91 | 4.0 / 4.1 / 4.2 | 0 / 3 / 2 | 6 of 20 | 40 / 45 / 40 | - / - / - | 41 / 48 / 42 |
+| swim gap | swim | 91 / 100 / 85 | 100 / 100 / 100 | 4.0 / 4.0 / 4.1 | 0 / 0 / 0 | 0 of 20 | 31 / 56 / 56 | - / - / - | 31 / 56 / 56 |
+| swim short_sets_after | swim | 100 / 100 / 85 | 99 / 95 / 95 | 4.1 / 4.7 / 4.8 | 0 / 1 / 1 | 2 of 20 | 32 / 17 / 17 | - / - / - | 32 / 18 / 18 |
+| swim real5 | swim | 100 / 100 / 85 | 96 / 98 / 96 | 4.0 / 4.2 / 4.3 | 0 / - / - | 0 of 20 | 37 / - / - | 15 / 32 / 28 | 26 / 37 / 31 |
+| swim real5_gone | swim | 100 / 100 / 85 | 95 / 95 / 96 | 3.8 / 3.8 / 3.9 | 0 / - / - | 0 of 20 | 37 / - / - | 10 / 25 / 19 | 27 / 34 / 26 |
+| swim slow2 | swim | 100 / 100 / 54 | 97 / 97 / 96 | 3.9 / 4.2 / 4.5 | - / - / - | 0 of 20 | - / - / - | - / 40 / 52 | 28 / 41 / 52 |
+| swim drift3 | swim | 100 / 100 / 54 | 94 / 88 / 93 | 4.0 / 4.1 / 4.2 | 0 / 3 / 1 | 10 of 20 | 26 / 42 / 26 | - / - / - | 26 / 45 / 27 |
+| swim drift4 | swim | 100 / 100 / 54 | 80 / 75 / 80 | 4.3 / 4.4 / 4.5 | 6 / 11 / 4 | 16 of 20 | 14 / 23 / 15 | - / - / - | 20 / 34 / 19 |
+| swim ill | swim | 100 / 100 / 85 | 86 / 93 / 96 | 4.0 / 4.0 / 4.1 | 0 / 0 / 0 | 0 of 20 | 41 / 64 / 56 | 1 / 0 / 0 | 25 / 48 / 42 |
+| swim gain6 | swim | 100 / 100 / 85 | 93 / 94 / 97 | 4.0 / 4.2 / 4.3 | 0 / - / - | 0 of 20 | 42 / - / - | 26 / 46 / 44 | 33 / 51 / 46 |
+| ride flat | ride | 50 / 61 / 36 | 91 / 91 / 92 | 4.0 / 4.1 / 4.2 | 0 / 1 / 0 | 3 of 20 | 4 / 10 / 0 | - / - / - | 4 / 11 / 0 |
+| ride summer_fit | ride | 53 / 61 / 37 | 90 / 94 / 94 | 4.1 / 4.2 / 4.4 | 0 / 0 / 0 | 1 of 20 | 5 / 10 / 0 | - / - / - | 5 / 10 / 0 |
+| ride new_meter | ride | 40 / 55 / 55 | 92 / 98 / 98 | 4.7 / 6.7 / 6.8 | 0 / 0 / 0 | 1 of 20 | 4 / 0 / 0 | - / - / - | 4 / 0 / 0 |
+| ride winter_trainer | ride | 51 / 62 / 38 | 86 / 94 / 94 | 4.1 / 4.3 / 4.5 | 0 / 0 / 0 | 2 of 20 | 4 / 8 / 0 | - / - / - | 4 / 8 / 0 |
+| ride new_trainer | ride | 31 / 50 / 50 | 90 / 90 / 91 | 4.2 / 4.2 / 4.4 | 0 / 0 / 0 | 1 of 20 | 3 / 10 / 0 | - / - / - | 3 / 10 / 0 |
+| ride low_wrist_after | ride | 36 / 52 / 52 | 95 / 86 / 89 | 4.9 / 7.0 / 7.1 | 0 / 1 / 0 | 3 of 20 | 5 / 0 / 0 | - / - / - | 5 / 1 / 0 |
+| ride low_wrist_unsaid | ride | 38 / 54 / 53 | 60 / 1 / 8 | 4.6 / 5.3 / 6.0 | 1 / 0 / 0 | 3 of 20 | 1 / 0 / 0 | - / - / - | 2 / 0 / 0 |
+| ride lost_beats | ride | 34 / 52 / 51 | 95 / 95 / 94 | 5.0 / 4.7 / 5.0 | 0 / 0 / 0 | 0 of 20 | 1 / 8 / 0 | - / - / - | 1 / 8 / 0 |
+| ride no_hr_year | ride | 25 / 56 / 56 | 96 / 93 / 92 | 4.1 / 4.0 / 4.2 | 0 / 0 / 0 | 0 of 20 | 5 / 12 / 0 | - / - / - | 5 / 12 / 0 |
+| ride illness | ride | 40 / 53 / 54 | 94 / 93 / 94 | 4.2 / 4.0 / 4.3 | 0 / 0 / 0 | 0 of 20 | 4 / 18 / 0 | - / - / - | 4 / 18 / 0 |
+| ride beta | ride | 35 / 53 / 53 | 48 / 2 / 1 | 4.6 / 4.8 / 5.1 | 4 / 22 / 0 | 19 of 20 | 4 / 0 / 0 | - / - / - | 7 / 22 / 0 |
+| ride real8 | ride | 36 / 51 / 51 | 84 / 93 / 94 | 4.3 / 4.3 / 4.6 | 2 / - / - | 2 of 20 | 13 / - / - | 2 / 26 / 0 | 6 / 25 / 0 |
+| ride real8_gone | ride | 40 / 53 / 53 | 89 / 88 / 94 | 4.0 / 3.8 / 4.0 | 1 / - / - | 1 of 20 | 13 / - / - | 2 / 17 / 0 | 6 / 16 / 0 |
+| ride ill | ride | 18 / 46 / 45 | 76 / 90 / 91 | 4.2 / 3.8 / 4.1 | 0 / 1 / 0 | 2 of 20 | 0 / 22 / 0 | 1 / 0 / 0 | 1 / 16 / 0 |
+| ride gain8_slow | ride | 50 / 61 / 36 | 88 / 87 / 89 | 4.1 / 4.3 / 4.8 | - / - / - | 0 of 20 | - / - / - | - / 5 / 0 | 4 / 7 / 0 |
+| climb flat | ride | 18 / 32 / 20 | 90 / 88 / 87 | 4.6 / 4.7 / 4.9 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| climb ebike_summer | ride | 7 / 34 / 32 | 100 / 92 / 94 | 5.2 / 4.8 / 5.3 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| climb ebike_after | ride | 11 / 36 / 32 | 71 / 3 / 1 | 12.3 / 12.3 / 13.6 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| climb new_bike | ride | 9 / 33 / 30 | 83 / 41 / 54 | 5.2 / 5.0 / 5.3 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| climb bags | ride | 12 / 36 / 35 | 77 / 90 / 87 | 5.3 / 4.9 / 5.4 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| climb real13 | ride | 8 / 34 / 33 | 79 / 81 / 79 | 5.1 / 5.4 / 5.8 | 0 / - / - | 0 of 20 | 0 / - / - | 0 / 0 / 0 | 0 / 0 / 0 |
+| hike flat | walk_hike | 59 / 52 / 52 | 92 / 94 / 93 | 5.3 / 5.8 / 5.9 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| hike pack_after | walk_hike | 71 / 52 / 61 | 72 / 62 / 52 | 5.8 / 6.2 / 6.3 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| hike altitude_week | walk_hike | 74 / 61 / 69 | 95 / 93 / 92 | 5.4 / 5.9 / 5.9 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| hike snow_winters | walk_hike | 62 / 56 / 54 | 93 / 92 / 96 | 6.5 / 7.0 / 7.2 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| hike snow_winter_new | walk_hike | 66 / 54 / 62 | 68 / 72 / 73 | 6.7 / 6.7 / 6.9 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| hike kids_after | walk_hike | 72 / 56 / 62 | 94 / 93 / 91 | 5.6 / 6.4 / 6.5 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| hike poles_light | walk_hike | 71 / 56 / 65 | 88 / 59 / 62 | 5.6 / 6.5 / 6.6 | 0 / 0 / 0 | 0 of 20 | 0 / 0 / 0 | - / - / - | 0 / 0 / 0 |
+| hike real13 | walk_hike | 70 / 58 / 65 | 82 / 91 / 87 | 5.9 / 6.8 / 6.9 | 0 / - / - | 0 of 20 | 0 / - / - | 0 / 0 / 0 | 0 / 0 / 0 |
+| hike gain_slow | walk_hike | 59 / 52 / 52 | 90 / 94 / 87 | 5.5 / 6.2 / 6.6 | - / - / - | 0 of 20 | - / - / - | - / 0 / 0 | 0 / 0 / 0 |
+
+**False words.** Where nothing had changed, a word was wrong in 0.4 % (ours) and 0.2 % (the reviewer's) of the
+asks. No real change was ever called its opposite, and 1.3 % of them "about the same". What can't be told:
+
+- `pull_after`, `club_after`, `his_club`: with a pull buoy or in a club he *is* faster. The word is right about
+  the pace and says nothing about the reason; the note does: "This is your pace. How hard you swam isn't known,
+  nor whether you used a pull buoy or paddles."
+- `beta`: a medicine that slows the heart. 22 % against three years ago. The note says it would look the same.
+- `drift4`: a swimmer whose effort drifts by 4.5 % for months: up to 11 %. By 3 % it is 3 % at most.
+- The **line** has no word that could be held back. Where the files name no stroke, no sensor, a new bike or a
+  pack, it moves with them (`his_to_crawl_unnamed`, `low_wrist_unsaid`, `ebike_after`): the notes under it say
+  what would look the same, and `jump` says when the values jumped.
+
+**The level over the years** (ours), by years back: how often the range held the truth / how often it lay
+wholly over or under today's level. Flat lives: 5 % is what a fair range gives.
+
+| life | sport | athletes with a level | 1 | 2 | 3 | 4 | 5 | half of the range |
 |---|---|---|---|---|---|---|---|---|
-| swim flat: flat | swim | 53 % | 100 % | 0.0 % | 82 % | 94 % | 0.7 % | - |
-| swim better: +5 % at day 1100 | swim | 54 % | 98 % | 0.0 % | 81 % | 94 % | 0.4 % | 18 % |
-| swim slowly better: +4 % a year | swim | 54 % | 99 % | - | 80 % | 95 % | - | 8 % |
-| swim easy phase: flat, 6 months of easy swims | swim | 53 % | 99 % | 0.0 % | 79 % | 86 % | 2.2 % | - |
-| swim new pool: flat, from a 25 m to a 50 m pool | swim | 54 % | 100 % | 0.0 % | 80 % | 96 % | 0.5 % | - |
-| swim miscounted: flat, a watch that loses 1 turn in 20, many drills | swim | 52 % | 100 % | 0.0 % | 80 % | 96 % | 0.3 % | - |
-| swim longer rests: flat, twice the rest from day 1100 | swim | 54 % | 99 % | 0.2 % | 81 % | 92 % | 2.8 % | - |
-| swim back again: 8 months off, -8 %, then back | swim | 45 % | 98 % | 0.0 % | 61 % | 95 % | 0.0 % | 10 % |
-| ride flat: flat, power | ride | 26 % | 99 % | 0.1 % | 57 % | 95 % | 1.0 % | - |
-| ride better: +8 % at day 1100, power | ride | 27 % | 99 % | 0.0 % | 56 % | 92 % | 1.1 % | 20 % |
-| ride climbs: flat, no power | ride | 8 % | 100 % | 0.0 % | 27 % | 93 % | 0.7 % | - |
-| ride climbs better: +14 % at day 1100, no power | ride | 9 % | 99 % | 0.0 % | 25 % | 90 % | 0.4 % | 8 % |
-| ride new watch: flat, HR reads 4 high from day 1100 | ride | 26 % | 97 % | 0.1 % | 59 % | 93 % | 1.3 % | - |
-| ride strap unsaid: flat, HR reads 4 low, the files don't say | ride | 26 % | 100 % | 0.1 % | 59 % | 92 % | 0.6 % | - |
-| ride hot summers: flat | ride | 28 % | 96 % | 0.1 % | 60 % | 93 % | 1.1 % | - |
-| hike flat: flat | hike | 20 % | 100 % | 0.0 % | 51 % | 97 % | 0.5 % | - |
-| hike better: +13 % at day 1100 | hike | 19 % | 100 % | 0.0 % | 50 % | 89 % | 1.4 % | 20 % |
-| his mix: flat, all sports | swim | 52 % | 100 % | 0.0 % | 80 % | 96 % | 0.4 % | - |
-|  | ride | 8 % | 100 % | 0.0 % | 28 % | 91 % | 1.3 % | - |
-|  | hike | 18 % | 100 % | 0.0 % | 47 % | 93 % | 0.9 % | - |
-|  | run | 0 % | - | 0.0 % | 0 % | - | 0.0 % | - |
-| his mix moves: swim +5 %, ride -8 % at day 1100 | swim | 56 % | 98 % | 0.0 % | 82 % | 95 % | 0.5 % | 17 % |
-|  | ride | 28 % | 97 % | 0.1 % | 58 % | 90 % | 2.3 % | 24 % |
-|  | hike | 21 % | 99 % | 0.0 % | 52 % | 95 % | 1.1 % | - |
-| injury: 10 weeks off, -12 %, then back | run | 97 % | 92 % | 0.4 % | 100 % | 85 % | 2.1 % | 75 % |
-| run wander: goes up and down for years | run | 100 % | 91 % | 1.3 % | 100 % | 89 % | 2.1 % | 84 % |
+| his_flat | swim | 20 | 95 / 5 | 100 / 0 | 95 / 5 | 95 / 5 | 100 / 0 | 4.8 |
+| his_flat | ride | 20 | 100 / 0 | 75 / 25 | 95 / 5 | 100 / 0 | 100 / 0 | 5.2 |
+| his_flat | walk_hike | 20 | 100 / 0 | 94 / 6 | 89 / 11 | 92 / 8 | 92 / 8 | 5.8 |
+| his_better | swim | 20 | 95 / 5 | 85 / 30 | 95 / 70 | 95 / 65 | 90 / 50 | 4.6 |
+| his_better | ride | 20 | 88 / 12 | 100 / 86 | 85 / 90 | 100 / 94 | 83 / 89 | 5.0 |
+| his_better | walk_hike | 20 | 94 / 6 | 79 / 86 | 88 / 88 | 93 / 93 | 92 / 92 | 6.0 |
+| his_worse | swim | 20 | 100 / 0 | 90 / 25 | 95 / 70 | 100 / 85 | 100 / 65 | 5.0 |
+| his_worse | ride | 20 | 100 / 0 | 88 / 62 | 90 / 95 | 100 / 94 | 95 / 79 | 6.0 |
+| his_slowly | swim | 20 | 85 / 5 | 90 / 10 | 85 / 35 | 85 / 75 | 80 / 80 | 4.6 |
+| his_slowly | ride | 20 | 88 / 38 | 100 / 44 | 75 / 55 | 92 / 62 | 83 / 78 | 4.8 |
+| his_slowly | walk_hike | 20 | 85 / 5 | 94 / 18 | 100 / 22 | 81 / 62 | 85 / 69 | 5.6 |
+| his_illness | swim | 20 | 95 / 15 | 100 / 0 | 90 / 10 | 90 / 10 | 90 / 10 | 5.0 |
+| his_illness | ride | 20 | 100 / 0 | 100 / 0 | 89 / 11 | 88 / 12 | 82 / 18 | 5.3 |
+| his_illness | walk_hike | 20 | 90 / 0 | 100 / 0 | 100 / 0 | 87 / 13 | 93 / 7 | 5.8 |
+| his_to_crawl | swim | 20 | 95 / 5 | 95 / 5 | 90 / 10 | 95 / 5 | 95 / 5 | 4.8 |
+| his_to_crawl_unnamed | swim | 19 | 100 / 0 | 6 / 94 | 0 / 100 | 0 / 100 | 0 / 100 | 4.8 |
+| his_pool_set_wrong | swim | 20 | 90 / 10 | 90 / 10 | 95 / 5 | 95 / 5 | 90 / 10 | 4.8 |
+| his_club | swim | 20 | 85 / 15 | 85 / 15 | 75 / 25 | 65 / 35 | 60 / 40 | 4.5 |
+| his_new_meter | ride | 20 | 91 / 9 | 100 / 0 | 100 / 0 | 100 / 0 | 100 / 0 | 7.5 |
+| his_summer_form | ride | 20 | 89 / 11 | 100 / 0 | 95 / 5 | 94 / 6 | 89 / 11 | 5.2 |
+| his_summer_form | walk_hike | 20 | 78 / 22 | 93 / 7 | 100 / 0 | 94 / 6 | 92 / 8 | 6.1 |
 
-Over all 123,515 asks with nothing to find: `better` 0.34 %, `worse` 0.13 %. A real change was never called
-the opposite. **How long until a real change is told** (half of the athletes): 5 % in swims after 25 weeks (70
-% of them within a year), 8 % in rides with power after 22 weeks (65 to 85 % within a year), 13 % in hikes
-after 20 weeks, 14 % in rides without power mostly not within a year; a runner with three runs a week hears of
-5 % after 8 weeks. Against 90 days ago a real change is hardly ever called: with four swims in a month and a
-half nobody could.
+**Today, and over the last year** (asked every week; the last month without a workout):
 
-Thirteen more lives of people who run three times a week (treadmills, only races, a new strap, hot summers,
-one run a month): held 86 % or more, false 3.9 % at most. With every disturbance 1.7 times as large as we
-guess: held 79 % or more, false 3.2 % at most in his sports (10 % for a runner whose level wanders).
+| life | sport | athletes with a level | half of the range today: 1 / 3 / 5 years / the line | a word today | weeks of the last year with a word | of them not only "the same" | told after (half of the athletes) |
+|---|---|---|---|---|---|---|---|
+| ours: his_flat | swim | 20 of 20 | 4.5 % / 4.7 % / 4.6 % / 4.7 % | 13 | 40 | 1 | - |
+| ours: his_flat | ride | 20 of 20 | 5.1 % / 4.7 % / 5.5 % / 5.2 % | 1 | 8 | 0 | - |
+| ours: his_flat | walk_hike | 20 of 20 | - / - / - / 5.6 % | 0 | 0 | 0 | - |
+| ours: his_flat | run | 0 of 20 | - / - / - / - | 0 | 0 | 0 | - |
+| ours: his_better | swim | 20 of 20 | 4.5 % / 4.9 % / 4.9 % / 4.6 % | 11 | 36 | 29 | 26 weeks |
+| ours: his_better | ride | 20 of 20 | 5.0 % / 5.6 % / 5.8 % / 5.0 % | 10 | 20 | 19 | 76 weeks |
+| ours: his_better | walk_hike | 20 of 20 | - / - / - / 5.9 % | 0 | 0 | 0 | - |
+| ours: his_worse | swim | 20 of 20 | 4.4 % / 4.3 % / 4.3 % / 4.9 % | 11 | 39 | 35 | 22 weeks |
+| ours: his_worse | ride | 20 of 20 | 5.4 % / 4.6 % / 5.2 % / 6.2 % | 9 | 22 | 21 | 73 weeks |
+| ours: his_slowly | swim | 20 of 20 | 4.6 % / 4.9 % / 5.1 % / 4.6 % | 14 | 47 | 45 | - |
+| ours: his_slowly | ride | 20 of 20 | 5.0 % / 4.9 % / 5.9 % / 4.8 % | 9 | 13 | 9 | - |
+| ours: his_slowly | walk_hike | 20 of 20 | - / - / - / 5.6 % | 0 | 0 | 0 | - |
+| review: flat | swim | 20 of 20 | 4.2 % / 4.3 % / 4.3 % / 4.4 % | 15 | 45 | 0 | - |
+| review: gain6 | swim | 20 of 20 | 4.1 % / 4.5 % / 4.5 % / 4.2 % | 14 | 44 | 40 | - |
+| review: flat | ride | 20 of 20 | 4.4 % / 4.3 % / 4.6 % / 4.7 % | 7 | 17 | 1 | - |
+| review: real8 | ride | 20 of 20 | 4.4 % / 4.8 % / 5.4 % / 4.2 % | 14 | 25 | 25 | - |
+| review: flat | walk_hike | 20 of 20 | - / - / - / 5.9 % | 0 | 0 | 0 | - |
+
+Checks at other rhythms (40 to 200 workouts a year) and with every disturbance 1.6 times as large: false words
+in 5 % of the asks at most, but for swims with twice the rest at the wall than before (8 % against five years).
 
 ### The back-test
 
 `backtest(markers)` asks the real history what can be asked without knowing the truth: did the 80 % range hold
-the next comparable workout, and the mean of the next three; was a claim kept when asked again with four more
-months read; how often did it change its mind; how often had it an answer, and why not. `trusted` is the
-verdict: **a sport's number should be shown only when it is true.** The report (`lines()`, `to_dict()`) holds
-counts, shares and fixed words: no change, no pace, no heart rate, no day (`test_progress_backtest.py` checks
-it). It can't see a mistake that lasts longer than its four months, such as a season taken for progress.
+the next workout, and the mean of the next three. **`ranges_fit` is that and no more: one gate, not a proof.**
+A new power meter, a medicine or another stroke moves the values for good, and every range fits them. So next
+to it stand counts that can point at such a cause: how often the pool setting, the stroke, the watch, the
+power meter or the usual rest changed, how many files don't name them, sudden jumps, breaks. And for each
+question: how often it had a range and a word, and why not. The report (`lines()`, `to_dict()`) holds counts,
+shares and fixed words: no change, no pace, no heart rate, no pool length, no day.
 
 ### Left out, and why
 
-- **The stroke of a swim** would be the best next step for swims: FIT names it per length, the engine doesn't
-  keep it.
-- **Best 20 minutes as a second marker.** Tried on the made-up athletes: an answer in 6 to 17 % of the asks,
-  and a range that held the truth only 49 to 68 % of the time when the level really moved. Someone who doesn't
-  race doesn't show his best. (Best efforts have a page of their own.)
-- **Repeated routes: proposed, not built.** The same loop again takes the hills and the ground out, but hills
-  are taken out already, and wind, heat and mood stay. It would mostly help rides without power on the flat.
-  Worth trying once the back-test on the real history shows that kind to be too wide.
+- **Best 20 minutes as a second marker.** Someone who doesn't race doesn't show his best; tried in round one,
+  the range held the truth only 49 to 68 % of the time.
+- **Repeated routes: proposed, not built.** The same loop takes hills and ground out, which is done already;
+  wind, heat and mood stay.
 - **Heart rate of swims, speed of rides on the flat, treadmill runs, hikes on the level:** see the markers.
-- **A gym.** No marker, no answer.
+- **A swim habit learned from his own swims** (1.5, 3 or 4.5 %): tried, and worse: it settles too low, and
+  where the effort drifts by 3 % the range held 72 % instead of 89 %.
+- **A stricter limit for the words** (2.2 spreads instead of 1.6): then no swim would ever get "faster". What
+  went wrong at 1.6 were jumps and fresh changes, and those have rules of their own now.
 
 ### Speed
 
-Measured on the dev box while it was busy: the markers of an hour's run take **1.2 ms**, of four hours 4 ms.
-The first answer of a sport reads its history: 0.3 s for 300 workouts, 1.9 s and about 170 MB for 600 (the
-most that is read at once); every further answer 10 to 40 ms, a line of a year 60 ms. The back-test of 900
-workouts takes 9 s.
-
+Measured while the box was busy: an hour's run gives its markers in 3 ms. An answer with its line and reasons
+takes 0.5 s the first time for 300 workouts of a kind (3 s for 600, the most read at once), then 0.15 s. All
+four sports of a made-up life with his numbers: 0.4 s, the back-test of it 2.5 s.
 
 ### Guesses
 
-Every number here is ours. The heart rates at no output (60, 78, 65), the half minute of delay, which stretch
-is steady, the sizes of the wobble (1.2 %), habit (1.5 %, swims 1.8 %), season (3 %), a sensor's offset (3.5
-to 5 %) and drift; how often an unnamed sensor changes (2.5 times a year); rider and bike 87 kg on climbs; the
-words' limits. All are in the settings, whose version every stored result carries.
+Every number here is ours. The heart rates at no output, the half minute of delay, which stretch is steady,
+the sizes of the wobble (1.2 %), habit (1.5 %, swims 3 %), season (3 %), a sensor's offset (3.5 to 5 %); how
+often an unnamed sensor changes (2.5 times a year) or an unnamed power meter (once in three years); rider and
+bike 87 kg on climbs; the words' limits; what a break is. All are in the settings, whose version every stored
+result carries. Markers of two versions are refused together: they would look like a change of the athlete.
 
 ### Known limits
 
-- **It is careful.** The ranges hold the truth more often than the 4 times in 5 they promise (85 to 100 %), so
-  a real change is told late, small ones never (see above). The change and its range are there before the word
-  is.
-- **Where the files don't name the heart-rate sensor**, a real sudden step looks like a new one, and is told
-  later still.
-- **"About the same" can hide a fresh change** for some weeks: it has not shown itself yet.
+- **It is careful.** Half of the made-up swimmers who got 6 % faster were told within half a year, half of the
+  riders with 8 % only after a year and a half, and a small change takes years. The change and its range are
+  there before the word is.
+- **Swims are pace.** Harder, with paddles or behind someone looks faster. The stroke is the watch's guess.
+- **A replaced power meter or strap that says it is the old one** looks like progress.
+- **A strap that was connected but not worn** reads as a strap. The words for the sensor, the power meter and
+  the stroke were written from Garmin's profile and made-up messages: no real file was at hand.
+- **A pool set wrongly from the first swim on** can't be told, nor 25 m for 25 yards.
 - **Output per beat is not everything.** Someone who gets faster only at the top end, or lasts longer, doesn't
   show.
-- **A medicine, an illness or a much lighter body** moves output per beat too, and reads as progress or its
-  loss.
-- **Swims:** done easier for months they look slower, done harder they look better: only the pace is seen.
-  **The stroke isn't known** (the engine doesn't keep it per length): some months of breaststroke instead of
-  front crawl read as slower. A pool set wrongly on the watch (25 yd for 25 m) is a slow swim, or a wild value
-  when it is far off.
-- **Hikes and rides without power** get an answer, but rarely a word: few comparable climbs and wide scatter.
-- **A strap that was connected but not worn** reads as a strap. `hr_sensor` was written from Garmin's profile
-  and made-up messages: no real file was at hand.
-- **A sport with a handful of workouts** (twelve runs in ten years) has no answer: it takes three lately and
-  three then.
 - More than 600 workouts of one kind: only the last 400 to 600 are read.
 
 ### What only real data will show
 
-Whether the days, heat and wind of the made-up athletes are like his (with all of it 1.7 times as large the
-ranges still held the truth, see above). How many of his workouts have a marker at all: the pace of a stroll,
-stops in town and short runs leave none. How many swims are miscounted, and how many rides have power. How
-often his files name the heart-rate sensor. How much his own wrist sensor scatters. Whether his summers cost
-him 3 % or 8 %. The back-test answers most of these without showing a value.
+Whether the scatter of his days is like that of the made-up ones, how many workouts have a marker at all, how
+often his files name the stroke, the sensor and the power meter, and how often the pool setting really changed.
+The back-test tells all of these without a value.
 
 ### For the storage part
 
-Store `ActivityMarkers.to_dict()` per workout (under 1 KB) next to the best efforts, and make it again when
-the sport is changed by hand or `settings_version` moves. `sensor` needs the raw file once: stored streams
-don't know the watch or `hr_sensor`; keep the word of `sensor_key` with the raw file and pass it as
-`markers_of(..., sensor=)`. The word is a hash of a serial number: database only. Answers can be worked out
-when asked; they need no table.
+- Per workout: `ActivityMarkers.to_dict()` (under 1 KB, now with `meter` and each marker's `group`). Make it
+  again when the sport is changed by hand, or for **all** workouts when `MarkerSettings().version()` moves:
+  `follow` refuses a mix.
+- For a workout typed in without a file: `by_hand(start, offset, family)`.
+- **One read of the old raw files has to bring four things**, kept with the workout, as stored streams don't
+  know them: the resting heart rate; the stroke of each pool length (`PoolLength.stroke`, a fifth column of the
+  stored lengths, or none); the word of `sensor_key(activity)`; the word `activity.power_meter` (or none).
+  `markers_of(..., sensor=, meter=)` takes the last two back.
+- An e-bike ride that comes from a source without a FIT file must keep that word in `sub_sport`
+  (`e_bike_fitness`), or it is read as a ride without power.
+- The words of the sensors are hashes of serial numbers: database only.
+- Answers can be worked out when asked; they need no table.
 
 ## Tests
 
@@ -2265,9 +2394,10 @@ radius, so `tests/test_reference_values.py` checks distance, time zones and posi
 hand-written files and outside constants instead. Its points run due north unless a scenario asks for a
 `course` (a loop or an out-and-back scaled to the workout's distance): only the web app's made-up athlete
 does, so every test here builds the same files as before.
-`tests/test_progress_*.py` are the progress answers: markers worked out by hand from steady workouts, histories with a
-typed-in truth, the answer for a day with and without the years after it, the back-test (it must also say no),
-what prints and fails without a value, and a small watch over the made-up lives.
+`tests/test_progress_*.py` are the progress answers: markers worked out by hand from steady workouts,
+histories with a typed-in truth, the answer for a day with and without the years after it, breaks, pools and
+strokes, the back-test (it must also say no), what prints and fails without a value, and a small watch over the
+made-up lives.
 
 GPX is read with defusedxml directly (the plan named gpxpy): GPX is simple, and one hardened XML path
 for GPX and TCX is easier to keep safe than a second library.

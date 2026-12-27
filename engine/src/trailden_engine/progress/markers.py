@@ -25,13 +25,21 @@ effort, hills and time into the workout is kept next to it as *conditions*: the 
 - ``ride_climb_hr``: a ride without a power meter, on climbs only. There the speed is mostly work against
   gravity, so it says something; on the flat it is mostly wind, drafting and the bike, and it is left out.
 - ``hike_climb_hr``: walking uphill, as the cost of walking at that speed and grade.
-- ``swim_pace``: the pace of the middle length of a pool swim. No heart rate: under water it is often missing
-  or wrong. So this one can't see effort, and says so (``EFFORT_KNOWN`` is false). What makes the pace of one
-  day differ from another without progress is kept next to it: how long the repeats were, how much
-  rest there was at the wall, how long the whole swim was, and the pool. A watch miscounts: a missed turn
-  makes one length of double time, a turn counted twice two short ones. Such lengths are not read; a swim
-  with too many of them has no marker (``miscounted``). A slow drill or kickboard length is left out the
-  same way, and a few milder ones don't move the middle.
+- ``swim_pace``: the pace of the middle length of front crawl in a pool swim. No heart rate: under water it is
+  often missing or wrong. So this one can't see effort: it is the pace and nothing else. What makes the pace
+  of one day differ from another is kept next to it: how long the repeats were, how much rest there was at
+  the wall, how long the whole swim was. A watch miscounts: a missed turn makes one length of double time, a
+  turn counted twice two short ones. Such lengths are not read; a swim with too many of them has no marker
+  (``miscounted``).
+
+**The group of a swim** (``Marker.group``): the pool length the watch was set to, and the stroke. Only swims
+of one group are ever compared. The stroke is the watch's guess, length by length (``PoolLength.stroke``):
+front crawl when enough lengths have it, else the stroke that most have (someone who swims breaststroke is
+followed in breaststroke). Lengths named as drills, a medley or a mix are never read. A file that names no
+stroke gives the pace of all its lengths, in a group of its own (``?``), and never a word: another stroke
+would look like another pace.
+
+**Not read:** a ride by e-bike (``e_bike``), and seconds above 2,000 m (``too_high`` when nothing is left).
 """
 
 from __future__ import annotations
@@ -63,7 +71,7 @@ from trailden_engine.load.serial import (
     req_int,
     req_str,
 )
-from trailden_engine.model import Activity, BoolArray, FloatArray, PoolSwim
+from trailden_engine.model import CRAWL, Activity, BoolArray, FloatArray, PoolSwim
 from trailden_engine.progress.settings import (
     HIKE_CLIMB_HR,
     KIND_FAMILY,
@@ -76,6 +84,7 @@ from trailden_engine.progress.settings import (
     MarkerSettings,
     TileRule,
 )
+from trailden_engine.sports import is_e_bike
 from trailden_engine.version import ENGINE_VERSION
 
 # Why a workout has no marker of a kind (fixed codes).
@@ -89,8 +98,13 @@ NO_STEADY_STRETCH = "no_steady_stretch"  # too short, too many stops, or never s
 HAS_POWER = "has_power"  # a ride with power has the better marker
 TOO_HILLY = "too_hilly"
 MISCOUNTED = "miscounted"  # a pool swim whose watch lost count of the lengths
+MIXED_STROKES = "mixed_strokes"  # a pool swim without enough lengths of any one stroke
+E_BIKE = "e_bike"
+TOO_HIGH = "too_high"  # its steady stretches were all in thin air
+BY_HAND = "by_hand"  # typed in, without a file (``by_hand``)
 REASONS: tuple[str, ...] = (NO_HEART_RATE, CADENCE_LOCK, NO_OUTPUT, INDOOR, CUT, NO_ALTITUDE,
-                            NO_STEADY_STRETCH, HAS_POWER, TOO_HILLY, MISCOUNTED)
+                            NO_STEADY_STRETCH, HAS_POWER, TOO_HILLY, MISCOUNTED, MIXED_STROKES, E_BIKE,
+                            TOO_HIGH, BY_HAND)
 
 # The conditions a marker may carry (``Marker.conditions``).
 EFFORT = "effort"  # how hard, against a fixed middle effort (0.1: about 10 % harder)
@@ -98,10 +112,9 @@ HILLS = "hills"  # run: mean |ln(grade-adjusted speed / speed)|; climbs: mean gr
 LATE = "late"  # how far into the workout the tiles were, in 10 minutes from a fixed point
 INSIDE = "indoor"  # 1 indoors, else 0
 REPEAT = "repeat"  # swim: ln(mean metres swum without a rest / 100)
-POOL = "pool"  # swim: ln(pool length / 25 m)
 REST = "rest"  # swim: the share of the time spent at the wall, over a fifth
 LONG = "long"  # swim: ln(metres swum / 1500)
-CONDITIONS: tuple[str, ...] = (EFFORT, HILLS, LATE, INSIDE, REPEAT, POOL, REST, LONG)
+CONDITIONS: tuple[str, ...] = (EFFORT, HILLS, LATE, INSIDE, REPEAT, REST, LONG)
 
 _G = 9.81
 SWIM_TOP_MPS = 2.5  # as in ``load.grade``: a faster length is a turn counted twice
@@ -118,9 +131,11 @@ class Marker:
     minutes: float  # how much of the workout it rests on
     noise: float  # 1 = as sure as this kind gets; 1.5 = its scatter is taken 1.5 times as wide
     conditions: dict[str, float]
+    group: str = ""  # swim: pool length and stroke. Workouts of two groups are never compared
 
     def __post_init__(self) -> None:
-        expect(self.kind in KINDS and all(is_number(v) for v in (self.value, self.output, self.minutes,
+        expect(self.kind in KINDS and isinstance(self.group, str) and len(self.group) <= 32
+               and all(is_number(v) for v in (self.value, self.output, self.minutes,
                                                                  self.noise))
                and self.output > 0 and self.minutes > 0 and self.noise > 0
                and (self.heart_rate is None or is_number(self.heart_rate))
@@ -134,7 +149,7 @@ class Marker:
         return {"kind": self.kind, "value": finite(self.value), "output": finite(self.output),
                 "heart_rate": finite(self.heart_rate), "minutes": finite(self.minutes),
                 "noise": finite(self.noise),
-                "conditions": {k: finite(v) for k, v in sorted(self.conditions.items())}}
+                "conditions": {k: finite(v) for k, v in sorted(self.conditions.items())}, "group": self.group}
 
     @staticmethod
     @guard_from_dict(Stage.PROGRESS)
@@ -143,7 +158,8 @@ class Marker:
         return Marker(req_str(data["kind"]), req_float(data["value"]), req_float(data["output"]),
                       None if rate is None else req_float(rate), req_float(data["minutes"]),
                       req_float(data["noise"]),
-                      {req_str(k): req_float(v) for k, v in data["conditions"].items()})
+                      {req_str(k): req_float(v) for k, v in data["conditions"].items()},
+                      req_str(data["group"]))
 
 
 @dataclass(frozen=True, repr=False)
@@ -158,6 +174,9 @@ class ActivityMarkers:
     reasons: dict[str, str]  # by kind: why this workout has no such marker
     engine_version: str = ENGINE_VERSION
     settings_version: str = field(default_factory=lambda: MarkerSettings().version())
+    # A ride with power: the word of its power meter (``Activity.power_meter``), or ``?`` when the file has
+    # watts and doesn't name the meter. Else empty.
+    meter: str = ""
 
     def __post_init__(self) -> None:
         expect(is_aware(self.start) and (self.utc_offset_min is None or is_whole(self.utc_offset_min))
@@ -166,7 +185,8 @@ class ActivityMarkers:
                and len({m.kind for m in self.markers}) == len(self.markers)
                and isinstance(self.reasons, dict)
                and all(k in KINDS and v in REASONS for k, v in self.reasons.items())
-               and isinstance(self.engine_version, str) and isinstance(self.settings_version, str),
+               and isinstance(self.engine_version, str) and isinstance(self.settings_version, str)
+               and isinstance(self.meter, str) and len(self.meter) <= 32,
                Stage.PROGRESS)
 
     def __repr__(self) -> str:  # never a value, a day or the sensor
@@ -182,7 +202,7 @@ class ActivityMarkers:
         return {"start": iso(self.start), "utc_offset_min": self.utc_offset_min, "family": self.family,
                 "sensor": self.sensor, "markers": [m.to_dict() for m in self.markers],
                 "reasons": dict(sorted(self.reasons.items())), "engine_version": self.engine_version,
-                "settings_version": self.settings_version}
+                "settings_version": self.settings_version, "meter": self.meter}
 
     @staticmethod
     @guard_from_dict(Stage.PROGRESS)
@@ -195,7 +215,7 @@ class ActivityMarkers:
             markers=tuple(Marker.from_dict(m) for m in data["markers"]),
             reasons={req_str(k): req_str(v) for k, v in data["reasons"].items()},
             engine_version=req_str(data["engine_version"]),
-            settings_version=req_str(data["settings_version"]))
+            settings_version=req_str(data["settings_version"]), meter=req_str(data["meter"]))
 
 
 @guard(Stage.PROGRESS)
@@ -216,7 +236,7 @@ def sensor_key(activity: Activity) -> str:
 # ---------------------------------------------------------------- steady tiles
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class _Tiles:
     output: FloatArray  # the mean output of each tile
     heart_rate: FloatArray
@@ -318,10 +338,26 @@ def _on_tiles(values: FloatArray, tiles: _Tiles) -> FloatArray:
     return _means(total, count, tiles.start, tiles.seconds, 0.5)
 
 
+def _tiles_below(output: FloatArray, activity: Activity, p: PreparedActivity, moving: BoolArray, kind: str,
+                 s: MarkerSettings) -> _Tiles | str:
+    """The steady stretches under ``high_m``, or why there are none."""
+    assert p.hr is not None
+    rule = s.tiles[kind]
+    altitude = None if p.indoor else activity.streams.channels.get("altitude")  # indoors it is a made-up one
+    if altitude is None:
+        return steady_tiles(output, p.hr, p.active, moving, rule) or NO_STEADY_STRETCH
+    with np.errstate(invalid="ignore"):
+        high = altitude > s.high_m
+    tiles = steady_tiles(np.where(high, np.nan, output), p.hr, p.active, moving, rule)
+    if tiles is None and bool(high.any()) and steady_tiles(output, p.hr, p.active, moving, rule) is not None:
+        return TOO_HIGH
+    return tiles or NO_STEADY_STRETCH
+
+
 # ---------------------------------------------------------------- the kinds
 
 
-def _run(p: PreparedActivity, s: MarkerSettings) -> Marker | str:
+def _run(activity: Activity, p: PreparedActivity, s: MarkerSettings) -> Marker | str:
     if p.indoor:
         return INDOOR
     if p.implausible_speed or p.implausible_climb:
@@ -335,9 +371,9 @@ def _run(p: PreparedActivity, s: MarkerSettings) -> Marker | str:
     with np.errstate(invalid="ignore", divide="ignore"):
         moving: BoolArray = ~(p.speed < s.run_min_mps)
         tilt = np.abs(np.log(np.where(p.speed > 0.5, p.gas / p.speed, np.nan)))
-    tiles = steady_tiles(p.gas, p.hr, p.active, moving, s.tiles[RUN_HR])
-    if tiles is None:
-        return NO_STEADY_STRETCH
+    tiles = _tiles_below(p.gas, activity, p, moving, RUN_HR, s)
+    if isinstance(tiles, str):
+        return tiles
     hills = float(np.nanmean(_on_tiles(tilt, tiles)))
     if not math.isfinite(hills) or hills > s.run_max_hills:
         return TOO_HILLY
@@ -346,15 +382,15 @@ def _run(p: PreparedActivity, s: MarkerSettings) -> Marker | str:
     return _marker(RUN_HR, tiles, s, {HILLS: hills}, noise) or NO_STEADY_STRETCH
 
 
-def _ride_power(p: PreparedActivity, s: MarkerSettings) -> Marker | str:
+def _ride_power(activity: Activity, p: PreparedActivity, s: MarkerSettings) -> Marker | str:
     if p.power is None:
         return NO_OUTPUT
     if p.hr is None:
         return NO_HEART_RATE
     moving: BoolArray = np.ones(p.active.shape[0], dtype=bool)
-    tiles = steady_tiles(p.power, p.hr, p.active, moving, s.tiles[RIDE_POWER_HR])
-    if tiles is None:
-        return NO_STEADY_STRETCH
+    tiles = _tiles_below(p.power, activity, p, moving, RIDE_POWER_HR, s)
+    if isinstance(tiles, str):
+        return tiles
     return _marker(RIDE_POWER_HR, tiles, s, {INSIDE: float(p.indoor)}) or NO_STEADY_STRETCH
 
 
@@ -398,9 +434,9 @@ def _climb(kind: str, activity: Activity, p: PreparedActivity, s: MarkerSettings
         low, high = s.climb_grade[kind]
         output = np.where(p.active & (grade >= low) & (grade <= high) & (output > 0), output, np.nan)
         moving: BoolArray = ~(p.speed < s.climb_min_mps[kind])
-    tiles = steady_tiles(output, p.hr, p.active, moving, s.tiles[kind])
-    if tiles is None:
-        return NO_STEADY_STRETCH
+    tiles = _tiles_below(output, activity, p, moving, kind, s)
+    if isinstance(tiles, str):
+        return tiles
     noise = s.gpx_altitude_noise if p.altitude_from_gpx else 1.0
     return _marker(kind, tiles, s, {HILLS: float(np.nanmean(_on_tiles(grade, tiles)))}, noise) \
         or NO_STEADY_STRETCH
@@ -410,11 +446,14 @@ def _swim(activity: Activity, p: PreparedActivity, s: MarkerSettings) -> Marker 
     pool = activity.streams.pool
     if not p.indoor or not isinstance(pool, PoolSwim):
         return NO_OUTPUT
-    times, repeats, current, rested, pending = [], [], 0, 0.0, 0.0
+    times: list[float] = []
+    strokes: list[str | None] = []
+    repeats, current, rested, pending = [], 0, 0.0, 0.0
     for length in pool.lengths:
         own = length.timer_s if length.timer_s else length.elapsed_s
         if length.active and own is not None and math.isfinite(own) and own > 0:
             times.append(float(own))
+            strokes.append(length.stroke)
             current += 1
             rested, pending = rested + pending, 0.0  # a rest counts only between two lengths
         elif not length.active and math.isfinite(length.elapsed_s or 0.0):
@@ -427,7 +466,11 @@ def _swim(activity: Activity, p: PreparedActivity, s: MarkerSettings) -> Marker 
         repeats.append(current)
     if len(times) * pool.pool_m < s.swim_min_m or len(times) < s.swim_min_lengths:
         return NO_STEADY_STRETCH
-    read = np.asarray(times[s.swim_skip_lengths:])
+    stroke = _stroke(strokes, s)
+    if stroke is None:
+        return MIXED_STROKES
+    read = np.asarray([t for t, was in zip(times[s.swim_skip_lengths:], strokes[s.swim_skip_lengths:],
+                                           strict=True) if stroke in (UNTOLD, was)])
     middle = float(np.median(read))
     good = read[(read < s.swim_missed * middle) & (read > s.swim_doubled * middle)
                 & (pool.pool_m <= SWIM_TOP_MPS * read)]
@@ -437,21 +480,40 @@ def _swim(activity: Activity, p: PreparedActivity, s: MarkerSettings) -> Marker 
     # How long the repeat was that a typical length was part of.
     mean_repeat = float(np.average(repeats, weights=repeats)) * pool.pool_m
     return Marker(kind=SWIM_PACE, value=math.log(speed), output=speed, heart_rate=None,
-                  minutes=sum(times) / 60.0, noise=math.sqrt(1.0 + s.swim_few_lengths / good.shape[0]),
+                  minutes=float(good.sum()) / 60.0, noise=math.sqrt(1.0 + s.swim_few_lengths / good.shape[0]),
                   conditions={REPEAT: math.log(min(mean_repeat, 2000.0) / 100.0),
-                              POOL: math.log(pool.pool_m / 25.0),
                               REST: min(rested / (rested + sum(times)), 0.8) - 0.2,
-                              LONG: math.log(len(times) * pool.pool_m / 1500.0)})
+                              LONG: math.log(len(times) * pool.pool_m / 1500.0)},
+                  group=f"{pool.pool_m:.2f}|{stroke}")
+
+
+# Read when it is the stroke of the swim, in this order when two are as frequent.
+_ONE_STROKE = (CRAWL, "breaststroke", "backstroke", "butterfly")
+
+
+def _stroke(strokes: list[str | None], s: MarkerSettings) -> str | None:
+    """The stroke whose lengths are read (the module's text); ``?``: the file names none; None: too few
+    lengths of any."""
+    if sum(stroke is not None for stroke in strokes) < s.swim_named * len(strokes):
+        return UNTOLD
+    after = strokes[s.swim_skip_lengths:]
+    if after.count(CRAWL) >= s.swim_min_read:
+        return CRAWL
+    most = max(_ONE_STROKE, key=after.count)
+    return most if after.count(most) >= s.swim_min_read else None
 
 
 @guard(Stage.PROGRESS)
 def markers_of(activity: Activity, settings: MarkerSettings | None = None, *,
-               prepared: PreparedActivity | None = None, sensor: str | None = None) -> ActivityMarkers:
+               prepared: PreparedActivity | None = None, sensor: str | None = None,
+               meter: str | None = None) -> ActivityMarkers:
     """The markers of one workout. ``prepared`` is the activity's own, when the caller has made it already.
-    ``sensor`` is the word of ``sensor_key``, when the caller keeps its own. Never changes the activity."""
+    ``sensor`` is the word of ``sensor_key`` and ``meter`` that of ``Activity.power_meter``, when the caller
+    keeps its own (an activity made from stored streams doesn't know them). Never changes the activity."""
     expect(isinstance(activity, Activity) and (settings is None or isinstance(settings, MarkerSettings))
            and (prepared is None or isinstance(prepared, PreparedActivity))
-           and (sensor is None or isinstance(sensor, str)), Stage.PROGRESS)
+           and (sensor is None or isinstance(sensor, str)) and (meter is None or isinstance(meter, str)),
+           Stage.PROGRESS)
     s = settings or MarkerSettings()
     p = prepared if prepared is not None else prepare_activity(activity)
     expect(p.family == activity.sport_family and p.active.shape[0] == activity.streams.active.shape[0],
@@ -461,10 +523,13 @@ def markers_of(activity: Activity, settings: MarkerSettings | None = None, *,
     for kind in KINDS:
         if KIND_FAMILY[kind] != p.family:
             continue
+        made: Marker | str
         if kind == RUN_HR:
-            made = _run(p, s)
+            made = _run(activity, p, s)
+        elif KIND_FAMILY[kind] == "ride" and is_e_bike(activity.sport, activity.sub_sport):
+            made = E_BIKE
         elif kind == RIDE_POWER_HR:
-            made = _ride_power(p, s)
+            made = _ride_power(activity, p, s)
         elif kind == SWIM_PACE:
             made = _swim(activity, p, s)
         elif kind == RIDE_CLIMB_HR and p.power is not None:
@@ -478,4 +543,17 @@ def markers_of(activity: Activity, settings: MarkerSettings | None = None, *,
     return ActivityMarkers(start=p.start, utc_offset_min=p.utc_offset_min, family=p.family,
                            sensor=sensor if sensor is not None else sensor_key(activity),
                            markers=tuple(found), reasons=reasons, engine_version=ENGINE_VERSION,
-                           settings_version=s.version())
+                           settings_version=s.version(),
+                           meter="" if p.power is None or p.family != "ride"
+                           else meter or activity.power_meter or UNTOLD)
+
+
+@guard(Stage.PROGRESS)
+def by_hand(start: datetime, utc_offset_min: int | None, family: str,
+            settings: MarkerSettings | None = None) -> ActivityMarkers:
+    """A workout without a file. It has no marker, but it was training: without it a stretch of such workouts
+    would look like a break."""
+    kinds = [k for k in KINDS if KIND_FAMILY[k] == family]
+    return ActivityMarkers(start=start, utc_offset_min=utc_offset_min, family=family, sensor=UNTOLD,
+                           markers=(), reasons=dict.fromkeys(kinds, BY_HAND),
+                           settings_version=(settings or MarkerSettings()).version())
