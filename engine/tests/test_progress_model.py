@@ -560,6 +560,16 @@ def test_while_ill_it_says_how_long_ago_the_last_one_was() -> None:
     assert answer.comparisons[0].verdict == "same"  # as of the last runs
 
 
+def test_newer_ones_that_cannot_be_compared_are_not_called_no_runs() -> None:
+    # He runs on, but too short to compare: "Your last run was 4 weeks ago" would be untrue.
+    files = history(flat, [float(d) for d in range(0, 700, 3)])
+    short = [replace(by_hand(on(d), None, "run"), settings_version=files[0].settings_version)
+             for d in range(701, 728, 3)]
+    notes = follow([*files, *short]).answer("run", on(698 + 31)).notes
+    note = next(n for n in notes if n.code == "break_now")
+    assert reason_en(note) == "The last run that can be compared was 4 weeks ago. This is how you were then."
+
+
 # ---------------------------------------------------------------- reasons
 
 
@@ -597,6 +607,7 @@ def test_the_sentences_are_plain_and_right() -> None:
         "You swam shorter stretches without a rest than then. That is taken out."
     assert all(why_not_en(code).endswith(".") for code in WHY_NOT)
     values = {"family": "swim", "days": 90.0, "now": 9.0, "then": 14.0, "more": 1.0, "weeks": 1.0,
+              "newer": 0.0,
               "swims": 1.0, "kind": SWIM_PACE, "output": 1.0, "heart_rate": None, "minutes": 9.0,
               "apart": 1.0, "stroke": "freestyle"}
     told_all = [reason_en(Reason(code, dict(values))) for code in REASON_CODES]

@@ -108,7 +108,7 @@ N_METER = "meter"  # ... and so would a new power meter: the files don't name it
 N_CLIMBS = "climbs"
 N_HIKES = "hikes"
 N_BACK = "back"  # back after a break
-N_BREAK_NOW = "break_now"  # the last workout is weeks ago
+N_BREAK_NOW = "break_now"  # the last workout, or the last one that can be compared, is weeks ago
 N_POOL_SET = "pool_set"  # some swims look as if the watch had been set to another pool
 N_JUMP = "jump"  # the values jumped, and the files don't name the sensor
 N_SAME_TIME = "same_time"  # another pool setting, and the same time for a length
@@ -755,7 +755,11 @@ class Followed:
         if found is not None and found.ago > 0:
             out.append(Reason(N_BACK, {"family": family, "weeks": float(found.weeks)}))
         elif found is not None or gone >= max(self.s.pause_days, self.s.break_times * _usual_gap(history, n)):
-            out.append(Reason(N_BREAK_NOW, {"family": family, "weeks": float(gone // 7)}))
+            trained = self.trained[family]
+            last = float(trained[np.searchsorted(trained, now, side="left") - 1])
+            newer = last - float(history.day[n - 1]) >= 1.0  # newer ones, that can't be compared
+            out.append(Reason(N_BREAK_NOW, {"family": family, "weeks": float(gone // 7),
+                                            "newer": float(newer)}))
         part, k, _ = history.comparable(n)
         fit, start = part.fit(k)
         if fit.change(_day(level.now), _day(level.points[0].day), k - start).step > self.s.jump_told:
@@ -998,8 +1002,9 @@ def reason_en(reason: Reason) -> str:
         return (f"You are back after {_weeks(v['weeks'])} with few or no {_SPORT[str(v['family'])]}s. The "
                 "first weeks are slower for nearly everyone and don't say where you will be.")
     if reason.code == N_BREAK_NOW:
-        return (f"Your last {_SPORT[str(v['family'])]} was {_weeks(v['weeks'])} ago. This is how you were "
-                "then.")
+        sport = _SPORT[str(v["family"])]
+        which = f"The last {sport} that can be compared" if v["newer"] else f"Your last {sport}"
+        return f"{which} was {_weeks(v['weeks'])} ago. This is how you were then."
     if reason.code == N_POOL_SET:
         count = round(float(v["swims"] or 0))
         return (f"{'1 swim is' if count == 1 else f'{count} swims are'} left out: the pace is so far off the "
