@@ -26,12 +26,13 @@ class ProgressFiles(StrEnum):
 
     READ = "read"
     READING = "reading"  # a recompute of this athlete waits or runs (after the update that brought this)
-    UNREAD = "unread"  # some are left and nothing reads them now: the next update does
+    UNREAD = "unread"  # some are left, and nothing reads them now: the look of every hour goes on
 
 
 class ProgressState(StrEnum):
     CURRENT = "current"
-    UPDATING = "updating"  # the answers are from before a change, or of last week: the worker makes new ones
+    UPDATING = "updating"  # the answers are from before a change: the worker makes new ones
+    NEW_WEEK = "new_week"  # the same, and only the Monday is another one
     WAITING = "waiting"  # none to show yet
 
 
@@ -50,7 +51,7 @@ class ProgressReason(Schema):
 
 class ProgressComparison(Schema):
     against: ProgressAgainst
-    words: str  # "Faster than a year ago.", "No clear change from a year ago."
+    words: str  # "Faster than a year ago.", "Can't tell if you are better than a year ago."
     has_word: bool
     why_not: str | None  # why there is no word
     change: float | None  # percent; None: too few workouts to work one out
@@ -92,6 +93,7 @@ class Progress(Schema):
     files: ProgressFiles
     files_left: int
     state: ProgressState
+    failing: bool  # the answers have been due for more than a day, or the files to be read for them
     as_of: date | None  # the Monday the answers are of: only workouts before it count
     sports: list[ProgressSport]  # the most trained of the last year first
     too_few: list[ProgressTooFew]
@@ -107,7 +109,7 @@ def progress(request: HttpRequest) -> Progress:
                 len(found.sports) + len(found.too_few) - len(sports) - len(too_few))
     return Progress(
         files=ProgressFiles(found.files.value), files_left=found.files_left,
-        state=ProgressState(found.state.value), as_of=found.as_of,
+        state=ProgressState(found.state.value), failing=found.failing, as_of=found.as_of,
         sports=[_sport(s, known) for s, known in sports],
         too_few=[ProgressTooFew(sport=known, text=text) for text, known in too_few])
 

@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from progress_helpers import A_METER, A_WATCH, B_METER, B_WATCH, history, marked
+from progress_helpers import A_METER, A_WATCH, B_METER, B_WATCH, history, marked, on
 
 from trailden_engine.errors import EngineError, Stage
 from trailden_engine.progress.answer import AGAINST, AnswerSettings
@@ -83,6 +83,31 @@ def test_a_model_that_is_too_sure_of_itself_does_not_fit() -> None:
     (run,) = backtest(markers, AnswerSettings(model=sure)).sports
     assert not run.ranges_fit
     assert "next_missed" in run.doubts
+
+
+def _two_pools(wild_then: bool) -> list[ActivityMarkers]:
+    """600 days in a 50 m pool, then 600 in one of 25 m. In one of them the pace jumps every few weeks."""
+    rng = np.random.default_rng(5)
+    out = []
+    for i, day in enumerate(float(d) for d in range(0, 1200, 4)):
+        wild = (day < 600) == wild_then
+        shift = 0.06 * (-1.0) ** (i // 7) if wild else 0.0
+        out.append(marked(day, shift + float(rng.normal(0, 0.02)), kind=SWIM_PACE,
+                          pool=50.0 if day < 600 else 25.0))
+    return out
+
+
+@pytest.mark.parametrize("wild_then", [True, False])
+def test_the_ranges_are_checked_on_what_the_line_follows(wild_then: bool) -> None:
+    """A pool he left long ago neither takes today's words away nor gives them."""
+    markers = _two_pools(wild_then)
+    (swim,) = backtest(markers).sports
+    assert swim.followed == 150
+    assert swim.next_asked == 130
+    assert swim.ranges_fit is wild_then
+    # Asked for a day on which he still swam in the other one, that is the one checked.
+    (then,) = backtest([m for m in markers if m.start < on(590)], as_of=on(590)).sports
+    assert then.ranges_fit is not wild_then
 
 
 def test_a_short_history_is_too_little() -> None:

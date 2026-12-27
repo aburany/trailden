@@ -11,7 +11,8 @@ the answers are (``by_hand``).
 recorded it, as opaque words (``RawFile.sensor_word``, ``meter_word``), and the stroke of each pool length (a
 fifth column in the stored lengths, ``streams``).
 
-**The old files are read once** (``read_missing``, at the end of the recompute every update runs): each
+**The old files are read once** (``read_missing``, in goes of a minute after the recompute every update runs:
+``old_files``): each
 workout whose row is missing or stale (``stale_progress``). The same reading brings the watch's resting heart
 rate when that is still to come too (``watch_values``). Nothing else of the workout is touched, no engine
 version changes, so every other page stays right meanwhile; the page "Progress" says that files are still
@@ -20,7 +21,8 @@ read, and answers nothing: half of the files could say something else.
 **The answers are kept** (``ProgressAnswers``), as asked on Monday 0:00 in his home zone, from the workouts
 before it. So they change once a week, a word that has to hold four weeks is asked in steps, and two looks at
 the page never differ. Working them out takes seconds, too long for a page. ``refresh`` does it in the worker,
-only when something they rest on has changed (``made_from``): after the fitness job, which every change of a
+only when something they rest on has changed (``made_from``), and notes since when they are due
+(``ProgressDue``): after the fitness job, which every change of a
 workout saves; at the end of the recompute; and once an hour (``jobs.progress_look``: a new Monday, and
 whatever the others missed).
 
@@ -41,7 +43,7 @@ from datetime import datetime, time, timedelta, tzinfo
 from statistics import median
 from typing import Any
 
-from django.db import transaction
+from django.db import InterfaceError, OperationalError, transaction
 from django.db.models import (
     BooleanField,
     Exists,
@@ -55,7 +57,7 @@ from django.db.models import (
 from django.db.models.functions import Coalesce, NullIf
 from django.utils import timezone
 
-from trailden_engine.errors import EngineError
+from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.load import PreparedActivity, prepare_activity
 from trailden_engine.loading import MAX_INPUT_BYTES
 from trailden_engine.model import Activity as EngineActivity
@@ -88,7 +90,7 @@ from trailden_engine.progress.markers import NO_OUTPUT
 from trailden_engine.progress.settings import SWIM_PACE, UNTOLD
 from trailden_web import clock
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, files, locks, streams
+from trailden_web.training import days, files, locks, old_files, streams
 from trailden_web.training.codes import StoreError
 from trailden_web.training.models import (
     Activity,
@@ -96,6 +98,7 @@ from trailden_web.training.models import (
     ActivityProgress,
     ActivitySource,
     ProgressAnswers,
+    ProgressDue,
     RawFile,
     SourceRecord,
     is_training,
@@ -109,14 +112,13 @@ LOGGER = logging.getLogger("trailden_web.training")
 MARKER_SETTINGS = MarkerSettings()
 ANSWER_SETTINGS = AnswerSettings()
 MARKERS_VERSION = MARKER_SETTINGS.version()
-LAYOUT = 1  # of ``ProgressAnswers.data``: another number, and the answers are worked out again
+LAYOUT = 2  # of ``ProgressAnswers.data``: another number, and the answers are worked out again
 MADE_WITH = f"{LAYOUT}|{MARKERS_VERSION}|{ANSWER_SETTINGS.version()}"
 
 LINE_STEP = timedelta(days=14)  # between two points of the chart's line
 MAX_LINE_POINTS = 1600  # sixty years of them
 PACE_DAYS = timedelta(days=90)  # whose swims say how fast he swims now (the engine's "now")
-# Our file is gone, or is another one: nothing to read there, now or later.
-_GONE = frozenset({StoreError.RAW_FILE_MISSING.value, StoreError.RAW_FILE_CHANGED.value})
+FAILING_AFTER = timedelta(days=1)  # answers due for so long: the page and Status say it
 
 
 # ---------------------------------------------------------------- the row of a workout
@@ -192,13 +194,25 @@ class FilesRead:
     resting_hr: int = 0  # of their files, the ones that were still to be read for the resting heart rate too
 
 
-def read_missing(athlete_id: int) -> FilesRead:
-    """Read the file of every workout of ``unread`` once more, one small write each. A file that is gone, or
-    that the engine refuses now, gives what the stored streams say, and the workout then never asks again. A
-    disk that can't be read leaves the rest to the next update. Run twice, the second run finds nothing; a run
-    that is cut off is taken up where it was."""
+def due(athlete: Athlete | int) -> QuerySet[Activity]:
+    """Those of ``unread`` whose file didn't fail a moment ago (``old_files``)."""
+    failed = ActivitySource.objects.of(athlete).filter(old_files.resting("raw_file__"),
+                                                       activity=OuterRef("pk"), primary=True)
+    return unread(athlete).exclude(Exists(failed))
+
+
+def read_missing(athlete_id: int, go: old_files.Go | None = None) -> FilesRead:
+    """Read the file of every workout of ``unread`` once more, one small write each, for as long as ``go``
+    lasts (None: until all are read). A file that is gone, or that the engine refuses now, gives what the
+    stored streams say, and the workout then never asks again; so does one that the disk would not give
+    several times (``old_files``: until then it is left as it is, and the others go on). Run twice, the
+    second run finds nothing; a run that is cut off is taken up where it was."""
+    go = go or old_files.Go(athlete_id)
     done = resting = refused = 0
-    for pk in list(unread(athlete_id).order_by("start_time", "id").values_list("id", flat=True)):
+    for pk in list((unread if go.all else due)(athlete_id).order_by("start_time", "id")
+                   .values_list("id", flat=True)):
+        if go.over():
+            break
         link = (ActivitySource.objects.of(athlete_id).filter(activity_id=pk, primary=True)
                 .select_related("raw_file").first())
         if link is None:
@@ -207,34 +221,51 @@ def read_missing(athlete_id: int) -> FilesRead:
         with locks.file_lock(athlete_id, raw.sha256):
             read: EngineActivity | None = None
             try:
-                read = read_activity(files.read_bytes(raw.stored_path or "", MAX_INPUT_BYTES))
-                if read.identity.sha256 != raw.sha256:
-                    raise files.StorageError(StoreError.RAW_FILE_CHANGED.value)
-            except EngineError:
-                refused += 1
-            except files.StorageError as exc:
-                if raw.stored_path and exc.code not in _GONE:
-                    LOGGER.warning("progress: stopped after %s files: %s", done, exc.code)
-                    break
-                read = None
-                refused += 1
-            with transaction.atomic():
-                locks.lock_athlete(athlete_id)
+                try:
+                    read = _read(raw)
+                except EngineError:
+                    refused += 1
+                except files.StorageError as exc:
+                    if raw.stored_path and exc.code not in old_files.GONE:
+                        raise
+                    if not go.gone(raw.pk, exc.code):
+                        continue
+                    refused += 1
                 resting += _bring_up(athlete_id, pk, raw.pk, read)
+            except (InterfaceError, OperationalError):
+                raise  # the database itself, not this file
+            except Exception as exc:  # noqa: BLE001 (one file's failure stops no other: a code or a class name)
+                code = exc.code if isinstance(exc, files.StorageError) else ErrorCode.INTERNAL.value
+                if not isinstance(exc, files.StorageError):
+                    LOGGER.error("progress: raw file %s failed: %s", raw.pk, type(exc).__name__)
+                if not go.trouble(raw.pk, code):
+                    continue
+                refused += 1
+                resting += _bring_up(athlete_id, pk, raw.pk, None)
         done += 1
+        go.moved += 1
     if done:
         LOGGER.info("progress: %s files read, %s of them refused", done, refused)
     return FilesRead(done, resting)
 
 
+def _read(raw: RawFile) -> EngineActivity:
+    read = read_activity(files.read_bytes(raw.stored_path or "", MAX_INPUT_BYTES))
+    if read.identity.sha256 != raw.sha256:
+        raise files.StorageError(StoreError.RAW_FILE_CHANGED.value)
+    return read
+
+
+@transaction.atomic
 def _bring_up(athlete_id: int, activity_id: int, raw_file_id: int, read: EngineActivity | None) -> bool:
     """The words of the file, the strokes of its lengths and the workout's row, from ``read`` (None: the file
-    gave nothing). The caller holds the file's and the athlete's lock, in a transaction. Nothing when the
-    file is no longer the workout's primary (its new one was read by then). Returns whether the file was still
-    to be read for the resting heart rate as well."""
+    gave nothing). All of it or nothing. The caller holds the file's lock. Nothing when the file is no longer
+    the workout's primary (its new one was read by then). Returns whether the file was still to be read for
+    the resting heart rate as well."""
     # Here, not at the top: ``processing`` writes the row through this module.
     from trailden_web.training import processing
 
+    locks.lock_athlete(athlete_id)
     link = (ActivitySource.objects.of(athlete_id)
             .filter(activity_id=activity_id, raw_file_id=raw_file_id, primary=True)
             .select_related("activity", "raw_file").first())
@@ -243,6 +274,9 @@ def _bring_up(athlete_id: int, activity_id: int, raw_file_id: int, read: EngineA
     activity, raw = link.activity, link.raw_file
     raw.sensor_word, raw.meter_word = (UNTOLD, "") if read is None else words_of(read)
     changed = ["sensor_word", "meter_word"]
+    if read is not None and raw.look_tries:
+        raw.look_tries, raw.look_failed_at = 0, None
+        changed += ["look_tries", "look_failed_at"]
     first = not raw.watch_values_read
     if first:
         raw.fit_resting_hr, raw.watch_values_read = None if read is None else read.watch_resting_hr, True
@@ -345,17 +379,36 @@ def refresh(athlete_id: int) -> bool:
     never wrong for good."""
     as_of = monday(clock.now(), days.home_zone_of(athlete_id))
     if unread(athlete_id).exists():
+        _note_due(athlete_id)
         return False
     noted = made_from(athlete_id, as_of)
     stored = ProgressAnswers.objects.of(athlete_id).first()
     if stored is not None and (stored.as_of, stored.made_from, stored.made_with) == (as_of, noted, MADE_WITH):
+        ProgressDue.objects.of(athlete_id).delete()
         return False
+    _note_due(athlete_id)  # before, so that a worker that dies over it leaves it said
     data = work_out(markers_before(athlete_id, as_of), as_of)
-    ProgressAnswers.objects.update_or_create(
-        athlete_id=athlete_id, defaults={"as_of": as_of, "made_from": noted, "made_with": MADE_WITH,
-                                         "data": data, "computed_at": timezone.now()})
+    with transaction.atomic():
+        ProgressAnswers.objects.update_or_create(
+            athlete_id=athlete_id, defaults={"as_of": as_of, "made_from": noted, "made_with": MADE_WITH,
+                                             "data": data, "computed_at": timezone.now()})
+        ProgressDue.objects.of(athlete_id).delete()
     LOGGER.info("progress: answers of athlete %s worked out", athlete_id)
     return True
+
+
+def _note_due(athlete_id: int) -> None:
+    ProgressDue.objects.get_or_create(athlete_id=athlete_id, defaults={"since": clock.now()})
+
+
+def failing(since: datetime | None, now: datetime) -> bool:
+    """Have answers been due (``ProgressDue.since``) for longer than a look of every hour explains?"""
+    return since is not None and now - since > FAILING_AFTER
+
+
+def longest_due() -> datetime | None:
+    """Since when the answers of any athlete are due (Status). None: they are all there."""
+    return ProgressDue.objects.order_by("since").values_list("since", flat=True).first()
 
 
 def headline(comparisons: Sequence[Comparison]) -> Comparison | None:
@@ -374,7 +427,8 @@ def work_out(markers: Sequence[ActivityMarkers], as_of: datetime,
     back-test of these markers, when the caller has it). ``home``: the sports that have a word now, for
     Home."""
     followed = follow(markers, ANSWER_SETTINGS)
-    checks = {check.family: check for check in (report or backtest(markers, ANSWER_SETTINGS)).sports}
+    checks = {check.family: check for check in (
+        report or backtest(markers, ANSWER_SETTINGS, as_of=as_of)).sports}
     year_ago = as_of - timedelta(days=365)
     lately = Counter(m.family for m in markers if m.start >= year_ago)
     ever = Counter(m.family for m in markers)
@@ -418,6 +472,6 @@ def _pace_now(markers: Iterable[ActivityMarkers], level: Level | None) -> float 
     return 100.0 / median(speeds) if speeds else None
 
 
-__all__ = ["ANSWER_SETTINGS", "MADE_WITH", "MARKERS_VERSION", "MARKER_SETTINGS", "FilesRead", "headline",
-           "made_from", "markers_before", "monday", "read_missing", "refresh", "stale_progress", "store",
-           "unread", "words_of", "work_out"]
+__all__ = ["ANSWER_SETTINGS", "FAILING_AFTER", "MADE_WITH", "MARKERS_VERSION", "MARKER_SETTINGS", "FilesRead",
+           "due", "failing", "headline", "longest_due", "made_from", "markers_before", "monday",
+           "read_missing", "refresh", "stale_progress", "store", "unread", "words_of", "work_out"]

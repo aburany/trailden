@@ -15,7 +15,7 @@ import { duration, formatDay } from '../format/units'
 import { lazyPage } from '../lazyPage'
 import { SPORTS } from '../sport'
 import { Problem, RefreshProblem } from './Problem'
-import { axis, chartText, paceThenText, rangeText, signed, stateText } from './progressText'
+import { axis, changeText, chartText, paceThenText, stateText } from './progressText'
 
 const ProgressChart = lazyPage(() => import('../chart/ProgressChart'))
 
@@ -25,7 +25,7 @@ function StateNotice({ page }: { page: ProgressAnswer }) {
   const text = stateText(page)
   if (text === null) return null
   return (
-    <p data-progress-state={page.files === 'read' ? page.state : page.files}
+    <p data-progress-state={page.files !== 'read' ? page.files : page.failing ? 'failing' : page.state}
       className="mt-6 rounded-lg bg-zinc-50 px-4 py-3 text-sm/6 text-zinc-700 ring-1 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10">
       {text}
     </p>
@@ -41,25 +41,19 @@ function Legend() {
       </li>
       <li className="flex items-center gap-x-2">
         <svg aria-hidden="true" viewBox="0 0 24 12" className="h-3 w-6 flex-none"><rect width="24" height="12" fill={PROGRESS_COLOURS.range} /></svg>
-        Range
+        Likely range
       </li>
     </ul>
   )
 }
 
-function Compared({ comparison, paceNow }: { comparison: ProgressComparison; paceNow: number | null }) {
-  const range = rangeText(comparison)
+function Compared({ comparison, pace: isPace, paceNow }: { comparison: ProgressComparison; pace: boolean; paceNow: number | null }) {
+  const change = changeText(comparison, isPace)
   const pace = paceThenText(paceNow, comparison)
   return (
     <li className="py-3" data-against={comparison.against} data-word={comparison.has_word ? '' : undefined}>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-6">
-        <p className="text-sm/6 font-medium text-zinc-950 dark:text-white">{comparison.words}</p>
-        {comparison.change !== null && (
-          <p className="text-sm/6 text-zinc-950 tabular-nums dark:text-white" data-comparison-change="">
-            {signed(comparison.change)}{range !== null && <span className="text-zinc-500 dark:text-zinc-400"> (range {range})</span>}
-          </p>
-        )}
-      </div>
+      <p className="text-sm/6 font-medium text-zinc-950 dark:text-white">{comparison.words}</p>
+      {change !== null && <p className="text-sm/6 text-zinc-700 tabular-nums dark:text-zinc-300" data-comparison-change="">{change}</p>}
       {pace !== null && <p className={`${QUIET} tabular-nums`}>{pace}</p>}
       {comparison.why_not !== null && <p className={QUIET} data-why-not="">{comparison.why_not}</p>}
       {comparison.reasons.length > 0 && (
@@ -94,7 +88,7 @@ function SportSection({ found }: { found: ProgressSport }) {
       {found.no_words !== null && <Text className="mt-1 max-w-2xl" data-no-words="">{found.no_words}</Text>}
       <div className="mt-4">
         <Suspense fallback={<div className="h-64 w-full rounded-lg bg-zinc-50 sm:h-72 dark:bg-white/5" data-chart="loading" />}>
-          <ProgressChart line={found.line} paceNow={found.pace_s_per_100m} label={`${name}: your level over the years with its range`} />
+          <ProgressChart line={found.line} paceNow={found.pace_s_per_100m} label={`${name}: your level over time with its likely range`} />
         </Suspense>
         <Legend />
       </div>
@@ -106,7 +100,7 @@ function SportSection({ found }: { found: ProgressSport }) {
       </ul>
       {found.comparisons.length > 0 && (
         <ul className="mt-4 max-w-2xl divide-y divide-zinc-950/5 dark:divide-white/5" aria-label={`${name}, compared`} data-comparisons={found.comparisons.length}>
-          {found.comparisons.map((one) => <Compared key={one.against} comparison={one} paceNow={found.pace_s_per_100m} />)}
+          {found.comparisons.map((one) => <Compared key={one.against} comparison={one} pace={found.pace} paceNow={found.pace_s_per_100m} />)}
         </ul>
       )}
     </section>
@@ -148,11 +142,12 @@ export default function Progress() {
         <HowItWorks className="mt-8">
           <p>A swim is told by its pace, a run or a ride by what you do at the same heart rate, a hike by how strongly you walk
             uphill. Only steady parts of workouts that can be compared count, so many workouts are left out.</p>
-          <p>The range holds your true level about 4 times in 5. It is wide where there were few workouts. In a long break the line
+          <p>The likely range holds your true level about 4 times in 5. It is wide where there were few workouts. In a long break the line
             stops: nobody knows your level then.</p>
-          <p>A word comes only when the range is clear of “the same” and it has held for four weeks. “No clear change” means just
-            that: it can still have gone up or down inside the range.</p>
-          <p>Before a sport gets words, its ranges are checked on your own past. Workouts marked “Not training” are left out.</p>
+          <p>It says better or worse only when the whole likely range is on one side and that has held for four weeks. “Can't tell”
+            means just that: you can have got better or worse, inside the range.</p>
+          <p>Before it says better or worse for a sport, it checks its ranges on your own past. Workouts marked “Not training” are
+            left out.</p>
         </HowItWorks>
       )}
     </div>

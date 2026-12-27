@@ -13,14 +13,18 @@ from __future__ import annotations
 
 import logging
 
+from django.db import transaction
 from procrastinate import JobContext
 from procrastinate.contrib.django import app
+from procrastinate.exceptions import AlreadyEnqueued
 
 from trailden_web import clock, lost_jobs
 from trailden_web.training import (
     fitness,
+    freshness_read,
     garmin_sync_state,
     merge_store,
+    old_files,
     processing,
     progress,
     recompute,
@@ -41,6 +45,9 @@ GARMIN_SYNC_TASK = "trailden.garmin_sync"
 GARMIN_SYNC_NOW_TASK = garmin_sync_state.SYNC_NOW_TASK
 WITHINGS_LOOK_TASK = "trailden.withings_look"
 PROGRESS_LOOK_TASK = "trailden.progress_look"
+READ_TASK = freshness_read.READ_TASK
+# After everything else that waits: the pages are right without it.
+READ_PRIORITY = min(fitness.FITNESS_PRIORITY, records.RECORDS_PRIORITY) - 1
 INTERNAL = "internal_error"
 
 
@@ -110,12 +117,39 @@ def recompute_load(athlete_id: int) -> None:
 
 @app.task(name=RECOMPUTE_TASK, retry=lost_jobs.AGAIN)
 def recompute_stale(athlete_id: int, everything: bool) -> None:
-    """Rows of another engine version (or all, ``everything``) worked out again."""
+    """Rows of another engine version (or all, ``everything``) worked out again. Then a job reads the old
+    files that a new release needs something of (``read_old_files``)."""
     try:
-        recompute.recompute_stale(athlete_id, everything=everything)
+        recompute.recompute_stale(athlete_id, everything=everything, old=False)
+        if recompute.old_files_due(athlete_id):
+            _read_soon(athlete_id)
     except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
         LOGGER.error("recompute failed: %s", type(exc).__name__)
         raise JobFailed(INTERNAL) from None
+
+
+@app.task(name=READ_TASK, priority=READ_PRIORITY)
+def read_old_files(athlete_id: int) -> None:
+    """His old files read once more, for about a minute; when some are left, the same job again, behind what
+    waits meanwhile. Files that fail are taken up by the look of the next hour (``old_files``)."""
+    try:
+        if recompute.read_old_files(athlete_id, seconds=old_files.GO_S, stop=lost_jobs.asked_to_stop).more:
+            _read_soon(athlete_id)
+        else:
+            progress.refresh(athlete_id)
+    except Exception as exc:  # noqa: BLE001 (any failure: only its class name may be logged)
+        LOGGER.error("read_old_files failed: %s", type(exc).__name__)
+        raise JobFailed(INTERNAL) from None
+
+
+def _read_soon(athlete_id: int) -> None:
+    """One such job waits per athlete, at most."""
+    try:
+        with transaction.atomic():
+            app.configure_task(READ_TASK, queueing_lock=f"{READ_TASK}:{athlete_id}").defer(
+                athlete_id=athlete_id)
+    except AlreadyEnqueued:
+        return
 
 
 @app.task(name=RECOMPUTE_FITNESS_TASK, priority=fitness.FITNESS_PRIORITY, retry=lost_jobs.AGAIN)
@@ -150,19 +184,23 @@ def recompute_records(athlete_id: int) -> None:
 
 
 # The jobs of every five minutes do what one of these left undone, and both parts say themselves how it goes.
-# The look at the progress answers comes every hour, and the page says when they are not up to date.
+# The look at the progress answers comes every hour and saves the job that reads the old files; the page and
+# Status say when the answers don't come.
 lost_jobs.COMES_AGAIN.update((GARMIN_SYNC_TASK, GARMIN_SYNC_NOW_TASK, WITHINGS_LOOK_TASK,
-                              withings_state.FETCH_TASK, PROGRESS_LOOK_TASK))
+                              withings_state.FETCH_TASK, PROGRESS_LOOK_TASK, READ_TASK))
 
 
 @app.periodic(cron="7 * * * *")
 @app.task(name=PROGRESS_LOOK_TASK, queueing_lock=PROGRESS_LOOK_TASK, priority=fitness.FITNESS_PRIORITY)
 def progress_look(timestamp: int) -> None:
     """Every hour: are the answers of the page "Progress" of this Monday and of these workouts
-    (``progress.refresh``)? Mostly yes: a few small queries. ``timestamp`` is the scheduled time."""
+    (``progress.refresh``), and are there old files left to read? Mostly all is there: a few small queries.
+    ``timestamp`` is the scheduled time."""
     failed = False
     for athlete_id in recompute.athletes_with_data():
         try:
+            if recompute.old_files_due(athlete_id):
+                _read_soon(athlete_id)
             progress.refresh(athlete_id)
         except Exception as exc:  # noqa: BLE001 (one athlete's failure stops no other: its class name only)
             LOGGER.error("progress_look failed: %s", type(exc).__name__)

@@ -399,6 +399,7 @@ def _process(raw: RawFile, stored_path: str, streams_rel: str) -> tuple[bool, bo
     raw.fit_resting_hr = engine.watch_resting_hr
     raw.watch_values_read = True
     raw.sensor_word, raw.meter_word = progress.words_of(engine)
+    raw.look_tries, raw.look_failed_at = 0, None
     raw.status = RawFileStatus.PROCESSED.value
     raw.error_code = ""
     raw.engine_version = ENGINE_VERSION

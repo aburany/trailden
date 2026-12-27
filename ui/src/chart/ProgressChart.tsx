@@ -50,7 +50,7 @@ function optionOf(line: ProgressLine, paceNow: number | null): ChartOption {
       const change = line.changes[i]
       if (change === null) return `${formatDay(utcMsToDay(ms))}\nToo few workouts around this day`
       const pace = paceNow === null ? '' : `\nAbout ${paceAt(paceNow, change)} per 100 m`
-      return `${formatDay(utcMsToDay(ms))}\nLevel: ${signed(change)}${pace}\nRange: ${rangeText({ low: line.lows[i], high: line.highs[i] }) ?? ''}`
+      return `${formatDay(utcMsToDay(ms))}\nLevel: ${signed(change)}${pace}\nLikely: ${rangeText({ low: line.lows[i], high: line.highs[i] }) ?? ''}`
     }),
     series: [
       { ...range, id: 'low', data: x.map((ms, i) => [ms, low[i]]) },

@@ -198,6 +198,6 @@ describe('a suggested resting heart rate', () => {
   it('says why it is not there yet', () => {
     expect(filesText('read')).toBeNull()
     expect(filesText('reading')).toContain('still reading')
-    expect(filesText('unread')).toContain('next update')
+    expect(filesText('unread')).toContain('within the hour')
   })
 })

@@ -165,8 +165,7 @@ def test_a_file_that_is_gone_or_another_one_is_not_asked_for_again(athlete: Athl
 
 
 @pytest.mark.django_db
-def test_a_disk_that_cant_be_read_leaves_them_for_the_next_update(athlete: Athlete,
-                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_file_the_disk_wont_give_stops_no_other(athlete: Athlete, monkeypatch: pytest.MonkeyPatch) -> None:
     store_and_process(athlete, *hikes([52, 53, 54]))
     as_of_an_older_release(athlete)
     real, calls = files.read_bytes, []
@@ -178,10 +177,10 @@ def test_a_disk_that_cant_be_read_leaves_them_for_the_next_update(athlete: Athle
         return real(path, limit)
 
     monkeypatch.setattr(files, "read_bytes", fails_the_second_time)
-    assert watch_values.read_missing(athlete.pk) == 1
-    assert written(athlete) == [(52, True), (None, False), (None, False)]
+    assert watch_values.read_missing(athlete.pk) == 2
+    assert written(athlete) == [(52, True), (None, False), (54, True)]
     assert watch_values.state(athlete) is watch_values.FilesRead.UNREAD
-    assert watch_values.read_missing(athlete.pk) == 2  # taken up where it was
+    assert watch_values.read_missing(athlete.pk) == 1  # taken up where it was
     assert watch_values.state(athlete) is watch_values.FilesRead.READ
 
 
@@ -359,6 +358,6 @@ def test_no_value_day_or_watch_reaches_a_log_or_a_report(api: ApiClient, owner: 
     text = without_row_ids("\n".join([*logged, out.getvalue(), counts.line(), repr(counts), repr(reading),
                                       str(reading)]))
     assert "watch values: 9 files read, 0 of them refused" in text
-    assert "watch values: stopped after 0 files: storage_failed" in text
+    assert "old files: stopped, the disk doesn't work: storage_failed" in text
     markers = ("113", "114", "115", "116", "117", str(WATCH), "2026-03", "ZZPATHZZ", KEY)
     assert [m for m in markers if m in text] == []

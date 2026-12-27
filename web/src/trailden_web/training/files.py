@@ -39,6 +39,7 @@ WORKOUTS = "workouts"
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 TEMP_SUFFIX = ".tmp"
+TRY_BYTES = 2_000_000
 STREAMS_SUFFIX = ".streams.npz"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _FORMAT = re.compile(r"fit|gpx|tcx|unknown")
@@ -159,6 +160,24 @@ def write_atomic(relative: str, write: bytes | Callable[[BinaryIO], None]) -> bo
         _unlink_quietly(temp)
         raise StorageError("storage_failed", exc) from None
     return not existed
+
+
+def try_out() -> None:
+    """Does the disk take a file, of about the size of a long workout's streams? ``StorageError`` if not. Its
+    name is taken away as soon as it is open, so nothing can be left behind."""
+    path = data_dir() / f".{secrets.token_hex(8)}{TEMP_SUFFIX}"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, FILE_MODE)
+        try:
+            os.unlink(path)
+            left = memoryview(secrets.token_bytes(TRY_BYTES))
+            while left:
+                left = left[os.write(fd, left):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise StorageError("storage_failed", exc) from None
 
 
 def read_bytes(relative: str, max_bytes: int, *, missing: str = "raw_file_missing") -> bytes:

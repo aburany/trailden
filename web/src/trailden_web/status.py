@@ -31,13 +31,14 @@ from trailden_web.report import (
     UNKNOWN,
     Check,
     GarminReading,
+    ProgressReading,
     Status,
     Tunnel,
     WithingsReading,
     safe_release,
     safe_version,
 )
-from trailden_web.training import garmin_sync_state, withings_state
+from trailden_web.training import garmin_sync_state, progress, withings_state
 
 LOGGER = logging.getLogger("trailden_web.status")
 
@@ -176,6 +177,12 @@ def _withings(now: datetime) -> WithingsReading:
     return WithingsReading(found.connected, minutes, found.result, found.counts, found.failing)
 
 
+def _progress(now: datetime) -> ProgressReading:
+    since = progress.longest_due()
+    return ProgressReading(None if since is None else max(0, int((now - since).total_seconds() // 3600)),
+                           progress.failing(since, now))
+
+
 def _free_gb(folder: Path) -> int:
     return shutil.disk_usage(folder).free // GB
 
@@ -200,6 +207,7 @@ def collect_status(*, now: datetime | None = None) -> Status:
     failed: int | None = None
     garmin: GarminReading | str | None = None
     withings: WithingsReading | None = None
+    due: ProgressReading | None = None
     if database_ok:
         migrations = _probe(Check.MIGRATIONS, unreadable, _unapplied_migrations)
         worker = _probe(Check.WORKER, unreadable, lambda: _worker_minutes_ago(now))
@@ -208,6 +216,7 @@ def collect_status(*, now: datetime | None = None) -> Status:
             queued, failed = counts
         garmin = _probe(Check.GARMIN, unreadable, lambda: _garmin(now))
         withings = _probe(Check.WITHINGS, unreadable, lambda: _withings(now))
+        due = _probe(Check.PROGRESS, unreadable, lambda: _progress(now))
     free = _probe(Check.DISK, unreadable, lambda: _free_gb(Path(settings.TRAILDEN_DATA_DIR)),
                   in_database=False)
     update_check = statefiles.read_update_check(Path(settings.TRAILDEN_UPDATE_CHECK_FILE), now=now)
@@ -242,4 +251,5 @@ def collect_status(*, now: datetime | None = None) -> Status:
         build_complete=read_build(),
         garmin=UNKNOWN if garmin is None else garmin,
         withings=withings,
+        progress=due,
     )

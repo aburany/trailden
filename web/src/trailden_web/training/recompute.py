@@ -51,7 +51,9 @@ rule that is not stored as such, and files stored in one workout that the rule p
 **The watch's resting heart rate** of files read before the app took it (release v0.5.0) is read last,
 from the kept files, and nothing else of them changes (``watch_values``): no engine version is bumped for it,
 so no page's numbers are out of date meanwhile. So is what the page "Progress" needs of files read before it
-(``progress.read_missing``); a file that both want is read once. Then its answers (``progress.refresh``).
+(``progress.read_missing``); a file that both want is read once (``read_old_files``). Then its answers
+(``progress.refresh``). In the worker that is a job of its own, in goes of a minute (``old_files``); the
+command does it in one piece.
 
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
@@ -78,6 +80,7 @@ from trailden_web.training import (
     history,
     locks,
     merge_store,
+    old_files,
     processing,
     progress,
     records,
@@ -112,6 +115,7 @@ class Counts:
     errors: dict[str, int] = field(default_factory=dict)
     watch_values: int = 0  # files read once more for what the watch wrote into them
     progress: int = 0  # files read once more for the page "Progress"
+    left: int = 0  # files still to be read once more, for either
 
     def add_error(self, code: str) -> None:
         self.failed += 1
@@ -120,7 +124,8 @@ class Counts:
     def line(self) -> str:
         errors = ", ".join(f"{code}={n}" for code, n in sorted(self.errors.items())) or "none"
         looked = "".join(f" {name}={count}" for name, count in (("watch_values", self.watch_values),
-                                                                ("progress", self.progress)) if count)
+                                                                ("progress", self.progress),
+                                                                ("left", self.left)) if count)
         return (f"activities={self.activities} retried={self.retried} failed={self.failed} errors={errors}"
                 f"{looked}")
 
@@ -324,10 +329,40 @@ def recompute_entered(athlete_id: int, activity_id: int) -> bool:
     return True
 
 
-def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
-    """Read again the raw files of stale activities, and retry failed or waiting files. Each file in a
-    transaction of its own. Then the workouts without a file whose rows are stale (``stale_entered``): their
-    rows again from their stored values, each in a transaction of its own."""
+@dataclass(frozen=True)
+class OldFiles:
+    """What one go at the old files did, in counts, and whether another one has something to do now."""
+
+    progress: int
+    watch_values: int
+    errors: dict[str, int]
+    left: int
+    more: bool
+
+
+def read_old_files(athlete_id: int, *, seconds: float | None = None,
+                   stop: Callable[[], bool] = lambda: False) -> OldFiles:
+    """One go at the files that are to be read once more (``old_files``): what the page "Progress" needs, then
+    the watches' resting heart rates. A file that both want is read once."""
+    go = old_files.Go(athlete_id, seconds=seconds, stop=stop)
+    looked = progress.read_missing(athlete_id, go)
+    values = looked.resting_hr + watch_values.read_missing(athlete_id, go)
+    left = max(progress.unread(athlete_id).count(), watch_values.unread(athlete_id).count())
+    more = bool(left and go.moved) and not go.disk_failed and old_files_due(athlete_id)
+    return OldFiles(looked.workouts, values, dict(go.errors), left, more)
+
+
+def old_files_due(athlete_id: int) -> bool:
+    """Is there a file to be read once more that didn't fail a moment ago?"""
+    return (progress.due(athlete_id).exists()
+            or watch_values.unread(athlete_id).exclude(old_files.resting()).exists())
+
+
+def recompute_stale(athlete_id: int, *, everything: bool = False, old: bool = True) -> Counts:
+    """Read again the raw files of stale activities, and retry failed or waiting files. ``old``: also the
+    files to be read once more (``read_old_files``), all in one piece; the worker's job leaves them to a job
+    of their own. Each file in a transaction of its own. Then the workouts without a file whose rows are
+    stale (``stale_entered``): their rows again from their stored values, each in a transaction of its own."""
     counts = Counts()
     for raw_file_id in stale_raw_files(athlete_id, everything=everything):
         had_activity = ActivitySource.objects.of(athlete_id).filter(raw_file_id=raw_file_id).exists()
@@ -364,11 +399,12 @@ def recompute_stale(athlete_id: int, *, everything: bool = False) -> Counts:
     # ``everything``. The activities read again above marked them already.
     fitness.mark_if_outdated(athlete_id, everything=everything)
     records.mark_if_outdated(athlete_id, everything=everything)
-    # Last: they change no number of another page, and take a while the first time. A file that both want is
-    # read once.
-    looked = progress.read_missing(athlete_id)
-    counts.progress = looked.workouts
-    counts.watch_values = looked.resting_hr + watch_values.read_missing(athlete_id)
+    if old:  # last: it changes no number of another page, and takes a while the first time
+        looked = read_old_files(athlete_id)
+        counts.progress, counts.watch_values, counts.left = looked.progress, looked.watch_values, looked.left
+        for code, times in looked.errors.items():
+            counts.failed += times
+            counts.errors[code] = counts.errors.get(code, 0) + times
     progress.refresh(athlete_id)
     LOGGER.info("recompute: %s", counts.line())
     return counts

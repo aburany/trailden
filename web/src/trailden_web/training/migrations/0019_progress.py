@@ -1,8 +1,9 @@
 # ruff: noqa: RUF012 (Django reads these class attributes; they are never changed)
 """The page "Progress" (batch 6): what each workout says about his level (``ActivityProgress``), the answers
-as the worker last worked them out (``ProgressAnswers``), the opaque words of the watch and the power meter
-of a file (``RawFile.sensor_word``, ``meter_word``), and whether a source's list calls a ride an e-bike ride
-(``SourceRecord.e_bike``).
+as the worker last worked them out (``ProgressAnswers``), since when new ones are due (``ProgressDue``), the
+opaque words of the watch and the power meter of a file (``RawFile.sensor_word``, ``meter_word``), and whether
+a source's list calls a ride an e-bike ride (``SourceRecord.e_bike``). And how often a file could not be read
+once more (``RawFile.look_tries``, ``look_failed_at``: ``training.old_files``).
 
 No file is read here: every stored one has an empty ``sensor_word``, and the update's recompute reads it once
 (``training.progress``). The new columns have defaults of the database's own, and the row of a workout goes
@@ -34,6 +35,16 @@ class Migration(migrations.Migration):
             field=models.CharField(blank=True, db_default="", default="", max_length=32),
         ),
         migrations.AddField(
+            model_name="rawfile",
+            name="look_tries",
+            field=models.PositiveSmallIntegerField(db_default=0, default=0),
+        ),
+        migrations.AddField(
+            model_name="rawfile",
+            name="look_failed_at",
+            field=models.DateTimeField(blank=True, null=True),
+        ),
+        migrations.AddField(
             model_name="sourcerecord",
             name="e_bike",
             field=models.BooleanField(db_default=False, default=False),
@@ -52,6 +63,24 @@ class Migration(migrations.Migration):
                 ("made_with", models.CharField(max_length=96)),
                 ("data", models.JSONField()),
                 ("computed_at", models.DateTimeField(default=django.utils.timezone.now)),
+                (
+                    "athlete",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="+", to="core.athlete"
+                    ),
+                ),
+            ],
+        ),
+        migrations.CreateModel(
+            name="ProgressDue",
+            fields=[
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
+                    ),
+                ),
+                ("since", models.DateTimeField()),
                 (
                     "athlete",
                     models.OneToOneField(

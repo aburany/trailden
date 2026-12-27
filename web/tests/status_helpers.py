@@ -41,6 +41,7 @@ VALUE_SHAPES = {
     "garmin_last_run": rf"none|unknown|{_COUNTS}",
     "withings": r"off|never|unknown|[0-9]+ min ago \([a-z_]{1,32}\)",
     "withings_last_fetch": r"none|unknown|[a-z_]{1,16} [0-9]+(?:, [a-z_]{1,16} [0-9]+){0,8}",
+    "progress_answers": r"unknown|up to date|due for [0-9]+ h",
     "problems": rf"none|(?:{_CODES})(?:, (?:{_CODES}))*",
 }
 

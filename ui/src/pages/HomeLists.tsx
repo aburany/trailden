@@ -31,7 +31,7 @@ export function ProgressLines({ lines }: { lines: HomeProgress[] }) {
           </li>
         ))}
       </ul>
-      <Text className="mt-2"><TextLink href="/progress">Over the years</TextLink></Text>
+      <Text className="mt-2"><TextLink href="/progress">Over time</TextLink></Text>
     </section>
   )
 }

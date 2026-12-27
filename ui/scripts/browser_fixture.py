@@ -74,7 +74,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   wrote (``watch_values``).
 - ``progress-files EMAIL unread|reading|read`` (the page "Progress"): the last five files with nothing kept for the
   page, as an older release left them; the same with the update's recompute on its way; or all read again and the
-  answers worked out. ``progress-older EMAIL``: the answers said to be from before a change.
+  answers worked out. ``progress-older EMAIL change|week|failing``: the answers said to be from before a change,
+  of last week, or due for more than a day.
 - ``threshold-facts EMAIL``: what the page must show, as JSON: the values stored (key, value, day), and how many
   suggestions each list has.
 - ``garmin-sync EMAIL STATE``: the Garmin sync's row as the worker would leave it (nothing here ever asks Garmin):
@@ -127,8 +128,7 @@ from trailden_web.training import (
     watch_values,
     weight,
 )
-from trailden_web.training.codes import RECORDS_LEFT_OUT
-from trailden_web.training.codes import ConnectionKind
+from trailden_web.training.codes import RECORDS_LEFT_OUT, ConnectionKind
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.madeup import ORIGIN
 from trailden_web.training.models import (
@@ -146,6 +146,7 @@ from trailden_web.training.models import (
     LoadRecomputeMark,
     MetricSnapshot,
     ProgressAnswers,
+    ProgressDue,
     RawFile,
     RecordsRecomputeMark,
     SourceConnection,
@@ -659,6 +660,21 @@ def progress_files(athlete: Athlete, state: str) -> None:
         jobs.recompute_stale.defer(athlete_id=athlete.pk)
 
 
+def progress_older(athlete: Athlete, why: str) -> None:
+    """The stored answers said to be from before a ``change``, of last ``week``, or due for more than a day
+    (``failing``)."""
+    row = ProgressAnswers.objects.of(athlete).get()
+    if why == "week":
+        row.as_of -= timedelta(days=7)
+        row.made_from = progress.made_from(athlete, row.as_of)
+    else:
+        row.made_from = "made-up"
+    row.save()
+    if why == "failing":
+        ProgressDue.objects.update_or_create(athlete=athlete,
+                                             defaults={"since": timezone.now() - timedelta(hours=26)})
+
+
 def garmin_sync_as(athlete: Athlete, state: str) -> None:
     now = timezone.now()
     GarminSyncItem.objects.of(athlete).delete()
@@ -782,7 +798,7 @@ def main(mode: str, email: str, *rest: str) -> None:
     elif mode == "progress-files":
         progress_files(athlete, rest[0])
     elif mode == "progress-older":
-        ProgressAnswers.objects.of(athlete).update(made_from="made-up")
+        progress_older(athlete, rest[0])
     elif mode == "threshold-facts":
         print(json.dumps(threshold_facts(athlete)))
     elif mode == "weight-facts":

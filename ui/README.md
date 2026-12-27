@@ -381,9 +381,11 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   day and the server's smoothed line, broken where the server says it begins again; the axis goes up to today, and shows 4 kg at least. No goal, no advice, no colour for more or less. A form to
   type one in (a comma works), to correct and to remove it. The words, the ranges and the cut are in `weightText.ts` (pure, tested).
 - **The progress page** (batch 6; `src/pages/Progress.tsx`, `/progress`): per sport, his most trained one first, one sentence, the level over
-  the years with its range (`chart/ProgressChart.tsx`), what the numbers can't see (always shown, never folded), and the comparisons with a year, three
+  time with its range (`chart/ProgressChart.tsx`), what the numbers can't see (always shown, never folded), and the comparisons with a year, three
   and five years ago, each with its range and, folded, what it rests on, with links to workouts. **The sentences are the server's**; `progressText.ts`
-  (pure, tested) only writes numbers and cuts the axis. "Can't say" looks like any other answer: no colour, no warning. 0 % is the last day, up is always
+  (pure, tested) only writes numbers and cuts the axis. A change is told in words ("10 % faster than then"), so no sign can seem to contradict the chart's, where 0 % is the
+  last day; what can't be told has its likely range only. Above the answers one line says when they are older (a change, or only a new week) or when they
+  haven't come for more than a day. "Can't say" looks like any other answer: no colour, no warning. 0 % is the last day, up is always
   better or faster; for swims each mark of the axis also says its pace. Where there were too few workouts the line stops. The range is two stacked lines,
   the room between them filled; a range many times higher than the line is cut off at the plot's edge, which the page says. No score, no traffic light, no praise.
   Home has a line per sport that has a word now (`ProgressLines` in `HomeLists.tsx`), else nothing.
@@ -828,7 +830,9 @@ The page "Progress" and Home's lines (step `progress`; screenshots `progress*`, 
 - a sport's sentence, notes or comparisons aren't the server's, a "can't say" has no reason beside it, or the hikes are compared;
 - the level or its range isn't drawn (their pixels on the canvas), or the break without swims is no gap;
 - the swims' true change (12 %) isn't about what is said; a reason has no link to a workout, or it doesn't open;
-- older answers aren't said to be older, or any answer shows while files are unread.
+- a change isn't told in words, a "can't tell" shows more than its range, or the same reason stands there twice;
+- older answers aren't said to be older with the right reason (a change, a new week, failing for more than a day), Status doesn't say the last one, or
+  any answer shows while files are unread.
 
 `TRAILDEN_PYTHON`, when set, is the Python the check starts every process with (default the repo's `.venv`):
 on a box whose own Python is slowed by something outside it, a copy of the same Python over the same packages.

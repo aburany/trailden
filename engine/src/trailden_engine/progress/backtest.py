@@ -3,7 +3,9 @@
 **What it tests.** Before every comparable workout the model foretells its value with an 80 % range, from the
 workouts before it. About 4 in 5 must fall inside; the same for the mean of the next three, which tests the
 level rather than the scatter of one day. ``SportCheck.ranges_fit`` is that and nothing more: how much the
-days scatter and how fast the level moves are like the model believes.
+days scatter and how fast the level moves are like the model believes. **It is asked of the workouts the
+sport's line follows** (``Followed.lead``: one kind of marker, for swims one pool setting and stroke): a pool
+left years ago says nothing about the ranges he sees, neither for nor against them.
 
 **What it can't test: the cause.** A new power meter, a medicine, a pull buoy, another stroke the files don't
 name move the values for good, and every range fits them. So ``ranges_fit`` is one gate and never the only
@@ -21,14 +23,23 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
 import numpy as np
 
 from trailden_engine.errors import Stage
-from trailden_engine.load.serial import expect, guard, guard_from_dict, is_whole, req_bool, req_int, req_str
+from trailden_engine.load.serial import (
+    expect,
+    guard,
+    guard_from_dict,
+    is_aware,
+    is_whole,
+    req_bool,
+    req_int,
+    req_str,
+)
 from trailden_engine.progress.answer import (
     AGAINST,
     CANT_SAY,
@@ -134,6 +145,7 @@ class SportCheck:
     next_held: int
     few_asked: int
     few_held: int
+    followed: int  # the workouts that both were asked of: the ones the line follows
     asks: tuple[AskCheck, ...]
     causes: dict[str, int]  # by a word of ``CAUSES``
     ranges_fit: bool  # one gate, never the only one: see the module's text
@@ -144,7 +156,7 @@ class SportCheck:
                and _counts(self.unmarked, tuple(f"{k}:{r}" for k in KINDS for r in REASONS))
                and _counts(self.causes, CAUSES)
                and all(is_whole(v) and v >= 0 for v in (self.workouts, self.next_asked, self.next_held,
-                                                        self.few_asked, self.few_held))
+                                                        self.few_asked, self.few_held, self.followed))
                and self.next_held <= self.next_asked and self.few_held <= self.few_asked
                and isinstance(self.asks, tuple) and all(isinstance(a, AskCheck) for a in self.asks)
                and isinstance(self.ranges_fit, bool) and isinstance(self.doubts, tuple)
@@ -155,7 +167,8 @@ class SportCheck:
         return {"family": self.family, "workouts": self.workouts, "marked": dict(sorted(self.marked.items())),
                 "unmarked": dict(sorted(self.unmarked.items())), "next_asked": self.next_asked,
                 "next_held": self.next_held, "few_asked": self.few_asked, "few_held": self.few_held,
-                "asks": [a.to_dict() for a in self.asks], "causes": dict(sorted(self.causes.items())),
+                "followed": self.followed, "asks": [a.to_dict() for a in self.asks],
+                "causes": dict(sorted(self.causes.items())),
                 "ranges_fit": self.ranges_fit, "doubts": list(self.doubts)}
 
     @staticmethod
@@ -163,6 +176,7 @@ class SportCheck:
         return SportCheck(req_str(data["family"]), req_int(data["workouts"]), _read_counts(data["marked"]),
                           _read_counts(data["unmarked"]), req_int(data["next_asked"]),
                           req_int(data["next_held"]), req_int(data["few_asked"]), req_int(data["few_held"]),
+                          req_int(data["followed"]),
                           tuple(AskCheck.from_dict(a) for a in data["asks"]), _read_counts(data["causes"]),
                           req_bool(data["ranges_fit"]), tuple(req_str(d) for d in data["doubts"]))
 
@@ -200,7 +214,8 @@ class BacktestReport:
             if sport.unmarked:
                 out.append("  without: " + ", ".join(
                     f"{why} {n}" for why, n in sorted(sport.unmarked.items())))
-            out.append(f"  80 % range held the next workout: {_told(sport.next_held, sport.next_asked)}; "
+            out.append(f"  of the {sport.followed} the line follows, "
+                       f"the 80 % range held the next workout: {_told(sport.next_held, sport.next_asked)}; "
                        f"the mean of the next three: {_told(sport.few_held, sport.few_asked)}")
             if sport.causes:
                 out.append("  may point at another cause: " + ", ".join(
@@ -338,11 +353,13 @@ def _causes(followed: Followed, family: str, mine: list[ActivityMarkers]) -> dic
     return out
 
 
-def _check(followed: Followed, family: str, markers: list[ActivityMarkers]) -> SportCheck:
+def _check(followed: Followed, family: str, markers: list[ActivityMarkers], now: float) -> SportCheck:
     mine = [m for m in markers if m.family == family]
     marked = Counter(marker.kind for m in mine for marker in m.markers)
     unmarked = Counter(f"{kind}:{why}" for m in mine for kind, why in m.reasons.items())
-    histories = [h.comparable(len(h.found))[0] for h in followed.of(family)]
+    lead = followed.lead(family, now)
+    # Without a line there is nothing to check for the page: then it is all of them, for the counts' sake.
+    histories = [h.comparable(len(h.found))[0] for h in (followed.of(family) if lead is None else [lead])]
     ones = [_next_one(h) for h in histories]
     fews = [_next_few(h) for h in histories]
     next_asked, next_held = sum(a for a, _ in ones), sum(h for _, h in ones)
@@ -355,7 +372,8 @@ def _check(followed: Followed, family: str, markers: list[ActivityMarkers]) -> S
     if few_asked and few_held < _least(few_asked):
         doubts.append(FEW_MISSED)
     return SportCheck(family, len(mine), dict(marked), dict(unmarked), next_asked, next_held, few_asked,
-                      few_held, tuple(_asks(followed, family, against) for against in AGAINST)
+                      few_held, sum(len(h.found) for h in histories),
+                      tuple(_asks(followed, family, against) for against in AGAINST)
                       if histories else (), _causes(followed, family, mine), not doubts, tuple(doubts))
 
 
@@ -365,12 +383,17 @@ def _least(asked: int) -> float:
 
 
 @guard(Stage.PROGRESS)
-def backtest(markers: Iterable[ActivityMarkers], settings: AnswerSettings | None = None) -> BacktestReport:
-    """Check the ranges of every sport on the athlete's own history (some seconds for ten years)."""
+def backtest(markers: Iterable[ActivityMarkers], settings: AnswerSettings | None = None, *,
+             as_of: datetime | None = None) -> BacktestReport:
+    """Check the ranges of every sport on the athlete's own history (some seconds for ten years). ``as_of``:
+    the moment the answers are asked for, which says what each line follows; None: after the last workout."""
     listed = list(markers)
+    expect(as_of is None or is_aware(as_of), Stage.PROGRESS)
     followed = follow(listed, settings)
+    now = as_of.timestamp() / 86400.0 if as_of is not None else \
+        max((m.start.timestamp() for m in listed), default=0.0) / 86400.0 + 1e-3
     there = {m.family for m in listed}
-    sports = tuple(_check(followed, family, listed) for family in FOLLOWED if family in there)
+    sports = tuple(_check(followed, family, listed, now) for family in FOLLOWED if family in there)
     return BacktestReport(sports, followed.version)
 
 

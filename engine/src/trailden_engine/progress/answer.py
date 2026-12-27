@@ -904,15 +904,15 @@ _WHY_NOT = {
     FEW_THEN: "Too few comparable workouts around that time. It takes three.",
     OTHER_POOL: "Your swims around that time were in a pool of another length. The two aren't compared.",
     OTHER_STROKE: "Your swims around that time were in another stroke. The two aren't compared.",
-    WIDE: "The range is too wide for a word.",
-    WIDE_SENSOR: "Another watch, heart-rate sensor or power meter was used then, and two can read "
-                 "differently. So there is no word.",
-    WIDE_STEP: "In that time a new sensor may have come in that the files don't name, and it would look like "
-               "a change of yours. So there is no word.",
+    WIDE: "Your workouts vary too much to tell.",
+    WIDE_SENSOR: "You used another watch, heart-rate sensor or power meter then. Two can read differently, "
+                 "so this can't be told.",
+    WIDE_STEP: "You may have changed a sensor in that time. That would look like a change of yours, so this "
+               "can't be told.",
     STROKE_UNTOLD: "The files of these swims don't name the stroke, and another stroke is another pace.",
-    LINE_ONLY: "Only the level over the years is shown here.",
+    LINE_ONLY: "Better or worse is not said for this.",
     AFTER_BREAK: "You are just back from a break. The first weeks say little about where you will be.",
-    JUST_NOW: "This is new. It gets a word when it has held for four weeks.",
+    JUST_NOW: "This is new. It is said here once it has held for four weeks.",
 }
 _STROKE = {"freestyle": "front crawl", "breaststroke": "breaststroke", "backstroke": "backstroke",
            "butterfly": "butterfly", UNTOLD: "swimming"}
@@ -923,12 +923,12 @@ _NOTES = {
                      "the same.",
     N_HEART: "A medicine that slows the heart would look the same as getting better.",
     N_METER: "A new power meter, or a medicine that slows the heart, would look the same as getting better.",
-    N_CLIMBS: "Measured on climbs only. Bags, another bike or an e-bike recorded as a normal one would look "
-              "the same.",
-    N_HIKES: "Measured uphill and below 2,000 m only. A heavy pack, snow or slower company would look the "
-             "same.",
-    N_JUMP: "At some point the values jumped from one workout to the next. That is what a new sensor does, "
-            "not training, and the files don't name it. The levels before and after can't be compared.",
+    N_CLIMBS: "Better or worse is not said here: bags, another bike or an e-bike recorded as a normal one "
+              "would look the same. Measured on climbs only.",
+    N_HIKES: "Better or worse is not said here: a heavy pack, snow or slower company would look "
+             "the same. Measured uphill and below 2,000 m only.",
+    N_JUMP: "At some point the values jumped from one workout to the next. A new sensor is the likely "
+            "reason, but the files don't name one. The levels before and after can't be compared.",
     N_SAME_TIME: "When the pool length on your watch changed, the time for one length didn't. One of the two "
                  "settings is probably wrong.",
 }
@@ -947,7 +947,7 @@ def verdict_en(comparison: Comparison) -> str:
         return f"About the same pace as {when}." if swim else f"About the same as {when}."
     if comparison.verdict == CANT_SAY:
         return f"No comparison with {when}." if comparison.change is None \
-            else f"No clear change from {when}."
+            else f"Can't tell if you are {'faster' if swim else 'better'} than {when}."
     return f"{comparison.verdict.capitalize()} than {when}."
 
 

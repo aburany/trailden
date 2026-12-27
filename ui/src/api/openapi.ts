@@ -2394,6 +2394,8 @@ export interface components {
             /** Files Left */
             files_left: number;
             state: components["schemas"]["ProgressState"];
+            /** Failing */
+            failing: boolean;
             /** As Of */
             as_of: string | null;
             /** Sports */
@@ -2484,7 +2486,7 @@ export interface components {
          * ProgressState
          * @enum {string}
          */
-        ProgressState: "current" | "updating" | "waiting";
+        ProgressState: "current" | "updating" | "new_week" | "waiting";
         /** ProgressTooFew */
         ProgressTooFew: {
             sport: components["schemas"]["Sport"];

@@ -19,6 +19,7 @@ from trailden_web.report import (
     Check,
     GarminReading,
     Problem,
+    ProgressReading,
     Stamped,
     Status,
     Tunnel,
@@ -76,6 +77,7 @@ def test_a_healthy_report() -> None:
         "garmin_last_run: none\n"
         "withings: 12 min ago (ok)\n"
         "withings_last_fetch: new 2, doubtful 1\n"
+        "progress_answers: up to date\n"
         "problems: none\n"
     )
 
@@ -87,7 +89,7 @@ def test_the_report_keys_are_fixed() -> None:
         "worker_last_seen", "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel",
         "update_available", "last_update", "last_check_age", "last_backup", "backups_kept",
         "last_restore_test", "garmin_sync", "garmin_last_run", "withings", "withings_last_fetch",
-        "problems")
+        "progress_answers", "problems")
 
 
 @pytest.mark.parametrize(("changes", "expected"), [
@@ -118,6 +120,9 @@ def test_the_report_keys_are_fixed() -> None:
     ({"withings": WithingsReading(1, 5, "network_error")}, ()),  # a first failure is none yet
     ({"withings": WithingsReading(1, 5, "network_error", failing=True)}, (Problem.WITHINGS_FAILING,)),
     ({"withings": None}, (Problem.WITHINGS_UNREADABLE,)),
+    ({"progress": ProgressReading(23)}, ()),  # being worked out, or not for a day yet
+    ({"progress": ProgressReading(25, failing=True)}, (Problem.PROGRESS_FAILING,)),
+    ({"progress": None, "unreadable": frozenset({Check.PROGRESS})}, ()),  # the database's line says why
     ({"build_complete": False}, (Problem.BUILD_INCOMPLETE,)),
     ({"garmin": GarminReading(5, "rate_limited", (), 3, failing=False)}, ()),  # not for a day yet
     ({"garmin": GarminReading(5, "key_rejected", (), 0, failing=True)}, (Problem.GARMIN_SYNC_FAILING,)),
@@ -227,7 +232,11 @@ def test_the_page_rows_follow_the_report() -> None:
     assert rows["Tunnel (web address)"].value == "running"
     assert rows["Tunnel (web address)"].good is True
     assert rows["Weights from Withings"].value == "12 min ago (ok)"
-    assert len(rows) == 16  # the first 10, two of the backups, two of the Garmin sync, two of Withings
+    assert len(rows) == 17  # the first 10, two of the backups, of the Garmin sync and of Withings, Progress
+    assert rows["Answers of the page Progress"].word == "ok"
+    late = {row.label: row for row in page_rows(healthy(progress=ProgressReading(30, failing=True)), UTC)}
+    found = late["Answers of the page Progress"]
+    assert (found.value, found.word) == ("due for 30 h", "check")
 
 
 def test_the_page_says_his_own_time_and_no_ok_for_what_nobody_could_read() -> None:

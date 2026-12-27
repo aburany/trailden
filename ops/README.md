@@ -1455,7 +1455,9 @@ can't read is counted by its code. With more than one athlete, add `--athlete-id
 
 The page **Progress** says for each sport whether you are getting better, against your own past only. After the update that
 brings it, every file is read once more, in the background: about 7 minutes for 900 workouts on the NAS (our guess from
-the dev box). The page says how many files are left, and shows its answers when that is done.
+the dev box). It reads for a minute at a time, so a sync or an upload is not held up. The page says how many files are
+left, and shows its answers when that is done. A file that can't be read is left for later and tried again
+every hour; after three times the app goes on without it.
 
 Then run this once and paste all of it into the chat:
 
@@ -1467,8 +1469,14 @@ next workouts (about 80 % is right), and what could point at a wrong cause (anot
 lines say it plainly: "the ranges fit your data", or that they are not shown to fit. A sport where they don't fit
 shows its line on the page, without words.
 
-If it says "Files still to be read for this", the update's recompute hasn't ended: wait and run it again. If the number
-stays the same, run `ops/manage.sh recompute`.
+If it says "Files still to be read for this", the reading hasn't ended: wait and run it again. If the number
+stays the same for more than a few hours, the disk may be full or not give its files: see `ops/manage.sh status-report`.
+
+If it says "Files that could not be read once more, several times", the app went on without them. Once the cause is gone,
+`ops/manage.sh recompute --all` reads every file again.
+
+When the answers haven't come for more than a day, the page and Status say so (`progress_failing` in the report). Run
+`ops/manage.sh progress_check` and paste both.
 
 **If you go back to a release before v0.5.0** after this one: run `ops/manage.sh recompute --all` there once. Such a
 release can't read the pool swims this one has stored in the meantime until it has written them anew. v0.5.0 reads them.
@@ -1582,6 +1590,12 @@ stores your word on a workout's records ("Leave out", "It's fine") in a new colu
 step saves the job, and the worker does it after the update. For about 900 workouts that takes a minute or two (longer on a slow disk). Every page shows the right numbers
 meanwhile; only the suggestion for your resting heart rate waits, and the Thresholds page says so. Nothing changes until you
 accept it there.
+
+**The update that brings the page "Progress" reads every file once more too**, in the same way (see "Checking the progress
+answers"). One thing it can't know: **the e-bike rides of the Strava list you imported before count as normal rides** until
+that list is imported once more, because the app didn't keep that word. Rides are never said to be better or worse on
+climbs, so no word is wrong meanwhile, but your line uphill can look better than it was. So after the update run the
+import of both exports once more (`ops/import.sh both ... --import-for-real`, above): it stores nothing twice.
 
 **Back from v0.5.0 to an older release**: the value is kept in two new columns of the stored files.
 

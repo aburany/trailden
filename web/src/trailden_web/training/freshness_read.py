@@ -70,6 +70,8 @@ REASONS = (WORKER_SILENT, NO_JOB, JOB_FAILED)
 FAILED = "failed"
 # The version recompute's job: ``jobs.RECOMPUTE_TASK`` (a test holds them equal; ``jobs`` loads the worker).
 RECOMPUTE_TASK = "trailden.recompute"
+# The job that reads his old files once more (``jobs.READ_TASK``; the same test).
+READ_TASK = "trailden.read_old_files"
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,13 @@ def recompute_alive(athlete_id: int) -> QuerySet[ProcrastinateJob]:
     ``missing``)."""
     return ProcrastinateJob.objects.filter(lost_jobs.working(), args__athlete_id=athlete_id,
                                            task_name=RECOMPUTE_TASK)
+
+
+def reading_alive(athlete_id: int) -> QuerySet[ProcrastinateJob]:
+    """This athlete's jobs that wait or run and read old files once more: that job itself, or a recompute,
+    which saves it at its end. What the page "Progress" and the resting heart rate's suggestion wait for."""
+    return ProcrastinateJob.objects.filter(lost_jobs.working(), args__athlete_id=athlete_id,
+                                           task_name__in=(RECOMPUTE_TASK, READ_TASK))
 
 
 def worker_silent(seen_at: datetime | None, now: datetime) -> bool:

@@ -2035,7 +2035,7 @@ be worth a rule. How big ten years of lines are in the database.
 level moved over the years? The main result is a **line**: one point for each year back, against today, each
 with the range that should hold the truth 4 times in 5. Next to it stand **questions**: than a year ago, than
 three and five years ago. Each has a change in percent, its range, and a word where the numbers carry one. A
-wrong "you are getting better" is worse than "no clear change", so every doubt goes into the range.
+wrong "you are getting better" is worse than "can't tell", so every doubt goes into the range.
 
 ```
 markers = markers_of(activity)                 # one workout: small, stored (to_dict)
@@ -2111,7 +2111,7 @@ how hard someone chooses to swim comes and goes for weeks, and nothing in the fi
 - `better` / `faster` (or `worse` / `slower`): at least 1.5 %, 1.6 times its spread, and the same four weeks
   earlier.
 - `same`: only where the workouts themselves rule out a real change of 6 % either way.
-- Else "No clear change", with the reason: too few workouts now or then (three within 90 days are needed on
+- Else "Can't tell if you are better" (swims: faster), with the reason: too few workouts now or then (three within 90 days are needed on
   both sides), another pool or stroke, another sensor, a range too wide.
 - **No word at all when a new sensor may have come in** (likelier than 1 in 10): nobody gets fitter from one
   day to the next. So five years ago is hardly asked but for swims, which need no sensor.
@@ -2289,6 +2289,8 @@ to it stand counts that can point at such a cause: how often the pool setting, t
 power meter or the usual rest changed, how many files don't name them, sudden jumps, breaks. And for each
 question: how often it had a range and a word, and why not. The report (`lines()`, `to_dict()`) holds counts,
 shares and fixed words: no change, no pace, no heart rate, no pool length, no day.
+**It is asked of the workouts the sport's line follows** (one kind of marker, one pool setting, one stroke; `as_of`
+says for which moment): a pool left years ago can't take today's words away, nor give them.
 
 ### Left out, and why
 

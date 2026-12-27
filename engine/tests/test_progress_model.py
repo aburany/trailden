@@ -612,7 +612,8 @@ def test_the_sentences_are_plain_and_right() -> None:
     ("same", 1.0, SWIM_PACE, "About the same pace as a year ago."),
     ("same", 1.0, RIDE_POWER_HR, "About the same as a year ago."),
     ("worse", -6.0, RIDE_POWER_HR, "Worse than a year ago."),
-    ("cant_say", 1.0, RIDE_POWER_HR, "No clear change from a year ago."),
+    ("cant_say", 1.0, RIDE_POWER_HR, "Can't tell if you are better than a year ago."),
+    ("cant_say", 1.0, SWIM_PACE, "Can't tell if you are faster than a year ago."),
     ("cant_say", None, RIDE_POWER_HR, "No comparison with a year ago."),
 ])
 def test_the_answer_in_a_few_words(verdict: str, change: float | None, kind: str, told: str) -> None:

@@ -925,7 +925,7 @@ class RestingFiles(StrEnum):
 
     READ = "read"
     READING = "reading"  # a recompute of this athlete waits or runs (after the update that brought this)
-    UNREAD = "unread"  # some are left and nothing reads them now: the next update does
+    UNREAD = "unread"  # some are left and nothing reads them now: the look of every hour goes on
 
 
 class ThresholdOffers(StrEnum):

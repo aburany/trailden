@@ -4294,6 +4294,14 @@ async function progressPage(page, size, screens, as) {
     if (drawn.level < 300 || drawn.range < 2000) throw new Error(`${sport.sport}: drawn ${JSON.stringify(drawn)}`)
   }
   const [swim, ride, hike] = answer.sports
+  // A change is told in words, never with a sign that seems to contradict the chart's; what can't be told has a range only.
+  const change = (sport, against) => page.locator(`[data-progress-sport="${sport}"] [data-against="${against}"] [data-comparison-change]`).innerText()
+  const [told, open] = [await change('swim', 'a_year'), await change('ride', 'a_year')]
+  if (!/^\d+\s% faster than then \(likely \d+\s% to \d+\s%\)$/.test(told)) throw new Error(`the swims' change reads "${told}"`)
+  if (!/^Likely between \d+\s% (worse )?and \d+\s% better than then$/.test(open)) throw new Error(`the rides' change reads "${open}"`)
+  if (!ride.headline.startsWith("Can't tell if you are better")) throw new Error(`the rides say "${ride.headline}"`)
+  if (ride.comparisons[1].why_not !== 'For the same reason.') throw new Error(`the rides' reason stands there twice: ${ride.comparisons[1].why_not}`)
+  if (hike.headline !== 'How you walk uphill, over time.') throw new Error(`the hikes say "${hike.headline}"`)
   if (!swim.has_word || ride.has_word || hike.has_word) throw new Error('not the words the made-up years were made for')
   if (Math.abs(swim.comparisons[0].change - 12) > 5) throw new Error(`the swims' change is ${swim.comparisons[0].change}, not about 12`)
   if (Number(await page.locator('[data-progress-sport="swim"] [data-chart]').getAttribute('data-gaps')) < 2) throw new Error('the break is no gap')
@@ -4322,10 +4330,25 @@ async function progressPage(page, size, screens, as) {
   await reasons.locator('a').first().click()
   await seen(page, '[data-workout-numbers]', 'the workout a reason links to')
   // Answers from before a change; then files still to be read: no answer, here or on Home.
-  as('progress-older')
-  await go(page, '/progress')
-  await seen(page, '[data-progress-state="updating"]', 'the answers said to be older')
-  await seen(page, '[data-progress-sport="swim"] [data-chart="ready"]', 'the older answers')
+  for (const [why, state, text] of [['change', 'updating', 'Something changed.'], ['week', 'new_week', 'New week:'],
+    ['failing', 'failing', 'could not be worked out for more than a day']]) {
+    as('progress-older', why)
+    await go(page, '/progress')
+    await seen(page, `[data-progress-state="${state}"]`, `the answers said to be older (${why})`)
+    if (!(await page.locator('[data-progress-state]').innerText()).includes(text)) throw new Error(`older answers (${why}) don't say why`)
+    await seen(page, '[data-progress-sport="swim"] [data-chart="ready"]', 'the older answers')
+    await shotHere(page, screens, size, `progress-${why}`)
+    if (why !== 'failing') as('progress-files', 'read')
+  }
+  // Status says it too: a page of the server's own, with a policy of its own, so it is opened beside the watched ones.
+  const beside = await page.context().browser().newContext({ ...SIZES[size], baseURL: new URL(page.url()).origin })
+  const status = await beside.newPage()
+  await status.goto('/status')
+  const row = await status.locator('tr', { hasText: 'Answers of the page Progress' }).innerText()
+  if (!/due for 26 h\s+check/.test(row)) throw new Error(`Status says "${row}"`)
+  await noSidewaysScroll(status, 'the page Status')
+  await shot(status, screens, size, 'progress-status')
+  await beside.close()
   for (const state of ['unread', 'reading']) {
     as('progress-files', state)
     await go(page, '/progress')

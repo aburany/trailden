@@ -176,6 +176,10 @@ class RawFile(models.Model):
     # does that once); the engine's own word is never empty. ``meter_word`` empty: no meter named.
     sensor_word = models.CharField(max_length=32, blank=True, default="", db_default="")
     meter_word = models.CharField(max_length=32, blank=True, default="", db_default="")
+    # The one-time reads of old files (``old_files``): how often in a row the disk would not give this file or
+    # not take what was made of it, and when last. At ``old_files.MAX_TRIES`` it is given up: "no value".
+    look_tries = models.PositiveSmallIntegerField(default=0, db_default=0)
+    look_failed_at = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=16, choices=choices(tuple(s.value for s in RawFileStatus)),
                               default=RawFileStatus.WAITING.value)
     error_code = models.CharField(max_length=40, blank=True, choices=choices(ERROR_CODES))
@@ -697,6 +701,21 @@ class ProgressAnswers(models.Model):
 
     def __str__(self) -> str:
         return f"ProgressAnswers {self.pk}"
+
+
+class ProgressDue(models.Model):
+    """The answers of the page "Progress" have to be worked out since ``since``. The worker writes it before
+    it works them out, or when it finds files still to be read for them, and deletes it with the new answers
+    (``progress.refresh``). So whatever goes wrong, also a worker that dies, leaves it there: after
+    ``progress.FAILING_AFTER`` the page and Status say so."""
+
+    athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
+    since = models.DateTimeField()
+
+    objects = ScopedQuerySet.as_manager()
+
+    def __str__(self) -> str:
+        return f"ProgressDue {self.pk}"
 
 
 class Achievement(models.Model):

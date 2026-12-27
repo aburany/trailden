@@ -21,6 +21,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from procrastinate.contrib.django.models import ProcrastinateJob
 from test_api_home import body
 from test_training_progress import METER, SERIAL, as_of_an_older_release, climb, power_ride, swim
 from training_helpers import T0, days, plant_markers, store_and_process, without_row_ids
@@ -37,8 +38,11 @@ from trailden_engine.progress import (
 )
 from trailden_engine.testing.lives import make_life
 from trailden_engine.version import ENGINE_VERSION
+from trailden_web import clock
 from trailden_web.core.models import Athlete
-from trailden_web.training import jobs, processing, progress, progress_read, recompute
+from trailden_web.report import Problem, problems, report_fields
+from trailden_web.status import collect_status
+from trailden_web.training import jobs, processing, progress, recompute
 from trailden_web.training.models import (
     Activity,
     ActivityProgress,
@@ -50,6 +54,8 @@ from trailden_web.training.models import (
 NOW = datetime(2026, 12, 31, 9, tzinfo=UTC)
 MONDAY = datetime(2026, 12, 28, tzinfo=ZoneInfo("Europe/Budapest"))
 Clock = Callable[[datetime], None]
+UNCHECKED = "The range can't be checked on so few yet."
+MISSED = "Your past workouts often fell outside the range. The true one is wider than drawn."
 
 
 @pytest.fixture(scope="module")
@@ -104,13 +110,16 @@ def test_the_page_says_what_the_engine_says(api: ApiClient, planted: list[int],
         if not report[sport["sport"]].ranges_fit:
             silent += 1
             assert (sport["comparisons"], sport["has_word"]) == ([], False)
-            assert sport["no_words"] in (progress_read.NO_WORDS_TOO_LITTLE, progress_read.NO_WORDS_MISSED)
+            assert sport["no_words"] in (UNCHECKED, MISSED)
             continue
         assert sport["no_words"] is None
         assert len(sport["comparisons"]) == len(answer.comparisons)
+        said: set[str | None] = set()
         for shown, asked in zip(sport["comparisons"], answer.comparisons, strict=True):
             assert (shown["against"], shown["words"]) == (asked.against, verdict_en(asked))
-            assert shown["why_not"] == (None if asked.why_not is None else why_not_en(asked.why_not))
+            why = None if asked.why_not is None else why_not_en(asked.why_not)
+            assert shown["why_not"] == (why if why is None or why not in said else "For the same reason.")
+            said.add(why)
             assert shown["has_word"] is (asked.why_not is None)
             assert shown["change"] == (None if asked.change is None else round(asked.change, 2))
             assert [r["text"] for r in shown["reasons"]] == [reason_en(r) for r in asked.reasons]
@@ -137,14 +146,44 @@ def test_the_page_says_what_the_engine_says(api: ApiClient, planted: list[int],
 @pytest.mark.django_db
 def test_no_word_where_the_ranges_are_not_shown_to_fit(api: ApiClient, owner: Athlete, planted: list[int]
                                                        ) -> None:
-    for doubts, why in ((("too_little",), progress_read.NO_WORDS_TOO_LITTLE),
-                        (("next_missed",), progress_read.NO_WORDS_MISSED),
-                        (("few_missed",), progress_read.NO_WORDS_MISSED)):
-        fits(owner, "swim", False, *doubts)
-        swims = body(api.get("progress"))["sports"][0]
-        assert (swims["no_words"], swims["comparisons"], swims["has_word"]) == (why, [], False)
-        assert swims["headline"] == progress_read.LINE_WITHOUT_WORDS
-        assert swims["line"]["days"]  # the line stays
+    few, cant = "Too few {} to say {}.", "Can't say {}."
+    for doubts, why, headline in ((("too_little",), UNCHECKED, few), (("next_missed",), MISSED, cant),
+                                  (("few_missed",), MISSED, cant)):
+        for sport in ("swim", "ride", "walk_hike"):
+            fits(owner, sport, False, *doubts)
+        swims, rides, hikes = body(api.get("progress"))["sports"]
+        for found in (swims, rides, hikes):
+            assert (found["no_words"], found["comparisons"], found["has_word"]) == (why, [], False)
+            assert found["line"]["days"]  # the line stays
+        assert swims["headline"] == (headline.format("swims", "faster or slower") if headline is few
+                                     else headline.format("faster or slower"))
+        assert rides["headline"] == (headline.format("rides", "better or worse") if headline is few
+                                     else headline.format("better or worse"))
+        # Hikes are never said to be better or worse, however many there are.
+        assert hikes["headline"] == "How you walk uphill, over time."
+
+
+@pytest.mark.django_db
+def test_a_sport_that_never_gets_a_word_says_what_its_line_is(api: ApiClient, owner: Athlete,
+                                                              planted: list[int]) -> None:
+    fits(owner, "walk_hike", True)
+    hikes = body(api.get("progress"))["sports"][2]
+    assert (hikes["headline"], hikes["no_words"], hikes["comparisons"]) == (
+        "How you walk uphill, over time.", None, [])
+    assert hikes["notes"][-1].startswith("Better or worse is not said here: ")
+
+
+@pytest.mark.django_db
+def test_a_reason_that_holds_twice_is_said_once(api: ApiClient, owner: Athlete, planted: list[int]) -> None:
+    fits(owner, "ride", True)
+    row = ProgressAnswers.objects.of(owner).get()
+    rides = row.data["sports"][1]["answer"]["comparisons"]
+    assert len(rides) >= 2
+    for one in rides:
+        one["verdict"], one["why_not"] = "cant_say", "wide_sensor"
+    row.save()
+    shown = [c["why_not"] for c in body(api.get("progress"))["sports"][1]["comparisons"]]
+    assert shown == [why_not_en("wide_sensor")] + ["For the same reason."] * (len(rides) - 1)
 
 
 def test_home_has_no_word_of_a_sport_whose_ranges_do_not_fit(life: list[ActivityMarkers]) -> None:
@@ -175,11 +214,14 @@ def test_nothing_is_said_while_files_are_read(api: ApiClient, owner: Athlete, ot
                                               planted: list[int]) -> None:
     ActivityProgress.objects.filter(activity_id__in=planted[-3:]).delete()
     found = body(api.get("progress"))
-    assert found == {"files": "unread", "files_left": 3, "state": "waiting", "as_of": None, "sports": [],
-                     "too_few": []}
+    assert found == {"files": "unread", "files_left": 3, "state": "waiting", "failing": False,
+                     "as_of": None, "sports": [], "too_few": []}
     jobs.app.configure_task("trailden.recompute").defer(athlete_id=other_athlete.pk)
     assert body(api.get("progress"))["files"] == "unread"  # another athlete's
     jobs.app.configure_task("trailden.recompute").defer(athlete_id=owner.pk)
+    assert body(api.get("progress"))["files"] == "reading"
+    ProcrastinateJob.objects.all().delete()
+    jobs.app.configure_task("trailden.read_old_files").defer(athlete_id=owner.pk)
     assert body(api.get("progress"))["files"] == "reading"
 
 
@@ -194,7 +236,9 @@ def test_answers_of_before_a_change_are_shown_and_said_to_change(api: ApiClient,
     assert body(api.get("progress"))["state"] == "current"
     clock_at(NOW + timedelta(days=4))  # a new Monday
     found = body(api.get("progress"))
-    assert (found["state"], found["as_of"]) == ("updating", "2026-12-28")
+    assert (found["state"], found["as_of"]) == ("new_week", "2026-12-28")
+    processing.set_not_training(owner.pk, planted[-2], True)
+    assert body(api.get("progress"))["state"] == "updating"  # and something did change
     # Made with other settings or another engine: nothing of it is shown.
     ProgressAnswers.objects.of(owner).update(made_with="another")
     found = body(api.get("progress"))
@@ -226,8 +270,8 @@ def test_every_athlete_sees_their_own(api: ApiClient, owner: Athlete, other_athl
     clock_at(NOW)
     plant_markers(other_athlete, life)
     progress.refresh(other_athlete.pk)
-    nothing = {"files": "read", "files_left": 0, "state": "current", "as_of": None, "sports": [],
-               "too_few": []}
+    nothing = {"files": "read", "files_left": 0, "state": "current", "failing": False, "as_of": None,
+               "sports": [], "too_few": []}
     assert body(api.get("progress")) == nothing
     progress.refresh(owner.pk)
     assert body(api.get("progress")) == nothing | {"as_of": "2026-12-28"}
@@ -254,9 +298,52 @@ def test_the_page_asks_the_same_few_queries_for_a_long_history(api: ApiClient, o
     assert (few, asked()) == (QUERIES, QUERIES)
 
 
-# Who is signed in, his home zone, the files left, the answers, what they were made from, the reasons'
-# workouts.
-QUERIES = 6
+# Who is signed in, his home zone, the files left, since when answers are due, the answers, what they were
+# made from, the reasons' workouts.
+QUERIES = 7
+
+
+@pytest.mark.django_db
+def test_answers_that_do_not_come_for_a_day_are_said_on_the_page_and_on_status(
+        api: ApiClient, owner: Athlete, other_athlete: Athlete, planted: list[int], clock_at: Clock,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    def page() -> tuple[bool, str, int]:
+        found = body(api.get("progress"))
+        return found["failing"], found["state"], len(found["sports"])
+
+    def status(now: datetime) -> tuple[str, bool]:
+        found = collect_status(now=now)
+        return dict(report_fields(found))["progress_answers"], Problem.PROGRESS_FAILING in problems(found)
+
+    def fails(*_: Any) -> None:
+        raise MemoryError("ZZVALUEZZ")
+
+    assert (page(), status(NOW)) == ((False, "current", 3), ("up to date", False))
+    processing.set_not_training(owner.pk, planted[-1], True)
+    with monkeypatch.context() as patch:
+        patch.setattr(progress, "work_out", fails)
+        for hours in (0, 1, 24):
+            clock_at(NOW + timedelta(hours=hours))
+            with pytest.raises(jobs.JobFailed):
+                jobs.progress_look(timestamp=0)
+            assert (page(), status(clock.now())) == (
+                (False, "updating", 3), (f"due for {hours} h", False))
+        clock_at(NOW + timedelta(hours=25))
+        assert (page(), status(clock.now())) == ((True, "updating", 3), ("due for 25 h", True))
+    assert "more than a day" in checked("--athlete-id", str(owner.pk))
+    jobs.progress_look(timestamp=0)
+    assert (page(), status(clock.now())) == ((False, "current", 3), ("up to date", False))
+
+
+@pytest.mark.django_db
+def test_files_that_can_not_be_read_for_a_day_are_said_too(api: ApiClient, owner: Athlete,
+                                                           planted: list[int], clock_at: Clock) -> None:
+    ActivityProgress.objects.filter(activity_id=planted[-1]).delete()
+    progress.refresh(owner.pk)
+    clock_at(NOW + timedelta(hours=26))
+    progress.refresh(owner.pk)  # it stays due since the first time
+    found = body(api.get("progress"))
+    assert (found["files"], found["files_left"], found["failing"]) == ("unread", 1, True)
 
 
 @pytest.mark.django_db
@@ -315,6 +402,16 @@ def test_the_check_before_the_files_are_read_and_with_nothing(owner: Athlete, pl
     Athlete.objects.all().delete()
     with pytest.raises(CommandError, match="no_athlete"):
         checked()
+
+
+@pytest.mark.django_db
+def test_the_check_counts_the_files_that_were_given_up(owner: Athlete, clock_at: Clock) -> None:
+    clock_at(NOW)
+    store_and_process(owner, swim(T0), swim(T0 + days(1)))
+    assert "could not be read" not in checked()
+    for raw, tries in zip(RawFile.objects.of(owner).order_by("id"), (3, 2), strict=True):
+        RawFile.objects.filter(pk=raw.pk).update(look_tries=tries)
+    assert "Files that could not be read once more, several times: 1." in checked()
 
 
 @pytest.mark.django_db

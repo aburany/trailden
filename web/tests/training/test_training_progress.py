@@ -55,6 +55,7 @@ from trailden_web.training.models import (
     ActivitySource,
     BestEffort,
     ProgressAnswers,
+    ProgressDue,
     RawFile,
     SourceRecord,
 )
@@ -256,44 +257,21 @@ def test_old_files_are_read_once_and_nothing_else_is_touched(athlete: Athlete, o
 
 
 @pytest.mark.django_db
-def test_a_run_that_was_cut_off_is_taken_up_where_it_was(athlete: Athlete, monkeypatch: pytest.MonkeyPatch
-                                                         ) -> None:
-    store_and_process(athlete, *(swim(T0 + days(n)) for n in range(3)))
-    wanted = rows(athlete)
-    as_of_an_older_release(athlete)
-    real, calls = files.read_bytes, []
-
-    def fails_the_second_time(path: str, limit: int, **more: Any) -> bytes:
-        if not path.endswith(".npz"):
-            calls.append(path)
-            if len(calls) == 2:
-                raise files.StorageError("storage_failed", OSError(5, "ZZPATHZZ"))
-        return real(path, limit, **more)
-
-    monkeypatch.setattr(files, "read_bytes", fails_the_second_time)
-    assert progress.read_missing(athlete.pk).workouts == 1
-    assert progress.unread(athlete).count() == 2
-    assert progress.refresh(athlete.pk) is False  # half of the files answer nothing
-    assert not ProgressAnswers.objects.of(athlete).exists()
-    assert progress.read_missing(athlete.pk).workouts == 2
-    assert rows(athlete) == wanted
-
-
-@pytest.mark.django_db
 def test_a_file_that_is_gone_gives_what_its_streams_say_and_is_not_asked_for_again(
         athlete: Athlete, data_dir: Path) -> None:
-    store_and_process(athlete, power_ride(T0), power_ride(T0 + days(1)), power_ride(T0 + days(2)))
+    store_and_process(athlete, power_ride(T0), power_ride(T0 + days(1)), power_ride(T0 + days(2)),
+                      power_ride(T0 + days(3)))
     wanted = [m["value"] for data in rows(athlete).values() for m in data["markers"]]
     as_of_an_older_release(athlete)
-    first, second, third = RawFile.objects.of(athlete).order_by("id")
+    first, second, third, _ = RawFile.objects.of(athlete).order_by("id")
     (data_dir / str(first.stored_path)).unlink()
     changed = data_dir / str(second.stored_path)
     changed.chmod(0o600)
     changed.write_bytes(swim(T0 + days(9)))
     (data_dir / str(third.stored_path)).unlink()
-    (data_dir / Activity.objects.of(athlete).latest("start_time").streams_path).unlink()
-    assert progress.read_missing(athlete.pk).workouts == 3
-    made = [rows(athlete)[a.pk] for a in Activity.objects.of(athlete).order_by("start_time")]
+    (data_dir / Activity.objects.of(athlete).order_by("start_time")[2].streams_path).unlink()
+    assert progress.read_missing(athlete.pk).workouts == 4  # one file comes: the disk works
+    made = [rows(athlete)[a.pk] for a in Activity.objects.of(athlete).order_by("start_time")][:3]
     assert [data["sensor"] for data in made] == ["?", "?", "?"]
     assert [m["value"] for data in made for m in data["markers"]] == wanted[:2]
     assert made[2]["reasons"] == {"ride_power_hr": "no_output", "ride_climb_hr": "no_output"}
@@ -559,11 +537,13 @@ def test_migration_0019_goes_back_and_comes_again(data_dir: Path) -> None:
     store_and_process(athlete, swim(T0), power_ride(T0 + days(1)))
     wanted, before = rows(athlete), everything_else(athlete)
     latest = MigrationExecutor(connection).loader.graph.leaf_nodes(APP)
+    RawFile.objects.of(athlete).update(look_tries=1, look_failed_at=T0)
+    ProgressDue.objects.create(athlete=athlete, since=T0)
     try:
         MigrationExecutor(connection).migrate([BEFORE_0019])
-        assert not {"sensor_word", "meter_word"} & columns("training_rawfile")
+        assert not {"sensor_word", "meter_word", "look_tries", "look_failed_at"} & columns("training_rawfile")
         assert "e_bike" not in columns("training_sourcerecord")
-        assert not {"training_activityprogress", "training_progressanswers"} & set(
+        assert not {"training_activityprogress", "training_progressanswers", "training_progressdue"} & set(
             connection.introspection.table_names())
         MigrationExecutor(connection).migrate(latest)
         assert everything_else(athlete) == before
@@ -579,7 +559,8 @@ def test_migration_0019_goes_back_and_comes_again(data_dir: Path) -> None:
 def test_the_release_before_works_on_the_new_database(athlete: Athlete, other_athlete: Athlete) -> None:
     """It knows neither the columns nor the tables: it stores a file, and deletes a workout (two made one)."""
     store_and_process(athlete, power_ride(T0))
-    for table, unknown in (("training_rawfile", {"sensor_word", "meter_word"}),):
+    for table, unknown in (
+            ("training_rawfile", {"sensor_word", "meter_word", "look_tries", "look_failed_at"}),):
         known = ", ".join(sorted(columns(table) - {"id", "sha256"} - unknown))
         with connection.cursor() as cursor:
             cursor.execute(f"INSERT INTO {table} ({known}, sha256) SELECT {known}, %s "  # noqa: S608

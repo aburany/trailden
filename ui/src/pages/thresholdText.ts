@@ -300,7 +300,7 @@ export function filesText(files: ThresholdOfferList['resting_hr_files']): string
   switch (files) {
     case 'read': return null
     case 'reading': return 'The app is still reading your files for the resting heart rate your watch saved in them. A suggestion for it can only come after that.'
-    case 'unread': return 'Some of your files are not read yet for the resting heart rate your watch saved in them, so there is no suggestion for it. The next update of the app reads them.'
+    case 'unread': return 'Some of your files are not read yet for the resting heart rate your watch saved in them, so there is no suggestion for it. The app goes on with them within the hour.'
   }
 }
 

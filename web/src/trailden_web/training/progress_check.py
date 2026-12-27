@@ -18,8 +18,8 @@ from datetime import datetime
 from trailden_engine.progress import WORDS, SportAnswer, SportCheck, backtest
 from trailden_engine.progress.backtest import TOO_LITTLE
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, progress, progress_read
-from trailden_web.training.models import Activity, SourceRecord
+from trailden_web.training import days, old_files, progress, progress_read
+from trailden_web.training.models import Activity, RawFile, SourceRecord
 
 SPORTS = {"run": "Runs", "ride": "Rides", "swim": "Swims", "walk_hike": "Hikes and walks"}
 
@@ -31,16 +31,20 @@ def check(athlete: Athlete, now: datetime, write: Callable[[str], None]) -> None
     write(f"Workouts: {mine.count()}, without a file {mine.filter(has_file=False).count()}, "
           f"marked Not training {mine.filter(edit__not_training=True).count()}, "
           f"called an e-bike ride by a list {SourceRecord.objects.of(athlete).filter(e_bike=True).count()}")
+    lost = RawFile.objects.of(athlete).filter(old_files.given_up()).count()
+    if lost:
+        write(f"Files that could not be read once more, several times: {lost}. What they would have told is "
+              "missing.")
     if left:
-        write(f"Files still to be read for this: {left}. The update reads them; run this again when it has "
-              "ended.")
+        write(f"Files still to be read for this: {left}. The app does it in the background, and goes on "
+              "every hour. Run this again when the page Progress shows its answers.")
         return
     as_of = progress.monday(now, days.home_zone_of(athlete))
     markers = progress.markers_before(athlete, as_of)
     if not markers:
         write("No runs, rides, swims, hikes or walks yet.")
         return
-    report = backtest(markers, progress.ANSWER_SETTINGS)
+    report = backtest(markers, progress.ANSWER_SETTINGS, as_of=as_of)
     for line in report.lines():
         write(line)
     answers = {sport["answer"]["family"]: SportAnswer.from_dict(sport["answer"])
@@ -48,11 +52,13 @@ def check(athlete: Athlete, now: datetime, write: Callable[[str], None]) -> None
     write("")
     for sport in report.sports:
         write(f"{SPORTS[sport.family]}: {_verdict(sport, answers[sport.family])}")
-    write("The page: " + {
+    page = progress_read.progress(athlete, now=now)
+    write("The page: " + ("its answers have been due for more than a day." if page.failing else {
         progress_read.State.CURRENT: "its answers are of these workouts.",
         progress_read.State.UPDATING: "its answers are being worked out again.",
+        progress_read.State.NEW_WEEK: "the answers of this week are being worked out.",
         progress_read.State.WAITING: "its answers are still to be worked out, within the hour.",
-    }[progress_read.progress(athlete, now=now).state])
+    }[page.state]))
 
 
 def _verdict(sport: SportCheck, answer: SportAnswer) -> str:
