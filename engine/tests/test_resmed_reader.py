@@ -304,7 +304,7 @@ def test_events_that_could_not_be_read_make_the_night_not_whole(tmp_path: Path) 
     start = datetime(2031, 7, 15, 22, 31, 11)
     apnea = Note(596, "Obstructive apnea", 14)
     cases: dict[str, tuple[bytes | None, dict[str, int], int]] = {
-        "gone": (None, {}, 2),  # the second use's event file is still there
+        "gone": (None, {}, 2),  # the second use's event file is still there, and it isn't enough
         "not an EDF file": (b"Zorbald", {"left:edf_not_edf": 1}, 2),
         "cut off": (events_file(start, [RECORDING_STARTS, apnea, apnea])[:-40], {"short:cut_off": 1}, 3),
         "no note": (events_file(start, [RECORDING_STARTS, apnea])[:-40] + b"Quixley".ljust(40, b"\0"),
@@ -325,7 +325,7 @@ def test_events_that_could_not_be_read_make_the_night_not_whole(tmp_path: Path) 
         reading = read(tmp_path / str(number), NIGHT, change=change)
         night = only(reading)
         assert len(night.events) == count, name
-        assert night.whole == (name == "gone"), name  # that a file is missing can't be seen
+        assert not night.whole, name
         found = {**{f"left:{code}": n for code, n in reading.files_left_out.items()},
                  **{f"short:{code}": n for code, n in reading.files_cut_short.items()}}
         assert found == codes, name
@@ -335,6 +335,19 @@ def test_events_that_could_not_be_read_make_the_night_not_whole(tmp_path: Path) 
             del files[file]
 
     assert not only(read(tmp_path / "none", NIGHT, change=no_events_at_all)).whole
+
+
+def test_events_of_a_use_whose_recording_is_missing_make_the_night_not_whole(tmp_path: Path) -> None:
+    """A copy that stopped too early: the second use's event file is there, its recording isn't."""
+    def stopped(files: dict[str, bytes | Sparse]) -> None:
+        for kind in ("BRP", "PLD", "SA2"):
+            del files[f"{FOLDER}/20310716_020230_{kind}.edf"]
+
+    night = only(read(tmp_path, NIGHT, change=stopped))
+    assert uses(night) == [(0, 187 * 60)]
+    assert night.has_events_outside
+    assert not night.whole
+    assert check([night]).events_outside_the_uses == 1
 
 
 def test_an_event_file_without_a_recording_and_the_same_event_twice(tmp_path: Path) -> None:
@@ -389,6 +402,21 @@ def test_a_number_that_is_not_possible_is_not_there(tmp_path: Path) -> None:
     assert machine is not None
     assert (machine.use_min, machine.events_per_hour, machine.leak_median, machine.leak_95) == (None,) * 4
     assert EventKind.HYPOPNEA not in machine.by_kind
+
+
+def test_a_signal_with_more_numbers_than_a_day_can_have_is_passed_over(tmp_path: Path) -> None:
+    """Else one that lies would be turned into gigabytes."""
+    def change(files: dict[str, bytes | Sparse]) -> None:
+        days = (EVENING - date(1970, 1, 1)).days
+        whole = ("-32768", "32767")
+        files["STR.edf"] = edf_bytes(
+            [Signal("Date", value=days, physical=whole), Signal("Duration", value=438, physical=whole),
+             Signal("MaskOn", samples=100_000, value=631, physical=whole)],
+            1, start=datetime(2031, 7, 15, 12), record_seconds="86400")
+
+    machine = only(read(tmp_path, NIGHT, change=change)).machine
+    assert machine is not None
+    assert (machine.use_min, machine.mask_on_min) == (438, ())
 
 
 def test_a_leak_in_another_unit_is_not_guessed_at(tmp_path: Path) -> None:

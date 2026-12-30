@@ -78,12 +78,12 @@ show_list() {
     fi
     echo "Files in the inbox. These lines hold no names, so they are safe to paste:"
     for index in "${!NAMES[@]}"; do
-        printf '  #%-3d %9s  %s\n' "$((index + 1))" "$(size_text "${SIZES[index]}")" "$(ext_text "${NAMES[index]}")"
+        printf '  #%-3d %s\n' "$((index + 1))" "$(ext_text "${NAMES[index]}")"
     done
     echo
-    echo "----- FILE NAMES BELOW: FOR YOUR EYES ONLY, DO NOT PASTE THEM (they may hold your name) -----"
+    echo "----- FILE NAMES BELOW: FOR YOUR EYES ONLY, DO NOT PASTE THEM (they may hold your name; a card's size tells how long it was used) -----"
     for index in "${!NAMES[@]}"; do
-        printf '  #%-3d %s\n' "$((index + 1))" "${NAMES[index]//[[:cntrl:]]/?}"
+        printf '  #%-3d %9s  %s\n' "$((index + 1))" "$(size_text "${SIZES[index]}")" "${NAMES[index]//[[:cntrl:]]/?}"
     done
     echo "----- END OF NAMES -----"
     echo

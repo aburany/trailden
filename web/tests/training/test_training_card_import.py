@@ -113,9 +113,7 @@ the card
   nights read: 3
   nights left out, by code: none
   nights read, but not everything of them: 0
-  nights with the mask on more than once: 1
-  recordings: 4
-  recordings that ended before a minute was over: 0
+  nights with the mask on more than once: some
   files left out, by code: none
   files used as far as they go, by code: none
   the machine's own summary: read
@@ -129,10 +127,10 @@ the nights in the app, if this card were imported
   not on this card (they stay): 0
 
 what we take for granted about the card, and how many nights show it
-  days in the machine's summary: 4
-  ... whose Date reads as a day: 4
-  ... and is the day its place in the file says: 4
+  days of the machine's summary whose Date doesn't read as a day: 0
+  ... or isn't the day its place in the file says: 0
   nights without a day in the summary: 0
+  nights whose day in the summary has no leak: 0
   our hours of use and its Duration: to a minute 3, to 5 minutes 0, further 0
   our events per hour and its AHI: to 0.1 3, to 0.5 0, further 0
   our events per hour of its Duration and its AHI: to 0.1 3, to 0.5 0, further 0
@@ -141,8 +139,8 @@ what we take for granted about the card, and how many nights show it
   our apnea per hour and its UAI: to 0.1 3, to 0.5 0, further 0
   our hypopnea per hour and its HI: to 0.1 3, to 0.5 0, further 0
   our arousal per hour and its RIN: to 0.1 3, to 0.5 0, further 0
-  its MaskOn times and the start of a recording: to a minute 4, to 5 minutes 0, further 0
-  recordings and the start of an event file: to a minute 4, to 5 minutes 0, further 0
+  all its MaskOn times and the start of a recording: to a minute 3, to 5 minutes 0, further 0
+  all recordings and the start of an event file: to a minute 3, to 5 minutes 0, further 0
   nights with a recording that starts outside noon to noon: 0
   nights with recordings that overlap: 0
   nights with an event while the mask was off: 0
@@ -268,6 +266,48 @@ def test_a_damaged_night_comes_in_and_a_good_copy_replaces_it(
     assert night.per_hour is None  # there may have been more
     assert stored(run(put(SECOND), REAL)) == [0, 1, 0, 0, 0, 0]
     assert values(athlete)[0]["use_s"] == 438 * 60
+
+
+@pytest.mark.django_db
+def test_a_whole_copy_replaces_a_damaged_night_that_looked_a_minute_longer(
+        put: Callable[..., Path], athlete: Athlete) -> None:
+    """The pressure file is one record longer than the flow file, and all that is left in the damaged copy."""
+    top = "card/DATALOG/20310715/20310716_020230_"
+    night = MadeNight(SECOND.evening, (MORNING,))
+    longer = card_files([MadeNight(SECOND.evening, (replace(MORNING, minutes=MORNING.minutes + 1),))],
+                        sparse=True, top="card/")
+
+    def as_it_is(files: Files) -> None:
+        files[f"{top}PLD.edf"] = longer[f"{top}PLD.edf"]
+
+    def damaged(files: Files) -> None:
+        as_it_is(files)
+        flow = files[f"{top}BRP.edf"]
+        assert isinstance(flow, Sparse)
+        files[f"{top}BRP.edf"] = replace(flow, size=flow.size // 2)
+        [name] = [name for name in files if name.endswith("_EVE.edf")]
+        notes = files[name]
+        assert isinstance(notes, bytes)
+        files[name] = notes[:len(notes) // 2]
+
+    run(put(night, change=damaged), REAL)
+    [before] = values(athlete)
+    assert (before["whole"], before["use_s"]) == (False, (MORNING.minutes + 1) * 60)
+    assert stored(run(put(night, change=as_it_is), REAL)) == [0, 1, 0, 0, 0, 0]
+    [after] = values(athlete)
+    assert (after["whole"], after["use_s"]) == (True, MORNING.minutes * 60)
+    # And the damaged one never comes back.
+    assert stored(run(put(night, change=damaged), REAL))[1] == 0
+    assert values(athlete) == [after]
+
+
+@pytest.mark.django_db
+def test_when_the_report_fails_nothing_is_stored(put: Callable[..., Path], athlete: Athlete,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(card, "check", lambda _: 1 // 0)
+    with pytest.raises(CommandError, match=r"^import_card: internal_error \(ZeroDivisionError\)$"):
+        run(put(FIRST), REAL)
+    assert not MachineNight.objects.exists()
 
 
 # ------------------------------------------------------------------ whose, and which zone
@@ -397,6 +437,22 @@ def test_the_report_says_nothing_about_how_he_sleeps(put: Callable[..., Path], a
     told = "  the time of an event is: "
     assert [row for row in good.splitlines() if not row.startswith(told)] == [
         row for row in bad.splitlines() if not row.startswith(told)]
+
+
+@pytest.mark.django_db
+def test_the_report_says_no_habit_and_not_when_the_machine_was_first_used(
+        put: Callable[..., Path], athlete: Athlete) -> None:
+    """The mask off more often, or nights without the machine: the same report for the same nights read."""
+    def life(first: datetime, without: int, up: int) -> list[MadeNight]:
+        starts = [first + timedelta(days=n + (without if n else 0)) for n in range(9)]
+        return [MadeNight(start.date(), tuple(MadeUse(start + timedelta(hours=2 * use), 100)
+                                              for use in range(4 if n < up else 1)))
+                for n, start in enumerate(starts)]
+
+    one = run(put(*life(datetime(2031, 2, 1, 21), 0, 1)), DRY)
+    other = run(put(*life(datetime(2031, 5, 1, 21), 40, 4)), DRY)
+    assert one == other
+    assert line(one, "nights with the mask on more than once") == "some"
 
 
 # ------------------------------------------------------------------ the table

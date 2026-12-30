@@ -2523,12 +2523,13 @@ night that isn't whole. One table and no table of events: nobody asks for an eve
 - `nights.night_of(athlete, day)`: one night, whole, in one query.
 
 **A card only adds** (`nights.decide`). A stored night is replaced when the card knows at least as much of it in every way and
-more in one: use, each kind of event, being whole, the machine's numbers. The same: not a byte is written. Less, or more of one thing and
+more in one: use, each kind of event, being whole, the machine's numbers; and when it isn't whole and the card's is, about as long. The same: not a byte is written. Less, or more of one thing and
 less of another: it stays, and is counted. A night that isn't on the card stays. A card is stored in one transaction, under the athlete's
 lock. The times are worked out once, in the home zone of that day: changing the home zone later doesn't move stored nights.
 
-**The report** (`importers/card.py`) holds counts of nights and files and fixed words. A test gives it two very different lives with
-the machine and holds that both reports are the same.
+**The report** (`importers/card.py`) holds counts of nights and fixed words. Tests give it very different lives with the machine (long and
+short nights, few and many events, up often or never, nights without it) and hold that the reports are the same. It is made
+before the import is committed: when it fails, nothing is stored.
 
 **Not encrypted**, unlike what Withings sends: that is a promise about their data. It is therapy data all the same: no day,
 time or value of it in a log line, an error or a report (`test_training_card_import.py`).

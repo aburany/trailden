@@ -585,6 +585,9 @@ the card: not the settings, not the serial number. Of `STR.edf` it looks at elev
   longest counts, and the night is not *whole*.
 - *Events:* the notes of the `EVE` files, the kinds on our list. Events per hour are apneas and hypopneas; arousals are
   not in it. A text we don't know, a length over an hour or a cut-off file: the night is not whole.
+- *Files that don't fit together:* a use without an event file that starts within five minutes of it, or an event more than two
+  minutes from every use: a file is missing, and the night is not whole. What can't be noticed is a missing recording
+  without an event; the machine's own minutes show it.
 - *Times:* the clock of the machine is read as the home zone's clock. Lengths come from the records, never from two
   clock times, so a clock change adds and takes nothing. In the autumn hour that comes twice a start is the first one,
   unless the recording before it was still going on then. In the spring hour that doesn't exist, the clock wasn't

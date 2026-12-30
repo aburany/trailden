@@ -17,11 +17,13 @@ more than one: refused).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from pathlib import Path
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
+from django.db import transaction
 
 from trailden_web.training import nights
 from trailden_web.training.days import home_zone_of
@@ -71,7 +73,10 @@ class Command(BaseCommand):
         athlete = import_both.athlete_of(NAME, options["athlete_id"], required=real)
         home = checked_zone(DEFAULT_HOME_ZONE) if athlete is None else home_zone_of(athlete)
         reading = card.analyse(folder, home)
-        decision = None
-        if athlete is not None:
-            decision = (nights.store if real else nights.decide)(athlete, reading.nights)
-        self.stdout.write(card.report(reading, decision, number=number, real=real))
+        # The report too: when it fails, nothing is stored, as the script says.
+        with transaction.atomic() if real else contextlib.nullcontext():
+            decision = None
+            if athlete is not None:
+                decision = (nights.store if real else nights.decide)(athlete, reading.nights)
+            report = card.report(reading, decision, number=number, real=real)
+        self.stdout.write(report)

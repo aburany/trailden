@@ -100,8 +100,9 @@ def test_the_listing_has_a_part_without_names_and_a_part_with_a_warning(box: Box
     for marker in MARKERS:
         assert marker not in safe
     lines = [" ".join(line.split()) for line in safe.splitlines() if line.strip().startswith("#")]
-    assert lines == ["#1 3 MB .zip", "#2 <1 MB (other)", "#3 <1 MB .zip"]  # sorted by name
-    assert "export_Zorbald_Quixley.zip" in names
+    # Sorted by name, and without a size: a card's would tell how long it was used.
+    assert lines == ["#1 .zip", "#2 (other)", "#3 .zip"]
+    assert "3 MB  export_Zorbald_Quixley.zip" in names
     assert "link.zip" not in names  # links and folders are not listed
     assert "folder_Pfeffernussville" not in names
     assert not box.calls()

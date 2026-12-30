@@ -25,7 +25,8 @@ then.
 **The card is untrusted.** Each file, day and number has a cap. A file that is odd is left out alone, a night
 without any usable recording too, and both are counted by a fixed code (``CardCode``, or ``EdfErrorCode``). A
 night of which something was left out says so: ``whole`` is False, and its events must not be taken for all of
-them.
+them. So does one whose files don't fit together (``_fits``): a file is missing, and there may be more events
+or more use than these. (A missing recording that had no event can't be noticed.)
 
 **It is therapy data.** Nothing here logs, no error holds more than a code, and no object shows its content in
 its ``repr``.
@@ -37,7 +38,7 @@ import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from enum import StrEnum
 from pathlib import Path
@@ -58,7 +59,10 @@ MAX_LEAK_L_MIN = 600.0
 FIRST_YEAR, LAST_YEAR = 2010, 2099
 _MAX_DEPTH = 4  # how deep in the ZIP the card may lie
 _MAX_ENTRIES = 20_000  # of one folder, looked at
+_MAX_IN_A_DAY = 100  # numbers of one signal in one day of the summary (MaskOn has 20)
 _SAME_USE_S = 30  # files of one recording start within this of each other
+EVENT_FILE_NEAR_S = 300  # a recording has an event file that starts within this of its own start
+OUTSIDE_S = 120  # an event so far from every use happened in a use we don't have
 NOON_MIN = 12 * 60
 DAY_MIN = 24 * 60
 
@@ -161,13 +165,19 @@ class CardNight:
     began_at: datetime  # UTC: the first time the mask was on
     uses: tuple[MaskUse, ...]
     events: tuple[NightEvent, ...]
-    whole: bool  # every file of the night that is needed was read to its end
+    whole: bool  # every file of the night that is needed was read to its end, and they fit together
     machine: MachineDay | None
     clock: ClockFacts
 
     @property
     def use_s(self) -> int:
         return sum(use.length_s for use in self.uses)
+
+    @property
+    def has_events_outside(self) -> bool:
+        """An event while the mask was off."""
+        return any(not any(use.start_s - OUTSIDE_S <= event.at_s <= use.start_s + use.length_s + OUTSIDE_S
+                           for use in self.uses) for event in self.events)
 
     def count(self, kinds: Iterable[EventKind]) -> int:
         wanted = frozenset(kinds)
@@ -311,7 +321,6 @@ def _read_night(evening: date, folder: Path, home: tzinfo, machine: MachineDay |
     noon = datetime(evening.year, evening.month, evening.day, 12)
     lengths: list[_File] = []
     notes: list[tuple[datetime, EdfFile]] = []
-    event_files = 0
     whole = True
     for entry in entries:
         match = _FILE.fullmatch(entry.name.upper())
@@ -323,7 +332,6 @@ def _read_night(evening: date, folder: Path, home: tzinfo, machine: MachineDay |
         if kind not in _LENGTH_KINDS and kind != _EVENT_FILE:
             continue  # CSL holds only that a recording starts; any other kind is not needed
         file = _File(kind, start)
-        event_files += kind == _EVENT_FILE
         try:
             edf = _open(entry, start, noon)
             if kind == _EVENT_FILE:
@@ -343,7 +351,7 @@ def _read_night(evening: date, folder: Path, home: tzinfo, machine: MachineDay |
     recordings = [_recording(files) for files in _by_recording(lengths)]
     reading.recordings += len(recordings)
     reading.empty_recordings += sum(seconds == 0 for _, seconds, _ in recordings)
-    whole = whole and event_files > 0 and all(good for _, _, good in recordings)
+    whole = whole and all(good for _, _, good in recordings)
     timed = _moments([(start, seconds or 0.0) for start, seconds, _ in recordings], home)
     used = [(start, moment, seconds) for start, moment, seconds in timed if round(seconds) > 0]
     if not used:
@@ -364,12 +372,20 @@ def _read_night(evening: date, folder: Path, home: tzinfo, machine: MachineDay |
             whole = False
         if len(events) > MAX_EVENTS:
             return CardCode.TOO_MANY_EVENTS
-    return CardNight(
+    night = CardNight(
         day=evening + timedelta(days=1), began_at=began, uses=uses,
         events=tuple(NightEvent(EventKind(kind), at, length) for at, kind, length in sorted(events)),
         whole=whole, machine=machine,
         clock=ClockFacts(noon, tuple(start for start, _, _ in timed), tuple(start for start, _, _ in used),
                          tuple(start for start, _ in notes)))
+    return night if _fits(night) else replace(night, whole=False)
+
+
+def _fits(night: CardNight) -> bool:
+    """Every use has its event file, and every event lies in a use."""
+    beside = all(any(abs((use - file).total_seconds()) <= EVENT_FILE_NEAR_S
+                     for file in night.clock.event_files) for use in night.clock.uses)
+    return beside and not night.has_events_outside
 
 
 def _moment(name: str) -> datetime | None:
@@ -504,7 +520,8 @@ def _summary_days(edf: EdfFile, wanted: frozenset[date], reading: CardReading) -
     signals = edf.header.signals
     places: dict[str, int] = {}
     for index, signal in enumerate(signals):
-        if signal.label in _NUMBERS and signal.can_be_scaled and signal.samples_per_record:
+        if signal.label in _NUMBERS and signal.can_be_scaled and \
+                1 <= signal.samples_per_record <= _MAX_IN_A_DAY:
             places.setdefault(signal.label, index)
     if _DATE not in places or _DURATION not in places:
         raise CardError(CardCode.SUMMARY_SIGNAL_MISSING)

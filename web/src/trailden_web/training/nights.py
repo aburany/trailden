@@ -7,6 +7,7 @@ card while it goes on, and he copies the card when he likes, also an older copy 
 - a night the app hasn't got is new;
 - one it has is replaced only when the card knows at least as much of it in every way and more in one: use,
   each kind of event, the machine's own numbers, being whole;
+- or when the stored one isn't whole and the card's is (``_mends``);
 - else it stays as it is, also when both know the same: then not a byte is written;
 - a night that is no longer on the card stays.
 
@@ -30,6 +31,7 @@ from trailden_web.training.models import MachineNight
 VALUES = ("began_at", "use_s", "counted", "whole", "machine_use_min", "machine_per_hour", "leak_median",
           "leak_95", "uses", "events")
 _AT_ONCE = 200
+_A_RECORD_OR_TWO_S = 120
 
 
 @dataclass(repr=False)
@@ -66,6 +68,13 @@ def _known(row: MachineNight) -> tuple[int, ...]:
             *(len(row.events.get(kind.value, ())) for kind in EventKind))
 
 
+def _mends(old: MachineNight, row: MachineNight) -> bool:
+    """A whole night for a damaged one, about as long: a damaged file may have looked a record or two longer
+    than it was, or held an event that was none. Not a whole copy from earlier in the night."""
+    return (row.whole and not old.whole and row.use_s >= old.use_s - _A_RECORD_OR_TWO_S
+            and (row.machine_use_min or 0) >= (old.machine_use_min or 0))
+
+
 def decide(athlete: Athlete, nights: Sequence[CardNight]) -> Decision:
     """What the card's nights would do to the stored ones. Two queries; writes nothing."""
     out = Decision()
@@ -79,7 +88,7 @@ def decide(athlete: Athlete, nights: Sequence[CardNight]) -> Decision:
             continue
         pairs = list(zip(_known(old), _known(row), strict=True))
         more, less = any(b > a for a, b in pairs), any(b < a for a, b in pairs)
-        if more and not less:
+        if (more and not less) or _mends(old, row):
             for name in VALUES:
                 setattr(old, name, getattr(row, name))
             old.updated_at = timezone.now()

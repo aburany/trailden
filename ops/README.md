@@ -915,11 +915,14 @@ files is known from other people's programs, not from ResMed, so the dry run che
 - **the card**: night folders, nights read, and what was left out, by a fixed code.
 - **the nights in the app**: how many are new, would be replaced, or stay.
 - **what we take for granted about the card**: on how many nights our hours equal the machine's, our events per hour equal
-  its number, and so on. Nearly every night should stand under "to a minute" or "to 0.1". Many under "further" mean we
-  read something wrong: don't import then.
+  its number, and so on. Nearly every night should stand under "to a minute" or "to 0.1". For the hours, "to 5 minutes" is fine
+  too: we count whole minutes of each recording. Many under "further" mean we read something wrong: don't import then.
 
-It holds counts of nights and files and fixed words. It never says how long you slept, how many events you had, an average, a
-date or a serial number. The sizes in the unpacking's lines are rounded up for the same reason.
+It holds counts of nights and files and fixed words. It never says how long you slept, how often you took the mask off, how many
+events you had, an average, a date or a serial number. The sizes in the unpacking's lines are rounded up for the same reason.
+
+**One thing the dry run can't see:** whether the machine's clock is right. Compare it with your watch once. If it is an hour off,
+the hours of use and the events are right all the same, only the times of the night are an hour off.
 
 **The real import** makes a backup of the database first, then stores all nights together or, on any failure, none. The
 unpacked files are removed at the end.
