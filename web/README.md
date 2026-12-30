@@ -510,7 +510,9 @@ argument. A test sets it with the `clock_at` fixture.
 |---|---|
 | `GET /api/v1/me` (`me`) | `email`, `home_zone`, `today` (in the home zone), `first_workout_day` and `last_workout_day` (local days; null without workouts), `counts` (`workouts`, `files_waiting`, `files_failed`), `release` (`vN.N.N`, null when unknown), `csrf_token` |
 | `PUT /api/v1/me/home-zone` (`set_home_zone`) | takes `{"home_zone": "America/New_York"}`; answers the zone and today in it. Through `days.set_home_zone`, which marks the rows whose days the change moves. A name that is not a zone: 422 `zone_refused`; the athlete's lock not free within a few seconds: 409 `busy` |
-| `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `not_training`: how many of the week's are marked so and in none of these, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above, those marked "Not training" too); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`, `not_training`); `progress` (the sports with a word on the page "Progress" now: `sport`, `words`); `records_to_check`; `pending`, `outdated`. Takes nothing |
+| `GET /api/v1/home` (`home`) | the first page in one answer (below, "Home"): `today`; `week` (its Monday `start`, `through`, `workouts`, `pending`, `distance_m`, `moving_s`, `load_points`, `not_training`: how many of the week's are marked so and in none of these, `sports`: each `sport`, `workouts`, `distance_m`, `usual_distance_m`; `weeks` to compare with, `weeks_needed`, and `usual`: null, or the median `workouts`, `moving_s`, `load_points` and how many are `pending`); `fitness` (the `FitnessChart` of all sports, the last 6 weeks); `latest` (at most 5 of the `Workout` above, those marked "Not training" too); `records` (at most 4 workouts of the last `records_days` that hold all-time records: each its `workout`, its most telling record `best` with the record before it, `compared_value` and `compared_before`, how many `others` it holds, and `to_check`) and `records_more` (workouts); `milestones` (the round numbers reached in the same days, one a ladder, at most 3, the most telling first: `sport` or null for all, `measure`, `goal`, `name`, `day`, `workout_id`); `streak_weeks`, `this_week_counts`; `days` (four whole weeks: `day`, `workouts`, `pending`, `counts`, `not_training`); `progress` (the sports with a word on the page "Progress" now: `sport`, `words`); `records_to_check`; `cards` (below, "The cards"): `cards` (in the order he added them: `key`, and `sport` or `weight`), `choices` (every card he can have, or has: `key`, `shown`) and `suggestion` (null, or `key`, `show` or hide, `count`, `of_weeks`); `pending`, `outdated`. Takes nothing |
+| `PUT /api/v1/home/cards/{key}` (`set_home_card`) | shows or hides a card: takes `{"shown": true}`; answers `key` and `shown`. Safe to repeat: the same again changes nothing. A key the app doesn't know: 404 |
+| `POST /api/v1/home/suggestions/{key}/not-now` (`home_not_now`) | no suggestion about this card for 90 days from now; takes nothing, answers `key` and whether it is `shown`. Safe to repeat. Unknown key: 404 |
 | `GET /api/v1/thresholds` (`thresholds`) | the thresholds page (below): `today`, `keys` (each `key`, `in_force`: null or its `value`, `source` (`typed`, `accepted`, a copy of another sport's, or the guess for the resting heart rate) and since when; and `entries`, its history, oldest first, each with an `id`) |
 | `GET /api/v1/thresholds/offers?offers=open\|steps` (`threshold_offers`) | the suggestions as they are now (`open`), or the steps of the past, oldest first (`steps`): `items`, each its value, what it takes the place of, from when, the workouts it rests on, its confidence, its warnings (codes), the max heart rate it `needs`, whether it `fits`, the `days` it rests on (the resting heart rate's only) and `reworks` (the same: how many workouts of each sport get another load when it is accepted; null for the others); `resting_hr_files`: `read`, `reading` or `unread` (below, "Thresholds") |
 | `POST /api/v1/thresholds/entries` (`set_thresholds`) | values typed in: takes `{"since": "2026-11-02" or null, "values": [{"key": "ride.ftp", "value": 255}, ...]}` (null: all his past workouts), all or none stored; answers the page as the GET does. Refused, on the field at fault: 422 `value_out_of_range`, `beats_not_whole` (half a heart beat), `repeated_key`, `day_refused`, `threshold_not_under_max`; a `since` that is not a `YYYY-MM-DD` text: 422 |
@@ -636,9 +638,24 @@ each part, to the digit, to the calendar's weeks, `GET fitness`, `GET records`, 
 - **The threshold suggestions are not in it**: working them out costs more than the rest together, so the page asks
   `thresholds/offers` beside it, once it shows.
 
-Measured on five made-up years (1,696 workouts, the dev box, one process): 72 ms and 8 KB for the whole answer (the
-streaks 28 ms, the nine weeks 19 ms, the fitness chart 15 ms, the check 9 ms); the suggestions 222 ms. 24 queries with
-the login's at the most, whatever the history (a test pins it), and two more when workouts are left out of the records.
+- **The cards** (`training/home_cards.py`, whose text has every rule; tests in `test_training_home_cards.py`): the ones he
+  chose, below all of this. One for each sport but "other", and one for his weight; a card shows when there is data for it.
+  A sport's: the last 12 weeks (`calendar_read.week_totals` of the same workouts), this year so far and last year up to the
+  same day (the page Records' rows and days), and its newest workout. It counts distance, or moving time when fewer
+  than half of its workouts of the two years have a distance. The weight's: `weight.read`'s last weight, and how much
+  the smoothed one changed since 4 and 12 weeks before it. "Not training" is in none of it.
+- **One suggestion at a time** (`home_cards.suggest`, a pure function; its test is a table). A week is Monday to Sunday.
+  *Show* a sport: workouts in at least 3 of the last 6 weeks, this one included. *Hide* a sport: nothing this week and in the
+  6 full weeks before, **and** something else in at least 3 of those (an illness or a holiday hides nothing). *The
+  weight*: the same, with weights on at least 3 days; to hide it, he trained in 3 of those weeks. To show before to
+  hide, a sport before the weight, the most weeks first. Nothing about sports while something waits for the worker or
+  the Garmin sync fails, nothing about the weight while Withings fails. **Whatever he says about a card** (on, off, "Not now") keeps
+  the app quiet about it for 90 days (`HomeSnooze`).
+
+Measured on five made-up years (1,699 workouts, 1,072 weights, the dev box, one process): 88 ms and 10.7 KB for the whole
+answer, 16.5 KB with four cards (before the cards: 66 ms, 10.4 KB); the cards' own part is about 20 ms. The threshold
+suggestions 222 ms. 33 queries with the login's at the most, whatever the history (a test pins it; 28 before the cards), and two
+more when workouts are left out of the records.
 
 **The form chart** (step 7c, `api/fitness.py`; tests in `tests/training/test_api_fitness.py`, on planted
 loads worked out by the real fitness recompute). Through `fitness_read` only; "today" is the athlete's, from
@@ -1027,6 +1044,8 @@ code to check) (named in the plan).
 | `ActivityRoute` | the route line of each workout (our name: after the engine's `route_of` result, as `ActivityCurves` and `ActivityLoad`; the plan names no table): one row per activity, also when it has no route. The two lines in two jsonb columns (`detail` for the workout's map, `overview` for the heatmap), and as columns the box (`south`, `west`, `north`, `east`), `indoor`, the family, the grid's length, the counts, `engine_version`, `settings_version`. **It holds positions.** See "Route lines and charts" |
 | `Achievement` | named in the plan: one row per athlete and record key (the engine's `RecordEntry`, column for column: family, effort, period, activity, start, day, value, score, ranks, versions), with when the key was first found, whether it was announced as new, and when it was retired. Kept up to date by a job |
 | `RecordsRecomputeMark` | one per athlete: its records must be worked out again (our choice, as `FitnessRecomputeMark`) |
+| `HomeCard` | a card he has on Home: one row per athlete and key (`codes.HOME_CARD_KEYS`, held by a check constraint: a new key needs a migration), in the order of their ids. Goes with the athlete in the database itself, so the release before migration 0020 can still delete him |
+| `HomeSnooze` | when he last said something about a card (shown, hidden, "Not now"): one row per athlete and key. The same |
 
 The database checks what it can (our choice): one raw file per sha256 per athlete; one load and one curves
 row per activity; a failed raw file has a known code, and only a failed one has a code; a sha256 is 64
@@ -2465,7 +2484,8 @@ have streams files with five columns, which it refuses to read; its own `recompu
 
 `trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
 its thresholds (not suggestions), builds a year of workouts with the engine's `testing/synth.py` and stores
-them through the real store path, then runs the real jobs (a worker that stops when the queue is empty).
+them through the real store path, then runs the real jobs (a worker that stops when the queue is empty). Home shows
+two cards, running and the weight.
 Deterministic from `--seed` (default 1); `--start` (default 2025-12-01, a Monday) and `--days` (default 365).
 The weekly pattern: Monday rest; intervals on Tuesday (FIT); an indoor ride with power on Wednesday (FIT, no
 GPS); hills (GPX) or an easy run (FIT) on Thursday; a pool swim (FIT) every other Friday; a long ride with

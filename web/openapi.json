@@ -2272,6 +2272,152 @@
         ]
       }
     },
+    "/api/v1/home/cards/{key}": {
+      "put": {
+        "operationId": "set_home_card",
+        "summary": "Set Home Card",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeCardChoice"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Shows a card on Home (after the ones already there), or hides it. Asked again it changes nothing.",
+        "tags": [
+          "home"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeCardIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/v1/home/suggestions/{key}/not-now": {
+      "post": {
+        "operationId": "home_not_now",
+        "summary": "Home Not Now",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeCardChoice"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "\"Not now\" to the suggestion about a card: none about it for 90 days from now. The card stays as it\nis.",
+        "tags": [
+          "home"
+        ]
+      }
+    },
     "/api/v1/weight": {
       "get": {
         "operationId": "weight",
@@ -7186,6 +7332,13 @@
             "title": "Records More",
             "type": "integer"
           },
+          "milestones": {
+            "items": {
+              "$ref": "#/components/schemas/HomeMilestone"
+            },
+            "title": "Milestones",
+            "type": "array"
+          },
           "streak_weeks": {
             "$ref": "#/components/schemas/StreakDays"
           },
@@ -7199,6 +7352,9 @@
             },
             "title": "Days",
             "type": "array"
+          },
+          "cards": {
+            "$ref": "#/components/schemas/HomeCards"
           },
           "progress": {
             "items": {
@@ -7236,9 +7392,11 @@
           "records_days",
           "records",
           "records_more",
+          "milestones",
           "streak_weeks",
           "this_week_counts",
           "days",
+          "cards",
           "progress",
           "records_to_check",
           "sync_failing",
@@ -7247,6 +7405,178 @@
           "outdated"
         ],
         "title": "Home",
+        "type": "object"
+      },
+      "HomeCard": {
+        "description": "One of the two is there: ``weight`` for the key \"weight\", ``sport`` for every other one.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/HomeCardKey"
+          },
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomeSportCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomeWeightCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "sport",
+          "weight"
+        ],
+        "title": "HomeCard",
+        "type": "object"
+      },
+      "HomeCardChoice": {
+        "description": "A card he can have (there is data for it), or has.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/HomeCardKey"
+          },
+          "shown": {
+            "title": "Shown",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "shown"
+        ],
+        "title": "HomeCardChoice",
+        "type": "object"
+      },
+      "HomeCardKey": {
+        "description": "The cards he can have on Home: ``codes.HOME_CARD_KEYS``, in its order (a test holds the two equal).",
+        "enum": [
+          "ride",
+          "run",
+          "swim",
+          "walk_hike",
+          "ski",
+          "row",
+          "multisport",
+          "strength",
+          "weight"
+        ],
+        "title": "HomeCardKey",
+        "type": "string"
+      },
+      "HomeCardWeek": {
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "distance_m": {
+            "title": "Distance M",
+            "type": "number"
+          },
+          "moving_s": {
+            "title": "Moving S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "workouts",
+          "pending",
+          "distance_m",
+          "moving_s"
+        ],
+        "title": "HomeCardWeek",
+        "type": "object"
+      },
+      "HomeCardYear": {
+        "properties": {
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          },
+          "through": {
+            "format": "date",
+            "title": "Through",
+            "type": "string"
+          },
+          "workouts": {
+            "title": "Workouts",
+            "type": "integer"
+          },
+          "distance_m": {
+            "title": "Distance M",
+            "type": "number"
+          },
+          "moving_s": {
+            "title": "Moving S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "through",
+          "workouts",
+          "distance_m",
+          "moving_s"
+        ],
+        "title": "HomeCardYear",
+        "type": "object"
+      },
+      "HomeCards": {
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/HomeCard"
+            },
+            "title": "Cards",
+            "type": "array"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/HomeCardChoice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomeSuggestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "cards",
+          "choices",
+          "suggestion"
+        ],
+        "title": "HomeCards",
         "type": "object"
       },
       "HomeDay": {
@@ -7281,6 +7611,66 @@
           "not_training"
         ],
         "title": "HomeDay",
+        "type": "object"
+      },
+      "HomeMeasure": {
+        "description": "What a sport's card counts: its distance, or the time of a sport whose workouts have none.",
+        "enum": [
+          "distance",
+          "moving_time"
+        ],
+        "title": "HomeMeasure",
+        "type": "string"
+      },
+      "HomeMilestone": {
+        "description": "A round number reached in the days of ``Home.records_days`` (``GET records/milestones`` has them all).",
+        "properties": {
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "measure": {
+            "$ref": "#/components/schemas/MilestoneMeasure"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MilestoneName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sport",
+          "measure",
+          "goal",
+          "name",
+          "day",
+          "workout_id"
+        ],
+        "title": "HomeMilestone",
         "type": "object"
       },
       "HomeProgress": {
@@ -7434,6 +7824,42 @@
         "title": "HomeRecordWorkout",
         "type": "object"
       },
+      "HomeSportCard": {
+        "properties": {
+          "sport": {
+            "$ref": "#/components/schemas/Sport"
+          },
+          "measure": {
+            "$ref": "#/components/schemas/HomeMeasure"
+          },
+          "weeks": {
+            "items": {
+              "$ref": "#/components/schemas/HomeCardWeek"
+            },
+            "title": "Weeks",
+            "type": "array"
+          },
+          "this_year": {
+            "$ref": "#/components/schemas/HomeCardYear"
+          },
+          "last_year": {
+            "$ref": "#/components/schemas/HomeCardYear"
+          },
+          "latest": {
+            "$ref": "#/components/schemas/Workout"
+          }
+        },
+        "required": [
+          "sport",
+          "measure",
+          "weeks",
+          "this_year",
+          "last_year",
+          "latest"
+        ],
+        "title": "HomeSportCard",
+        "type": "object"
+      },
       "HomeSportWeek": {
         "properties": {
           "sport": {
@@ -7466,6 +7892,33 @@
           "usual_distance_m"
         ],
         "title": "HomeSportWeek",
+        "type": "object"
+      },
+      "HomeSuggestion": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/HomeCardKey"
+          },
+          "show": {
+            "title": "Show",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "of_weeks": {
+            "title": "Of Weeks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "show",
+          "count",
+          "of_weeks"
+        ],
+        "title": "HomeSuggestion",
         "type": "object"
       },
       "HomeUsualWeek": {
@@ -7576,6 +8029,80 @@
         "title": "HomeWeek",
         "type": "object"
       },
+      "HomeWeightCard": {
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "kilograms": {
+            "title": "Kilograms",
+            "type": "number"
+          },
+          "four_weeks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WeightChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "twelve_weeks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WeightChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "day",
+          "kilograms",
+          "four_weeks",
+          "twelve_weeks"
+        ],
+        "title": "HomeWeightCard",
+        "type": "object"
+      },
+      "WeightChange": {
+        "properties": {
+          "since": {
+            "format": "date",
+            "title": "Since",
+            "type": "string"
+          },
+          "kilograms": {
+            "title": "Kilograms",
+            "type": "number"
+          }
+        },
+        "required": [
+          "since",
+          "kilograms"
+        ],
+        "title": "WeightChange",
+        "type": "object"
+      },
+      "HomeCardIn": {
+        "additionalProperties": false,
+        "properties": {
+          "shown": {
+            "title": "Shown",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "shown"
+        ],
+        "title": "HomeCardIn",
+        "type": "object"
+      },
       "Weight": {
         "description": "``days``, ``kilograms`` and ``smoothed`` go together, oldest first; a day without a weight is not\nthere. ``smoothed``: the average of the weights of that day and the six days before it.",
         "properties": {
@@ -7654,25 +8181,6 @@
           "a_year"
         ],
         "title": "Weight",
-        "type": "object"
-      },
-      "WeightChange": {
-        "properties": {
-          "since": {
-            "format": "date",
-            "title": "Since",
-            "type": "string"
-          },
-          "kilograms": {
-            "title": "Kilograms",
-            "type": "number"
-          }
-        },
-        "required": [
-          "since",
-          "kilograms"
-        ],
-        "title": "WeightChange",
         "type": "object"
       },
       "WeightIn": {

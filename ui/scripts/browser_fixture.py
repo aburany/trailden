@@ -87,6 +87,10 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``weight-facts EMAIL`` (session 1.9): what the page "Weight" must show, as JSON: today, the last weight and its
   day, the days typed in, the days and the pieces of the line in all, and the two changes (made-up values).
   ``weight-gone EMAIL``: the weights typed in for today taken away (a step that failed may have left one).
+- ``home-cards EMAIL KEYS``: exactly these cards on Home, in this order (comma-separated; "-": none), and no word of his
+  about any of them.
+- ``home-idle EMAIL SPORT``: this sport's workouts of the last eight weeks marked "Not training", as if he hadn't done
+  any (the rows alone: nothing is worked out again). Prints their ids; ``home-idle-over EMAIL IDS`` takes it back.
 - ``name EMAIL ID NAME``: his own name for a workout, as his edit form on another device would store it (an empty one
   takes it away): something the open pages show has changed, and nothing waits.
 - ``withings EMAIL STATE``: the connection to Withings as the Settings page may find it: ``off`` (never connected),
@@ -135,6 +139,7 @@ from trailden_web.training.madeup import ORIGIN
 from trailden_web.training.models import (
     Achievement,
     Activity,
+    ActivityEdit,
     ActivityLoad,
     ActivityProgress,
     ActivityRoute,
@@ -144,6 +149,8 @@ from trailden_web.training.models import (
     FitnessRecomputeMark,
     GarminSync,
     GarminSyncItem,
+    HomeCard,
+    HomeSnooze,
     LoadRecomputeMark,
     MetricSnapshot,
     ProgressAnswers,
@@ -762,6 +769,26 @@ def withings(athlete: Athlete, state: str) -> None:
     row.save()
 
 
+def home_cards_as(athlete: Athlete, keys: list[str]) -> None:
+    HomeCard.objects.of(athlete).delete()
+    for key in keys:
+        HomeCard.objects.create(athlete=athlete, key=key)
+    HomeSnooze.objects.of(athlete).delete()
+
+
+def home_idle(athlete: Athlete, sport: str) -> list[int]:
+    recent = Activity.objects.of(athlete).filter(best_efforts__family=sport,
+                                                 start_time__gte=timezone.now() - timedelta(weeks=8))
+    ids = list(recent.exclude(edit__not_training=True).values_list("id", flat=True))
+    for pk in ids:
+        ActivityEdit.objects.update_or_create(athlete=athlete, activity_id=pk, defaults={"not_training": True})
+    return ids
+
+
+def home_idle_over(athlete: Athlete, ids: list[int]) -> None:
+    ActivityEdit.objects.of(athlete).filter(activity_id__in=ids).update(not_training=False)
+
+
 def main(mode: str, email: str, *rest: str) -> None:
     athlete = _athlete(email)
     if mode == "setup":
@@ -825,6 +852,12 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(weight_facts(athlete)))
     elif mode == "weight-gone":
         weight.remove_typed(athlete, weight.read(athlete).today)
+    elif mode == "home-cards":
+        home_cards_as(athlete, [key for key in rest[0].split(",") if key != "-"])
+    elif mode == "home-idle":
+        print(json.dumps(home_idle(athlete, rest[0])))
+    elif mode == "home-idle-over":
+        home_idle_over(athlete, [int(value) for value in rest[0].split(",")])
     elif mode == "name":
         own_name(athlete, int(rest[0]), rest[1])
     elif mode == "withings":

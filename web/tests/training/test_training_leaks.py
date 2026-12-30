@@ -51,6 +51,7 @@ from trailden_web.training import (
     entered,
     files,
     fitness,
+    home_cards,
     home_read,
     jobs,
     locks,
@@ -63,7 +64,7 @@ from trailden_web.training import (
     swim_check,
     thresholds,
 )
-from trailden_web.training.codes import RECORDS_FINE, RECORDS_LEFT_OUT, ConnectionKind
+from trailden_web.training.codes import HOME_CARD_KEYS, RECORDS_FINE, RECORDS_LEFT_OUT, ConnectionKind
 from trailden_web.training.entered import EnteredWorkout
 from trailden_web.training.jobs import (
     PROCESS_TASK,
@@ -228,6 +229,9 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         assert thresholds.remove_entry(athlete, taken.pk, taken.value)
         for which in thresholds.Offers:
             thresholds.offers(athlete, which, now)
+        for card in HOME_CARD_KEYS:  # every card, so the first page has every number it can have
+            home_cards.set_card(athlete, card, True, now=now)
+        home_cards.not_now(athlete, "swim", now=now)
         home_read.home(athlete, now=now)  # the first page: his days, records and loads, none of it logged
         # The milestones, and what they print as: their days, sums and workouts are in neither.
         steps = records_read.milestones_since(athlete, date.min)

@@ -26,10 +26,18 @@ from training_helpers import T0, days, plant_workouts
 
 from trailden_web.api.core import UNKNOWN_VALUE
 from trailden_web.api.schemas import Sport
+from trailden_web.api.schemas_home import HomeCardKey, HomeMeasure
 from trailden_web.core.models import Athlete
-from trailden_web.training import fitness, locks, processing, progress, records
-from trailden_web.training.codes import RECORDS_FINE, RECORDS_LEFT_OUT, SyncResult
-from trailden_web.training.models import Activity, GarminSync, RecordsRecomputeMark, WithingsLink
+from trailden_web.training import fitness, home_cards, locks, processing, progress, records, weight
+from trailden_web.training.codes import HOME_CARD_KEYS, RECORDS_FINE, RECORDS_LEFT_OUT, SyncResult
+from trailden_web.training.models import (
+    Activity,
+    GarminSync,
+    HomeCard,
+    HomeSnooze,
+    RecordsRecomputeMark,
+    WithingsLink,
+)
 
 FRIDAY = 95  # the season's day 95 (D0 is a Monday): "today" of these tests
 TODAY = D0 + timedelta(days=FRIDAY)
@@ -327,6 +335,8 @@ def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted
     records mark."""
     stored(owner, old_swim(NOW - timedelta(days=20), 1.2, 600), lengths_swim(NOW - timedelta(days=10)))
     RecordsRecomputeMark.objects.get_or_create(athlete=owner)
+    for key in ("run", "ride", "strength", "weight"):
+        home_cards.set_card(owner, key, True, now=NOW)
     # As when every file has been read for the page Progress: its words are asked for too.
     monkeypatch.setattr(progress, "unread", lambda who: Activity.objects.of(who).filter(pk=0))
     api.token()
@@ -337,11 +347,120 @@ def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted
     assert len(context.captured_queries) == QUERIES, len(context.captured_queries)
 
 
-# One more pair when he left workouts out of the records (their days and the home zone).
-QUERIES = 28
+# One more pair when he left workouts out of the records (their days and the home zone). The cards ask five:
+# which he has, what he said, the newest workout of each sport, two years of workouts, his weights.
+QUERIES = 33
 
 
 def test_the_endpoint_is_in_the_contract() -> None:
     contract = json.loads((Path(__file__).parents[2] / "openapi.json").read_text())
     assert contract["paths"][API + "home"]["get"]["operationId"] == "home"
+
+
+# ------------------------------------------------------------------ the cards and the suggestion
+
+
+def cards_in(api: ApiClient) -> dict[str, Any]:
+    found: dict[str, Any] = body(api.get("home"))["cards"]
+    return found
+
+
+def said(api: ApiClient, method: str, path: str, sent: Any, status: int = 200) -> Any:
+    return body(api.call(method, path, sent), status)
+
+
+def test_the_contract_names_the_apps_cards_and_measures() -> None:
+    assert tuple(HomeCardKey) == HOME_CARD_KEYS
+    assert tuple(HomeMeasure) == (home_cards.DISTANCE, home_cards.MOVING_TIME)
+
+
+@pytest.mark.django_db
+def test_a_card_comes_with_its_numbers_and_goes_again(api: ApiClient,
+                                                      planted: dict[int, tuple[int, str]]) -> None:
+    found = cards_in(api)
+    assert found["cards"] == []
+    assert found["choices"] == [{"key": key, "shown": False} for key in ("ride", "run", "strength")]
+    assert found["suggestion"] == {"key": "run", "show": True, "count": 6, "of_weeks": 6}
+    for _ in range(2):  # safe to repeat
+        assert said(api, "put", "home/cards/run", {"shown": True}) == {"key": "run", "shown": True}
+    assert said(api, "post", "home/suggestions/run/not-now", None) == {"key": "run", "shown": True}
+    found = cards_in(api)
+    card, = found["cards"]
+    assert (card["key"], card["weight"], card["sport"]["measure"]) == ("run", None, "distance")
+    # The page Records' own weeks and years of the sport, and the list's newest, to the digit.
+    weeks = {t["first_day"]: t for t in body(api.get("totals", period="week", scope="sport:run"))["totals"]}
+    assert len(card["sport"]["weeks"]) == 12
+    for week in card["sport"]["weeks"]:
+        theirs = weeks[week["start"]]
+        assert (week["workouts"], week["distance_m"], week["moving_s"]) == (
+            theirs["workouts"], theirs["distance_m"], theirs["moving_s"])
+    years = {t["first_day"]: t for t in body(api.get("totals", period="year", scope="sport:run"))["totals"]}
+    this = card["sport"]["this_year"]
+    assert this["distance_m"] == years[f"{this['year']}-01-01"]["distance_m"] > 0
+    assert this["through"] == TODAY.isoformat()
+    assert card["sport"]["latest"] == body(api.get("workouts", sport="run", limit=1))["items"][0]
+    assert found["suggestion"]["key"] != "run"
+    said(api, "put", "home/cards/run", {"shown": False})
+    after = cards_in(api)
+    assert after["cards"] == []
+    assert after["suggestion"]["key"] != "run"  # hidden by hand: quiet
+
+
+@pytest.mark.django_db
+def test_the_weights_card_is_the_page_weights(api: ApiClient, owner: Athlete,
+                                              clock_at: Callable[[datetime], None]) -> None:
+    clock_at(NOW)
+    for n in range(0, 100, 7):
+        weight.type_in(owner, NOW.date() - timedelta(days=n), 70 + n / 100)
+    assert cards_in(api)["suggestion"] == {"key": "weight", "show": True, "count": 6, "of_weeks": 6}
+    said(api, "put", "home/cards/weight", {"shown": True})
+    card, = cards_in(api)["cards"]
+    page = body(api.get("weight"))
+    assert card["sport"] is None
+    assert card["weight"]["four_weeks"] == page["four_weeks"]
+    assert (card["weight"]["day"], card["weight"]["kilograms"]) == (page["days"][-1], page["kilograms"][-1])
+    assert card["weight"]["twelve_weeks"]["since"] == (NOW.date() - timedelta(days=84)).isoformat()
+
+
+@pytest.mark.django_db
+def test_not_now_and_the_next_one(api: ApiClient, owner: Athlete, planted: dict[int, tuple[int, str]],
+                                  clock_at: Callable[[datetime], None]) -> None:
+    seen = []
+    while (one := cards_in(api)["suggestion"]) is not None:
+        seen.append(one["key"])
+        for _ in range(2):
+            assert said(api, "post", f"home/suggestions/{one['key']}/not-now", None) == {
+                "key": one["key"], "shown": False}
+    assert seen == ["run", "strength", "ride"]  # in 6, 6 and 5 of the weeks; the most workouts first
+    assert HomeSnooze.objects.of(owner).count() == 3
+    assert HomeCard.objects.of(owner).count() == 0
+
+
+@pytest.mark.django_db
+def test_what_the_two_calls_refuse(api: ApiClient, owner: Athlete) -> None:
+    for key in ("other", "Swim", "weights", "%20", "swim%0A", "x" * 500):
+        assert said(api, "put", f"home/cards/{key}", {"shown": True}, 404) == {"code": "not_found"}
+        assert said(api, "post", f"home/suggestions/{key}/not-now", None, 404) == {"code": "not_found"}
+    for sent in ({}, {"shown": "true"}, {"shown": 1}, {"shown": None}, {"shown": True, "key": "run"}, []):
+        assert said(api, "put", "home/cards/swim", sent, 422)["code"] == "invalid_request"
+    assert HomeCard.objects.of(owner).count() == HomeSnooze.objects.of(owner).count() == 0
+
+
+@pytest.mark.django_db
+def test_the_cards_are_his_alone_and_nothing_is_logged(api: ApiClient, owner: Athlete, other_athlete: Athlete,
+                                                       planted: dict[int, tuple[int, str]],
+                                                       caplog: pytest.LogCaptureFixture) -> None:
+    home_cards.set_card(other_athlete, "ride", True, now=NOW)
+    with caplog.at_level(logging.DEBUG, logger="trailden_web"):
+        said(api, "put", "home/cards/run", {"shown": True})
+        said(api, "post", "home/suggestions/ride/not-now", None)
+        found = cards_in(api)
+    assert [c["key"] for c in found["cards"]] == ["run"]
+    assert list(HomeCard.objects.of(other_athlete).values_list("key", flat=True)) == ["ride"]
+    assert set(HomeSnooze.objects.of(owner).values_list("key", flat=True)) == {"run", "ride"}
+    text = caplog.text + "".join(repr(r.args) for r in caplog.records)
+    sport = found["cards"][0]["sport"]
+    for marker in (sport["latest"]["day"], str(sport["this_year"]["distance_m"]),
+                   str(sport["weeks"][-1]["distance_m"]), "HomeCard"):
+        assert marker not in text, marker
 

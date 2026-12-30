@@ -123,6 +123,14 @@ def choices(values: tuple[str, ...]) -> list[tuple[str, str]]:
     return [(value, value) for value in values]
 
 
+# The cards he can have on Home (``HomeCard.key``, ``HomeSnooze.key``): one for each sport family, and one for
+# his weight. Not for "other": it is no sport he could follow. Kept by a check constraint: a new one needs a
+# migration.
+HOME_CARD_WEIGHT = "weight"
+HOME_CARD_SPORTS: tuple[str, ...] = tuple(family for family in SPORT_FAMILIES if family != "other")
+HOME_CARD_KEYS: tuple[str, ...] = (*HOME_CARD_SPORTS, HOME_CARD_WEIGHT)
+
+
 class SyncResult(StrEnum):
     """How a Garmin sync run ended (``GarminSync.result``). The words after ``INTERNAL`` are the connector's
     own codes (``trailden_connectors.errors.ErrorCode``; a test holds them equal)."""

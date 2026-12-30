@@ -9,6 +9,7 @@
 - ``month(athlete, year, month)``: the workouts whose local day is in one calendar month (``between`` of its
   days).
 - ``latest(athlete, count, home=...)``: the newest workouts, in the list's order, and nothing else (Home).
+- ``latest_of_each_sport(athlete, home=...)``: the newest workout that counts of each sport (Home's cards).
 - ``first_day(athlete, home=...)``: the local day of the first workout that counts, and nothing else (Home).
 - ``detail(athlete, activity_id)``: one workout, with what its file said as an extra, and whether its rows are
   out of date (step 7b: the version recompute's own rule).
@@ -69,8 +70,17 @@ from django.db.models import (
     Subquery,
     Value,
     When,
+    Window,
 )
-from django.db.models.functions import Coalesce, ExtractDay, ExtractMonth, ExtractYear, Length, NullIf
+from django.db.models.functions import (
+    Coalesce,
+    ExtractDay,
+    ExtractMonth,
+    ExtractYear,
+    Length,
+    NullIf,
+    RowNumber,
+)
 
 from trailden_engine.days import local_day
 from trailden_engine.load.codes import FAMILIES
@@ -489,6 +499,17 @@ def some(athlete: Athlete | int, ids: Sequence[int], *, home: tzinfo) -> dict[in
         return {}
     rows = _rows(_athlete_id(athlete)).filter(pk__in=ids)
     return {activity.pk: _workout(activity, home) for activity in rows}
+
+
+def latest_of_each_sport(athlete: Athlete | int, *, home: tzinfo) -> tuple[Workout, ...]:
+    """The newest workout that counts of each sport he has one of (Home's cards), in one query."""
+    athlete_id = _athlete_id(athlete)
+    newest = (Activity.objects.of(athlete_id).filter(is_training())
+              .annotate(place=Window(RowNumber(), partition_by=_shown_sport(),
+                                     order_by=("-start_time", "-id")))
+              .filter(place=1).order_by())
+    return tuple(_workout(activity, home)
+                 for activity in _rows(athlete_id).filter(pk__in=newest.values("pk")).order_by("id"))
 
 
 def first_day(athlete: Athlete | int, *, home: tzinfo) -> date | None:

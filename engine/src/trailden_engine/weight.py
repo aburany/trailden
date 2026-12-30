@@ -6,7 +6,8 @@ Pure functions on one weight a day, oldest first (which one of a day counts is t
   weight is left out, never guessed, so a smoothed value stands on one to seven weights.
 - **A line breaks** where more than two weeks passed without a weight: nothing is known about them.
 - **A change** compares the smoothed value of the last day with a weight with the one of the day nearest to
-  four weeks (or a year) before it, at most 3 (or 14) days off. None there: no change is said.
+  four weeks (or twelve weeks, or a year) before it, at most 3 (or 7, or 14) days off. None there: no change
+  is said.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from itertools import pairwise
 SMOOTH_DAYS = 7
 BREAK_AFTER_DAYS = 14
 FOUR_WEEKS = (28, 3)  # days back, and how far off a day may be
+TWELVE_WEEKS = (84, 7)
 A_YEAR = (365, 14)
 
 

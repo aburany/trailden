@@ -34,6 +34,13 @@ export function goalText(measure: MilestoneMeasure, goal: number, name: Mileston
   return name === null ? text : `${text}, ${NAMES[name]}`
 }
 
+/** A step as something done: "1,000 workouts", "2,500 km", "8,849 m climbed, the height of Everest", "250 h of moving
+ * time". */
+export function reachedText(measure: MilestoneMeasure, goal: number, name: MilestoneName | null): string {
+  const what = { workouts: ' workouts', distance: '', climb: ' climbed', moving_time: ' of moving time' }[measure]
+  return `${goalText(measure, goal, null)}${what}${name === null ? '' : `, ${NAMES[name]}`}`
+}
+
 /** What is missing to the next step: "7" (of workouts), "312.4 km" (under a kilometre in metres), "449 m", "12 h" (under
  * an hour in minutes). Never 0: a step that isn't reached has something missing, so it is rounded up. */
 export function missingText(measure: MilestoneMeasure, missing: number): string {

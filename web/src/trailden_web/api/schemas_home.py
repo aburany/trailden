@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 from datetime import date
+from enum import StrEnum
 
 from ninja import Schema
+from pydantic import ConfigDict
 
-from trailden_web.api.schemas import FitnessChart, RecordUnit, Sport, StreakDays, Workout
+from trailden_web.api.schemas import (
+    FitnessChart,
+    MilestoneMeasure,
+    MilestoneName,
+    RecordUnit,
+    Sport,
+    StreakDays,
+    Workout,
+)
+from trailden_web.api.weight import WeightChange
 
 
 class HomeSportWeek(Schema):
@@ -83,6 +94,104 @@ class HomeProgress(Schema):
     words: str  # "Faster than a year ago."
 
 
+class HomeCardKey(StrEnum):
+    """The cards he can have on Home: ``codes.HOME_CARD_KEYS``, in its order (a test holds the two equal)."""
+
+    RIDE = "ride"
+    RUN = "run"
+    SWIM = "swim"
+    WALK_HIKE = "walk_hike"
+    SKI = "ski"
+    ROW = "row"
+    MULTISPORT = "multisport"
+    STRENGTH = "strength"
+    WEIGHT = "weight"
+
+
+class HomeMeasure(StrEnum):
+    """What a sport's card counts: its distance, or the time of a sport whose workouts have none."""
+
+    DISTANCE = "distance"
+    MOVING_TIME = "moving_time"
+
+
+class HomeCardWeek(Schema):
+    start: date  # its Monday
+    workouts: int  # those that count, pending ones included
+    pending: int  # those without numbers yet: they add nothing below
+    distance_m: float
+    moving_s: int
+
+
+class HomeCardYear(Schema):
+    year: int
+    through: date  # today; for last year, the same day of it
+    workouts: int
+    distance_m: float
+    moving_s: int
+
+
+class HomeSportCard(Schema):
+    sport: Sport
+    measure: HomeMeasure
+    weeks: list[HomeCardWeek]  # the last 12, oldest first: the last one is this week
+    this_year: HomeCardYear
+    last_year: HomeCardYear
+    latest: Workout  # its newest workout that counts
+
+
+class HomeWeightCard(Schema):
+    day: date  # of the last weight
+    kilograms: float
+    four_weeks: WeightChange | None  # as on the page Weight: how much the smoothed weight changed
+    twelve_weeks: WeightChange | None  # None: no weight around then
+
+
+class HomeCard(Schema):
+    """One of the two is there: ``weight`` for the key "weight", ``sport`` for every other one."""
+
+    key: HomeCardKey
+    sport: HomeSportCard | None
+    weight: HomeWeightCard | None
+
+
+class HomeCardChoice(Schema):
+    """A card he can have (there is data for it), or has."""
+
+    key: HomeCardKey
+    shown: bool
+
+
+class HomeSuggestion(Schema):
+    key: HomeCardKey
+    show: bool  # to show this card; False: to hide it
+    count: int  # to show: how many of ``of_weeks`` weeks have a workout, or the days with a weight in them
+    of_weeks: int
+
+
+class HomeCards(Schema):
+    cards: list[HomeCard]  # in the order he added them
+    choices: list[HomeCardChoice]
+    suggestion: HomeSuggestion | None  # at most one at a time
+
+
+class HomeCardIn(Schema):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    shown: bool
+
+
+class HomeMilestone(Schema):
+    """A round number reached in the days of ``Home.records_days`` (all of them: ``GET records/milestones``)."""
+
+    sport: Sport | None  # null: all sports together
+    measure: MilestoneMeasure
+    goal: int  # a count, metres or seconds
+    name: MilestoneName | None
+    day: date
+    workout_id: int
+
+
 class Home(Schema):
     """The first page: this week, fitness, the latest workouts, new records, the streak, what needs a look."""
 
@@ -93,9 +202,11 @@ class Home(Schema):
     records_days: int  # how many days ``records`` goes back, today included
     records: list[HomeRecordWorkout]  # at most 4; those that beat an earlier record first, newest first
     records_more: int  # how many workouts with records of those days are not listed
+    milestones: list[HomeMilestone]  # of those days too: one a ladder, at most 3, the most telling first
     streak_weeks: StreakDays  # the current streak of weeks, as ``GET streaks`` says it
     this_week_counts: bool  # this week is in it already
     days: list[HomeDay]  # four whole weeks, Monday to Sunday, oldest first: days after today too
+    cards: HomeCards  # what he chose to have on Home, and what the app suggests
     progress: list[HomeProgress]  # the sports that have a word now, the most trained first; mostly none
     records_to_check: int  # workouts under "Check these records" on the records page
     sync_failing: bool  # the Garmin sync has failed for more than a day (Settings says why)

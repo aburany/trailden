@@ -314,6 +314,25 @@ def test_a_swim_from_its_lengths_is_compared_on_its_race_clock_with_a_watch_swim
 
 
 @pytest.mark.django_db
+def test_the_milestones_of_the_last_days_one_a_ladder_the_most_telling_first(athlete: Athlete) -> None:
+    plant_workouts(athlete, MONDAY, nine_weeks())
+    found = home_read.home(athlete, now=at(THURSDAY)).milestones
+    # Rides of 80 km on Saturdays: 500 km with the seventh, on day 47 (250 km was day 26: over 30 days ago);
+    # 500 m up each, so 2,500 m with the fifth, on day 33. All sports: after that seventh ride 19.4 h of
+    # riding, 4.7 h of running, half an hour each of swimming and walking: 25 h. The 10 workouts of day 33
+    # stand fourth, so they are left out.
+    assert [(m.scope, m.measure, m.step.goal, (m.step.day - MONDAY).days) for m in found] == [
+        ("sport:ride", "distance", 500_000, 47), ("sport:ride", "climb", 2500, 33),
+        ("all", "moving_time", 25 * 3600, 47)]
+    assert set(found) <= set(records_read.milestones_since(athlete, THURSDAY - timedelta(days=29)))
+    # A swimmer's month: 10 km, 25 km and 50 km in it are one line, the 50.
+    plant_workouts(athlete, MONDAY, [(40 + n, "swim", 1.0, 6000.0, 3600, 0.0) for n in range(9)])
+    swims = [m for m in home_read.home(athlete, now=at(THURSDAY)).milestones if m.scope == "sport:swim"]
+    assert [m.step.goal for m in swims if m.measure == "distance"] == [50_000]
+    assert home_read.home(athlete, now=at(THURSDAY + timedelta(days=60))).milestones == ()
+
+
+@pytest.mark.django_db
 def test_home_asks_the_same_few_queries_for_a_long_history(athlete: Athlete) -> None:
     def asked() -> int:
         with CaptureQueriesContext(connection) as queries:
@@ -328,9 +347,9 @@ def test_home_asks_the_same_few_queries_for_a_long_history(athlete: Athlete) -> 
     assert asked() == few == QUERIES
 
 
-# The home zone (once here and once in the chart and the streaks), the nine weeks, the latest, the first day,
-# the chart, today's records, the ones before and their workouts, their check, the streaks, the freshness
-# reads, the Garmin sync and whether files are left for the page Progress. The API test (``test_api_home``)
-# pins the most there can be: with fitness rows to continue to today, with swims, and
-# with all files read for it.
-QUERIES = 24
+# The home zone (once here and once in the chart and the streaks), the twelve weeks, the latest, the first
+# day, the chart, today's records, the ones before and their workouts, their check, the workouts of the
+# streaks and the milestones, the freshness reads, the Garmin sync, whether files are left for the page
+# Progress, and five for the cards. The API test (``test_api_home``) pins the most there can be: with fitness
+# rows to continue to today, with swims, and with all files read for it.
+QUERIES = 29

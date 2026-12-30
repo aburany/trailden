@@ -21,12 +21,15 @@ of the Calendar, Fitness, Records and Progress pages. Tests hold Home's numbers 
   before one that can't be compared; then the longest distance, the fastest time over a distance (the longest
   first), the best over a duration (the longest first), the longest time, the most climbing. Workouts that
   beat an earlier record come first, the newest first within each; at most ``RECORD_WORKOUTS``.
+- **Milestones** (``milestones``): the round numbers reached in the same days, the page Records' own
+  (``records_read.milestones_since``): the highest of each ladder, the ``MILESTONES`` most telling.
 - **The days** (``squares``): the last ``SQUARE_WEEKS`` weeks up to this week's Sunday. ``counts`` is the
   streak's own rule for a workout day (``STREAK_SETTINGS``).
 - **Progress**: the sentence of each sport that has a word on that page (``progress_read.home_lines``).
 
 - **"Not training"**: a workout he marked so is under the latest workouts, marked, and in nothing else here.
   The week and each day say how many of theirs that is (``not_training``).
+- **The cards** he chose, and one suggestion about them: ``home_cards`` (its text says the rules).
 
 A fixed, small number of queries whatever the history (a test pins it). Nothing here writes, and nothing is
 logged.
@@ -51,6 +54,7 @@ from trailden_web.training import (
     days,
     fitness_read,
     garmin_sync_state,
+    home_cards,
     progress_read,
     records,
     records_read,
@@ -59,7 +63,7 @@ from trailden_web.training import (
 from trailden_web.training.activities_read import Workout
 from trailden_web.training.calendar_read import WeekTotals
 from trailden_web.training.fitness_read import FitnessChart
-from trailden_web.training.records_read import SetRecord, StreaksNow
+from trailden_web.training.records_read import ReachedStep, SetRecord, StreaksNow
 
 WEEK = timedelta(days=7)
 WEEKS_BACK = 8  # the full weeks before this one that make the usual week
@@ -69,6 +73,7 @@ FITNESS_DAYS = 42  # six weeks of the fitness line
 LATEST = 5
 RECORD_DAYS = 30
 RECORD_WORKOUTS = 4
+MILESTONES = 3
 
 
 @dataclass(frozen=True)
@@ -131,8 +136,10 @@ class Home:
     records_to_check: int  # the workouts the records page lists under "Check these records"
     sync_failing: bool  # the Garmin sync is on and has failed for more than a day
     withings_failing: bool  # Withings is connected and its fetches have failed for more than a day
+    milestones: tuple[ReachedStep, ...]  # reached since ``records_since``: at most ``MILESTONES``
     streaks: StreaksNow
     squares: tuple[Day, ...]  # whole weeks, Monday to Sunday, oldest first; days after today included
+    cards: home_cards.Cards
     pending: bool
     outdated: bool
 
@@ -145,8 +152,10 @@ def home(athlete: Athlete | int, *, now: datetime) -> Home:
     today = now.astimezone(zone).date()
     this = week_start(today)
     by_week: dict[date, list[Workout]] = {}
-    for workout in activities_read.between(athlete, this - WEEKS_BACK * WEEK, this + timedelta(days=6),
-                                           home=zone).items:
+    # One read for the usual week, the days and the cards: the cards' weeks are the most.
+    recent = activities_read.between(athlete, this - (home_cards.CARD_WEEKS - 1) * WEEK,
+                                     this + timedelta(days=6), home=zone).items
+    for workout in recent:
         by_week.setdefault(week_start(workout.day), []).append(workout)
     latest = activities_read.latest(athlete, LATEST, home=zone)
     # Up to the newest workout's day when that is after today, as the Fitness page's range.
@@ -157,17 +166,34 @@ def home(athlete: Athlete | int, *, now: datetime) -> Home:
     looks_wrong = frozenset((suspect.activity_id, held.record.entry.effort) for suspect in check.suspects
                             for held in suspect.records if held.reasons)
     listed, more = _record_workouts(athlete, records_read.records_since(athlete, since), looks_wrong, zone)
-    streaks = records_read.streaks(athlete, now=now)
+    counted = records_read.counted_items(athlete)  # read once for the streak and the milestones
+    streaks = records_read.streaks(athlete, now=now, items=counted)
     athlete_id = athlete if isinstance(athlete, int) else athlete.pk
+    pending = chart.pending or streaks.freshness.pending
+    sync_failing = garmin_sync_state.failing(athlete_id, now)
+    withings_failing = withings_state.failing(athlete_id, now)
     return Home(
         today=today, week=_week(by_week, this, today, activities_read.first_day(athlete, home=zone)),
         fitness=chart, latest=latest, records_since=since, records=listed, records_more=more,
         progress=progress_read.home_lines(athlete, now=now), records_to_check=len(check.suspects),
-        sync_failing=garmin_sync_state.failing(athlete_id, now),
-        withings_failing=withings_state.failing(athlete_id, now),
+        sync_failing=sync_failing, withings_failing=withings_failing,
+        milestones=_milestones(records_read.milestones_since(athlete, since, items=counted, home=zone)),
         streaks=streaks, squares=_squares(by_week, this),
-        pending=chart.pending or streaks.freshness.pending,
+        cards=home_cards.read(athlete_id, now=now, home=zone, recent=recent,
+                              sure_of_sports=not (pending or sync_failing),
+                              sure_of_weight=not withings_failing),
+        pending=pending,
         outdated=chart.outdated or streaks.freshness.outdated)
+
+
+def _milestones(reached: Sequence[ReachedStep]) -> tuple[ReachedStep, ...]:
+    """The most telling ones, one of a ladder: who swam past 25 km and 50 km in a month reads of the 50."""
+    highest: dict[tuple[str, str], ReachedStep] = {}
+    for one in reached:
+        ladder = (one.scope, one.measure)
+        if ladder not in highest or one.step.goal > highest[ladder].step.goal:
+            highest[ladder] = one
+    return tuple(one for one in reached if highest[(one.scope, one.measure)] is one)[:MILESTONES]
 
 
 def _record_workouts(athlete: Athlete | int, found: Sequence[SetRecord], looks_wrong: Set[tuple[int, str]],

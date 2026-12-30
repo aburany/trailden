@@ -39,6 +39,7 @@ FOREIGN = "https://evil.example"
 SAMPLE_PATH_VALUES = {
     "item_id": "4242",  # the probe API's items/{int:item_id} (api_probe_urls.py)
     "workout_id": "4242",  # workouts/{int:workout_id} (step 7b): no such workout, so a 404 from the operation
+    "key": "swim",  # home/cards/{key}, home/suggestions/{key}/not-now
 }
 # A sample value for every **required query** parameter, by operation (a name can mean different things in
 # two operations: a day, a year), so the walk reaches the operation's own answer, not only its 422 (review of
@@ -147,6 +148,7 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "totals", "get"),
                      (API + "heatmap", "get"), (API + "heatmap/detail", "post"),
                      (API + "thresholds", "get"), (API + "thresholds/offers", "get"), (API + "home", "get"),
+                     (API + "home/cards/{key}", "put"), (API + "home/suggestions/{key}/not-now", "post"),
                      (API + "thresholds/entries", "post"),
                      (API + "thresholds/remove", "post"),
                      (API + "thresholds/accept", "post"), (API + "thresholds/dismiss", "post"),

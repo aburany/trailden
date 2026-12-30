@@ -2,32 +2,54 @@
 queries. Every number is the one its own page shows (Calendar, Fitness, Records): the same readers.
 
 The threshold suggestions are not in it: working them out reads every workout's curves (about as long as the
-rest of this answer together), so the page asks for them after it has loaded (``GET thresholds/offers``)."""
+rest of this answer together), so the page asks for them after it has loaded (``GET thresholds/offers``).
+
+**His cards** (``training/home_cards.py``) are in the same answer. Two calls write, both safe to repeat, and
+both answer whether the card is shown now (the page then asks for Home again, for its numbers):
+
+- ``PUT home/cards/{key}``: shows or hides a card.
+- ``POST home/suggestions/{key}/not-now``: nothing is suggested about that card for 90 days.
+
+A key the app doesn't know is a ``404``."""
 
 from __future__ import annotations
 
 from django.http import HttpRequest
 from ninja import Router
 
+from trailden_engine.fitness import family_of
 from trailden_web import clock
-from trailden_web.api.core import as_known, athlete, log_unknown
+from trailden_web.api.core import NOT_FOUND, ApiError, as_known, athlete, log_unknown
 from trailden_web.api.fitness import chart_answer
 from trailden_web.api.records import streak_of
-from trailden_web.api.schemas import FitnessScope, Sport, responses
+from trailden_web.api.schemas import FitnessScope, MilestoneMeasure, MilestoneName, Sport, responses
 from trailden_web.api.schemas_home import (
     Home,
+    HomeCard,
+    HomeCardChoice,
+    HomeCardIn,
+    HomeCardKey,
+    HomeCards,
+    HomeCardWeek,
+    HomeCardYear,
     HomeDay,
+    HomeMeasure,
+    HomeMilestone,
     HomeProgress,
     HomeRecord,
     HomeRecordWorkout,
+    HomeSportCard,
     HomeSportWeek,
+    HomeSuggestion,
     HomeUsualWeek,
     HomeWeek,
+    HomeWeightCard,
 )
+from trailden_web.api.weight import change_of
 from trailden_web.api.workout import unit_of
 from trailden_web.api.workouts import workout_of
-from trailden_web.training import home_read
-from trailden_web.training.records_read import SetRecord
+from trailden_web.training import home_cards, home_read
+from trailden_web.training.records_read import ReachedStep, SetRecord
 
 router = Router(tags=["home"])
 
@@ -43,8 +65,9 @@ def home(request: HttpRequest) -> Home:
     sports = [(s, known) for s in found.week.sports if (known := as_known(Sport, s.sport)) is not None]
     better = [(known, words) for family, words in found.progress
               if (known := as_known(Sport, family)) is not None]
+    steps = [_milestone(step) for step in found.milestones]
     log_unknown("home", "sport", len(found.records) + len(found.week.sports) + len(found.progress)
-                - len(records) - len(sports) - len(better))
+                + len(steps) - len(records) - len(sports) - len(better) - sum(s is not None for s in steps))
     streak = found.streaks.streaks
     return Home(
         today=found.today, week=_week(found.week, sports),
@@ -53,15 +76,81 @@ def home(request: HttpRequest) -> Home:
         records_days=home_read.RECORD_DAYS,
         records=[HomeRecordWorkout(workout=workout_of(r.workout), best=_record(r.records[0], sport),
                                    others=len(r.records) - 1, to_check=r.to_check) for r, sport in records],
-        records_more=found.records_more,
+        records_more=found.records_more, milestones=[step for step in steps if step is not None],
         streak_weeks=streak_of(streak.weeks_current), this_week_counts=streak.this_week_counts,
         days=[HomeDay(day=d.day, workouts=d.workouts, pending=d.pending, counts=d.counts,
                       not_training=d.not_training)
               for d in found.squares],
+        cards=_cards(found.cards),
         progress=[HomeProgress(sport=known, words=words) for known, words in better],
         records_to_check=found.records_to_check, sync_failing=found.sync_failing,
         withings_failing=found.withings_failing,
         pending=found.pending, outdated=found.outdated)
+
+
+def _milestone(found: ReachedStep) -> HomeMilestone | None:
+    """None: a sport the contract no longer names."""
+    family = family_of(found.scope)
+    sport = None if family is None else as_known(Sport, family)
+    if family is not None and sport is None:
+        return None
+    return HomeMilestone(sport=sport, measure=MilestoneMeasure(found.measure), goal=found.step.goal,
+                         name=None if found.name is None else MilestoneName(found.name), day=found.step.day,
+                         workout_id=found.activity_id)
+
+
+@router.put("/home/cards/{key}", operation_id="set_home_card", response=responses(HomeCardChoice, 404, 422))
+def set_home_card(request: HttpRequest, key: str, body: HomeCardIn) -> HomeCardChoice:
+    """Shows a card on Home (after the ones already there), or hides it. Asked again it changes nothing."""
+    who, known = athlete(request), _key(key)
+    home_cards.set_card(who, known.value, body.shown, now=clock.now())
+    return HomeCardChoice(key=known, shown=body.shown)
+
+
+@router.post("/home/suggestions/{key}/not-now", operation_id="home_not_now",
+             response=responses(HomeCardChoice, 404))
+def home_not_now(request: HttpRequest, key: str) -> HomeCardChoice:
+    """"Not now" to the suggestion about a card: none about it for 90 days from now. The card stays as it
+    is."""
+    who, known = athlete(request), _key(key)
+    home_cards.not_now(who, known.value, now=clock.now())
+    return HomeCardChoice(key=known, shown=home_cards.is_shown(who, known.value))
+
+
+def _key(text: str) -> HomeCardKey:
+    """The card's key, or a 404: like any address that isn't there."""
+    known = as_known(HomeCardKey, text)
+    if known is None:
+        raise ApiError(404, NOT_FOUND)
+    return known
+
+
+def _cards(found: home_cards.Cards) -> HomeCards:
+    cards = []
+    for one in found.cards:
+        if isinstance(one, home_cards.WeightCard):
+            cards.append(HomeCard(key=HomeCardKey.WEIGHT, sport=None, weight=HomeWeightCard(
+                day=one.day, kilograms=one.kilograms, four_weeks=change_of(one.four_weeks),
+                twelve_weeks=change_of(one.twelve_weeks))))
+        else:
+            cards.append(HomeCard(key=HomeCardKey(one.sport), weight=None, sport=HomeSportCard(
+                sport=Sport(one.sport), measure=HomeMeasure(one.measure),
+                weeks=[HomeCardWeek(start=start, workouts=w.workouts, pending=w.pending,
+                                    distance_m=w.distance_m, moving_s=w.moving_s) for start, w in one.weeks],
+                this_year=_year(one.this_year), last_year=_year(one.last_year),
+                latest=workout_of(one.latest))))
+    about = found.suggestion
+    return HomeCards(
+        cards=cards,
+        choices=[HomeCardChoice(key=HomeCardKey(key), shown=shown) for key, shown in found.choices],
+        suggestion=None if about is None else HomeSuggestion(
+            key=HomeCardKey(about.key), show=about.show, count=about.count,
+            of_weeks=home_cards.ROUTINE_WEEKS))
+
+
+def _year(found: home_cards.YearSoFar) -> HomeCardYear:
+    return HomeCardYear(year=found.year, through=found.through, workouts=found.workouts,
+                        distance_m=found.distance_m, moving_s=found.moving_s)
 
 
 def _week(week: home_read.Week, sports: list[tuple[home_read.SportWeek, Sport]]) -> HomeWeek:

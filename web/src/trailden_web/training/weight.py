@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from decimal import Decimal
 from enum import StrEnum
 
@@ -178,9 +178,10 @@ class Weights:
     a_year: tuple[date, float] | None
 
 
-def read(athlete: Athlete | int) -> Weights:
-    """Two queries: the home zone and the weights."""
-    home = days.home_zone_of(athlete)
+def read(athlete: Athlete | int, *, home: tzinfo | None = None) -> Weights:
+    """Two queries: the home zone and the weights. ``home``: his home zone, when the caller has it already."""
+    if home is None:
+        home = days.home_zone_of(athlete)
     chosen: dict[date, float] = {}
     typed: list[date] = []
     rows = BodyMeasurement.objects.of(athlete).order_by("measured_at", "source_id", "day").values_list(

@@ -46,9 +46,9 @@ next update's recompute works them out again). Nothing here writes, and nothing 
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from django.db.models import Exists, QuerySet
@@ -685,14 +685,20 @@ class StreaksNow:
     freshness: Freshness
 
 
-def streaks(athlete: Athlete | int, *, now: datetime | None = None) -> StreaksNow:
+def counted_items(athlete: Athlete | int) -> list[HistoryItem]:
+    """Every workout that is training, as the streaks and the milestones read it (no load points), in one
+    query: for a page that shows both (Home)."""
+    return _items(_counted_rows(_athlete_id(athlete)).values_list(*_COLUMNS))
+
+
+def streaks(athlete: Athlete | int, *, now: datetime | None = None,
+            items: Sequence[HistoryItem] | None = None) -> StreaksNow:
     """The streaks for the athlete's local today (``now``: the moment to work them out for, default now),
     from every stored stage-A row. Rules: the engine's ``streaks_of`` (a workout day is 10 minutes of moving
-    time, all sports together)."""
+    time, all sports together). ``items``: his ``counted_items``, when the caller has them already."""
     athlete_id = _athlete_id(athlete)
-    rows = _counted_rows(athlete_id).values_list(*_COLUMNS)  # no points: streaks don't read them
-    found = streaks_of(_items(rows), days.home_zone_of(athlete_id), timezone.now() if now is None else now,
-                       records.STREAK_SETTINGS)
+    found = streaks_of(counted_items(athlete_id) if items is None else items, days.home_zone_of(athlete_id),
+                       timezone.now() if now is None else now, records.STREAK_SETTINGS)
     return StreaksNow(found, freshness(athlete_id))
 
 
@@ -818,9 +824,11 @@ class MilestonesNow:
     freshness: Freshness
 
 
-def _milestones(athlete_id: int, now: datetime | None) -> Milestones:
-    rows = _counted_rows(athlete_id).values_list(*_COLUMNS)  # no points: nothing here reads them
-    return milestones_of(_items(rows), days.home_zone_of(athlete_id), timezone.now() if now is None else now)
+def _milestones(athlete_id: int, now: datetime | None, items: Sequence[HistoryItem] | None = None,
+                home: tzinfo | None = None) -> Milestones:
+    return milestones_of(counted_items(athlete_id) if items is None else items,
+                         days.home_zone_of(athlete_id) if home is None else home,
+                         timezone.now() if now is None else now)
 
 
 def milestones(athlete: Athlete | int, *, now: datetime | None = None) -> MilestonesNow:
@@ -849,12 +857,14 @@ class ReachedStep:
 _TELLING = (MEASURE_DISTANCE, MEASURE_CLIMB, MEASURE_WORKOUTS, MEASURE_MOVING_TIME)
 
 
-def milestones_since(athlete: Athlete | int, since: date) -> tuple[ReachedStep, ...]:
+def milestones_since(athlete: Athlete | int, since: date, *, items: Sequence[HistoryItem] | None = None,
+                     home: tzinfo | None = None) -> tuple[ReachedStep, ...]:
     """The steps reached on the local day ``since`` or later, **most telling first** (our choice): a step with
     a name (Everest), then the further up its ladder the better (the 1,000th swim before the first 100 km),
     then distance, climbing, workouts and time in that order, then the newest. Two queries whatever the
-    history. A workout that came in late counts with its own day, not with the day it came in."""
-    found = _milestones(_athlete_id(athlete), None)  # "now" is only for this month and this year
+    history, none when the caller has his ``counted_items`` and his home zone. A workout that came in late
+    counts with its own day, not with the day it came in."""
+    found = _milestones(_athlete_id(athlete), None, items, home)  # "now": only for this month and year
     order = [one.scope for one in found.sports]
     reached = [(ladders_of(one.scope)[ladder.measure].index(step.goal),
                 ReachedStep(one.scope, ladder.measure, step, goal_name(ladder.measure, step.goal)))

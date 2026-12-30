@@ -5,7 +5,8 @@ workouts with ``trailden_engine.testing.synth`` and stores them through the real
 workouts entered by hand (no file: ``madeup.plan_entered``) through the real path of a source's list
 (``entered.create``), writes its weights (``madeup.plan_weights``: as a scale would have sent them, a few
 typed in; no connection to Withings), then runs the real jobs (a worker that stops when the queue is empty)
-and marks one of its two motorboat trips "Not training" (``madeup.plan_boats``). Every value is made up.
+and marks one of its two motorboat trips "Not training" (``madeup.plan_boats``). Home shows two cards, running
+and the weight (``HOME_CARDS``). Every value is made up.
 
 It refuses:
 - unless the settings allow made-up data (only ``settings_dev`` does, ``TRAILDEN_MADE_UP_DATA_ALLOWED``), and
@@ -36,16 +37,27 @@ from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import transaction
 
+from trailden_web import clock
 from trailden_web.core.models import Athlete
 from trailden_web.envconf import normalize_email
-from trailden_web.training import batches, entered, files, locks, processing, store, thresholds
-from trailden_web.training.codes import ConnectionKind, WeightSource
+from trailden_web.training import (
+    batches,
+    entered,
+    files,
+    home_cards,
+    locks,
+    processing,
+    store,
+    thresholds,
+)
+from trailden_web.training.codes import HOME_CARD_WEIGHT, ConnectionKind, WeightSource
 from trailden_web.training.models import Activity, BodyMeasurement, ImportBatch, SourceConnection
 
 DEFAULT_EMAIL = "made-up-athlete@example.invalid"
 ALLOWED_DOMAIN = "example.invalid"
 PRODUCTION_SETTINGS = "trailden_web.settings"
 PRODUCTION_DATA = Path("/srv/training")
+HOME_CARDS = ("run", HOME_CARD_WEIGHT)
 
 
 def refuse_unless_allowed() -> None:
@@ -145,6 +157,8 @@ class Command(BaseCommand):
         for trip in Activity.objects.of(athlete).filter(start_time__in=marked):
             processing.set_not_training(athlete.pk, trip.pk, True)  # his word, as the switch stores it
             call_command("procrastinate", "worker", "--one-shot")
+        for key in HOME_CARDS:
+            home_cards.set_card(athlete, key, True, now=clock.now())
         report = ImportBatch.objects.of(athlete).get(pk=batch.pk).report
         counts = " ".join(f"{key}={report[key]}" for key in ("received", "new", "duplicate", "processed",
                                                               "failed", "waiting"))

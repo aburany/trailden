@@ -27,10 +27,11 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
 - `src/App.tsx`: the routes. `src/layout/Frame.tsx`: Catalyst's sidebar layout; `src/layout/nav.ts`: the pages
   and the step that brings each one not built yet (none left since 7c's heatmap; the placeholder stays for the
   next).
-- **Home** (`src/pages/Home.tsx`, the first dashboard: a fixed page, nothing to arrange). One question, `GET home`
+- **Home** (`src/pages/Home.tsx`, the first dashboard: a fixed page, with the cards he chose below it). One question, `GET home`
   (`api/home.ts`), asked again when the window comes back, so a tab left open overnight doesn't show yesterday. Top to
   bottom: the notes that need him (nothing when there are none), this week next to the usual one (`HomeWeek.tsx`),
   fitness, fatigue and form with a small line of six weeks that leads to the Fitness page (`HomeFitness.tsx`), the
+  milestones of the last 30 days (only when a round number was reached; the words are `src/milestones.ts`'s), the
   latest workouts, the records of the last 30 days (a row per workout) and the streak with four weeks of days (all in
   `HomeLists.tsx`, the notes too). Its words are pure functions in `homeText.ts`, tested. No word and no colour says that more is better (a source test refuses the words of risk).
   - **The entry chunk holds it**, so it loads no chart library: the small line is plain SVG (`chart/smallLine.ts`), in the
@@ -44,6 +45,15 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
     line and its space high, and the note comes into it (`HomeNotes`). The browser check holds the suggestions back and
     compares where every part stands before and after. The suggestions are asked beside the page (`useOpenOffersBeside`, `askBeside`): a server that can't be
     reached for them never reloads Home; there is just no note.
+  - **The cards** (`HomeCards.tsx`, words and numbers in `homeCardsText.ts`, tested): in the order he added them, half the width
+    each on a large screen. A sport's bars are plain HTML with a sentence each for a screen reader. **Cards on Home** at
+    the end opens a dialog with a switch for each (a dialog: a list folded open would move under the finger).
+  - **The app suggests, he decides, and nothing moves.** The one suggestion stands where the next card would, with the
+    button that does it and "Not now". It shows only when it is there as Home opens: one that comes later, and the next one
+    after an answer, wait until Home is opened again (or the next day). Its place keeps its height once answered; a card shown
+    comes into that very place; a card hidden so leaves its own place empty until Home is left. No longer true (the numbers
+    wait, answered on another device): it goes out of sight, and its place stays. After an answer Home is asked again
+    (`cardOptions` in `api/home.ts`); the browser check compares where every part stands before and after.
   - The account's facts that were here (who is signed in, the counts, the release) are a section of Settings
     (`AccountFacts.tsx`).
 - **The pages of step 7a** (each a lazy route: its own chunk, so the entry chunk stays small):
@@ -756,6 +766,17 @@ time but behind it on its race clock. It fails when:
 - back on the records page, it isn't listed again (taken back from "fine").
 
 It ends as it began (nothing said, the records worked out), so the phone's walk does the same.
+
+Home's cards (step `home cards`, at both sizes; screenshots `home-0-cards`, `home-1-card`, `home-4-cards`, each `-dark` and `-alone` too,
+`home-not-now`, `home-shown`, `home-cards-dialog`, `home-suggestion-failed`, `home-hide`, `home-hidden`). The fixture's `home-cards`
+sets the cards, `home-idle` makes a sport one he hasn't done for weeks. It fails when:
+
+- without a card there isn't one suggestion, in the words of `homeCardsText.ts`;
+- "Not now", "Hide it" or a suggestion that comes late moves any part of Home; the place changes its height, or loses the
+  focus; "Not now" is asked again the next time; a card shown doesn't come into the suggestion's place;
+- the last swim isn't the list's first, or the last weight isn't the page Weight's; a sport hasn't twelve bars;
+- a switch pressed with the keyboard loses the focus, or the cards don't stand in the order they were switched on;
+- a save that gets no proper answer isn't said, reloads the page or takes the suggestion away.
 
 "Not training" (step `not training`, at both sizes; screenshots `not-training-*`), on the made-up boat trip that isn't
 marked yet. It fails when: a refused save, or one without an answer, isn't said or leaves the switch on; pressed with the

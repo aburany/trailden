@@ -32,6 +32,7 @@ from trailden_web.training.codes import (
     FILE_TIERS,
     FORMAT_UNKNOWN,
     FORMATS,
+    HOME_CARD_KEYS,
     RECORD_TIERS,
     RECORDS_AS_THEY_ARE,
     RECORDS_CHOICES,
@@ -1116,3 +1117,46 @@ class WithingsLink(models.Model):
 
     def __str__(self) -> str:
         return f"WithingsLink {self.pk}"
+
+
+class HomeCard(models.Model):
+    """A card he has on Home (``home_cards``): a sport's, or his weight's. No row: no card. The cards stand in
+    the order they were added (the id)."""
+
+    # Gone with the athlete, in the database itself too (migration 0020): the release before this one doesn't
+    # know the table.
+    athlete = models.ForeignKey(Athlete, on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    key = models.CharField(max_length=16, choices=choices(HOME_CARD_KEYS))
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "key"], name="training_homecard_one_per_key"),
+            models.CheckConstraint(condition=Q(key__in=list(HOME_CARD_KEYS)),
+                                   name="training_homecard_key_known"),
+        ]
+
+    def __str__(self) -> str:
+        return f"HomeCard {self.pk}"
+
+
+class HomeSnooze(models.Model):
+    """When he last said something about a card: shown, hidden, or "Not now" to its suggestion. For a while
+    after it (``home_cards.QUIET_DAYS``) nothing is suggested about that card."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    key = models.CharField(max_length=16, choices=choices(HOME_CARD_KEYS))
+    at = models.DateTimeField()
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "key"], name="training_homesnooze_one_per_key"),
+            models.CheckConstraint(condition=Q(key__in=list(HOME_CARD_KEYS)),
+                                   name="training_homesnooze_key_known"),
+        ]
+
+    def __str__(self) -> str:
+        return f"HomeSnooze {self.pk}"

@@ -578,6 +578,8 @@ READERS: dict[str, str] = {
     "training/thresholds._span": RULE,  # from when "all my past workouts" counts
     "training/thresholds_read._workouts_of": RULE,  # the workouts a suggestion rests on
     "training/activities_read.first_day": RULE,  # Home: how many weeks the usual one is of
+    "training/activities_read.latest_of_each_sport": RULE,  # Home's cards: which sports there are, the newest
+    "training/home_cards._years": RULE,  # Home's cards: this year and last year of a sport
     "training/progress._counted": RULE,  # the page Progress: the answers, and whether they are of now
     "training/progress_read.progress": RULE,  # whether there is a workout to wait for
     "training/progress_read._workouts": RULE,  # the workouts a comparison rests on
@@ -587,7 +589,7 @@ READERS: dict[str, str] = {
     "training/progress._bring_up": ROWS + "when its curves were made",
     "training/progress.unread": ROWS + "which files are still to be read",
     "training/calendar_read.month_grid": MARKED + "week_totals leaves them out and counts them apart",
-    "training/home_read.home": MARKED + "the latest; its week, squares and usual week leave them out",
+    "training/home_read.home": MARKED + "the latest; its week, squares, usual week and cards leave them out",
     "training/home_read._record_workouts": ALL + "the workouts of stored records, which hold none of them",
     "api/workouts.workouts": MARKED + "the list",
     "training/activities_read._rows": MARKED + "the reader of every list; the load is None",

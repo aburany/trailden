@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MEASURES, bestText, eddingtonText, goalText, milestonesOf, missingText, nextText, shownOf, type BestPeriods, type MilestoneLadder, type SportMilestones } from './milestones'
+import { MEASURES, bestText, eddingtonText, goalText, milestonesOf, missingText, nextText, reachedText, shownOf, type BestPeriods, type MilestoneLadder, type SportMilestones } from './milestones'
 
 const step = { goal: 10, name: null, day: '2026-01-05', workout_id: 1 }
 const ladder = (measure: MilestoneLadder['measure'], steps = [step]): MilestoneLadder =>
@@ -20,6 +20,13 @@ describe('a step', () => {
     expect(goalText('climb', 8849, 'everest')).toBe('8,849 m, the height of Everest')
     expect(goalText('moving_time', 250 * 3600, null)).toBe('250 h')
     expect(Object.values(MEASURES)).toEqual(['Workouts', 'Distance', 'Climb', 'Moving time'])
+  })
+
+  it('is something done on Home', () => {
+    expect(reachedText('workouts', 1000, null)).toBe('1,000 workouts')
+    expect(reachedText('distance', 2_500_000, null)).toBe('2,500 km')
+    expect(reachedText('climb', 8849, 'everest')).toBe('8,849 m climbed, the height of Everest')
+    expect(reachedText('moving_time', 250 * 3600, null)).toBe('250 h of moving time')
   })
 
   it('says what is missing to the next one, never nothing', () => {

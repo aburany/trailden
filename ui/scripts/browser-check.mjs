@@ -106,6 +106,9 @@
 // open suggestions are counted as their pages count them, linked, and the page stays when the suggestions can't be had;
 // the small line is plain SVG (no chart library is loaded for Home), says the day under the pointer and leads to the
 // Fitness page; four weeks of days with today marked; pending and older maths said; no workout yet; also in the dark.
+// Home's cards: with none, one and four, light and dark; the one suggestion shown, put off and hidden through its buttons
+// with nothing else on the page moving and the focus kept, one that comes late waiting for the next time, a save that
+// doesn't get through said; the switches with the keyboard; the last workout and the last weight as their pages have them.
 // Batch 5, the pages: an open page that sees what changed behind its back (a name typed elsewhere: the list when he comes back
 // to the tab, and behind an open edit form that keeps its text), with nothing asked while it is hidden; back from a workout to the
 // filters, the scroll or the records he came from; the list by sport, by name and at any page; a device without a network
@@ -3620,7 +3623,11 @@ async function homePage(page, size, screens) {
   await seen(page, '[data-home="week"]', 'this week')
   for (const part of ['fitness', 'latest', 'records', 'streak', 'notes']) await seen(page, `[data-home="${part}"]`, `home's ${part}`)
   const parts = await attributes(page, '[data-home]', 'data-home')
-  if (parts.join() !== 'notes,week,fitness,latest,records,streak') throw new Error(`home's parts stand in the order ${parts.join()}`)
+  // Milestones only when a round number was reached in the last 30 days: the day decides, so the answer says it.
+  const reached = await page.evaluate(async () => (await (await fetch('/api/v1/home')).json()).milestones)
+  if (parts.join() !== `notes,week,fitness,${reached.length > 0 ? 'milestones,' : ''}latest,records,streak`) throw new Error(`home's parts stand in the order ${parts.join()}`)
+  const lines_ = await attributes(page, '[data-home-milestone]', 'data-home-milestone')
+  if (lines_.join() !== reached.map((m) => `${m.sport ?? 'all'}:${m.measure}:${m.goal}`).join()) throw new Error(`the milestones: ${lines_.join()}`)
   await settle(page)
   // Plain SVG: neither ECharts nor the map's library is loaded for the first page.
   const heavy = await page.evaluate(() => performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname)
@@ -3792,6 +3799,175 @@ async function homePage(page, size, screens) {
   await seen(page, '[data-home="week"]', 'home\'s numbers meanwhile')
   fixture('clear')
   await seen(page, '[data-freshness]', 'the notice to go', { state: 'detached' })
+}
+
+/** Home's cards and the suggestion about them: with none, one and four cards; what he presses, and that nothing moves. */
+async function homeCards(page, size, screens) {
+  const HOME_PATH = '/api/v1/home'
+  // The page, and its cards alone: on a phone the page with four is too long for one picture.
+  const picture = async (name) => {
+    await shot(page, screens, size, name)
+    if (screens) await page.locator('[data-home-cards]').screenshot({ path: join(screens, `${size}-${name}-alone.png`) })
+  }
+  const pictures = async (name) => {
+    await noSidewaysScroll(page, `home, ${name}`)
+    await picture(`home-${name}`)
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await picture(`home-${name}-dark`)
+    await page.emulateMedia({ colorScheme: 'light' })
+  }
+  const cards = async () => (await page.locator('[data-home-cards]').getAttribute('data-home-cards'))
+  const open = async () => {
+    await go(page, '/')
+    await seen(page, '[data-home-cards]', 'the end of home')
+    await settle(page)
+  }
+  // Where everything on Home stands, the switches' button too: the same before and after an answer.
+  const places = (without = '') => page.evaluate((left) => [...document.querySelectorAll('main h1, [data-home], [data-home-card], [data-suggestion-place], [data-cards-open]')]
+    .filter((one) => one.getAttribute('data-home-card') !== left || left === '')
+    .map((one) => {
+      const box = one.getBoundingClientRect()
+      return `${one.getAttribute('data-home') ?? one.getAttribute('data-home-card') ?? one.textContent.slice(0, 20)} ${Math.round(box.top + window.scrollY)},${Math.round(box.left)}`
+    }), without)
+  const same = async (before, what, without = '') => {
+    const after = await places(without)
+    const moved = after.filter((place, i) => place.split(' ').at(-1) !== before[i]?.split(' ').at(-1))
+    if (after.length !== before.length || moved.length > 0) throw new Error(`${what}: the page moved: ${before.join('; ')} to ${after.join('; ')}`)
+  }
+  const focused = (selector) => page.evaluate((where) => document.activeElement?.matches(where) ?? false, selector)
+  fixture('clear')
+  fixture('home-cards', '-')
+  let idle = []
+  try {
+    // No card: the fixed parts, one suggestion, and the button. Its words are of the calendar's weeks.
+    await open()
+    if ((await cards()) !== '' || (await page.locator('[data-suggestion]').count()) !== 1) throw new Error('not one suggestion alone')
+    const first = await page.locator('[data-suggestion]').getAttribute('data-suggestion')
+    const words = await page.locator('[data-suggestion] p').first().innerText()
+    if (!/^You .+ in (each|[3-6]) of the last 6 weeks\. Show .+ on Home\?$/.test(words)) throw new Error(`the suggestion says "${words}"`)
+    await pictures('0-cards')
+    // "Not now": a line in its place, nothing moves, the focus is there, and no other suggestion comes in its place.
+    await page.locator('[data-suggestion-not-now]').scrollIntoViewIfNeeded()
+    const height = (await page.locator('[data-suggestion-place]').boundingBox()).height
+    let before = await places()
+    await page.locator('[data-suggestion-not-now]').click()
+    await seen(page, '[data-suggestion-answered="not-now"]', 'the answer to "Not now"')
+    await settle(page)
+    await same(before, '"Not now"')
+    if (Math.abs((await page.locator('[data-suggestion-place]').boundingBox()).height - height) > 1) throw new Error('the place changed its height')
+    if (!(await focused('[data-suggestion-place]'))) throw new Error('the focus left the suggestion\'s place')
+    await shotHere(page, screens, size, 'home-not-now')
+    // The next time: the next one. "Show it": the card comes into that very place.
+    await open()
+    const second = await page.locator('[data-suggestion]').getAttribute('data-suggestion')
+    if (second === first) throw new Error('"Not now" is suggested again')
+    before = await places()
+    await page.locator('[data-suggestion-do]').click()
+    await seen(page, `[data-suggestion-place] [data-home-card="${second}"]`, 'the new card')
+    await settle(page)
+    const after = await places()
+    // Everything up to the place, and the place itself: only the button below it goes down, for a card is higher.
+    const stand = (list) => list.slice(0, before.length - 1).map((place) => place.split(' ').at(-1)).join('; ')
+    if (stand(after) !== stand(before)) throw new Error(`the page above the new card moved: ${stand(before)} to ${stand(after)}`)
+    if ((await cards()) !== second) throw new Error(`the cards are ${await cards()}`)
+    if (!(await focused('[data-suggestion-place]'))) throw new Error('the focus left the new card')
+    await shotHere(page, screens, size, 'home-shown')
+    // One card, and its numbers: the newest of the sport is the list's, the bars are twelve.
+    fixture('home-cards', 'swim')
+    await open()
+    if ((await page.locator('[data-home-card="swim"] [data-bar]').count()) !== 12) throw new Error('not twelve bars')
+    const newest = await page.locator('[data-home-card="swim"] [data-workout]').getAttribute('data-workout')
+    await pictures('1-card')
+    await page.locator('[data-home-card="swim"] a[href="/workouts?sport=swim"]').click()
+    await seen(page, '[data-workouts-page="1"] [data-workout]', 'the swims')
+    const listed = (await attributes(page, '[data-workout]', 'data-workout'))[0]
+    if (listed !== newest) throw new Error(`the card's last swim is ${newest}, the list's ${listed}`)
+    // A suggestion that comes after the page waits for the next time.
+    let without = true
+    const asksHome = (url) => url.pathname === HOME_PATH
+    await page.route(asksHome, async (route) => {
+      const answer = await route.fetch()
+      const home = await answer.json()
+      await route.fulfill({ response: answer, json: without ? { ...home, cards: { ...home.cards, suggestion: null } } : home })
+    })
+    try {
+      await open()
+      if ((await page.locator('[data-suggestion-place]').count()) !== 0) throw new Error('a place without a suggestion')
+      without = false
+      before = await places()
+      const asked = appRequests.get(`GET ${HOME_PATH}`)
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
+      await until(() => appRequests.get(`GET ${HOME_PATH}`) > asked, 5_000, 'home to be asked again')
+      await settle(page)
+      await page.waitForTimeout(500)
+      await same(before, 'a suggestion that came late')
+      if ((await page.locator('[data-suggestion]').count()) !== 0) throw new Error('a suggestion came into an open page')
+    } finally {
+      await page.unroute(asksHome)
+    }
+    // The dialog, with the keyboard: a switch keeps the focus; the cards stand in the order they were added.
+    fixture('home-cards', 'swim')
+    await open()
+    await page.locator('[data-cards-open]').click()
+    await seen(page, '[data-card-switches]', 'the switches')
+    for (const key of ['weight', 'run', 'ride']) {
+      await page.locator(`[data-card-switch="${key}"]`).focus()
+      await page.keyboard.press('Space')
+      await seen(page, `[data-card-switch="${key}"][aria-checked="true"]:not([aria-disabled="true"])`, `the switch of ${key}`)
+      if (!(await focused(`[data-card-switch="${key}"]`))) throw new Error(`the switch of ${key} lost the focus`)
+    }
+    await shotHere(page, screens, size, 'home-cards-dialog')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await shotHere(page, screens, size, 'home-cards-dialog-dark')
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.locator('[data-cards-done]').click()
+    await page.locator('[data-card-switches]').waitFor({ state: 'detached' })
+    await seen(page, '[data-home-cards="swim weight run ride"]', 'the four cards')
+    await open()
+    await pictures('4-cards')
+    // The weight's card has the page Weight's last weight.
+    const last = JSON.parse(fixture('weight-facts').trim().split('\n').at(-1))
+    const said = await page.locator('[data-home-card="weight"] [data-stat="last-weight"] dd').first().innerText()
+    if (!said.startsWith(last.last.toFixed(1))) throw new Error('the weight on Home is not the last one')
+    // A save that doesn't get through: said, and the switch and the suggestion stay as they were.
+    fixture('home-cards', '-')
+    await open()
+    expectedConsole = [/502/]
+    const refused = (url) => url.pathname.startsWith(`${HOME_PATH}/`)
+    await page.route(refused, (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<!doctype html><title>502</title>' }))
+    expected = ['swim', 'run', 'ride', 'walk_hike', 'strength'].map((key) => ({ status: 502, path: `${HOME_PATH}/cards/${key}` }))
+    try {
+      const loads = documents(page)
+      await page.locator('[data-suggestion-do]').click()
+      await seen(page, '[data-suggestion] [role="alert"]', 'the failed save said')
+      if (loads.length > 0 || (await page.locator('[data-suggestion-do]').count()) !== 1) throw new Error('a failed save changed the page')
+      await shotHere(page, screens, size, 'home-suggestion-failed')
+    } finally {
+      await page.unroute(refused)
+      expected = []
+      expectedConsole = []
+    }
+    // To hide: a sport he had none of for weeks. Hidden through the suggestion, its place stays empty: nothing moves.
+    idle = JSON.parse(fixture('home-idle', 'walk_hike').trim().split('\n').at(-1))
+    fixture('home-cards', 'walk_hike,swim,run,ride,strength,weight')
+    await open()
+    if ((await page.locator('[data-suggestion="walk_hike"][data-suggestion-show="false"]').count()) !== 1) throw new Error('hiding the hikes is not suggested')
+    await page.locator('[data-suggestion-do]').scrollIntoViewIfNeeded()
+    await shotHere(page, screens, size, 'home-hide')
+    before = await places('walk_hike')
+    await page.locator('[data-suggestion-do]').click()
+    await seen(page, '[data-suggestion-answered="hide"]', 'the answer to "Hide it"')
+    await seen(page, '[data-home-cards="swim run ride strength weight"]', 'the cards without the hikes')
+    await settle(page)
+    await same(before, '"Hide it"', 'walk_hike')
+    await shotHere(page, screens, size, 'home-hidden')
+    await open()
+    if ((await page.locator('[data-card-gone], [data-suggestion="walk_hike"]').count()) !== 0) throw new Error('the hidden card left something behind')
+    notes.push(`${size}: home's cards: "${words}"; not now, shown, hidden and switched on with nothing else moving`)
+  } finally {
+    if (idle.length > 0) fixture('home-idle-over', idle.join())
+    fixture('home-cards', 'run,weight')
+  }
 }
 
 /** A workout of the list's first page from a file, with a route and charts, that nobody gave a name: a run. */
@@ -4048,6 +4224,7 @@ async function walk(browser, base, size, screens) {
   }
 
   await step('home', () => homePage(page, size, screens))
+  await step('home cards', () => homeCards(page, size, screens))
   await step('workouts', async () => {
     fixture('clear')
     await go(page, '/workouts')
@@ -4744,5 +4921,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; a workout marked "Not training" and taken back: counted nowhere, said beside the numbers, then as it was; an open page showing a name typed elsewhere with no page load, also behind an open form, back from a workout to where he was, the list by sport and by name, offline said with the menu there and the page coming by itself, the other pages\' files loaded ahead; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; home\'s cards shown, hidden and put off with nothing else moving; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; a workout marked "Not training" and taken back: counted nowhere, said beside the numbers, then as it was; an open page showing a name typed elsewhere with no page load, also behind an open form, back from a workout to where he was, the list by sport and by name, offline said with the menu there and the page coming by itself, the other pages\' files loaded ahead; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
 }

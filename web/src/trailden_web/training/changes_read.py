@@ -43,6 +43,8 @@ from trailden_web.training.models import (
     FitnessRecomputeMark,
     GarminSync,
     GarminSyncItem,
+    HomeCard,
+    HomeSnooze,
     ImportBatch,
     LoadRecomputeMark,
     MetricSnapshot,
@@ -86,6 +88,8 @@ def seen(athlete_id: int) -> tuple[QuerySet[Any], ...]:
         AthleteProfile.objects.of(athlete_id),
         RawFile.objects.of(athlete_id),
         ProgressAnswers.objects.of(athlete_id),
+        HomeCard.objects.of(athlete_id),
+        HomeSnooze.objects.of(athlete_id),
     )
 
 

@@ -25,6 +25,8 @@ from trailden_web.training.models import (
     BodyMeasurement,
     Dismissal,
     GarminSync,
+    HomeCard,
+    HomeSnooze,
     RawFile,
     SourceConnection,
     SourceRecord,
@@ -92,6 +94,8 @@ CHANGES: dict[str, Callable[[Athlete], object]] = {
     "a threshold": _threshold,
     "a suggestion put away": lambda a: Dismissal.objects.create(athlete=a, key="ride.ftp", value=1.0, at=NOW),
     "a weight": lambda a: BodyMeasurement.objects.create(athlete=a, source="typed", day=TODAY, kilograms=70),
+    "a card on Home": lambda a: HomeCard.objects.create(athlete=a, key="swim"),
+    "a word on a card": lambda a: HomeSnooze.objects.create(athlete=a, key="swim", at=NOW),
     "the home zone": lambda a: AthleteProfile.objects.create(athlete=a, home_time_zone="Asia/Tokyo"),
 }
 

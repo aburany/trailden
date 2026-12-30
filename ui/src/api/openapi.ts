@@ -606,6 +606,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/home/cards/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Home Card
+         * @description Shows a card on Home (after the ones already there), or hides it. Asked again it changes nothing.
+         */
+        put: operations["set_home_card"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/home/suggestions/{key}/not-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Home Not Now
+         * @description "Not now" to the suggestion about a card: none about it for 90 days from now. The card stays as it
+         *     is.
+         */
+        post: operations["home_not_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/weight": {
         parameters: {
             query?: never;
@@ -2250,11 +2291,14 @@ export interface components {
             records: components["schemas"]["HomeRecordWorkout"][];
             /** Records More */
             records_more: number;
+            /** Milestones */
+            milestones: components["schemas"]["HomeMilestone"][];
             streak_weeks: components["schemas"]["StreakDays"];
             /** This Week Counts */
             this_week_counts: boolean;
             /** Days */
             days: components["schemas"]["HomeDay"][];
+            cards: components["schemas"]["HomeCards"];
             /** Progress */
             progress: components["schemas"]["HomeProgress"][];
             /** Records To Check */
@@ -2267,6 +2311,70 @@ export interface components {
             pending: boolean;
             /** Outdated */
             outdated: boolean;
+        };
+        /**
+         * HomeCard
+         * @description One of the two is there: ``weight`` for the key "weight", ``sport`` for every other one.
+         */
+        HomeCard: {
+            key: components["schemas"]["HomeCardKey"];
+            sport: components["schemas"]["HomeSportCard"] | null;
+            weight: components["schemas"]["HomeWeightCard"] | null;
+        };
+        /**
+         * HomeCardChoice
+         * @description A card he can have (there is data for it), or has.
+         */
+        HomeCardChoice: {
+            key: components["schemas"]["HomeCardKey"];
+            /** Shown */
+            shown: boolean;
+        };
+        /**
+         * HomeCardKey
+         * @description The cards he can have on Home: ``codes.HOME_CARD_KEYS``, in its order (a test holds the two equal).
+         * @enum {string}
+         */
+        HomeCardKey: "ride" | "run" | "swim" | "walk_hike" | "ski" | "row" | "multisport" | "strength" | "weight";
+        /** HomeCardWeek */
+        HomeCardWeek: {
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+            /** Workouts */
+            workouts: number;
+            /** Pending */
+            pending: number;
+            /** Distance M */
+            distance_m: number;
+            /** Moving S */
+            moving_s: number;
+        };
+        /** HomeCardYear */
+        HomeCardYear: {
+            /** Year */
+            year: number;
+            /**
+             * Through
+             * Format: date
+             */
+            through: string;
+            /** Workouts */
+            workouts: number;
+            /** Distance M */
+            distance_m: number;
+            /** Moving S */
+            moving_s: number;
+        };
+        /** HomeCards */
+        HomeCards: {
+            /** Cards */
+            cards: components["schemas"]["HomeCard"][];
+            /** Choices */
+            choices: components["schemas"]["HomeCardChoice"][];
+            suggestion: components["schemas"]["HomeSuggestion"] | null;
         };
         /** HomeDay */
         HomeDay: {
@@ -2283,6 +2391,30 @@ export interface components {
             counts: boolean;
             /** Not Training */
             not_training: number;
+        };
+        /**
+         * HomeMeasure
+         * @description What a sport's card counts: its distance, or the time of a sport whose workouts have none.
+         * @enum {string}
+         */
+        HomeMeasure: "distance" | "moving_time";
+        /**
+         * HomeMilestone
+         * @description A round number reached in the days of ``Home.records_days`` (``GET records/milestones`` has them all).
+         */
+        HomeMilestone: {
+            sport: components["schemas"]["Sport"] | null;
+            measure: components["schemas"]["MilestoneMeasure"];
+            /** Goal */
+            goal: number;
+            name: components["schemas"]["MilestoneName"] | null;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Workout Id */
+            workout_id: number;
         };
         /**
          * HomeProgress
@@ -2334,6 +2466,16 @@ export interface components {
             /** To Check */
             to_check: boolean;
         };
+        /** HomeSportCard */
+        HomeSportCard: {
+            sport: components["schemas"]["Sport"];
+            measure: components["schemas"]["HomeMeasure"];
+            /** Weeks */
+            weeks: components["schemas"]["HomeCardWeek"][];
+            this_year: components["schemas"]["HomeCardYear"];
+            last_year: components["schemas"]["HomeCardYear"];
+            latest: components["schemas"]["Workout"];
+        };
         /** HomeSportWeek */
         HomeSportWeek: {
             sport: components["schemas"]["Sport"];
@@ -2343,6 +2485,16 @@ export interface components {
             distance_m: number;
             /** Usual Distance M */
             usual_distance_m: number | null;
+        };
+        /** HomeSuggestion */
+        HomeSuggestion: {
+            key: components["schemas"]["HomeCardKey"];
+            /** Show */
+            show: boolean;
+            /** Count */
+            count: number;
+            /** Of Weeks */
+            of_weeks: number;
         };
         /**
          * HomeUsualWeek
@@ -2391,6 +2543,33 @@ export interface components {
             weeks_needed: number;
             usual: components["schemas"]["HomeUsualWeek"] | null;
         };
+        /** HomeWeightCard */
+        HomeWeightCard: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Kilograms */
+            kilograms: number;
+            four_weeks: components["schemas"]["WeightChange"] | null;
+            twelve_weeks: components["schemas"]["WeightChange"] | null;
+        };
+        /** WeightChange */
+        WeightChange: {
+            /**
+             * Since
+             * Format: date
+             */
+            since: string;
+            /** Kilograms */
+            kilograms: number;
+        };
+        /** HomeCardIn */
+        HomeCardIn: {
+            /** Shown */
+            shown: boolean;
+        };
         /**
          * Weight
          * @description ``days``, ``kilograms`` and ``smoothed`` go together, oldest first; a day without a weight is not
@@ -2414,16 +2593,6 @@ export interface components {
             typed: string[];
             four_weeks: components["schemas"]["WeightChange"] | null;
             a_year: components["schemas"]["WeightChange"] | null;
-        };
-        /** WeightChange */
-        WeightChange: {
-            /**
-             * Since
-             * Format: date
-             */
-            since: string;
-            /** Kilograms */
-            kilograms: number;
         };
         /** WeightIn */
         WeightIn: {
@@ -4226,6 +4395,117 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    set_home_card: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HomeCardIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HomeCardChoice"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    home_not_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HomeCardChoice"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

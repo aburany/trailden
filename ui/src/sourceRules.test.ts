@@ -84,7 +84,7 @@ describe('the pages\' code', () => {
     const chart = ['api/fitness.ts', 'chart/FitnessChart.tsx', 'chart/colours.ts', 'chart/fitnessSeries.ts',
       'pages/Fitness.tsx', 'pages/FitnessDayPanel.tsx', 'fitnessNumbers.ts',
       // And Home, which shows the same numbers and this week next to the usual one: no verdict on either.
-      'pages/Home.tsx', 'pages/HomeWeek.tsx', 'pages/HomeFitness.tsx', 'pages/homeText.ts', 'chart/smallLine.ts']
+      'pages/Home.tsx', 'pages/HomeWeek.tsx', 'pages/HomeCards.tsx', 'pages/homeCardsText.ts', 'pages/HomeFitness.tsx', 'pages/homeText.ts', 'chart/smallLine.ts']
     const words = ['acwr', 'acute', 'chronic', 'ratio', 'risk', 'injur', 'danger', 'overtrain', 'overreach', 'optimal',
       'zone', 'band']
     for (const name of chart) {

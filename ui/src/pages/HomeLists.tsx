@@ -1,6 +1,6 @@
 // Home's lists: the notes that need him, the latest workouts, the records of the last 30 days, and the streak with its
 // four weeks of days.
-import type { HomeAnswer, HomeDay, HomeProgress, HomeRecordWorkout } from '../api/home'
+import type { HomeAnswer, HomeDay, HomeMilestone, HomeProgress, HomeRecordWorkout } from '../api/home'
 import type { Workout } from '../api/workouts'
 import { SportMark } from '../blocks/sport-mark'
 import { StackedList, StackedListItem, StackedListLink } from '../blocks/stacked-list'
@@ -8,6 +8,7 @@ import { Badge } from '../catalyst/badge'
 import { Subheading } from '../catalyst/heading'
 import { Text, TextLink } from '../catalyst/text'
 import { dayOfMonth, duration, formatDay, km, points } from '../format/units'
+import { reachedText } from '../milestones'
 import { clocksValue, effortName } from '../records'
 import { ENTERED_BY_HAND, NOT_TRAINING, SPORTS, workoutName } from '../sport'
 import { plural, recordText, streakText, type HomeNote } from './homeText'
@@ -36,34 +37,60 @@ export function ProgressLines({ lines }: { lines: HomeProgress[] }) {
   )
 }
 
+/** A workout with its day and its size. `sport`: with its sport's badge. */
+export function WorkoutRow({ workout, sport = true }: { workout: Workout; sport?: boolean }) {
+  const name = workoutName(workout)
+  return (
+    <StackedListItem className="justify-between !py-3" data-workout={workout.id} data-pending={workout.pending ? '' : undefined}>
+      <div className="min-w-0">
+        <p className={TITLE} title={name}><StackedListLink href={`/workouts/${workout.id}`}>{name}</StackedListLink></p>
+        <p className={`mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 ${SMALL}`}>
+          {sport && <Badge color={SPORTS[workout.sport].badge}>{SPORTS[workout.sport].label}</Badge>}
+          <time dateTime={workout.local_start}>{formatDay(workout.day)}</time>
+          {!workout.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
+          {workout.not_training && <Badge color="zinc" data-not-training-badge="">{NOT_TRAINING}</Badge>}
+        </p>
+      </div>
+      {workout.pending ? <div className="flex-none"><Badge color="amber">Pending</Badge></div> : (
+        <div className={RIGHT}>
+          <p>{workout.distance_m !== null && workout.distance_m > 0 ? km(workout.distance_m) : duration(workout.moving_s)}</p>
+          <p className={SMALL}>{workout.not_training ? 'not counted' : `Load ${points(workout.load_points)}`}</p>
+        </div>
+      )}
+    </StackedListItem>
+  )
+}
+
+/** The round numbers reached in the last days, a line each with a link to the workout that reached it. Mostly there is
+ * none, and nothing shows. */
+export function MilestoneLines({ reached, days }: { reached: HomeMilestone[]; days: number }) {
+  if (reached.length === 0) return null
+  return (
+    <section aria-labelledby="milestones-heading" data-home="milestones">
+      <Subheading id="milestones-heading">Milestones of the last {days} days</Subheading>
+      <ul className="mt-2 space-y-1">
+        {reached.map(({ sport, measure, goal, name, day, workout_id }) => (
+          <li key={`${sport ?? 'all'}-${measure}`} className="flex items-baseline gap-x-2 text-sm/6 text-zinc-950 dark:text-white"
+            data-home-milestone={`${sport ?? 'all'}:${measure}:${goal}`}>
+            {sport !== null && <span className="flex-none"><SportMark sport={sport} /></span>}
+            <span>
+              {sport === null ? 'All sports' : SPORTS[sport].label}: {reachedText(measure, goal, name)},{' '}
+              <TextLink href={`/workouts/${workout_id}`} className="whitespace-nowrap">{formatDay(day)}</TextLink>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <Text className="mt-2"><TextLink href="/records">All milestones</TextLink></Text>
+    </section>
+  )
+}
+
 export function LatestWorkouts({ workouts }: { workouts: Workout[] }) {
   return (
     <section aria-labelledby="latest-heading" data-home="latest">
       <Subheading id="latest-heading">Latest workouts</Subheading>
       <StackedList className="mt-1">
-        {workouts.map((workout) => {
-          const name = workoutName(workout)
-          return (
-            <StackedListItem key={workout.id} className="justify-between !py-3" data-workout={workout.id}
-              data-pending={workout.pending ? '' : undefined}>
-              <div className="min-w-0">
-                <p className={TITLE} title={name}><StackedListLink href={`/workouts/${workout.id}`}>{name}</StackedListLink></p>
-                <p className={`mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 ${SMALL}`}>
-                  <Badge color={SPORTS[workout.sport].badge}>{SPORTS[workout.sport].label}</Badge>
-                  <time dateTime={workout.local_start}>{formatDay(workout.day)}</time>
-                  {!workout.has_file && <Badge color="zinc" data-by-hand="">{ENTERED_BY_HAND}</Badge>}
-                  {workout.not_training && <Badge color="zinc" data-not-training-badge="">{NOT_TRAINING}</Badge>}
-                </p>
-              </div>
-              {workout.pending ? <div className="flex-none"><Badge color="amber">Pending</Badge></div> : (
-                <div className={RIGHT}>
-                  <p>{workout.distance_m !== null && workout.distance_m > 0 ? km(workout.distance_m) : duration(workout.moving_s)}</p>
-                  <p className={SMALL}>{workout.not_training ? 'not counted' : `Load ${points(workout.load_points)}`}</p>
-                </div>
-              )}
-            </StackedListItem>
-          )
-        })}
+        {workouts.map((workout) => <WorkoutRow key={workout.id} workout={workout} />)}
       </StackedList>
       <Text className="mt-2"><TextLink href="/workouts">All workouts</TextLink></Text>
     </section>

@@ -88,7 +88,7 @@ def _day(text: str, where: str) -> date:
         raise ApiError(422, DAY_REFUSED, loc=(where, "day")) from None
 
 
-def _change(found: tuple[date, float] | None) -> WeightChange | None:
+def change_of(found: tuple[date, float] | None) -> WeightChange | None:
     return None if found is None else WeightChange(since=found[0], kilograms=round(found[1], 3))
 
 
@@ -96,4 +96,4 @@ def _page(who: Athlete) -> Weight:
     found = weight.read(who)
     return Weight(today=found.today, days=found.days, kilograms=found.kilograms,
                   smoothed=[round(value, 3) for value in found.smoothed], line_starts=found.line_starts,
-                  typed=found.typed, four_weeks=_change(found.four_weeks), a_year=_change(found.a_year))
+                  typed=found.typed, four_weeks=change_of(found.four_weeks), a_year=change_of(found.a_year))

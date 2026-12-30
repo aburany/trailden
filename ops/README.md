@@ -1625,6 +1625,14 @@ import of both exports once more (`ops/import.sh both ... --import-for-real`, ab
   for the newer release, but the older one's merge may delete a workout whose only edit is the mark. To take the
   column and the marks away, run `ops/manage.sh migrate training 0017 --noinput` first, still on the newer release.
 
+**Back from the release with cards on Home to an older one**: the cards you chose and your "Not now" are kept in two new
+tables, nothing else.
+
+- A `rolled_back` update, or going back by hand with the pre-update dump: the database is as it was before the update.
+- Going back by hand without that dump: the older release runs on the database as it is, without the cards. They are there
+  again on the newer release. To take the two tables away too, run `ops/manage.sh migrate training 0019 --noinput` first, still
+  on the newer release: only your choice of cards is lost.
+
 ### If an update was cut off
 
 A restart of the container, `systemctl stop trailden-update`, the unit's two-hour limit or a kill for memory ends
