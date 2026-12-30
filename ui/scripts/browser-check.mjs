@@ -4630,7 +4630,7 @@ async function progressPage(page, size, screens, as) {
     const drawn = await progressPixels(page, sport.sport)
     if (drawn.level < 300 || drawn.range < 2000) throw new Error(`${sport.sport}: drawn ${JSON.stringify(drawn)}`)
   }
-  const [swim, ride, hike] = answer.sports
+  const [swim, ride, hike] = ['swim', 'ride', 'walk_hike'].map((name) => answer.sports.find((s) => s.sport === name))
   // A change is told in words, never with a sign that seems to contradict the chart's; what can't be told has a range only.
   const change = (sport, against) => page.locator(`[data-progress-sport="${sport}"] [data-against="${against}"] [data-comparison-change]`).innerText()
   const [told, open] = [await change('swim', 'a_year'), await change('ride', 'a_year')]
