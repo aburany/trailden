@@ -182,7 +182,7 @@ class HomeCardIn(Schema):
 
 
 class HomeMilestone(Schema):
-    """A round number reached in the days of ``Home.records_days`` (all of them: ``GET records/milestones``)."""
+    """A round number reached in the days of ``Home.records_days`` (all: ``GET records/milestones``)."""
 
     sport: Sport | None  # null: all sports together
     measure: MilestoneMeasure

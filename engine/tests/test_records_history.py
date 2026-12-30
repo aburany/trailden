@@ -321,8 +321,8 @@ def test_the_records_code_writes_no_log_line_and_prints_nothing() -> None:
     """A key or a value can't reach a log when nothing logs: the package has no logger and no print."""
     folder = Path(records_package.__file__).parent
     sources = sorted(folder.glob("*.py"))
-    assert [s.name for s in sources] == ["__init__.py", "efforts.py", "history.py", "items.py", "streaks.py",
-                                         "totals.py"]
+    assert [s.name for s in sources] == ["__init__.py", "efforts.py", "history.py", "items.py",
+                                         "milestones.py", "streaks.py", "totals.py"]
     for source in sources:
         text = source.read_text(encoding="utf-8")
         assert "logging" not in text, source.name

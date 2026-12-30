@@ -2400,7 +2400,7 @@ export interface components {
         HomeMeasure: "distance" | "moving_time";
         /**
          * HomeMilestone
-         * @description A round number reached in the days of ``Home.records_days`` (``GET records/milestones`` has them all).
+         * @description A round number reached in the days of ``Home.records_days`` (all: ``GET records/milestones``).
          */
         HomeMilestone: {
             sport: components["schemas"]["Sport"] | null;
