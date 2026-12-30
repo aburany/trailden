@@ -2055,7 +2055,7 @@ the questions (`AnswerSettings.questions`) and the words by kind (`settings.WORD
 | pool swims | the pace of the middle length of front crawl | yes | faster / slower / about the same pace |
 | rides with power | watts for each heart beat above 78 | yes | better / worse / about the same |
 | rides without power | climbing power for each beat above 78, on climbs over 3 % | yes | never |
-| hikes and walks | what walking uphill costs for each beat above 65, over 6 % | yes | never |
+| hikes and walks | what walking uphill costs for each beat above 65, on stretches of five minutes that rise 5 % or more as a whole | yes | never |
 | runs | speed with the hills taken out, for each beat above 60 | from twelve runs on, three of them within 90 days | better / worse / about the same |
 
 Rides without power and hikes never get a word: bags, another bike, an e-bike recorded as a normal one, a
@@ -2073,9 +2073,13 @@ steep trails, nothing over 2,000 m, no e-bike. A workout without a marker says w
 `has_power`, `too_hilly`, `miscounted`, `mixed_strokes`, `e_bike`, `too_high`, `by_hand`, `not_read`). Next to the value
 stand its conditions: effort, hills, how late in the workout, indoors.
 
-**On trial, used by nothing the app shows:** `stretches.py` reads a climb as whole stretches of five or ten minutes, flat
-bits and short stops in the mean, because real hikes are seldom uphill for minutes on end. `trailden-web climb_check` holds
-it against today's rule on an athlete's own workouts. Taking it over means new settings, so every marker is made again.
+**A hike is read another way** (`settings.WholeRule`). Real hikes are seldom uphill for minutes on end without a stop, so a
+stretch of five minutes is taken as it is, its flat bits and short stops in the means. As a whole it must rise 5 to 40 %, with at
+most a quarter of it standing still, and a hike needs two of them. The rule before (four stretches uphill all the way)
+was made on made-up hikes and let 1 of 144 real ones in. This one was chosen on counts from the athlete's own data (the command
+`climb_check`, in v0.6.1 only): it lets 47 in, and the ranges held the next hike 78 times in 100, where 80 is meant. Ten
+minutes let 29 in; level ground too let 71 in, but the ranges held only 65 in 100. The price: a mean over uneven minutes
+scatters more. Rides without power keep the strict rule: no rule that asks for uphill found more than 2 of 197.
 
 **Swims.** No heart rate: under water it is often missing or wrong. So a swim is about pace, and the answer
 says so. Its conditions are how long the stretches without a rest were, the share of the time at the wall, and
@@ -2142,6 +2146,8 @@ numbers and not the athlete. Both are given the same calendar: the number of swi
 each year from 2015 to 2026 of the athlete the app is made for, a fifth of the swims typed in by hand, none of
 anything in the last month. 20 athletes per life that were not looked at before, asked every four weeks.
 Percent of the asks, against a year / three / five years ago.
+The hikes' rows are from before v0.6.2, whose rule reads hikes another way: measured on 100 athletes with both rules, how
+often a hike's range held differs by two points at most.
 
 | life | sport | had a range | range held | half of the range | false word | athletes ever told wrong | flat: the same | real 4 %+: right word | any word |
 |---|---|---|---|---|---|---|---|---|---|

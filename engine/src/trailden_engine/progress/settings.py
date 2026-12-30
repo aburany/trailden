@@ -88,10 +88,40 @@ class TileRule:
 
 
 def _tiles() -> dict[str, TileRule]:
-    climb = TileRule(warm_up_s=600, until_s=10800, tile_s=240, part_s=60, spread=0.5, lead_s=60, min_tiles=4)
     return {RUN_HR: TileRule(),
             RIDE_POWER_HR: TileRule(until_s=7200, tile_s=300, part_s=60, spread=0.35, lead_s=60),
-            RIDE_CLIMB_HR: climb, HIKE_CLIMB_HR: climb}
+            RIDE_CLIMB_HR: TileRule(until_s=10800, tile_s=240, part_s=60, spread=0.5)}
+
+
+@dataclass(frozen=True)
+class WholeRule:
+    """Which stretches of a hike or a walk count: each is taken as it is, its flat bits and short stops in
+    its means. How steep it must be as a whole stands in ``MarkerSettings.climb_grade``.
+
+    Chosen on his own workouts, by counts (the command ``climb_check`` of v0.6.1): the rule before this one,
+    four stretches uphill all the way without a stop, let 1 hike of 144 in. This one lets 47 in, and the
+    ranges made from them held the next hike 78 times in 100 (80 is meant). Ten minutes let 29 in; level
+    ground too let 71 in, but the ranges held only 65 in 100."""
+
+    length_s: int = 300
+    still: float = 0.25  # at most this share of it standing (or with the timer stopped)
+    fewest: int = 2  # stretches
+    warm_up_s: int = 600
+    until_s: int = 10800
+    lag_s: int = 30
+    step_s: int = 30
+
+    def __post_init__(self) -> None:
+        expect(all(is_whole(v) and v > 0 for v in (self.length_s, self.fewest, self.step_s))
+               and all(is_whole(v) and v >= 0 for v in (self.warm_up_s, self.until_s, self.lag_s))
+               and self.until_s > self.warm_up_s
+               and is_number(self.still) and 0 <= self.still < 1, Stage.PROGRESS)
+
+    @staticmethod
+    def from_dict(data: Mapping[str, Any]) -> WholeRule:
+        made: dict[str, Any] = {f.name: (req_float if f.name == "still" else req_int)(data[f.name])
+                                for f in fields(WholeRule)}
+        return WholeRule(**made)
 
 
 @dataclass(frozen=True)
@@ -99,6 +129,7 @@ class MarkerSettings:
     """How a workout's markers are made. A change means every marker is made again."""
 
     tiles: dict[str, TileRule] = field(default_factory=_tiles)
+    hike: WholeRule = field(default_factory=WholeRule)
     # The heart rate at no output, by kind: running it is near the heart rate at rest, on a bike the legs
     # turn.
     base: dict[str, float] = field(default_factory=lambda: {
@@ -117,8 +148,9 @@ class MarkerSettings:
     no_altitude_noise: float = 1.5
     gpx_altitude_noise: float = 1.4
     climb_min_mps: dict[str, float] = field(default_factory=lambda: {RIDE_CLIMB_HR: 1.2, HIKE_CLIMB_HR: 0.25})
+    # How steep: a ride's every second, a hike's stretch as a whole (its rise over its distance).
     climb_grade: dict[str, tuple[float, float]] = field(default_factory=lambda: {
-        RIDE_CLIMB_HR: (0.03, 0.20), HIKE_CLIMB_HR: (0.06, 0.40)})
+        RIDE_CLIMB_HR: (0.03, 0.20), HIKE_CLIMB_HR: (0.05, 0.40)})
     ride_mass_kg: float = 87.0  # rider and bike: only the small share of air drag depends on it
     air_drag: float = 0.45  # air density x drag area
     rolling: float = 0.006
@@ -136,7 +168,9 @@ class MarkerSettings:
     def __post_init__(self) -> None:
         hr_kinds = {RUN_HR, RIDE_POWER_HR, RIDE_CLIMB_HR, HIKE_CLIMB_HR}
         expect(all(isinstance(t, dict) and set(t) == hr_kinds
-                   for t in (self.tiles, self.base, self.middle_output, self.middle_hr))
+                   for t in (self.base, self.middle_output, self.middle_hr))
+               and isinstance(self.tiles, dict) and set(self.tiles) == hr_kinds - {HIKE_CLIMB_HR}
+               and isinstance(self.hike, WholeRule)
                and all(isinstance(t, TileRule) for t in self.tiles.values())
                and all(is_number(v) and v > 0 for t in (self.base, self.middle_output, self.middle_hr)
                        for v in t.values())
@@ -161,6 +195,8 @@ class MarkerSettings:
             raw = data[f.name]
             if f.name == "tiles":
                 made[f.name] = {req_str(k): TileRule.from_dict(v) for k, v in raw.items()}
+            elif f.name == "hike":
+                made[f.name] = WholeRule.from_dict(raw)
             elif f.name == "climb_grade":
                 made[f.name] = {req_str(k): (req_float(v[0]), req_float(v[1])) for k, v in raw.items()}
             elif isinstance(raw, Mapping):

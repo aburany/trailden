@@ -141,7 +141,8 @@ export default function Progress() {
       {!nothing && (
         <HowItWorks className="mt-8">
           <p>A swim is told by its pace, a run or a ride by what you do at the same heart rate, a hike by how strongly you walk
-            uphill. Only steady parts of workouts that can be compared count, so many workouts are left out.</p>
+            uphill. Only steady parts of workouts that can be compared count, so many workouts are left out. A hike needs two stretches of five
+            minutes that go uphill; short stops in them are fine.</p>
           <p>The likely range holds your true level about 4 times in 5. It is wide where there were few workouts. In a long break the line
             stops: nobody knows your level then.</p>
           <p>It says better or worse only when the whole likely range is on one side and that has held for four weeks. “Can't tell”

@@ -1077,6 +1077,8 @@ def too_few_en(family: str, found: TooFew) -> str:
     some = "none" if found.compared == 0 else f"only {found.compared}"
     why = _FEW_NO_OUTPUT.get(family, "Most of the files hold no speed.") if found.why == NO_OUTPUT \
         else _FEW_WHY.get(found.why or "")
+    if family == "walk_hike" and found.why == NO_STEADY_STRETCH:
+        why = "Most have no ten minutes that go uphill."
     if why and found.compared:  # counted among those that can't be compared, not among all
         for most, of_the_others in (("Most of the files ", "Most of the other files "),
                                     ("In most, ", "In most of the others, "),

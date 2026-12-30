@@ -41,12 +41,13 @@ from trailden_engine.progress.markers import (
     sensor_key,
 )
 from trailden_engine.progress.model import KindNumbers, ModelSettings
-from trailden_engine.progress.settings import KIND_FAMILY, KINDS, WORDS, MarkerSettings, TileRule
+from trailden_engine.progress.settings import KIND_FAMILY, KINDS, WORDS, MarkerSettings, TileRule, WholeRule
 
 __all__ = [
     "AGAINST", "CAUSES", "DOUBTS", "FOLLOWED", "KINDS", "KIND_FAMILY", "REASONS", "REASON_CODES", "VERDICTS",
     "WHY_NOT", "WORDS", "ActivityMarkers", "AnswerSettings", "AskCheck", "BacktestReport", "Comparison",
     "Followed", "KindNumbers", "Level", "LevelPoint", "Marker", "MarkerSettings", "ModelSettings", "Reason",
-    "SportAnswer", "SportCheck", "TileRule", "as_e_bike", "backtest", "by_hand", "few_checked_en",
-    "follow", "markers_of", "reason_en", "sensor_key", "too_few", "too_few_en", "verdict_en", "why_not_en",
+    "SportAnswer", "SportCheck", "TileRule", "WholeRule", "as_e_bike", "backtest", "by_hand",
+    "few_checked_en", "follow", "markers_of", "reason_en", "sensor_key", "too_few", "too_few_en",
+    "verdict_en", "why_not_en",
 ]

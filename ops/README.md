@@ -18,7 +18,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin, or a ZIP of the ResMed card) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
 | `import.sh` | Imports your export ZIPs (Strava's and Garmin's). `strava N --dry-run`, `garmin N --dry-run` and `both --strava N --garmin M --dry-run` are **dry runs**: they write nothing and print counts and fixed codes only (safe to paste). `both --strava N --garmin M --import-for-real` is **the real import of both exports together** (a backup of the database first, then the import, a wait for the worker and the merge's check). One export alone is never imported for real. Without an argument it lists the inbox. See "Importing an export". |
-| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"), `ops/manage.sh progress_check` checks the page Progress on your data (see "Checking the progress answers"). `ops/manage.sh climb_check` tries looser rules on your hikes and rides (see "Why so few hikes count"). No terminal, so not for commands that ask questions. |
+| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"), `ops/manage.sh progress_check` checks the page Progress on your data (see "Checking the progress answers"). No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
 | `keys/cloudflare-main.gpg` | The key that signs Cloudflare's package repository. The NAS copies it from here and never downloads it (see "The signing key" below). |
 
@@ -1484,16 +1484,14 @@ When the answers haven't come for more than a day, the page and Status say so (`
 **If you go back to a release before v0.5.0** after this one: run `ops/manage.sh recompute --all` there once. Such a
 release can't read the pool swims this one has stored in the meantime until it has written them anew. v0.5.0 reads them.
 
-### Why so few hikes count
+### More hikes count (v0.6.2)
 
-On your data 1 hike of 144 could be compared (27 Dec): the rule for climbs was made on made-up hikes. This tries
-that rule on every hike, walk and ride, then the same rule with one condition eased at a time, then another rule, and says for
-each how many would count and whether the ranges would still hold:
+Up to v0.6.1 a hike counted only when it was uphill for minutes on end without a stop: 1 of your 144. From v0.6.2 on it needs
+two stretches of five minutes that go uphill as a whole, short stops and flat bits included. By your own check (27 to 30 Dec)
+that is 47. So after this update every file is read once more in the background, as with the page itself (above). Then run
+`ops/manage.sh progress_check` again. The command `climb_check` was only for finding this rule and is gone.
 
-    ops/manage.sh climb_check
-
-It takes a minute or so (our guess) and **changes nothing**: the page keeps today's rule until a release brings another.
-It prints counts, shares and fixed words only: no value, no day, no place, no name. Paste all of it into the chat.
+**Back to an older release**: it reads every file once more by its own rule. Nothing is lost.
 
 ## After a disaster
 

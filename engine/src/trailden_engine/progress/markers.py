@@ -17,6 +17,7 @@ effort, hills and time into the workout is kept next to it as *conditions*: the 
 
 **Which seconds count.** Not the first 10 minutes of training (warming up), nothing late in a long workout
 (the heart drifts up), nothing within a minute and a half of a stop, and no tile whose parts differ too much.
+A hike is the exception: see ``hike_climb_hr``.
 
 **The kinds** (``KINDS``):
 
@@ -24,7 +25,11 @@ effort, hills and time into the workout is kept next to it as *conditions*: the 
 - ``ride_power_hr``: power. Indoors too.
 - ``ride_climb_hr``: a ride without a power meter, on climbs only. There the speed is mostly work against
   gravity, so it says something; on the flat it is mostly wind, drafting and the bike, and it is left out.
-- ``hike_climb_hr``: walking uphill, as the cost of walking at that speed and grade.
+- ``hike_climb_hr``: walking uphill, as the cost of walking at that speed and grade. Real hikes are seldom
+  uphill for minutes on end without a stop, so a stretch of five minutes is taken as it is: its flat bits and
+  short stops are in its mean output, as they are in its mean heart rate. It has to go uphill as a whole, with
+  little standing still, and a hike needs two of them (``settings.WholeRule``). The price: a mean over uneven
+  minutes scatters more.
 - ``swim_pace``: the pace of the middle length of front crawl in a pool swim. No heart rate: under water it is
   often missing or wrong. So this one can't see effort: it is the pace and nothing else. What makes the pace
   of one day differ from another is kept next to it: how long the repeats were, how much rest there was at
@@ -436,6 +441,55 @@ def climb_ground(kind: str, altitude: FloatArray, p: PreparedActivity, s: Marker
     return Ground(output, grade, along, height)
 
 
+def _whole_stretches(ground: Ground, altitude: FloatArray, p: PreparedActivity,
+                     s: MarkerSettings) -> tuple[_Tiles, FloatArray] | str:
+    """A hike's stretches as they are (``WholeRule``), each with its grade as a whole; or why none."""
+    assert p.hr is not None
+    assert p.speed is not None
+    rule = s.hike
+    n = int(p.active.shape[0])
+    clock = np.cumsum(p.active)
+    starts = np.arange(0, n - rule.length_s - rule.lag_s + 1, rule.step_s)
+    middle = starts + rule.length_s // 2
+    starts = starts[(clock[starts] >= rule.warm_up_s) & (clock[middle] <= rule.until_s)]
+    if starts.shape[0] == 0:
+        return NO_STEADY_STRETCH
+    with np.errstate(invalid="ignore"):
+        going = p.active & (p.speed >= s.climb_min_mps[HIKE_CLIMB_HR])
+        high = altitude > s.high_m
+    ends = starts + rule.length_s
+    moved = np.concatenate(([0], np.cumsum(going)))
+    above = np.concatenate(([0], np.cumsum(high)))
+    # A second's output is that of the minute around it, so a stop is in it already: never take it out twice.
+    # Going down costs nothing here.
+    mean = _means(*_cum(np.maximum(ground.output, 0.0)), starts, rule.length_s, 0.9)
+    rate = _means(*_cum(p.hr), starts + rule.lag_s, rule.length_s, 0.75)
+    run_m = ground.along[ends - 1] - ground.along[starts]
+    rise_m = ground.height[ends - 1] - ground.height[starts]
+    low, steep = s.climb_grade[HIKE_CLIMB_HR]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        grade = np.where(run_m > 0.0, rise_m / run_m, np.nan)
+        ok = (np.isfinite(mean) & (mean > 0) & np.isfinite(rate) & (grade >= low) & (grade <= steep)
+              & (moved[ends] - moved[starts] >= (1 - rule.still) * rule.length_s))
+
+    def picked(those: BoolArray) -> Any:
+        found: list[int] = []
+        free = -1
+        for i in np.flatnonzero(those).tolist():
+            if starts[i] >= free:
+                found.append(i)
+                free = int(ends[i])
+        return np.asarray(found, dtype=np.int64)
+
+    at = picked(ok & (above[ends] == above[starts]))
+    at = at[rate[at] >= s.base[HIKE_CLIMB_HR] + s.min_over_base]
+    if at.shape[0] < rule.fewest:
+        thin = bool(high.any()) and picked(ok).shape[0] >= rule.fewest
+        return TOO_HIGH if thin else NO_STEADY_STRETCH
+    return _Tiles(mean[at], rate[at], clock[starts[at] + rule.length_s // 2] / 60.0, starts[at],
+                  rule.length_s), grade[at]
+
+
 def _climb(kind: str, activity: Activity, p: PreparedActivity, s: MarkerSettings) -> Marker | str:
     if p.indoor:
         return INDOOR
@@ -451,6 +505,12 @@ def _climb(kind: str, activity: Activity, p: PreparedActivity, s: MarkerSettings
     ground = climb_ground(kind, altitude, p, s)
     if ground is None:
         return NO_ALTITUDE
+    noise = s.gpx_altitude_noise if p.altitude_from_gpx else 1.0
+    if kind == HIKE_CLIMB_HR:
+        found = _whole_stretches(ground, altitude, p, s)
+        if isinstance(found, str):
+            return found
+        return _marker(kind, found[0], s, {HILLS: float(found[1].mean())}, noise) or NO_STEADY_STRETCH
     output, grade = ground.output, ground.grade
     with np.errstate(invalid="ignore", divide="ignore"):
         low, high = s.climb_grade[kind]
@@ -459,7 +519,6 @@ def _climb(kind: str, activity: Activity, p: PreparedActivity, s: MarkerSettings
     tiles = _tiles_below(output, activity, p, moving, kind, s)
     if isinstance(tiles, str):
         return tiles
-    noise = s.gpx_altitude_noise if p.altitude_from_gpx else 1.0
     return _marker(kind, tiles, s, {HILLS: float(np.nanmean(_on_tiles(grade, tiles)))}, noise) \
         or NO_STEADY_STRETCH
 
