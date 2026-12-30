@@ -1461,6 +1461,12 @@ Every number with no source: the cross weights **0.25** and **0.6** (the plan sa
 floor of 5 points for a sport's form; "settled" as 3 time constants. The 42 and 7 days are the usual ones
 (named in the plan). Which recursion and which form convention a given tool uses is recalled, not checked.
 
+**Days of his own instead of 42 and 7 (session 2.7): measured on 30 Dec 2026, not built.** 200 made-up athletes with his
+number of workouts per year, each tried with a true 25, 30, 55 and 65 days, training worth 10 % of pace. The plan's rule (later months
+foretold at least 10 % better) never offered a wrong number and found none of the 800 true ones: 25 and 42 days put the pace
+less than 1 % apart, one swim scatters by about 4 %. A looser rule finds a true 25 in 1 of 4, a true 55 in 1 of 25. It takes three swims a week
+for years *and* a marker half as noisy, the same test swim again and again. The code was not kept in the app.
+
 ### Known limits
 
 - **The first four months read too low** (a history starts from 0), and say so. Importing the whole

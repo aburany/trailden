@@ -186,6 +186,9 @@ class Seen:
     sensor: FloatArray  # a number per sensor
     often: FloatArray  # how often a year a sensor may have changed without the file telling
 
+    def __repr__(self) -> str:  # never a value (nor a place in memory, which can look like one)
+        return "Seen()"
+
 
 @dataclass(frozen=True, repr=False)
 class Change:
@@ -199,6 +202,9 @@ class Change:
     # Of a real change that comes evenly between the two days, the share that ``mean`` shows: the model leans
     # towards "no change", the more so the fewer workouts there are and the shorter the time is.
     told: float = 1.0
+
+    def __repr__(self) -> str:  # never a value
+        return "Change()"
 
 
 class Fit:
@@ -252,6 +258,9 @@ class Fit:
             self.inverse[:, i, :i] = -np.einsum("hi,hij->hj", row, self.inverse[:, :i, :i]) / root[:, None]
             self.inverse[:, i, i] = 1.0 / root
             self.white[:, i] = miss / root
+
+    def __repr__(self) -> str:  # never a value
+        return "Fit()"
 
     def _wave(self, gap: FloatArray) -> FloatArray:
         turn = 2 * math.pi * gap / YEAR
