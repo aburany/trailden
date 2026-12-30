@@ -23,6 +23,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 from trailden_connectors.sealing import CannotOpen, NoKey, Sealer
 from trailden_connectors.withings import GRAM, MAX_KG, MIN_KG, Weighing
@@ -32,7 +33,7 @@ from trailden_web import clock
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, sealing
 from trailden_web.training.codes import WeightSource
-from trailden_web.training.models import BodyMeasurement, ScaleWeight, WithingsLink
+from trailden_web.training.models import BodyMeasurement, MatNight, ScaleWeight, WithingsLink
 
 FIRST_DAY = date(1970, 1, 1)
 
@@ -94,7 +95,7 @@ class Kept:
     removed: int = 0
 
 
-def _the_connection(athlete_id: int, mark: str) -> None:
+def the_connection(athlete_id: int, mark: str) -> None:
     """Hold the connection's row until the transaction ends; ``ConnectionGone`` when it is no longer it."""
     found = WithingsLink.objects.of(athlete_id).select_for_update().values_list("mark", flat=True).first()
     if not mark or found != mark:
@@ -110,7 +111,7 @@ def keep(athlete_id: int, mark: str, weighings: Sequence[Weighing], not_his: Col
     if with_ is None:
         raise NoKey
     with transaction.atomic():
-        _the_connection(athlete_id, mark)
+        the_connection(athlete_id, mark)
         held = {row.source_id: row for row in ScaleWeight.objects.of(athlete_id).filter(
             source_id__in=list(listed))}
         written, new, changed = [], 0, 0
@@ -149,7 +150,7 @@ def _opened(with_: Sealer | None, athlete_id: int, number: int, sealed: bytes | 
 @dataclass(frozen=True)
 class Compared:
     removed: int = 0
-    not_believed: int = 0  # so many weights are missing from the list, and nothing was removed for it
+    not_believed: int = 0  # so many rows are missing from the list, and nothing was removed for it
 
 
 def compare(athlete_id: int, mark: str, listed: Collection[int], since: datetime | None) -> Compared:
@@ -157,20 +158,24 @@ def compare(athlete_id: int, mark: str, listed: Collection[int], since: datetime
     only by being missing. Away with it when two lists lack it: see ``MISSING_ALWAYS_BELIEVED``."""
     now = clock.now()
     with transaction.atomic():
-        _the_connection(athlete_id, mark)
+        the_connection(athlete_id, mark)
         rows = ScaleWeight.objects.of(athlete_id).all()
-        if since is not None:
-            rows = rows.filter(measured_at__gte=since)
-        held = dict(rows.values_list("source_id", "missing_since"))
-        missing = {number: seen for number, seen in held.items() if number not in listed}
-        if missing and (not listed
-                        or (len(missing) > MISSING_ALWAYS_BELIEVED and 2 * len(missing) > len(held))):
-            return Compared(not_believed=len(missing))
-        gone = [number for number, seen in missing.items() if seen is not None and now - seen >= MISSING_FOR]
-        # A mark of the future was made by a wrong clock: it begins again.
-        first = [number for number, seen in missing.items() if seen is None or seen > now]
-        rows.filter(source_id__in=first).update(missing_since=now)
-        rows.filter(source_id__in=gone).delete()
+        return settle(rows if since is None else rows.filter(measured_at__gte=since), listed, now)
+
+
+def settle[Row: (ScaleWeight, MatNight)](rows: QuerySet[Row], listed: Collection[int],
+                                         now: datetime) -> Compared:
+    """``rows``: all we have of the time the list was asked for. (Of the scale, or of the mat: ``sleep``.)"""
+    held = dict(rows.values_list("source_id", "missing_since"))
+    missing = {number: seen for number, seen in held.items() if number not in listed}
+    if missing and (not listed
+                    or (len(missing) > MISSING_ALWAYS_BELIEVED and 2 * len(missing) > len(held))):
+        return Compared(not_believed=len(missing))
+    gone = [number for number, seen in missing.items() if seen is not None and now - seen >= MISSING_FOR]
+    # A mark of the future was made by a wrong clock: it begins again.
+    first = [number for number, seen in missing.items() if seen is None or seen > now]
+    rows.filter(source_id__in=first).update(missing_since=now)
+    rows.filter(source_id__in=gone).delete()
     return Compared(removed=len(gone))
 
 

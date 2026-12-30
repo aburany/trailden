@@ -123,6 +123,9 @@
 // (answered here) and back through the server's own address, a forged answer said and taken out of the address, a word
 // it doesn't know not said, one that came twice changing nothing; "Fetch now" asked again until it ends; disconnecting asks
 // about the weights and says whether Withings knows; and Home's note when it doesn't work.
+// The sleep page (session 2.8): the last night, its stages, the chart and the months as the reader has them; each state without
+// last night; the open page (and Home) asking for it once, quiet when that call fails, and the night coming in by itself; a
+// night that can't be opened, and all of them; the first nights; its card and the suggestion of it.
 //
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles] [--only STEP,STEP]
 //
@@ -1592,6 +1595,215 @@ async function weightPage(page, size, screens) {
   }
 }
 
+/** The page "Sleep" and its card on Home. "Waiting" depends on the clock (his morning), so the server's word about last
+ * night is replaced for it; everything else is the server's own answer. */
+async function sleepPage(page, size, screens) {
+  const wanted = facts('sleep-facts')
+  const night = page.locator('[data-last-night]')
+  const drawn = async (what) => {
+    await seen(page, '[data-chart="ready"]', `the sleep chart, ${what}`)
+    const chart = page.locator('[data-chart="ready"]')
+    return [Number(await chart.getAttribute('data-bars')), Number(await chart.getAttribute('data-loads'))]
+  }
+  const shows = async (day) => {
+    await seen(page, '[data-sleep-page]', 'the sleep page')
+    if ((await night.getAttribute('data-last-night')) !== day) throw new Error(`the last night is ${await night.getAttribute('data-last-night')}, not ${day}`)
+  }
+  fixture('withings', 'ok')
+  await go(page, '/')
+  await seen(page, '[data-home="week"]', 'home')
+  await navigateInApp(page, '/sleep')
+  await shows(wanted.last_day)
+  if (Number(await page.locator('[data-asleep]').getAttribute('data-asleep')) !== wanted.asleep_s) throw new Error('the last night has another length')
+  const month = await drawn('30 days')
+  if (month.join() !== [wanted.bars['30'], wanted.loads].join()) throw new Error(`the chart drew ${month}, not ${wanted.bars['30']} nights and ${wanted.loads} loads`)
+  const widths = await page.locator('[data-stage-bar]').evaluateAll((bars) => bars.map((bar) => bar.getBoundingClientRect().width))
+  const whole = await page.locator('[data-stages] [role="img"]').evaluate((bar) => bar.getBoundingClientRect().width)
+  if (widths.length !== 4 || widths.some((one) => one < 2) || Math.abs(widths.reduce((a, b) => a + b, 0) + 6 - whole) > 2) throw new Error(`the stages' bar: ${widths} of ${whole}`)
+  if ((await page.locator('[data-facts="main"] [data-fact]').count()) !== 6) throw new Error('not every number of the night is there')
+  if ((await page.locator('[data-compared]').count()) < 5) throw new Error('nothing is compared with the usual')
+  const listed = async () => Number(await page.locator('[data-nights]').getAttribute('data-nights'))
+  await seen(page, `[data-month="${wanted.months[0]}"]`, 'the newest month')
+  if ((await listed()) !== wanted.listed) throw new Error(`the list has ${await listed()} days, not ${wanted.listed}`)
+  if ((await page.locator('[data-month] [data-nap]').count()) !== wanted.naps) throw new Error('the naps of the month')
+  await noSidewaysScroll(page, 'the sleep page')
+  await shot(page, screens, size, 'sleep')
+  await page.locator('[data-more-numbers] summary').click()
+  await page.locator('[data-facts="more"] [data-fact]').first().waitFor()
+  await page.locator('[data-how] summary').click()
+  await noSidewaysScroll(page, 'the sleep page, unfolded')
+  await shot(page, screens, size, 'sleep-unfolded')
+  // The bar under the pointer says its numbers (drawn in the canvas: read by eye).
+  const box = await page.locator('[data-chart="ready"]').boundingBox()
+  await page.locator('[data-chart="ready"]').hover({ position: { x: box.width * 0.6, y: box.height * 0.3 } })
+  await shotHere(page, screens, size, 'sleep-tooltip')
+  await page.locator('[data-more-numbers] summary').click()
+  await page.locator('[data-how] summary').click()
+  for (const range of ['90', 'year']) {
+    await page.locator(`[data-ranges] [data-choice="${range}"]`).click()
+    await seen(page, `[data-sleep-page="${range}"]`, range)
+    await page.waitForFunction((n) => Number(document.querySelector('[data-chart="ready"]')?.dataset.bars ?? n) !== n, range === '90' ? month[0] : wanted.bars['90'])
+    const got = await drawn(range)
+    if (range === '90' ? got[0] !== wanted.bars['90'] : got[0] < 10 || got[0] > 52) throw new Error(`the chart of ${range} drew ${got}`)
+    await shot(page, screens, size, `sleep-${range}`)
+  }
+  await page.locator('[data-earlier]').click()
+  await seen(page, `[data-month="${wanted.months[1]}"]`, 'the month before')
+  if (new URL(page.url()).search !== `?range=year&month=${wanted.months[1]}`) throw new Error(`the month went to ${page.url()}`)
+  await page.locator('[data-later]').click()
+  await seen(page, `[data-month="${wanted.months[0]}"]`, 'back to the newest month')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await go(page, '/sleep')
+  await drawn('dark')
+  await shot(page, screens, size, 'sleep-dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  // Its card on Home, and the suggestion of it.
+  const card = page.locator('[data-home-card="sleep"]')
+  fixture('home-cards', 'swim,run,ride,walk_hike,strength,weight')
+  await go(page, '/')
+  await seen(page, '[data-suggestion="sleep"][data-suggestion-show="true"]', 'the suggestion of the sleep\'s card')
+  await page.locator('[data-suggestion]').scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'home-sleep-suggested')
+  await page.locator('[data-suggestion-do]').click()
+  await card.waitFor()
+  await shotHere(page, screens, size, 'home-sleep-shown')
+  fixture('home-cards', 'sleep')
+  await noLastNight(page, size, screens, { wanted, shows, card })
+  // A night that can't be opened: said here, on Home and in Settings.
+  fixture('night-spoil')
+  try {
+    await go(page, '/sleep')
+    await seen(page, '[data-sleep-unreadable="1"]', 'the night that can\'t be read')
+    await shot(page, screens, size, 'sleep-unreadable')
+    await go(page, '/settings')
+    await page.locator('[data-withings-unreadable="1"]').getByText('1 night from Withings').waitFor()
+  } finally {
+    fixture('night-spoil')
+  }
+  // His first nights: nothing is usual yet, and the chart has room. One is in two parts, one is a nap.
+  const first = (n) => new Date(Date.parse(wanted.today) - n * 864e5).toISOString().slice(0, 10)
+  await page.route('**/api/v1/sleep', async (route) => {
+    const answer = await route.fetch()
+    const found = await answer.json()
+    const day = { ...found.last.day, night: { ...found.last.day.night, parts: 2 },
+      naps: [{ start: `${wanted.last_day}T14:05:00+01:00`, end: `${wanted.last_day}T14:50:00+01:00`, asleep_s: 2400 }] }
+    await route.fulfill({ response: answer, json: { ...found, asleep_s: found.asleep_s.map((one, i) => i < 362 ? null : one ?? 25_000),
+      months: [{ month: first(0).slice(0, 7), days: 3 }], last: { day, usual: Object.fromEntries(Object.keys(found.last.usual).map((key) => [key, null])) } } })
+  })
+  await page.route('**/api/v1/sleep/month?*', async (route) => {
+    const answer = await route.fetch()
+    const found = await answer.json()
+    await route.fulfill({ response: answer, json: { ...found, days: found.days.slice(0, 3) } })
+  })
+  try {
+    await go(page, '/sleep')
+    await seen(page, '[data-no-usual]', 'that nothing is usual yet')
+    await seen(page, '[data-parts="2"]', 'the night in two parts')
+    if ((await page.locator('[data-compared]').count()) !== 0) throw new Error('compared with nothing')
+    if ((await drawn('three nights'))[0] !== 3) throw new Error('three nights are not three bars')
+    await noSidewaysScroll(page, 'the sleep page of the first nights')
+    await shot(page, screens, size, 'sleep-first-nights')
+  } finally {
+    await page.unroute('**/api/v1/sleep')
+    await page.unroute('**/api/v1/sleep/month?*')
+  }
+  // Every night stored, and none can be opened: that is said, not "no nights".
+  fixture('scale-spoil', '0')
+  try {
+    await go(page, '/sleep')
+    await seen(page, `[data-sleep-unreadable="${wanted.nights}"]`, 'that no night can be read')
+    if ((await page.locator('[data-empty], [data-last-night], [data-chart]').count()) !== 0) throw new Error('something else is said of nights that can\'t be read')
+    await shot(page, screens, size, 'sleep-unreadable-all')
+  } finally {
+    fixture('scale-spoil', '0')
+  }
+  fixture('withings', 'off')
+  notes.push(`${size}: sleep: the last night, ${month[0]} nights and their loads drawn, ${wanted.months.length} months; last night asked for once by the open page and in by itself, on Home too`)
+}
+
+/** Last night isn't there: in his morning the open page asks for it, once, and it comes in by itself; at any other time, and
+ * with Withings not connected or not allowing it, a sentence says what is so. */
+async function noLastNight(page, size, screens, { wanted, shows, card }) {
+  let away = fixture('night-away').trim().split('\n').at(-1)
+  const back = () => {
+    if (away !== null) fixture('night-back', away)
+    away = null
+  }
+  const LOOK = '/api/v1/sleep/look'
+  try {
+    for (const [state, situation] of [['ok', 'none'], ['off', 'not_connected'], ['no-sleep', 'refused']]) {
+      fixture('withings', state)
+      await go(page, '/sleep')
+      const says = page.locator('[data-sleep-says]')
+      await says.waitFor()
+      const said = await says.getAttribute('data-sleep-says')
+      // "ok" in his morning is the state the next part plays.
+      if (said !== situation && !(state === 'ok' && said === 'waiting')) throw new Error(`with Withings ${state} the page says ${said}`)
+      await shot(page, screens, size, `sleep-says-${situation}`)
+      await go(page, '/')
+      await card.waitFor()
+      if (state === 'ok') await card.scrollIntoViewIfNeeded()
+      if (state === 'ok') await shotHere(page, screens, size, 'home-sleep-none')
+    }
+    fixture('withings', 'overdue')
+    await go(page, '/sleep')
+    await seen(page, '[data-sleep-failing]', 'that nothing comes from Withings')
+    await shot(page, screens, size, 'sleep-failing')
+    // His morning, on Sleep and on Home.
+    for (const [path, key, place] of [['/sleep', 'now', '[data-sleep-says="waiting"]'], ['/', 'sleep', '[data-sleep-situation="waiting"]']]) {
+      fixture('withings', 'ok')
+      if (away === null) away = fixture('night-away').trim().split('\n').at(-1)
+      let running = false
+      let refused = true
+      let looked = 0
+      const now = () => ({ situation: 'waiting', running, look: !running, failing: false })
+      const asks = (url) => url.pathname === (path === '/' ? '/api/v1/home' : '/api/v1/sleep')
+      await page.route(asks, async (route) => {
+        const answer = await route.fetch()
+        const found = await answer.json()
+        await route.fulfill({ response: answer, json: found[key].situation === 'here' ? found : { ...found, [key]: now() } })
+      })
+      await page.route(`**${LOOK}`, async (route) => {
+        looked += 1
+        if (refused) return route.fulfill({ status: 502, contentType: 'text/html', body: '<!doctype html><title>502</title>' })
+        running = true
+        return route.fulfill({ json: now() })
+      })
+      expectedConsole = [/502/]
+      expected = [{ status: 502, path: LOOK }]
+      try {
+        // A call that doesn't get through: the page stays as it is, says nothing of it, and doesn't ask on and on.
+        const loads = documents(page)
+        await go(page, path)
+        await seen(page, place, 'that last night isn\'t here')
+        await page.waitForTimeout(1_500)
+        if (looked !== 1 || (await page.locator('[role="alert"]').count()) !== 0) throw new Error(`asked ${looked} times after a failure`)
+        if (loads.length > 1) throw new Error('a call that failed loaded the page again')
+        if (path === '/') await card.scrollIntoViewIfNeeded()
+        await (path === '/' ? shotHere : shot)(page, screens, size, path === '/' ? 'home-sleep-waiting' : 'sleep-waiting')
+        refused = false
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
+        await until(() => looked === 2, 5_000, 'the page to ask for last night when he comes back')
+        await page.locator(place).getByText(/asking Withings/i).waitFor()
+        await (path === '/' ? shotHere : shot)(page, screens, size, path === '/' ? 'home-sleep-asking' : 'sleep-asking')
+        back() // the worker has it: the page finds out by itself
+        if (path === '/') await card.locator('[data-sleep-situation="here"], [data-sleep-situation="none"]').waitFor({ timeout: 15_000 })
+        else await page.locator(`[data-last-night="${wanted.last_day}"]`).waitFor({ timeout: 15_000 })
+        if (path !== '/') await shows(wanted.last_day)
+        if (looked !== 2) throw new Error(`asked ${looked} times`)
+        if (path === '/') await shotHere(page, screens, size, 'home-sleep')
+      } finally {
+        await page.unroute(asks)
+        await page.unroute(`**${LOOK}`)
+        expected = []
+        expectedConsole = []
+      }
+    }
+  } finally {
+    back()
+  }
+}
+
 /** The Withings part of the Settings page (session 1.9). */
 async function withingsSection(page, size, screens) {
   const section = page.locator('section[data-withings]')
@@ -1641,7 +1853,7 @@ async function withingsSection(page, size, screens) {
   if (!(await page.locator('[data-withings-run]').isDisabled())) throw new Error('"Fetch now" can be pressed while a fetch runs')
   await picture('running')
   fixture('withings', 'ok') // the worker is done: the page finds out by itself
-  await page.locator('[data-withings-last]').getByText('2 new, 1 corrected. 1 measurement was left out').waitFor({ timeout: 15_000 })
+  await page.locator('[data-withings-last]').getByText('Weights: 2 new, 1 corrected. Nights: 1 new. 1 measurement was left out').waitFor({ timeout: 15_000 })
   if ((await page.locator('[data-withings-ending]').count()) !== 0) throw new Error('the news of the sign-in stayed')
   await picture('ok')
   await noSidewaysScroll(page, 'the settings with Withings')
@@ -1659,6 +1871,13 @@ async function withingsSection(page, size, screens) {
   }
   if ((await section.innerText()).includes('Connected.')) throw new Error('"Connected" next to a login that is over')
   if ((await page.locator('[data-withings-connect]').innerText()) !== 'Connect again') throw new Error('a login that is over offers no new sign-in')
+  // Only the weights allowed: said, with the way to change it, and it goes on working.
+  await open('no-sleep')
+  await seen(page, '[data-withings-no-sleep]', 'that sleep was not allowed')
+  await seen(page, '[data-withings-connect]', 'a new sign-in for it')
+  await seen(page, '[data-withings-run]:not([disabled])', '"Fetch now" all the same')
+  await picture('no-sleep')
+  await open('refused')
   // Disconnect: the weights stay unless he says so (this check only looks: the weights are the other steps').
   await page.locator('[data-withings-disconnect]').click()
   const keep = page.locator('[data-keep="yes"]')
@@ -1718,7 +1937,7 @@ async function unreadableWeights(page, size, screens, picture) {
   await page.route('**/api/v1/withings', async (route) => {
     const answer = await route.fetch()
     const found = await answer.json()
-    await route.fulfill({ response: answer, json: { ...found, has_storage_key: false, unreadable: found.scale_weights, result: 'no_storage_key' } })
+    await route.fulfill({ response: answer, json: { ...found, has_storage_key: false, unreadable: found.scale_weights, unreadable_nights: found.nights, result: 'no_storage_key' } })
   })
   try {
     await go(page, '/settings')
@@ -3996,7 +4215,7 @@ async function homeCards(page, size, screens) {
     }
     // To hide: a sport he had none of for weeks. Hidden through the suggestion, its place stays empty: nothing moves.
     idle = JSON.parse(fixture('home-idle', 'walk_hike').trim().split('\n').at(-1))
-    fixture('home-cards', 'walk_hike,swim,run,ride,strength,weight')
+    fixture('home-cards', 'walk_hike,swim,run,ride,strength,weight,sleep')
     await open()
     if ((await page.locator('[data-suggestion="walk_hike"][data-suggestion-show="false"]').count()) !== 1) throw new Error('hiding the hikes is not suggested')
     await page.locator('[data-suggestion-do]').scrollIntoViewIfNeeded()
@@ -4004,7 +4223,7 @@ async function homeCards(page, size, screens) {
     before = await places('walk_hike')
     await page.locator('[data-suggestion-do]').click()
     await seen(page, '[data-suggestion-answered="hide"]', 'the answer to "Hide it"')
-    await seen(page, '[data-home-cards="swim run ride strength weight"]', 'the cards without the hikes')
+    await seen(page, '[data-home-cards="swim run ride strength weight sleep"]', 'the cards without the hikes')
     await settle(page)
     await same(before, '"Hide it"', 'walk_hike')
     await shotHere(page, screens, size, 'home-hidden')
@@ -4026,7 +4245,7 @@ async function homeCards(page, size, screens) {
     notes.push(`${size}: home's cards: "${words}"; not now, shown, hidden and switched on with nothing else moving`)
   } finally {
     if (idle.length > 0) fixture('home-idle-over', 'walk_hike', idle.join())
-    fixture('home-cards', 'run,weight')
+    fixture('home-cards', 'run,weight,sleep')
   }
 }
 
@@ -4483,6 +4702,7 @@ async function walk(browser, base, size, screens) {
   await step('thresholds', () => thresholdsPage(page, size, screens))
   await step('threshold answers', () => thresholdAnswers(page, size, screens))
   await step('weight', () => weightPage(page, size, screens))
+  await step('sleep', () => sleepPage(page, size, screens))
   await step('withings', () => withingsSection(page, size, screens))
   for (const name of PLACEHOLDERS) {
     await step(name, async () => {
@@ -4805,6 +5025,22 @@ async function noWorkouts(browser, base, screens) {
       await page.locator('[data-empty="weight"]').waitFor()
       if ((await page.locator('[data-chart]').count()) !== 0) throw new Error('a chart without a weight')
       await shot(page, screens, size, 'weight-empty')
+      // No night at all: each reason has its sentence, and nothing is drawn.
+      const nights = { not_connected: 'Connect it in the settings.', first: 'have not been fetched', never: 'has no nights of a sleep mat', refused: 'that permission was left out' }
+      for (const [situation, words] of Object.entries(nights)) {
+        await page.route('**/api/v1/sleep', async (route) => {
+          const answer = await route.fetch()
+          const found = await answer.json()
+          if (situation === 'not_connected' && found.now.situation !== situation) throw new Error(`not connected, and the server says ${found.now.situation}`)
+          await route.fulfill({ response: answer, json: { ...found, now: { ...found.now, situation } } })
+        })
+        await go(page, '/sleep')
+        await page.locator('[data-empty="sleep"]').getByText(words).waitFor()
+        if ((await page.locator('[data-chart], [data-month], [data-ranges]').count()) !== 0) throw new Error('a chart or a list without a night')
+        await noSidewaysScroll(page, `the sleep page, ${situation}`)
+        await shot(page, screens, size, `sleep-empty-${situation}`)
+        await page.unroute('**/api/v1/sleep')
+      }
     } catch (error) {
       fail(where, error.message.split('\n')[0])
     }

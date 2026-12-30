@@ -1,5 +1,5 @@
 // The Withings part of the Settings page (session 1.9): connect, how the last fetch went, "Fetch now", disconnect (and
-// whether the scale's weights stay). Connecting leaves the app: he signs in at Withings and comes back to
+// whether the weights and nights stay). Connecting leaves the app: he signs in at Withings and comes back to
 // `/settings?withings=<word>`, which is said here once and taken out of the address. The words are in withingsText.ts.
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
@@ -12,7 +12,7 @@ import { Subheading } from '../catalyst/heading'
 import { Radio, RadioField, RadioGroup } from '../catalyst/radio'
 import { Text, TextLink } from '../catalyst/text'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
-import { ENDINGS, REFUSED, TOLD, endingOf, lastText, many, momentText, mustReconnect, resultText, unreadableText } from './withingsText'
+import { ENDINGS, REFUSED, TOLD, endingOf, lastText, momentText, mustReconnect, resultText, stored, unreadableText } from './withingsText'
 
 const NOTICE = 'mt-4 rounded-lg px-4 py-3 text-sm/6 ring-1'
 const PLAIN = `${NOTICE} bg-zinc-50 text-zinc-700 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10`
@@ -36,22 +36,21 @@ function useEnding(): string | null {
 function Disconnect({ found, onClose, onTold }: { found: Withings; onClose: () => void; onTold: (told: string | null) => void }) {
   const change = useLinkChange()
   const [keep, setKeep] = useState(true)
-  const stored = found.scale_weights
-  const weights = many(stored, 'weight', 'weights')
+  const what = stored(found.scale_weights, found.nights)
   return (
     <Alert open onClose={onClose}>
-      <AlertTitle>{found.connected ? 'Disconnect Withings?' : `Delete the ${weights} of your scale?`}</AlertTitle>
+      <AlertTitle>{found.connected ? 'Disconnect Withings?' : `Delete ${what ?? 'what is stored'} from Withings?`}</AlertTitle>
       <AlertDescription>
         {found.connected
           ? 'The app forgets the login, fetches nothing more, and asks Withings to take the permission back. What you typed in yourself stays.'
           : 'What you typed in yourself stays. If you connect Withings again, they are fetched again.'}
       </AlertDescription>
-      {found.connected && stored > 0 && (
+      {found.connected && what !== null && (
         <AlertBody>
           <RadioGroup value={keep ? 'keep' : 'delete'} onChange={(value: string) => setKeep(value !== 'delete')}
-            aria-label="The weights of your scale">
-            <RadioField><Radio value="keep" data-keep="yes" /><Label>Keep the {weights} of your scale</Label></RadioField>
-            <RadioField><Radio value="delete" data-keep="no" /><Label>Delete them from the app</Label></RadioField>
+            aria-label="What came from Withings">
+            <RadioField><Radio value="keep" data-keep="yes" /><Label>Keep what came from Withings: {what}</Label></RadioField>
+            <RadioField><Radio value="delete" data-keep="no" /><Label>Delete it from the app</Label></RadioField>
           </RadioGroup>
         </AlertBody>
       )}
@@ -82,7 +81,9 @@ export function WithingsSection() {
   const trouble = found === undefined || !found.connected ? null : resultText(found.result)
   const reconnect = found !== undefined && mustReconnect(found)
   const unread = found === undefined ? null : unreadableText(found)
-  const canSignIn = found !== undefined && found.has_key && found.has_storage_key && (!found.connected || reconnect)
+  const noSleep = found?.connected === true && found.sleep_refused && !reconnect
+  const canSignIn = found !== undefined && found.has_key && found.has_storage_key && (!found.connected || reconnect || noSleep)
+  const kept = found === undefined || found.connected ? null : stored(found.scale_weights, found.nights)
   // How the sign-in ended: once it is known whether there is a connection. Connected, and the first fetch is over:
   // no longer news. After a disconnect, that is the news.
   const after = told !== null && found?.connected === false && Object.hasOwn(TOLD, told) ? TOLD[told] : null
@@ -92,15 +93,16 @@ export function WithingsSection() {
   const leaving = connect.isPending || connect.isSuccess
   const signIn = (
     <Button disabled={leaving} onClick={() => connect.mutate()} data-withings-connect="">
-      {leaving ? 'Going to Withings…' : reconnect ? 'Connect again' : 'Connect Withings'}
+      {leaving ? 'Going to Withings…' : reconnect || noSleep ? 'Connect again' : 'Connect Withings'}
     </Button>
   )
   return (
     <section id="withings" className="mt-12 max-w-md" data-withings={found === undefined ? 'loading' : found.connected ? 'connected' : 'off'}>
-      <Subheading>Weight from Withings</Subheading>
+      <Subheading>Weight and sleep from Withings</Subheading>
       <Text className="mt-2">
-        The app fetches the weights of your Withings scale twice a day, and nothing else: no heart rate, no body fat,
-        no sleep. They are on the page <TextLink href="/weight">Weight</TextLink>.
+        The app fetches the weights of your Withings scale and the nights of your sleep mat twice a day, and nothing else
+        of Withings. They are on the pages <TextLink href="/weight">Weight</TextLink> and <TextLink href="/sleep">Sleep</TextLink>.
+        Opening Sleep or Home in the morning asks for last night.
       </Text>
       {after !== null && <p role="status" className={after.good ? PLAIN : AMBER} data-withings-told={told ?? ''}>{after.text}</p>}
       {news !== null && <p role="status" className={news.good ? PLAIN : AMBER} data-withings-ending={ending ?? ''}>{news.text}</p>}
@@ -130,16 +132,21 @@ export function WithingsSection() {
           {!found.has_storage_key && (
             <p role="status" className={AMBER} data-withings-no-storage-key="">
               What comes from Withings is stored encrypted, and the server’s encryption key is missing. Until it is there, the
-              app fetches nothing and can’t show the weights of your scale. On the NAS, ops/bootstrap.sh makes one; then
+              app fetches nothing and can’t show the weights and nights it has. On the NAS, ops/bootstrap.sh makes one; then
               connect Withings again. What you typed in yourself is not affected.
             </p>
           )}
-          {unread !== null && <p role="status" className={AMBER} data-withings-unreadable={found.unreadable}>{unread}</p>}
+          {unread !== null && <p role="status" className={AMBER} data-withings-unreadable={found.unreadable + found.unreadable_nights}>{unread}</p>}
+          {noSleep && (
+            <p role="status" className={AMBER} data-withings-no-sleep="">
+              Withings doesn’t let the app read your sleep: the permission for your activity was left out when you signed in. Your weights
+              still come. Connect again and leave it on, and your nights come too.
+            </p>
+          )}
           {canSignIn && (
             <Text className="mt-4" data-withings-asks="">
               Withings will ask you for two permissions: your measurements, which the weights are part of, and your
-              activity, which sleep is part of. The app doesn’t read sleep yet: it asks now so that you won’t have to
-              sign in again when it does. Without the second one, your weights still come.
+              activity, which sleep is part of. Without the second one your weights still come, and your nights don’t.
             </Text>
           )}
           <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -151,9 +158,9 @@ export function WithingsSection() {
             )}
             {found.connected && <Button outline onClick={() => setAsking(true)} data-withings-disconnect="">Disconnect</Button>}
           </div>
-          {!found.connected && found.scale_weights > 0 && (
-            <div className="mt-6" data-withings-kept={found.scale_weights}>
-              <Text>{many(found.scale_weights, 'weight', 'weights')} of your scale {found.scale_weights === 1 ? 'is' : 'are'} still in the app.</Text>
+          {kept !== null && (
+            <div className="mt-6" data-withings-kept={found.scale_weights + found.nights}>
+              <Text>{kept} from Withings {found.scale_weights + found.nights === 1 ? 'is' : 'are'} still in the app.</Text>
               {/* A quiet link, not a button: nobody comes here for it, and it deletes a lot. It still asks first. */}
               <button type="button" onClick={() => setAsking(true)} data-withings-disconnect=""
                 className="mt-1 rounded text-sm/6 text-zinc-500 underline decoration-zinc-500/40 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:text-zinc-400 dark:hover:text-white">

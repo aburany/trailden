@@ -42,7 +42,7 @@ from trailden_connectors.form import FormTransport, post_form
 from trailden_connectors.withings import Tokens, WithingsClient, WithingsError, authorize_url
 from trailden_connectors.withings_login import LoginFile
 from trailden_web.core.models import Athlete
-from trailden_web.training import sealing, weight
+from trailden_web.training import sealing, sleep, weight
 from trailden_web.training.codes import (
     WITHINGS_COUNTS,
     WITHINGS_RESULTS,
@@ -50,7 +50,7 @@ from trailden_web.training.codes import (
     WeightSource,
     withings_failure,
 )
-from trailden_web.training.models import BodyMeasurement, ScaleWeight, WithingsLink
+from trailden_web.training.models import BodyMeasurement, MatNight, ScaleWeight, WithingsLink
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -60,10 +60,17 @@ CLIENT_ID, CLIENT_SECRET = "WITHINGS_CLIENT_ID", "WITHINGS_CLIENT_SECRET"
 
 STATE_LIVES = timedelta(minutes=10)
 ASK_AGAIN = timedelta(minutes=5)
+LOOK_AGAIN = timedelta(minutes=30)
 RUN_AT_MOST = timedelta(minutes=5)
+GO_ON = timedelta(minutes=10)  # a fetch that ended before it was through
 FAILING_AFTER = timedelta(days=1)
 # Further away than any wait we ever write (Withings' own: a week at most): a clock that was wrong once.
 TOO_FAR = timedelta(days=8)
+
+
+# Nothing is known of what was read of the nights: they are read again from the beginning.
+NO_NIGHTS_READ: dict[str, None] = dict.fromkeys(
+    ("nights_until", "nights_whole_at", "nights_back_to", "nights_refused_at"))
 
 
 class Refusal(StrEnum):
@@ -201,14 +208,17 @@ def finish(athlete: Athlete, answer: Mapping[str, str], now: datetime) -> Ending
     try:
         with transaction.atomic():
             row = _row(athlete)
+            sleep.forget_other_nights(athlete.pk)
             # No account on record and weights all the same: v0.7.0 forgot it, and can't delete sealed ones.
             if row.account != account and (
-                    ScaleWeight.objects.of(athlete).exists() or _clear_rows(athlete).exists()):
+                    ScaleWeight.objects.of(athlete).exists() or _clear_rows(athlete).exists()
+                    or MatNight.objects.of(athlete).exists()):
                 return Ending.OTHER_ACCOUNT
             WithingsLink.objects.of(athlete).filter(pk=row.pk).update(
                 mark=mark, account=account, connected_at=now, changes_until=None, whole_at=None,
                 asked_at=now, started_at=None, next_at=now, hold_until=None, refusals=0, outages=0,
-                last_run_at=None, last_ok_at=None, failing_since=None, result="", counts={})
+                last_run_at=None, last_ok_at=None, failing_since=None, result="", counts={},
+                nights_account=account, **NO_NIGHTS_READ)
             _queue(athlete.pk)
             # Last, so that anything failing before it leaves the old connection as it was. If the commit
             # after it fails, the file's mark matches no row: he connects again.
@@ -225,8 +235,9 @@ def _clear_rows(athlete: Athlete) -> models.QuerySet[BodyMeasurement]:
 
 
 def disconnect(athlete: Athlete, *, keep_weights: bool) -> Told:
-    """Forget the login; the scale's weights go with it unless he keeps them. What he typed in stays. A fetch
-    that is running stores nothing more. Then tell Withings, which can't change any of that any more."""
+    """Forget the login; the scale's weights and the mat's nights go with it unless he keeps them. What he
+    typed in stays. A fetch that is running stores nothing more. Then tell Withings, which can't change any of
+    that any more."""
     with transaction.atomic():
         row = _row(athlete)
         connected = bool(row.mark)
@@ -234,12 +245,14 @@ def disconnect(athlete: Athlete, *, keep_weights: bool) -> Told:
         if not keep_weights:
             ScaleWeight.objects.of(athlete).delete()
             _clear_rows(athlete).delete()
-        # Another account may be connected next only when none of this one's weights are left.
+            MatNight.objects.of(athlete).delete()
+        # Another account may be connected next only when nothing of this one's is left.
         account = row.account if keep_weights else ""
         WithingsLink.objects.of(athlete).filter(pk=row.pk).update(
             mark="", account=account, connected_at=None, state_hash="", state_until=None, changes_until=None,
             whole_at=None, asked_at=None, started_at=None, next_at=None, hold_until=None, refusals=0,
-            outages=0, last_run_at=None, last_ok_at=None, failing_since=None, result="", counts={})
+            outages=0, last_run_at=None, last_ok_at=None, failing_since=None, result="", counts={},
+            nights_account=account, **NO_NIGHTS_READ)
         try:
             login_file(athlete.pk).forget()
         except OSError as error:
@@ -300,6 +313,42 @@ def is_running(row: WithingsLink, now: datetime) -> bool:
     return row.started_at is not None and timedelta(0) <= now - row.started_at < RUN_AT_MOST
 
 
+def is_coming(row: WithingsLink, now: datetime) -> bool:
+    """A fetch runs, or was asked for and will start in a moment."""
+    last_run = _past(row.last_run_at, now)
+    waits = row.asked_at is not None and (last_run is None or last_run < row.asked_at) \
+        and timedelta(0) <= now - row.asked_at < RUN_AT_MOST
+    return is_running(row, now) or waits
+
+
+def since_connected(row: WithingsLink, moment: datetime | None, now: datetime) -> datetime | None:
+    """A moment of this connection. An older one was left by v0.7.2, which connects again without a word
+    about the nights; one of the future was written by a wrong clock."""
+    if moment is None or row.connected_at is None:
+        return None
+    return moment if row.connected_at <= moment <= now else None
+
+
+def may_look(row: WithingsLink, now: datetime) -> bool:
+    """Whether the open page may have the worker fetch now, without him pressing anything: not while Withings
+    or a failure says to wait, and not within half an hour of the last time."""
+    if is_coming(row, now) or (row.hold_until is not None and now < row.hold_until <= now + TOO_FAR):
+        return False
+    return all(moment is None or not timedelta(0) <= now - moment < LOOK_AGAIN
+               for moment in (row.asked_at, row.last_run_at))
+
+
+def look(athlete: Athlete, now: datetime) -> None:
+    """The open page asks: last night isn't here yet. Nothing happens when it may not (``may_look``)."""
+    with transaction.atomic():
+        row = WithingsLink.objects.of(athlete).select_for_update().first()
+        if row is None or not row.mark or not may_look(row, now):
+            return
+        row.asked_at, row.next_at = now, now
+        row.save(update_fields=["asked_at", "next_at"])
+        _queue(athlete.pk)
+
+
 def ask(athlete: Athlete, now: datetime) -> None:
     """"Fetch now". After "too many requests" he waits like the worker; after any other failure he may try
     (he may just have put it right)."""
@@ -333,12 +382,17 @@ class LinkState:
     counts: dict[str, int] = field(default_factory=dict)
     scale_weights: int = 0  # how many are stored, for the question when he disconnects
     unreadable: int = 0  # how many of them can't be opened
+    nights: int = 0  # the same two of the mat's (naps too)
+    unreadable_nights: int = 0
+    sleep_refused: bool = False  # Withings gives this connection the weights only
     has_storage_key: bool = True  # the server's encryption key is there
 
 
-class _OfTheWeights(TypedDict):
+class _Stored(TypedDict):
     scale_weights: int
     unreadable: int
+    nights: int
+    unreadable_nights: int
     has_storage_key: bool
 
 
@@ -353,7 +407,7 @@ def _past(moment: datetime | None, now: datetime) -> datetime | None:
     return moment if moment is not None and moment <= now else None
 
 
-def _fails(row: WithingsLink, now: datetime) -> bool:
+def fails(row: WithingsLink, now: datetime) -> bool:
     """For a connection. A fetch says how it went, but a job that fails before its fetch says nothing (and
     ``lost_jobs`` clears its failed jobs): so a fetch that is overdue for a day counts as a failure too."""
     if row.failing_since is not None and now - row.failing_since >= FAILING_AFTER:
@@ -367,28 +421,28 @@ def _fails(row: WithingsLink, now: datetime) -> bool:
 def failing(athlete_id: int, now: datetime) -> bool:
     """He is connected, and no fetch has gone well for a day or more, or one is overdue for that long. One
     query."""
-    row = WithingsLink.objects.of(athlete_id).exclude(mark="").first()
-    return row is not None and _fails(row, now)
+    row = WithingsLink.objects.of(athlete_id).first()
+    return row is not None and bool(row.mark) and fails(row, now)
 
 
 def state_of(athlete: Athlete, now: datetime) -> LinkState:
-    """Three queries."""
+    """Four queries."""
     row = WithingsLink.objects.of(athlete).first()
     stored, unreadable = weight.of_the_scale(athlete.pk)
-    weights: _OfTheWeights = {"scale_weights": stored + _clear_rows(athlete).count(),
-                              "unreadable": unreadable,
-                              "has_storage_key": sealing.sealer() is not None}
+    of_the_mat = sleep.of_the_mat(athlete.pk)
+    held: _Stored = {"scale_weights": stored + _clear_rows(athlete).count(), "unreadable": unreadable,
+                     "nights": of_the_mat.stored, "unreadable_nights": of_the_mat.unreadable,
+                     "has_storage_key": sealing.sealer() is not None}
     if row is None or not row.mark:
-        return LinkState(has_key=has_key(), connected=False, **weights)
-    last_run, last_ok = _past(row.last_run_at, now), _past(row.last_ok_at, now)
-    waits = row.asked_at is not None and (last_run is None or last_run < row.asked_at) \
-        and timedelta(0) <= now - row.asked_at < RUN_AT_MOST
+        return LinkState(has_key=has_key(), connected=False, **held)
     return LinkState(
-        has_key=has_key(), connected=True, running=is_running(row, now) or waits,
-        connected_at=row.connected_at, last_run_at=last_run, last_ok_at=last_ok,
+        has_key=has_key(), connected=True, running=is_coming(row, now),
+        connected_at=row.connected_at, last_run_at=_past(row.last_run_at, now),
+        last_ok_at=_past(row.last_ok_at, now),
+        sleep_refused=since_connected(row, row.nights_refused_at, now) is not None,
         hold_until=row.hold_until,
         result=row.result if row.result in WITHINGS_RESULTS else "", counts=known_counts(row.counts),
-        **weights)
+        **held)
 
 
 @dataclass(frozen=True)
@@ -406,8 +460,8 @@ def status(now: datetime) -> LinkReading:
     rows = list(WithingsLink.objects.exclude(mark="").order_by("pk"))
     if not rows:
         return LinkReading(connected=0)
-    row = min(rows, key=lambda one: (not _fails(one, now), one.failing_since or now))
+    row = min(rows, key=lambda one: (not fails(one, now), one.failing_since or now))
     # A fetch that goes on is on record as cut off until it ends.
     result = WITHINGS_RUNNING if is_running(row, now) else row.result
     return LinkReading(connected=len(rows), last_run_at=_past(row.last_run_at, now),
-                       result=result if result in WITHINGS_RESULTS else "", failing=_fails(row, now))
+                       result=result if result in WITHINGS_RESULTS else "", failing=fails(row, now))

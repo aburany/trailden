@@ -45,6 +45,7 @@ from trailden_web.api.schemas_home import (
     HomeWeek,
     HomeWeightCard,
 )
+from trailden_web.api.sleep import last_of, now_of
 from trailden_web.api.weight import change_of
 from trailden_web.api.workout import unit_of
 from trailden_web.api.workouts import workout_of
@@ -84,7 +85,7 @@ def home(request: HttpRequest) -> Home:
         cards=_cards(found.cards),
         progress=[HomeProgress(sport=known, words=words) for known, words in better],
         records_to_check=found.records_to_check, sync_failing=found.sync_failing,
-        withings_failing=found.withings_failing,
+        withings_failing=found.withings_failing, sleep=now_of(found.sleep),
         pending=found.pending, outdated=found.outdated)
 
 
@@ -129,11 +130,14 @@ def _cards(found: home_cards.Cards) -> HomeCards:
     cards = []
     for one in found.cards:
         if isinstance(one, home_cards.WeightCard):
-            cards.append(HomeCard(key=HomeCardKey.WEIGHT, sport=None, weight=HomeWeightCard(
+            cards.append(HomeCard(key=HomeCardKey.WEIGHT, sport=None, sleep=None, weight=HomeWeightCard(
                 day=one.day, kilograms=one.kilograms, four_weeks=change_of(one.four_weeks),
                 twelve_weeks=change_of(one.twelve_weeks))))
+        elif isinstance(one, home_cards.SleepCard):
+            cards.append(HomeCard(key=HomeCardKey.SLEEP, sport=None, weight=None,
+                                  sleep=last_of(one.of.night, one.of.usual)))
         else:
-            cards.append(HomeCard(key=HomeCardKey(one.sport), weight=None, sport=HomeSportCard(
+            cards.append(HomeCard(key=HomeCardKey(one.sport), weight=None, sleep=None, sport=HomeSportCard(
                 sport=Sport(one.sport), measure=HomeMeasure(one.measure),
                 weeks=[HomeCardWeek(start=start, workouts=w.workouts, pending=w.pending,
                                     distance_m=w.distance_m, moving_s=w.moving_s) for start, w in one.weeks],

@@ -241,14 +241,16 @@ def garmin_sync_now(context: JobContext, athlete_id: int) -> None:
 @app.periodic(cron="*/5 * * * *")
 @app.task(name=WITHINGS_LOOK_TASK, queueing_lock=WITHINGS_LOOK_TASK, pass_context=True)
 def withings_look(context: JobContext, timestamp: int) -> None:
-    """Every five minutes: fetch the weights of every connection that is due (``withings_sync``). Before
-    that, delete a login's file that belongs to none, and seal what an older release left in the clear."""
-    from trailden_web.training import sealing, withings_sync  # the client is loaded when it is used
+    """Every five minutes: fetch the weights and nights of every connection that is due (``withings_sync``).
+    Before that, delete a login's file or nights that belong to none, and seal what an older release left in
+    the clear."""
+    from trailden_web.training import sealing, sleep, withings_sync  # the client is loaded when it is used
 
     failed = False
     for tidy, trouble in ((withings_state.forget_strays, "a login without a connection stays"),
                           (withings_state.seal_logins, "a login stays in the clear"),
-                          (sealing.move_all_clear, "weights stay in the clear")):
+                          (sealing.move_all_clear, "weights stay in the clear"),
+                          (sleep.forget_strays, "nights of an account that is gone stay")):
         try:
             tidy()
         except Exception as exc:  # noqa: BLE001 (class name only)

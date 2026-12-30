@@ -241,4 +241,4 @@ def test_the_settings_part_asks_the_database_a_fixed_number_of_times(
     connect(api, world, client, signed_in)
     with CaptureQueriesContext(connection) as queries:
         body(api.get("withings"))
-    assert sum("training_" in one["sql"] for one in queries.captured_queries) == 4
+    assert sum("training_" in one["sql"] for one in queries.captured_queries) == 5

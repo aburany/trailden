@@ -22,14 +22,15 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
+from zoneinfo import ZoneInfo
 
 from trailden_connectors.form import FormReply, post_form
-from trailden_connectors.withings import BASE_URL, MEASURE_PATH, NONCE_PATH, TOKEN_PATH
+from trailden_connectors.withings import BASE_URL, MEASURE_PATH, NONCE_PATH, SLEEP_PATH, TOKEN_PATH
 
 CLIENT_ID = "CLIENTMARKER0123456789"
 CLIENT_SECRET = "SECRETMARKER0123456789"
@@ -37,7 +38,10 @@ PERSON = 77001122
 RETURN = "https://trailden.wolfsden.zone/withings/return"
 # Planted in what the server says or is told: none may reach a log, a page's error, a report or the database.
 MARKERS = (CLIENT_ID, CLIENT_SECRET, "TOKENMARKER", "CODEMARKER", "BODYMARKER", "DEVICEMARKER", str(PERSON))
-KINDS = {NONCE_PATH: "nonce", TOKEN_PATH: "token", MEASURE_PATH: "list"}
+KINDS = {NONCE_PATH: "nonce", TOKEN_PATH: "token", MEASURE_PATH: "list", SLEEP_PATH: "nights"}
+# What stands under one of the two dates of the nights' list, "a single call can span up to 7 days", read four
+# ways: it is not enforced, a longer question is refused, or its answer is cut to the first or last 7 days.
+NO_LIMIT, REFUSES, FIRST_WEEK, LAST_WEEK = "no limit", "refuses", "first week", "last week"
 
 
 @dataclass
@@ -57,6 +61,36 @@ class Group:
                 "created": int(self.at.timestamp()), "modified": int(self.changed.timestamp()), "category": 1,
                 "deviceid": self.device, "hash_deviceid": self.device, "comment": "BODYMARKER",
                 "measures": [{"value": round(self.kilograms * 1000), "type": 1, "unit": -3}], **self.more}
+
+
+@dataclass
+class Bed:
+    """One time in bed as the server has it."""
+
+    number: int
+    start: datetime
+    end: datetime
+    changed: datetime
+    data: dict[str, Any]
+    model: int = 32
+    model_id: int = 63
+    zone: str = "Europe/Budapest"
+    more: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def date(self) -> str:
+        return self.end.astimezone(ZoneInfo(self.zone)).date().isoformat()
+
+    def entry(self, asked: str) -> dict[str, Any]:
+        """As the reference shows one. ``data`` holds the fields asked for, and one nobody asked for."""
+        names = asked.split(",")
+        return {"id": self.number, "timezone": self.zone, "model": self.model, "model_id": self.model_id,
+                "startdate": int(self.start.timestamp()), "enddate": int(self.end.timestamp()),
+                "date": self.date, "created": int(self.end.timestamp()),
+                "modified": int(self.changed.timestamp()), "hash_deviceid": "DEVICEMARKER-2",
+                "completed": True,
+                "data": {**{name: value for name, value in self.data.items() if name in names},
+                         "sleep_score": 81}, **self.more}
 
 
 @dataclass
@@ -90,6 +124,8 @@ class FakeWithings:
 
     def reset(self) -> None:
         self.groups: dict[int, Group] = {}
+        self.beds: dict[int, Bed] = {}
+        self.week_rule = NO_LIMIT
         self.asked: list[tuple[str, dict[str, str]]] = []
         self.plan: dict[str, list[Answer | None]] = defaultdict(list)
         self.always: dict[str, Answer] = {}
@@ -115,6 +151,20 @@ class FakeWithings:
             setattr(self.groups[number], name, value)
         self.groups[number].changed = self.now
 
+    def sleep(self, number: int, start: datetime, end: datetime, **more: Any) -> None:
+        """A night, or a nap: nine tenths of the time asleep, unless ``data`` says otherwise."""
+        asleep = int((end - start).total_seconds() * 0.9)
+        data = {"total_timeinbed": int((end - start).total_seconds()), "total_sleep_time": asleep,
+                "lightsleepduration": asleep // 2, "deepsleepduration": asleep // 4,
+                "remsleepduration": asleep - asleep // 2 - asleep // 4, "wakeupduration": 1800,
+                "wakeupcount": 2, "sleep_latency": 600, "hr_average": 51, "hr_min": 44, "rr_average": 14,
+                "snoring": 300, "rmssd_start_avg": 41, "rmssd_end_avg": 55, **more.pop("data", {})}
+        self.beds[number] = Bed(number, start, end, self.now, data, **more)
+
+    def correct_night(self, number: int, **data: Any) -> None:
+        self.beds[number].data.update(data)
+        self.beds[number].changed = self.now
+
     def new_code(self) -> str:
         self.number += 1
         code = f"CODEMARKER{self.number}"
@@ -126,6 +176,9 @@ class FakeWithings:
 
     def lists(self) -> list[dict[str, str]]:
         return [form for kind, form in self.asked if kind == "list"]
+
+    def night_lists(self) -> list[dict[str, str]]:
+        return [form for kind, form in self.asked if kind == "nights"]
 
     def transport(self, url: str, form: Mapping[str, str], headers: Mapping[str, str], *, stage: str,
                   max_bytes: int, timeout: float, whole: float) -> FormReply:
@@ -151,6 +204,8 @@ class FakeWithings:
             said = self._token(form)
         elif kind == "list":
             said = self._list(form, authorization.removeprefix("Bearer "))
+        elif kind == "nights":
+            said = self._nights(form, authorization.removeprefix("Bearer "))
         if isinstance(said, int):
             return Answer(body=json.dumps({"status": said, "body": {}, "error": "BODYMARKER"}).encode())
         return Answer(body=json.dumps({"status": 0, "body": said}).encode())
@@ -202,12 +257,42 @@ class FakeWithings:
         return {"userid": self.person, "access_token": access, "refresh_token": refresh,
                 "scope": self.scope, "expires_in": 10800, "token_type": "Bearer", "csrf_token": "BODYMARKER"}
 
-    def _list(self, form: dict[str, str], access: str) -> dict[str, Any] | int:
+    def _let_in(self, access: str) -> bool:
         login = self.logins.get(access)
         if login is None or self.now > login.ends:
-            return 401
+            return False
         if login.kills is not None:
             self.refreshes.pop(login.kills, None)
+        return True
+
+    def _nights(self, form: dict[str, str], access: str) -> dict[str, Any] | int:
+        if not self._let_in(access):
+            return 401
+        if "user.activity" not in self.scope:
+            return 277
+        assert form["action"] == "getsummary"
+        assert ("lastupdate" in form) != ("startdateymd" in form and "enddateymd" in form)
+        found = sorted(self.beds.values(), key=lambda one: one.start)
+        if "lastupdate" in form:
+            found = [one for one in found if one.changed.timestamp() >= int(form["lastupdate"])]
+        else:
+            first, last = (date.fromisoformat(form[name]) for name in ("startdateymd", "enddateymd"))
+            if (last - first).days > 7 and self.week_rule == REFUSES:
+                return 503
+            if self.week_rule == FIRST_WEEK:
+                last = min(last, first + timedelta(days=7))
+            if self.week_rule == LAST_WEEK:
+                first = max(first, last - timedelta(days=7))
+            found = [one for one in found if first.isoformat() <= one.date <= last.isoformat()]
+        offset = int(form.get("offset", "0"))
+        page = found[offset:offset + self.page_size]
+        rest = offset + len(page) < len(found)
+        return {"series": [one.entry(form["data_fields"]) for one in page], "more": rest,
+                "offset": offset + len(page) if rest else 0}
+
+    def _list(self, form: dict[str, str], access: str) -> dict[str, Any] | int:
+        if not self._let_in(access):
+            return 401
         assert (form["action"], form["meastypes"], form["category"]) == ("getmeas", "1", "1")
         time.sleep(self.list_takes)
         found = sorted(self.groups.values(), key=lambda one: one.at, reverse=True)

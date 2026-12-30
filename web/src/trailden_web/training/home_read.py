@@ -58,11 +58,13 @@ from trailden_web.training import (
     progress_read,
     records,
     records_read,
+    sleep_page,
     withings_state,
 )
 from trailden_web.training.activities_read import Workout
 from trailden_web.training.calendar_read import WeekTotals
 from trailden_web.training.fitness_read import FitnessChart
+from trailden_web.training.models import WithingsLink
 from trailden_web.training.records_read import ReachedStep, SetRecord, StreaksNow
 
 WEEK = timedelta(days=7)
@@ -136,7 +138,8 @@ class Home:
     records_to_check: int  # the workouts the records page lists under "Check these records"
     sync_failing: bool  # the Garmin sync is on and has failed for more than a day
     withings_failing: bool  # Withings is connected and its fetches have failed for more than a day,
-    # or some of the scale's weights can't be opened
+    # or some of the scale's weights or the mat's nights can't be opened
+    sleep: sleep_page.Now  # is last night there, and should the open page ask for it
     milestones: tuple[ReachedStep, ...]  # reached since ``records_since``: at most ``MILESTONES``
     streaks: StreaksNow
     squares: tuple[Day, ...]  # whole weeks, Monday to Sunday, oldest first; days after today included
@@ -172,16 +175,19 @@ def home(athlete: Athlete | int, *, now: datetime) -> Home:
     athlete_id = athlete if isinstance(athlete, int) else athlete.pk
     pending = chart.pending or streaks.freshness.pending
     sync_failing = garmin_sync_state.failing(athlete_id, now)
-    withings_failing = withings_state.failing(athlete_id, now)
+    link = WithingsLink.objects.of(athlete_id).first()
+    withings_failing = link is not None and bool(link.mark) and withings_state.fails(link, now)
+    slept = sleep_page.for_home(athlete_id, link, home=zone, now=now)
     cards = home_cards.read(athlete_id, now=now, home=zone, recent=recent,
                             sure_of_sports=not (pending or sync_failing),
-                            sure_of_weight=not withings_failing)
+                            sure_of_withings=not withings_failing, slept=slept)
     return Home(
         today=today, week=_week(by_week, this, today, activities_read.first_day(athlete, home=zone)),
         fitness=chart, latest=latest, records_since=since, records=listed, records_more=more,
         progress=progress_read.home_lines(athlete, now=now), records_to_check=len(check.suspects),
         sync_failing=sync_failing,
-        withings_failing=withings_failing or cards.unreadable_weights > 0,
+        withings_failing=withings_failing or cards.unreadable_weights > 0 or slept.unreadable > 0,
+        sleep=slept.now,
         milestones=_milestones(records_read.milestones_since(athlete, since, items=counted, home=zone)),
         streaks=streaks, squares=_squares(by_week, this),
         cards=cards,

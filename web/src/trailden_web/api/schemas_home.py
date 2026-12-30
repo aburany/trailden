@@ -17,6 +17,7 @@ from trailden_web.api.schemas import (
     StreakDays,
     Workout,
 )
+from trailden_web.api.sleep import SleepLast, SleepNow
 from trailden_web.api.weight import WeightChange
 
 
@@ -106,6 +107,7 @@ class HomeCardKey(StrEnum):
     MULTISPORT = "multisport"
     STRENGTH = "strength"
     WEIGHT = "weight"
+    SLEEP = "sleep"
 
 
 class HomeMeasure(StrEnum):
@@ -148,11 +150,12 @@ class HomeWeightCard(Schema):
 
 
 class HomeCard(Schema):
-    """One of the two is there: ``weight`` for the key "weight", ``sport`` for every other one."""
+    """One of the three is there: ``weight`` and ``sleep`` for those keys, ``sport`` for every other one."""
 
     key: HomeCardKey
     sport: HomeSportCard | None
     weight: HomeWeightCard | None
+    sleep: SleepLast | None  # the last night there is, as on the page Sleep
 
 
 class HomeCardChoice(Schema):
@@ -165,7 +168,7 @@ class HomeCardChoice(Schema):
 class HomeSuggestion(Schema):
     key: HomeCardKey
     show: bool  # to show this card; False: to hide it
-    count: int  # to show: how many of ``of_weeks`` weeks have a workout, or the days with a weight in them
+    count: int  # to show: how many of ``of_weeks`` weeks have a workout, or the days with a weight or a night
     of_weeks: int
 
 
@@ -210,8 +213,11 @@ class Home(Schema):
     progress: list[HomeProgress]  # the sports that have a word now, the most trained first; mostly none
     records_to_check: int  # workouts under "Check these records" on the records page
     sync_failing: bool  # the Garmin sync has failed for more than a day (Settings says why)
-    # The fetches from Withings have failed for more than a day, or some of its weights can't be read
-    # (Settings says why).
+    # Whether last night is there, as on the page Sleep. With ``look``, the open page sends ``POST
+    # sleep/look``.
+    sleep: SleepNow
+    # The fetches from Withings have failed for more than a day, or some of its weights or nights can't be
+    # read (Settings says why).
     withings_failing: bool
     pending: bool  # something that will change these numbers waits for the worker
     outdated: bool  # rows of other settings or another engine version: the next update works them out again

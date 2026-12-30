@@ -87,8 +87,11 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``weight-facts EMAIL`` (session 1.9): what the page "Weight" must show, as JSON: today, the last weight and its
   day, the days typed in, the days and the pieces of the line in all, and the two changes (made-up values).
   ``weight-gone EMAIL``: the weights typed in for today taken away (a step that failed may have left one).
-- ``scale-spoil EMAIL COUNT``: the first weights of the scale (0: all of them) can't be opened any more, as if their
-  stored bytes or the server's key had changed; the same call again puts them right.
+- ``scale-spoil EMAIL COUNT``: the first weights of the scale (0: all of them, and all nights) can't be opened any more,
+  as if their stored bytes or the server's key had changed; the same call again puts them right. ``night-spoil EMAIL``:
+  the same with the oldest night.
+- ``sleep-facts EMAIL``: what the page "Sleep" must show, as JSON: the last night, the bars of the chart, the months.
+  ``night-away EMAIL``: the last night taken out (printed as it is stored), ``night-back EMAIL ROWS``: and put back.
 - ``home-cards EMAIL KEYS``: exactly these cards on Home, in this order (comma-separated; "-": none), and no word of his
   about any of them.
 - ``home-idle EMAIL SPORT``: the stored numbers of this sport's workouts of the last eight weeks say "other", as if he
@@ -97,7 +100,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   takes it away): something the open pages show has changed, and nothing waits.
 - ``withings EMAIL STATE``: the connection to Withings as the Settings page may find it: ``off`` (never connected),
   ``kept`` (disconnected, the scale's weights kept), ``running``, ``ok``, ``waiting`` (too many requests) or
-  ``refused`` (the login is over, with Withings' own number). No login is made: nothing could be fetched.
+  ``refused`` (the login is over, with Withings' own number), ``no-sleep`` (the weights only: the permission for the
+  nights was left out). No login is made: nothing could be fetched.
 
 Every value is made up.
 """
@@ -107,6 +111,7 @@ from __future__ import annotations
 import gzip
 import json
 import sys
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, time, timedelta
 
 from django.core.management import call_command
@@ -130,6 +135,7 @@ from trailden_web.training import (
     progress,
     records,
     records_read,
+    sleep_page,
     store,
     thresholds,
     watch_values,
@@ -154,6 +160,7 @@ from trailden_web.training.models import (
     HomeCard,
     HomeSnooze,
     LoadRecomputeMark,
+    MatNight,
     MetricSnapshot,
     ProgressAnswers,
     ProgressDue,
@@ -758,9 +765,12 @@ def withings(athlete: Athlete, state: str) -> None:
     row = WithingsLink(athlete=athlete, mark="made-up", connected_at=now - timedelta(days=3),
                        last_run_at=now - timedelta(hours=2), last_ok_at=now - timedelta(hours=2),
                        next_at=now + timedelta(hours=4), result="ok",
-                       counts={"new": 2, "changed": 1, "doubtful": 1})
+                       counts={"new": 2, "changed": 1, "doubtful": 1, "nights_new": 1},
+                       nights_until=now - timedelta(hours=2), nights_whole_at=now - timedelta(days=2))
     if state == "running":
         row.started_at = now
+    elif state == "no-sleep":  # he left the second permission out when he signed in
+        row.nights_refused_at, row.nights_until, row.nights_whole_at = now - timedelta(hours=2), None, None
     elif state == "overdue":  # its job fails before the fetch begins: "ok" is all the row knows
         row.last_run_at = row.last_ok_at = now - timedelta(days=2)
         row.next_at = now - timedelta(days=2) + timedelta(hours=12)
@@ -772,10 +782,50 @@ def withings(athlete: Athlete, state: str) -> None:
     row.save()
 
 
+def sleep_facts(athlete: Athlete) -> dict[str, object]:
+    """What the page "Sleep" must show, from its own reader."""
+    found = sleep_page.read(athlete, now=timezone.now())
+    assert found.latest is not None
+    assert found.latest.night is not None
+    newest = sleep_page.month(athlete, found.months[0][0])
+    return {"today": found.today.isoformat(), "last_day": found.latest.day.isoformat(),
+            "asleep_s": found.latest.night.measured.asleep_s, "parts": found.latest.night.parts,
+            "bars": {str(days): sum(one is not None for one in found.asleep_s[-days:]) for days in (30, 90)},
+            "loads": sum(one is not None for one in found.load[-30:]),
+            "months": [f"{month:%Y-%m}" for month, _ in found.months], "listed": len(newest),
+            "naps": sum(len(one.naps) for one in newest), "nights": MatNight.objects.of(athlete).count()}
+
+
+def night_away(athlete: Athlete) -> list[list[object]]:
+    """The rows of the newest night taken out, as they are stored: ``night-back`` puts them in again."""
+    last = sleep_page.read(athlete, now=timezone.now()).latest
+    assert last is not None
+    rows = MatNight.objects.of(athlete).filter(ended_on__gte=last.day)
+    taken: list[list[object]] = [[row.source_id, row.ended_on.isoformat(), bytes(row.sealed).hex()]
+                                 for row in rows]
+    rows.delete()
+    return taken
+
+
+def night_back(athlete: Athlete, rows: list[list[str]]) -> None:
+    for number, ended_on, sealed in rows:
+        MatNight.objects.create(athlete=athlete, source_id=number, ended_on=ended_on, sealed=bytes.fromhex(sealed))
+
+
+def night_spoil(athlete: Athlete) -> None:
+    """The first night of the mat, as ``scale_spoil`` does it."""
+    _spoil([MatNight.objects.of(athlete).earliest("ended_on", "source_id")])
+
+
 def scale_spoil(athlete: Athlete, count: int) -> None:
-    """The last byte of the first weights of the scale (0: all): changed, and with a second call as it was."""
+    """The last byte of the first weights of the scale (0: all, and the mat's nights too): changed, and with a
+    second call as it was."""
     rows = list(ScaleWeight.objects.of(athlete).order_by("source_id"))
-    for row in rows[:count] if count else rows:
+    _spoil(rows[:count] if count else [*rows, *MatNight.objects.of(athlete)])
+
+
+def _spoil(rows: Iterable[ScaleWeight | MatNight]) -> None:
+    for row in rows:
         sealed = bytes(row.sealed)
         row.sealed = sealed[:-1] + bytes([sealed[-1] ^ 1])
         row.save(update_fields=["sealed"])
@@ -865,6 +915,14 @@ def main(mode: str, email: str, *rest: str) -> None:
         weight.remove_typed(athlete, weight.read(athlete).today)
     elif mode == "scale-spoil":
         scale_spoil(athlete, int(rest[0]))
+    elif mode == "sleep-facts":
+        print(json.dumps(sleep_facts(athlete)))
+    elif mode == "night-away":
+        print(json.dumps(night_away(athlete)))
+    elif mode == "night-back":
+        night_back(athlete, json.loads(rest[0]))
+    elif mode == "night-spoil":
+        night_spoil(athlete)
     elif mode == "home-cards":
         home_cards_as(athlete, [key for key in rest[0].split(",") if key != "-"])
     elif mode == "home-idle":

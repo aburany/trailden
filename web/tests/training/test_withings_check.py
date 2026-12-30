@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from django.core.management import CommandError, call_command
-from fake_withings import MARKERS, Answer
+from fake_withings import FIRST_WEEK, LAST_WEEK, MARKERS, NO_LIMIT, REFUSES, Answer
 from withings_world import START, World
 
 from trailden_connectors.withings import WithingsClient
@@ -61,6 +61,8 @@ def test_a_good_check_says_what_we_need_to_know(world: World, checked: Any) -> N
         "entries by origin (attrib): 0: 4, 1: 1, 2: 1, 4: 1", "entries by category: 1: 6, other: 1",
         "entries without a field the app reads: none",
         "asked without dates: the same entries (the app always asks with dates)",
+        "the list of nights, by when they changed: 0 of a mat, 0 of another device, 0 that can't be read, "
+        "0 without sleep", "days with more than one: 0", "one question for all years: every night",
         'OK. Next: in the app, Settings, "Connect Withings".',
         "(To an AI, say only that it ended with OK. Withings doesn't allow the lines above to be given "
         "to one.)"]
@@ -96,6 +98,33 @@ def test_a_failure_says_where_and_what_to_do(world: World, checked: Any, planned
     assert (first, hint in " ".join(hints), len(said)) == (wanted, True, lines)
     # Withings' own numbers: on a line of their own, which says that it is not for a chat.
     assert last == f"For you only: Withings' number {numbers[0]}, HTTP status {numbers[1]}."
+
+
+@pytest.mark.parametrize(("rule", "said_of_it"), [
+    (NO_LIMIT, "every night"), (REFUSES, "refused (the app asks week by week then)"),
+    (FIRST_WEEK, "40 nights fewer (the app asks week by week then)"),
+    (LAST_WEEK, "32 nights fewer (the app asks week by week then)")])
+def test_the_nights_and_what_seven_days_means(world: World, checked: Any, rule: str, said_of_it: str) -> None:
+    weigh(world)
+    world.server.week_rule = rule
+    for n in range(40):
+        end = START - timedelta(days=n, hours=2)
+        world.server.sleep(n + 1, end - timedelta(hours=8), end)
+    noon = START - timedelta(days=3, hours=-5)
+    world.server.sleep(90, noon, noon + timedelta(minutes=40))
+    world.server.sleep(91, noon, noon + timedelta(hours=1), model=16)
+    world.server.beds[40].data["total_sleep_time"] = 0
+    said, failed = checked()
+    assert failed == ""
+    assert said[9:12] == [
+        "the list of nights, by when they changed: 40 of a mat, 1 of another device, 0 that can't be read, "
+        "1 without sleep", "days with more than one: 1", f"one question for all years: {said_of_it}"]
+
+
+def test_nights_that_fail_are_one_line(world: World, checked: Any) -> None:
+    weigh(world)
+    world.server.always = {"nights": Answer(number=9999)}
+    assert checked()[1].splitlines()[0] == "FAILED at the list of nights: http_error"
 
 
 def test_a_list_of_nothing_proves_nothing(checked: Any) -> None:

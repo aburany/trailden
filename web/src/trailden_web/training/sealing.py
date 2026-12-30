@@ -1,11 +1,12 @@
-"""The scale's weights as they are stored: sealed (``trailden_connectors.sealing`` says how), with the
-server's key.
+"""The scale's weights and the mat's nights as they are stored: sealed (``trailden_connectors.sealing`` says
+how), with the server's key.
 
 **The key** is ``TRAILDEN_ENCRYPTION_KEY``, made once by ``ops/bootstrap.sh`` and kept beside the app's other
 secrets: in no dump, no log and no report. Without it nothing of Withings' is stored, fetched or read, and
 everything else goes on. Losing it loses nothing for good: he connects again, and the history comes again.
 
-**In the clear** are only the weights he typed in, and what the rows are matched by (``ScaleWeight``).
+**In the clear** are only the weights he typed in, and what the rows are matched and cut out by
+(``ScaleWeight``, ``MatNight``).
 
 ``move_clear`` takes the scale's weights an older release left in ``BodyMeasurement`` (up to v0.7.0 they
 were stored there) and seals them. The migration runs it, and so does the worker every five minutes: for a
@@ -15,8 +16,10 @@ migration that found no key, and for a time in which the older release ran on th
 from __future__ import annotations
 
 import logging
+import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -24,7 +27,8 @@ from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 
 from trailden_connectors.sealing import CannotOpen, NoKey, Place, Sealer
-from trailden_connectors.withings import MAX_KG, MIN_KG
+from trailden_connectors.withings import MAX_KG, MIN_KG, Night
+from trailden_engine.sleep import Measured
 from trailden_web import clock
 from trailden_web.training import models
 from trailden_web.training.codes import WeightSource
@@ -60,6 +64,39 @@ def open_weight(with_: Sealer, athlete_id: int, number: int, sealed: bytes) -> D
     if not MIN_KG <= kilograms <= MAX_KG:
         raise CannotOpen
     return kilograms
+
+
+# A night: how it is laid out, its start, end and last change (seconds since 1970), its numbers in tenths (-1:
+# not measured), and the zone's name. Every one is as long as the next. **The order is what is stored**: a
+# number added later needs a layout of its own.
+_LAYOUT = 1
+_NUMBERS = ("asleep_s", "in_bed_s", "light_s", "deep_s", "rem_s", "awake_s", "wake_ups", "to_sleep_s",
+            "heart_rate", "lowest_heart_rate", "breathing", "snoring_s", "hrv_start", "hrv_end")
+_WHOLE = frozenset(name for name in _NUMBERS if name.endswith(("_s", "_ups")))
+_NIGHT = struct.Struct(f">B3q{len(_NUMBERS)}i40s")
+
+
+def _night_place(athlete_id: int, number: int) -> Place:
+    return "training_matnight", athlete_id, number
+
+
+def seal_night(with_: Sealer, athlete_id: int, night: Night) -> bytes:
+    numbers = [getattr(night.measured, name) for name in _NUMBERS]
+    return with_.seal(_night_place(athlete_id, night.number), _NIGHT.pack(
+        _LAYOUT, int(night.start.timestamp()), int(night.end.timestamp()), night.changed,
+        *(-1 if value is None else round(value * 10) for value in numbers),
+        (night.zone or "").encode("ascii")))
+
+
+def open_night(with_: Sealer, athlete_id: int, number: int, sealed: bytes) -> Night:
+    plain = with_.open(_night_place(athlete_id, number), sealed)
+    if len(plain) != _NIGHT.size or plain[0] != _LAYOUT:
+        raise CannotOpen  # a later release's: this one can't read it
+    _, start, end, changed, *tenths, zone = _NIGHT.unpack(plain)
+    numbers: dict[str, Any] = {name: None if value < 0 else value // 10 if name in _WHOLE else value / 10
+                               for name, value in zip(_NUMBERS, tenths, strict=True)}
+    return Night(number, datetime.fromtimestamp(start, UTC), datetime.fromtimestamp(end, UTC),
+                 zone.rstrip(b"\0").decode("ascii") or None, changed, Measured(**numbers))
 
 
 # --- what an older release left in the clear ---------------------------------------------------------------

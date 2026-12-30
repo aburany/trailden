@@ -5,7 +5,8 @@ Every value is made up.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import dataclasses
+from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
@@ -35,9 +36,9 @@ NOW = datetime.combine(TODAY, time(18), tzinfo=UTC)
 WEEK = timedelta(days=7)
 
 
-def test_every_sport_but_other_has_a_card_and_so_has_the_weight() -> None:
-    assert (*(f for f in FAMILIES if f != "other"), "weight") == HOME_CARD_KEYS
-    assert set(HOME_CARD_KEYS) - {"weight"} < set(SPORT_FAMILIES)
+def test_every_sport_but_other_has_a_card_and_so_have_the_weight_and_the_sleep() -> None:
+    assert (*(f for f in FAMILIES if f != "other"), "weight", "sleep") == HOME_CARD_KEYS
+    assert set(HOME_CARD_KEYS) - {"weight", "sleep"} < set(SPORT_FAMILIES)
 
 
 # ------------------------------------------------------------------ the rule, as a table
@@ -110,6 +111,31 @@ def test_what_is_suggested(case: str) -> None:
     trained, weighed, shown, quiet, wanted = TABLE[case]
     assert wanted == home_cards.suggest(today=TODAY, trained=trained, weighed=weighed, shown=shown,
                                         quiet=quiet)
+
+
+@pytest.mark.parametrize("case", [name for name, (trained, *_) in TABLE.items() if TABLE[name][1]])
+def test_the_sleep_is_suggested_as_the_weight_is(case: str) -> None:
+    trained, weighed, shown, quiet, wanted = TABLE[case]
+
+    def of_sleep(keys: Iterable[str]) -> list[str]:
+        return ["sleep" if key == "weight" else key for key in keys]
+
+    assert home_cards.suggest(today=TODAY, trained=trained, weighed=NOTHING, slept=weighed,
+                              shown=of_sleep(shown), quiet=of_sleep(quiet)) == (
+        dataclasses.replace(wanted, key="sleep") if wanted is not None and wanted.key == "weight" else wanted)
+
+
+def test_the_weight_comes_before_the_sleep() -> None:
+    def asked(shown: tuple[str, ...], quiet: tuple[str, ...] = (), sure: bool = True) -> Suggestion | None:
+        return home_cards.suggest(today=TODAY, trained=[], weighed=weights_on(0, 1, 2), shown=shown,
+                                  slept=weights_on(0, 1, 2, 3), quiet=quiet, sure_of_sleep=sure)
+
+    assert asked(()) == Suggestion("weight", True, 3)
+    assert asked(("weight",)) == Suggestion("sleep", True, 4) == asked((), ("weight",))
+    assert asked(("weight",), sure=False) is None
+    old = home_cards.suggest(today=TODAY, trained=in_weeks(SWIM, *SIX), weighed=weights_on(60),
+                             slept=weights_on(60), shown=(SWIM, "weight", "sleep"), quiet=("weight",))
+    assert old == Suggestion("sleep", False, 0)
 
 
 def test_a_gap_of_six_weeks_is_never_shorter_than_six_weeks() -> None:

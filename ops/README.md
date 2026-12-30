@@ -14,7 +14,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `restore.sh <dump>` | Replaces the live database with a dump that `backup.sh` made. For a disaster: see "After a disaster" (`--unlisted`). |
 | `set-secret.sh garmin` | Asks for the Garmin key (hidden) and stores it, then starts the worker again if it runs (it reads the key only when it starts). Run again to replace the key: that is all there is to do. While an update or a setup runs it asks nothing and saves nothing, and says so: try again a few minutes later. |
 | `set-secret.sh tunnel` | Asks for the Cloudflare tunnel token (hidden) and stores it in a file of its own. Run again to replace it, then run `bootstrap.sh` again. |
-| `set-secret.sh withings` | Asks for the client id and the client secret of your Withings developer app (both hidden), stores both or neither, and restarts the web app and the worker. Not while an update or a setup runs, like the Garmin key. See "Weight from Withings". |
+| `set-secret.sh withings` | Asks for the client id and the client secret of your Withings developer app (both hidden), stores both or neither, and restarts the web app and the worker. Not while an update or a setup runs, like the Garmin key. See "Weight and sleep from Withings". |
 | `set-config.sh access` | Asks for your Cloudflare team name, the Access application's AUD tag and your email (not secret, so they show as you type; nothing is printed back), checks them with the app's own rules, saves them in `app.env` and restarts the web app. |
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin, or a ZIP of the ResMed card) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
@@ -399,14 +399,14 @@ Later:
   a problem), `not set up` (no unit yet) or `unknown` (systemd could not be asked). It says whether the service is up, not
   whether Cloudflare accepted it.
 
-## Weight from Withings
+## Weight and sleep from Withings
 
-Only if you want the scale's weights by themselves: the page "Weight" also works with weights you type in.
+Only if you want the scale's weights and the nights of the sleep mat by themselves: the page "Weight" also works with weights you type in. The page "Sleep" has nothing else to show.
 
 **Who can:** it is free for Withings accounts made before 13 October 2026. A newer account needs their paid Withings+. Their terms of that date
 are kept in the vault.
 
-**Never give an AI (Claude, for example) anything that comes from Withings.** Their terms (11.2) forbid it: no weight, no count, no line of
+**Never give an AI (Claude, for example) anything that comes from Withings.** Their terms (11.2) forbid it: no weight, no night, no count, no line of
 output that holds one. Below it says each time what you may paste.
 
 1. **Make the free developer app** (once). At https://developer.withings.com sign in with your Withings account, open the Developer
@@ -421,14 +421,15 @@ output that holds one. Below it says each time what you may paste.
 2. It shows a **client id** and a **client secret** (perhaps called consumer secret).
 3. **On the NAS:** `ops/set-secret.sh withings`. Paste the two when asked; nothing shows on the screen. Safe to paste into the chat: what it
    prints (two lengths of your own keys, two restarts; nothing from Withings).
-4. **Try them, before anything of yours is asked for:** `ops/manage.sh withings_check`. It reads Withings' own demo account (made-up data) and
+4. **Try them, before anything of yours is asked for:** `ops/manage.sh withings_check`. It reads the weights and the nights of Withings' own demo account (made-up data) and
    stores nothing. **Don't paste what it prints.** In the chat, say in your own words whether it ended with `OK`. If it didn't, you may paste the
    one line with `FAILED` in it (our own words and codes), and no other.
 5. **In the app:** Settings, "Connect Withings". **Look whose Withings account it is** before you allow anything: if somebody else in the house
-   is signed in there in this browser, their weights would come in as yours. (It happened? Disconnect, choose to delete the weights, sign out at
-   Withings, connect again.) It asks for two permissions: your measurements, and your activity (sleep is part of it). The app reads weight only; the
-   second one is for the sleep page that comes later, and weight works without it. Don't stay on the page for long.
-   You come back to Settings, and the whole history is fetched. After that the app asks twice a day, or when you press "Fetch now".
+   is signed in there in this browser, their weights and nights would come in as yours. (It happened? Disconnect, choose to delete them, sign out at
+   Withings, connect again.) It asks for two permissions: your measurements, and your activity (sleep is part of it). Without the
+   second one the weights come and the nights don't; Settings then says so and lets you connect again. Don't stay on the page for long.
+   You come back to Settings, and the whole history is fetched. After that the app asks at 9 and at 21, or when you press "Fetch now". Open Sleep or
+   Home in the morning before last night is there, and it asks for it too (at most every 30 minutes).
 
 Withings keeps who weighed how: weighings it isn't sure are yours are left out and counted. Say in the Withings app that one is yours and
 it comes with the next fetch. One you delete there goes here after two fetches in a row without it. Weights that another app hands to
@@ -447,13 +448,13 @@ Withings' terms (10.1, 10.2) ask for it, for the data and the login.
 
 | | |
 |---|---|
-| Encrypted | each weight of the scale, and the login's file. Changed, or moved to another day's row, it doesn't open |
-| Readable | when each of those weighings was, and Withings' number for it (the app finds and orders the rows by them); how many a fetch brought; a hash of Withings' number for you |
+| Encrypted | each weight of the scale, each night of the mat (its times and all its numbers), and the login's file. Changed, or moved to another day's row, it doesn't open |
+| Readable | when each of those weighings was, on which date each night ended, and Withings' number for each (the app finds and orders the rows by them); how many a fetch brought; a hash of Withings' number for you |
 | Readable, not Withings' | the weights you typed in yourself. They never need the key |
 
 - **The key** is `TRAILDEN_ENCRYPTION_KEY` in `/etc/training/secrets.env`. `ops/bootstrap.sh` makes it once, so every update does if it is missing.
   It is never printed, and in no dump. The status report says only `encryption_key: there` or `missing`.
-- **Lost or changed key:** nothing breaks. Weight, Home and Settings say that the scale's weights can't be read. Connect Withings again in
+- **Lost or changed key:** nothing breaks. Weight, Sleep, Home and Settings say what can't be read. Connect Withings again in
   Settings: everything is fetched again and stored with the new key. So the key needs no backup.
 - **Older dumps** (made up to v0.7.0) hold the scale's weights in the clear until they are rotated away: the nightly ones after 14 days, but the
   newest of each month stays for 12 months; the ones before an update after five more updates; the ones before an import after three more, and
@@ -463,13 +464,15 @@ Withings' terms (10.1, 10.2) ask for it, for the data and the login.
 ### Later
 
 - **New client secret at Withings:** step 3 again, both values. The connection stays.
-- **Disconnect** in Settings forgets the login, asks whether to keep the scale's weights, and tells Withings to take the permission back. When
+- **Disconnect** in Settings forgets the login, asks whether to keep the weights and the nights, and tells Withings to take the permission back. When
   Withings can't be told, the page says so: then the Withings app, your profile, the apps that are linked. It ends this app's access as a whole: a
   second copy of the app with the same client id would have to connect again too.
 - **After a dump was restored** (`ops/restore.sh`): the login is not in it. A dump from before you connected: the app deletes the login's file by
   itself within five minutes; connect again. A newer one goes on as it was.
 - **Going back to a release from before the weights** (an update that is rolled back by hand): the older app runs on the newer database and
   leaves the weights alone. Only a restore of an older dump loses what was typed in since; the scale's weights are fetched again.
+- **Going back to v0.7.2** (before the sleep): it runs on the newer database, goes on with the weights and leaves the nights alone. The next update goes on where it was. If you disconnect in
+  between and choose to delete, the nights go within five minutes of that next update.
 - **Going back to v0.7.0** (before the encryption): it runs on the newer database and shows the weights you typed in. It can't read the encrypted
   login, so it asks you to connect Withings again; then it has the scale's weights again, in the clear. The next update encrypts them, and the login,
   within five minutes, and nothing is there twice. (An update that fails and goes back by itself may ask for the same new sign-in.)
@@ -498,7 +501,7 @@ reads as `never`; anything else that is wrong reads as `unknown`. Nothing of a f
 database was put back from the dump. `rollback_failed` with the step `none` is an update that was **cut off** (the
 container was restarted, or `update.sh` was stopped or killed): nothing was rolled back. See "If an update was cut off". The status report (`ops/manage.sh status-report`) has the lines
 `update_available`, `last_update`, `last_check_age`, `last_backup`, `backups_kept` and `last_restore_test` (and two for the Garmin sync and
-two for Withings, which come from the database: see "The Garmin sync" and "Weight from Withings"). These are
+two for Withings, which come from the database: see "The Garmin sync" and "Weight and sleep from Withings"). These are
 problems: a backup that never ran, failed, can't be read or is more than 36 hours old; no dump in the folder; a restore
 test that failed or is more than 45 days old; an update whose rollback failed, or that was cut off. A restore test that
 has never run is not (the first one runs on the first of the month).

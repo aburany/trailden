@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fake_withings import CLIENT_ID, CLIENT_SECRET, FakeWithings, running
 from pytest_django.fixtures import Settings
 
-from trailden_connectors.withings import WithingsClient
+from trailden_connectors.withings import Night, WithingsClient
+from trailden_engine.sleep import Measured
 from trailden_web import clock
 from trailden_web.core.models import Athlete
 from trailden_web.training import sealing, withings_state, withings_sync
-from trailden_web.training.models import ScaleWeight, WithingsLink
+from trailden_web.training.models import MatNight, ScaleWeight, WithingsLink
 
 START = datetime.fromisoformat("2026-12-20T08:00:00+00:00")
 
@@ -49,6 +51,31 @@ def stored(athlete: Athlete) -> dict[int, float]:
     """The scale's weights, by Withings' id of each."""
     return {row.source_id: float(opened(row))
             for row in ScaleWeight.objects.of(athlete).order_by("source_id")}
+
+
+def night(number: int, start: datetime, end: datetime, *, zone: str | None = "Europe/Budapest",
+          changed: int = 0, **measured: Any) -> Night:
+    """Nine tenths of it asleep, and nothing else measured, unless said otherwise."""
+    asleep = int((end - start).total_seconds() * 0.9)
+    return Night(number, start.astimezone(UTC), end.astimezone(UTC), zone, changed,
+                 Measured(**{"asleep_s": asleep, **measured}))
+
+
+def seal_nights(athlete: Athlete, *nights: Night, missing_since: datetime | None = None) -> None:
+    """Nights of the mat, stored as a fetch stores them."""
+    with_ = sealing.sealer()
+    assert with_ is not None
+    MatNight.objects.bulk_create([MatNight(
+        athlete=athlete, source_id=one.number, ended_on=one.end.date(), missing_since=missing_since,
+        sealed=sealing.seal_night(with_, athlete.pk, one)) for one in nights])
+
+
+def nights_of(athlete: Athlete) -> dict[int, Night]:
+    """The mat's nights as they are stored, by Withings' id of each."""
+    with_ = sealing.sealer()
+    assert with_ is not None
+    return {row.source_id: sealing.open_night(with_, row.athlete_id, row.source_id, bytes(row.sealed))
+            for row in MatNight.objects.of(athlete).order_by("source_id")}
 
 
 @pytest.fixture(scope="session")

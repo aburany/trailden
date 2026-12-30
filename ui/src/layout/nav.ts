@@ -12,6 +12,7 @@ export const PAGES: Page[] = [
   { path: '/records', label: 'Records' },
   { path: '/heatmap', label: 'Heatmap' },
   { path: '/weight', label: 'Weight' },
+  { path: '/sleep', label: 'Sleep' },
   { path: '/thresholds', label: 'Thresholds' },
   { path: '/settings', label: 'Settings' },
 ]

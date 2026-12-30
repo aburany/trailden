@@ -57,7 +57,9 @@ def test_the_first_connect_brings_the_whole_history(world: World, athlete: Athle
     assert (link.result, link.next_at, link.whole_at) == ("ok", START + timedelta(hours=12), START)
     assert withings_state.known_counts(link.counts) == {
         "new": 2, "changed": 0, "removed": 0, "doubtful": 0, "others": 0, "odd": 0, "empty": 0,
-        "not_believed": 0}
+        "not_believed": 0, **dict.fromkeys((
+            "nights_new", "nights_changed", "nights_removed", "nights_others", "nights_odd", "nights_empty",
+            "nights_unfinished", "nights_not_believed"), 0)}
 
 
 def test_the_address_is_ours_and_only_a_hash_of_the_word_is_stored(world: World,

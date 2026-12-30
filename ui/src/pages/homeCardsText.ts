@@ -2,14 +2,26 @@
 // better or worse.
 import type { HomeCardKey, HomeSportCard, HomeSuggestion, HomeWeightCard } from '../api/home'
 import type { Stat } from '../blocks/stats'
+import type { SleepLast, SleepNow } from '../api/sleep'
 import { NONE, duration, formatDay, km, type Day } from '../format/units'
 import { SPORTS, type Sport } from '../sport'
 import { plural } from './homeText'
+import { comparedText, fromTo, hours, nightName, situationText, times } from './sleepText'
 import { kilograms } from './weightText'
 
 export const CARDS_ON_HOME = 'Cards on Home'
 
-type SportKey = Exclude<HomeCardKey, 'weight'>
+type SportKey = Exclude<HomeCardKey, 'weight' | 'sleep'>
+
+/** The cards of what he measures: how each is said in a sentence. */
+const MEASURED = {
+  weight: { name: 'Weight', none: 'weight', have: 'You have a weight for', of: 'days' },
+  sleep: { name: 'Sleep', none: 'night', have: 'You slept on the mat in', of: 'nights' },
+} as const
+
+function isMeasured(key: HomeCardKey): key is keyof typeof MEASURED {
+  return Object.hasOwn(MEASURED, key)
+}
 
 /** How a sport is said in a sentence: "You swam", "Show swimming", "No swim", "All swims". */
 const WORDS: Record<SportKey, { did: string; doing: string; none: string; many: string }> = {
@@ -25,7 +37,7 @@ const WORDS: Record<SportKey, { did: string; doing: string; none: string; many: 
 
 /** A card's name: on the card, and at its switch. */
 export function cardName(key: HomeCardKey): string {
-  return key === 'weight' ? 'Weight' : SPORTS[key].label
+  return isMeasured(key) ? MEASURED[key].name : SPORTS[key].label
 }
 
 /** The link to the sport's list. */
@@ -35,8 +47,8 @@ export function allOf(sport: Sport): string {
 
 /** The suggestion as a sentence and its question. */
 export function suggestionText({ key, show, count, of_weeks: weeks }: HomeSuggestion): string {
-  if (!show) return `No ${key === 'weight' ? 'weight' : WORDS[key].none} for ${weeks} weeks. Hide its card?`
-  if (key === 'weight') return `You have a weight for ${count} days of the last ${weeks} weeks. Show your weight on Home?`
+  if (!show) return `No ${isMeasured(key) ? MEASURED[key].none : WORDS[key].none} for ${weeks} weeks. Hide its card?`
+  if (isMeasured(key)) return `${MEASURED[key].have} ${count} ${MEASURED[key].of} of the last ${weeks} weeks. Show your ${key} on Home?`
   const { did, doing } = WORDS[key]
   return `You ${did} in ${count === weeks ? 'each' : count} of the last ${weeks} weeks. Show ${doing} on Home?`
 }
@@ -114,4 +126,28 @@ export function weightStats(card: HomeWeightCard): Stat[] {
     change('four-weeks', '4 weeks', card.four_weeks),
     change('twelve-weeks', '12 weeks', card.twelve_weeks),
   ]
+}
+
+/** The last night there is: how long, and from when to when, each next to the usual. */
+export function sleepStats(last: SleepLast): Stat[] {
+  const { night } = last.day
+  if (night === null) return []
+  const { began, ended } = times(last, night)
+  const asleep = comparedText('length', night.asleep_s, last.usual.asleep_s)
+  const short = (said: string | null) => said?.replace(' than usual', '')
+  const both = began.compared === null || ended.compared === null ? null
+    : began.compared === ended.compared ? (began.compared === 'as usual' ? 'as usual' : `both ${short(began.compared)} than usual`)
+      : `began ${short(began.compared)}, ended ${short(ended.compared)}`
+  return [
+    { key: 'asleep', name: 'Asleep', value: hours(night.asleep_s), ...(asleep === null ? {} : { note: asleep }) },
+    { key: 'times', name: 'From and to', value: fromTo(night).replace(' to ', '–'), ...(both === null ? {} : { note: both }) },
+  ]
+}
+
+/** Which night the card shows, and what is so with last night when it isn't here. */
+export function sleepCardText(last: SleepLast, now: SleepNow, today: Day): string {
+  const which = nightName(last.day.day, today)
+  if (now.situation === 'here') return `${which}.`
+  if (now.situation === 'waiting') return `${which}. ${now.running ? 'Asking Withings for last night…' : 'Last night isn’t here yet.'}`
+  return `${which}. ${situationText(now, true) ?? ''}`.trim()
 }

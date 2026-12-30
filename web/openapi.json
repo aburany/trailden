@@ -2852,6 +2852,153 @@
           "progress"
         ]
       }
+    },
+    "/api/v1/sleep": {
+      "get": {
+        "operationId": "sleep",
+        "summary": "Sleep ",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sleep"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "sleep"
+        ]
+      }
+    },
+    "/api/v1/sleep/month": {
+      "get": {
+        "operationId": "sleep_month",
+        "summary": "Sleep Month",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "month",
+            "schema": {
+              "pattern": "^[0-9]{4}-[0-9]{2}$",
+              "title": "Month",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SleepMonthDays"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "sleep"
+        ]
+      }
+    },
+    "/api/v1/sleep/look": {
+      "post": {
+        "operationId": "look_for_sleep",
+        "summary": "Look For Sleep",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SleepNow"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "sleep"
+        ]
+      }
     }
   },
   "components": {
@@ -7371,6 +7518,9 @@
             "title": "Sync Failing",
             "type": "boolean"
           },
+          "sleep": {
+            "$ref": "#/components/schemas/SleepNow"
+          },
           "withings_failing": {
             "title": "Withings Failing",
             "type": "boolean"
@@ -7400,6 +7550,7 @@
           "progress",
           "records_to_check",
           "sync_failing",
+          "sleep",
           "withings_failing",
           "pending",
           "outdated"
@@ -7408,7 +7559,7 @@
         "type": "object"
       },
       "HomeCard": {
-        "description": "One of the two is there: ``weight`` for the key \"weight\", ``sport`` for every other one.",
+        "description": "One of the three is there: ``weight`` and ``sleep`` for those keys, ``sport`` for every other one.",
         "properties": {
           "key": {
             "$ref": "#/components/schemas/HomeCardKey"
@@ -7432,12 +7583,23 @@
                 "type": "null"
               }
             ]
+          },
+          "sleep": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepLast"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "key",
           "sport",
-          "weight"
+          "weight",
+          "sleep"
         ],
         "title": "HomeCard",
         "type": "object"
@@ -7471,7 +7633,8 @@
           "row",
           "multisport",
           "strength",
-          "weight"
+          "weight",
+          "sleep"
         ],
         "title": "HomeCardKey",
         "type": "string"
@@ -8070,6 +8233,514 @@
         "title": "HomeWeightCard",
         "type": "object"
       },
+      "Situation": {
+        "description": "What the page says about last night: a sentence each.",
+        "enum": [
+          "here",
+          "waiting",
+          "none",
+          "never",
+          "first",
+          "refused",
+          "not_connected"
+        ],
+        "title": "Situation",
+        "type": "string"
+      },
+      "SleepDay": {
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "night": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepNight"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "naps": {
+            "items": {
+              "$ref": "#/components/schemas/SleepPart"
+            },
+            "title": "Naps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day",
+          "night",
+          "naps"
+        ],
+        "title": "SleepDay",
+        "type": "object"
+      },
+      "SleepLast": {
+        "description": "The last night there is, with what was usual before it.",
+        "properties": {
+          "day": {
+            "$ref": "#/components/schemas/SleepDay"
+          },
+          "usual": {
+            "$ref": "#/components/schemas/SleepUsuals"
+          }
+        },
+        "required": [
+          "day",
+          "usual"
+        ],
+        "title": "SleepLast",
+        "type": "object"
+      },
+      "SleepNight": {
+        "description": "null: not measured. Seconds; beats and breaths a minute; ``hrv_...``: milliseconds (RMSSD).",
+        "properties": {
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "asleep_s": {
+            "title": "Asleep S",
+            "type": "integer"
+          },
+          "parts": {
+            "title": "Parts",
+            "type": "integer"
+          },
+          "in_bed_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Bed S"
+          },
+          "light_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Light S"
+          },
+          "deep_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deep S"
+          },
+          "rem_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rem S"
+          },
+          "awake_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Awake S"
+          },
+          "wake_ups": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wake Ups"
+          },
+          "to_sleep_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Sleep S"
+          },
+          "heart_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heart Rate"
+          },
+          "lowest_heart_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lowest Heart Rate"
+          },
+          "breathing": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Breathing"
+          },
+          "snoring_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snoring S"
+          },
+          "hrv_start": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hrv Start"
+          },
+          "hrv_end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hrv End"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "asleep_s",
+          "parts",
+          "in_bed_s",
+          "light_s",
+          "deep_s",
+          "rem_s",
+          "awake_s",
+          "wake_ups",
+          "to_sleep_s",
+          "heart_rate",
+          "lowest_heart_rate",
+          "breathing",
+          "snoring_s",
+          "hrv_start",
+          "hrv_end"
+        ],
+        "title": "SleepNight",
+        "type": "object"
+      },
+      "SleepNow": {
+        "description": "``situation``: ``here`` (last night is there), ``waiting`` (it is his morning, and it isn't yet),\n``none`` (no night for today), ``never`` (connected, and no night at all), ``first`` (connected, and not\nread yet), ``refused`` (Withings doesn't allow it), ``not_connected``.",
+        "properties": {
+          "situation": {
+            "$ref": "#/components/schemas/Situation"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          },
+          "look": {
+            "title": "Look",
+            "type": "boolean"
+          },
+          "failing": {
+            "title": "Failing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "situation",
+          "running",
+          "look",
+          "failing"
+        ],
+        "title": "SleepNow",
+        "type": "object"
+      },
+      "SleepPart": {
+        "description": "Moments are on the clock of the place he slept at.",
+        "properties": {
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "asleep_s": {
+            "title": "Asleep S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "asleep_s"
+        ],
+        "title": "SleepPart",
+        "type": "object"
+      },
+      "SleepUsual": {
+        "description": "The middle half of his nights, from ``low`` to ``high``, and the middle one.",
+        "properties": {
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "middle": {
+            "title": "Middle",
+            "type": "number"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "nights": {
+            "title": "Nights",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "low",
+          "middle",
+          "high",
+          "nights"
+        ],
+        "title": "SleepUsual",
+        "type": "object"
+      },
+      "SleepUsuals": {
+        "description": "What was usual before a night, number by number; null: fewer than 7 nights have it. ``start`` and\n``end``: minutes on his clock from the midnight the night's day begins with (-45: 23:15 the evening\nbefore).",
+        "properties": {
+          "start": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asleep_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "light_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deep_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rem_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "awake_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wake_ups": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "to_sleep_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "heart_rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lowest_heart_rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "breathing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snoring_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hrv_start": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hrv_end": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "asleep_s",
+          "light_s",
+          "deep_s",
+          "rem_s",
+          "awake_s",
+          "wake_ups",
+          "to_sleep_s",
+          "heart_rate",
+          "lowest_heart_rate",
+          "breathing",
+          "snoring_s",
+          "hrv_start",
+          "hrv_end"
+        ],
+        "title": "SleepUsuals",
+        "type": "object"
+      },
       "WeightChange": {
         "properties": {
           "since": {
@@ -8277,6 +8948,18 @@
           "unreadable": {
             "title": "Unreadable",
             "type": "integer"
+          },
+          "nights": {
+            "title": "Nights",
+            "type": "integer"
+          },
+          "unreadable_nights": {
+            "title": "Unreadable Nights",
+            "type": "integer"
+          },
+          "sleep_refused": {
+            "title": "Sleep Refused",
+            "type": "boolean"
           }
         },
         "required": [
@@ -8290,13 +8973,16 @@
           "result",
           "counts",
           "scale_weights",
-          "unreadable"
+          "unreadable",
+          "nights",
+          "unreadable_nights",
+          "sleep_refused"
         ],
         "title": "Withings",
         "type": "object"
       },
       "WithingsCounts": {
-        "description": "What the last fetch did: numbers of weighings, never a weight.",
+        "description": "What the last fetch did: numbers of weighings and of times in bed (``nights_...``), never what they\nsay.",
         "properties": {
           "new": {
             "title": "New",
@@ -8326,6 +9012,30 @@
             "title": "Not Believed",
             "type": "integer"
           },
+          "nights_new": {
+            "title": "Nights New",
+            "type": "integer"
+          },
+          "nights_changed": {
+            "title": "Nights Changed",
+            "type": "integer"
+          },
+          "nights_removed": {
+            "title": "Nights Removed",
+            "type": "integer"
+          },
+          "nights_others": {
+            "title": "Nights Others",
+            "type": "integer"
+          },
+          "nights_odd": {
+            "title": "Nights Odd",
+            "type": "integer"
+          },
+          "nights_not_believed": {
+            "title": "Nights Not Believed",
+            "type": "integer"
+          },
           "withings_status": {
             "title": "Withings Status",
             "type": "integer"
@@ -8339,6 +9049,12 @@
           "others",
           "odd",
           "not_believed",
+          "nights_new",
+          "nights_changed",
+          "nights_removed",
+          "nights_others",
+          "nights_odd",
+          "nights_not_believed",
           "withings_status"
         ],
         "title": "WithingsCounts",
@@ -8436,6 +9152,18 @@
             "title": "Unreadable",
             "type": "integer"
           },
+          "nights": {
+            "title": "Nights",
+            "type": "integer"
+          },
+          "unreadable_nights": {
+            "title": "Unreadable Nights",
+            "type": "integer"
+          },
+          "sleep_refused": {
+            "title": "Sleep Refused",
+            "type": "boolean"
+          },
           "at_withings": {
             "$ref": "#/components/schemas/Told"
           }
@@ -8452,6 +9180,9 @@
           "counts",
           "scale_weights",
           "unreadable",
+          "nights",
+          "unreadable_nights",
+          "sleep_refused",
           "at_withings"
         ],
         "title": "WithingsDisconnected",
@@ -8832,6 +9563,123 @@
           "text"
         ],
         "title": "ProgressTooFew",
+        "type": "object"
+      },
+      "Sleep": {
+        "properties": {
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "now": {
+            "$ref": "#/components/schemas/SleepNow"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepLast"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first": {
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "asleep_s": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Asleep S",
+            "type": "array"
+          },
+          "load": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Load",
+            "type": "array"
+          },
+          "months": {
+            "items": {
+              "$ref": "#/components/schemas/SleepMonth"
+            },
+            "title": "Months",
+            "type": "array"
+          },
+          "unreadable": {
+            "title": "Unreadable",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "today",
+          "now",
+          "last",
+          "first",
+          "asleep_s",
+          "load",
+          "months",
+          "unreadable"
+        ],
+        "title": "Sleep",
+        "type": "object"
+      },
+      "SleepMonth": {
+        "properties": {
+          "month": {
+            "title": "Month",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "month",
+          "days"
+        ],
+        "title": "SleepMonth",
+        "type": "object"
+      },
+      "SleepMonthDays": {
+        "properties": {
+          "month": {
+            "title": "Month",
+            "type": "string"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/SleepDay"
+            },
+            "title": "Days",
+            "type": "array"
+          }
+        },
+        "required": [
+          "month",
+          "days"
+        ],
+        "title": "SleepMonthDays",
         "type": "object"
       }
     }

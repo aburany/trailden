@@ -105,18 +105,22 @@ WITHINGS_LOGIN_NOT_SAVED = "login_not_saved"  # a new login could not be written
 WITHINGS_NO_STORAGE_KEY = "no_storage_key"  # the server's encryption key is missing: nothing was asked
 WITHINGS_CUT_OFF = "cut_off"  # the fetch never ended: the worker was killed in the middle
 WITHINGS_NOT_BELIEVED = "list_not_believed"  # most of the weights we have are missing from the list
+WITHINGS_NIGHTS_NOT_BELIEVED = "nights_not_believed"  # the same, of the nights
 WITHINGS_INTERNAL = "internal_error"
 WITHINGS_RESULTS: tuple[str, ...] = (
     WITHINGS_NOTHING_YET, WITHINGS_OK, WITHINGS_RUNNING, WITHINGS_STOPPED, WITHINGS_LOGIN_LOST,
     WITHINGS_LOGIN_NOT_SAVED, WITHINGS_NO_STORAGE_KEY, WITHINGS_CUT_OFF, WITHINGS_NOT_BELIEVED,
-    WITHINGS_INTERNAL, *(code.value for code in ConnectorCode))
+    WITHINGS_NIGHTS_NOT_BELIEVED, WITHINGS_INTERNAL, *(code.value for code in ConnectorCode))
 
 
 # What a fetch counts (``WithingsLink.counts``): numbers only. The last one is no count: the status number in
 # the answer that ended it, Withings' own word for what was wrong.
-# ``empty``: listed without a weight (what may be left of a deleted one): in the report only.
-WITHINGS_COUNTS: tuple[str, ...] = ("new", "changed", "removed", "doubtful", "others", "odd", "empty",
-                                    "not_believed", "withings_status")
+# ``empty``: listed without a weight (what may be left of a deleted one): shown nowhere, as
+# ``nights_empty`` and ``nights_unfinished``.
+WITHINGS_COUNTS: tuple[str, ...] = (
+    "new", "changed", "removed", "doubtful", "others", "odd", "empty", "not_believed", "nights_new",
+    "nights_changed", "nights_removed", "nights_others", "nights_odd", "nights_empty", "nights_unfinished",
+    "nights_not_believed", "withings_status")
 
 
 def withings_failure(code: str, stage: str) -> str:
@@ -130,12 +134,13 @@ def choices(values: tuple[str, ...]) -> list[tuple[str, str]]:
     return [(value, value) for value in values]
 
 
-# The cards he can have on Home (``HomeCard.key``, ``HomeSnooze.key``): one for each sport family, and one for
-# his weight. Not for "other": it is no sport he could follow. Kept by a check constraint: a new one needs a
-# migration.
+# The cards he can have on Home (``HomeCard.key``, ``HomeSnooze.key``): one for each sport family, one for his
+# weight and one for his sleep. Not for "other": it is no sport he could follow. Kept by a check constraint: a
+# new one needs a migration.
 HOME_CARD_WEIGHT = "weight"
+HOME_CARD_SLEEP = "sleep"
 HOME_CARD_SPORTS: tuple[str, ...] = tuple(family for family in SPORT_FAMILIES if family != "other")
-HOME_CARD_KEYS: tuple[str, ...] = (*HOME_CARD_SPORTS, HOME_CARD_WEIGHT)
+HOME_CARD_KEYS: tuple[str, ...] = (*HOME_CARD_SPORTS, HOME_CARD_WEIGHT, HOME_CARD_SLEEP)
 
 
 class SyncResult(StrEnum):

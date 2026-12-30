@@ -8,6 +8,7 @@ import {
   Cog6ToothIcon,
   HomeIcon,
   MapIcon,
+  MoonIcon,
   QueueListIcon,
   ScaleIcon,
   ServerStackIcon,
@@ -43,6 +44,7 @@ const ICONS: Record<string, typeof HomeIcon> = {
   '/heatmap': MapIcon,
   '/progress': ArrowTrendingUpIcon,
   '/weight': ScaleIcon,
+  '/sleep': MoonIcon,
   '/thresholds': AdjustmentsHorizontalIcon,
   '/settings': Cog6ToothIcon,
 }

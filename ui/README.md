@@ -398,6 +398,13 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   and its day, the change over four weeks and a year ("0.4 kg less, smoothed", since which day), and the chart (`chart/WeightChart.tsx`): a dot a
   day and the server's smoothed line, broken where the server says it begins again; the axis goes up to today, and shows 4 kg at least. No goal, no advice, no colour for more or less. A form to
   type one in (a comma works), to correct and to remove it. The words, the ranges and the cut are in `weightText.ts` (pure, tested).
+- **The sleep page** (session 2.8; `src/pages/Sleep.tsx`, `/sleep?range=90|year&month=2026-11`; 30 days and the newest month when the address says nothing): last night (hours asleep, from when to when, naps),
+  its stages as one bar of HTML with each stage's name, length and usual range under it, and the other numbers, each with "as usual" or how much more, less, later or earlier than usual. Then the chart
+  (`chart/SleepChart.tsx`): two plots with an axis each, never two axes on one, the hours asleep and under them the training load of the same day; over a year a bar is a week (the nights' average, the loads added up), because
+  365 bars are no bars on a phone. Then the nights of a month, "Earlier" and "Later". No score, no goal, no word or colour for good or bad. The three stages' colours are checked to be told apart by a colour-blind eye
+  (`chart/colours.ts`); names and lengths stand beside them. Every situation without last night has its sentence (`situationText`). The words are in `sleepText.ts` (pure, tested).
+  **Last night isn't here yet:** the server says so (`now.look`); then Sleep, and Home too, sends `POST sleep/look` once (`useLook` in `api/sleep.ts`) and asks its own question again every 5 seconds until the fetch is over. When the
+  call doesn't get through nothing is said, and it is sent again with the next answer (he comes back to the tab). The page never decides when to ask Withings: the server does.
 - **The progress page** (batch 6; `src/pages/Progress.tsx`, `/progress`): per sport, his most trained one first, one sentence, the level over
   time with its range (`chart/ProgressChart.tsx`), what the numbers can't see (always shown, never folded), and the comparisons with a year, three
   and five years ago, each with its range and, folded, what it rests on, with links to workouts. **The sentences are the server's**; `progressText.ts`
@@ -412,7 +419,8 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   taken out again; one that failed next to a connection that works only says that nothing changed. "Last fetched" is the last good one; a
   try that failed is beside it. After a disconnect it says whether Withings was told. A running fetch is asked after every few seconds,
   until it ends. A test reads the server's codes: each has its words.
-  **Weights that can't be read** (`unreadable`) and a server without its encryption key are said here with what to do, and on the weight page with a link here. All
+  Weights and nights are counted apart, and kept or deleted together. **Sleep not allowed** (`sleep_refused`): said, with "Connect again", and the weights go on.
+  **Weights and nights that can't be read** (`unreadable`, `unreadable_nights`) and a server without its encryption key are said here with what to do, and on the weight and the sleep page with a link here. All
   of them unreadable means another key: "Connect again" (`mustReconnect`); only some: the next fetch writes them anew.
 - **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
   load, a Python test reads the build). `setup.ts` sets MapLibre's worker URL
@@ -860,8 +868,19 @@ The weight page and the Withings part of Settings (steps `weight`, `withings`; s
 - a running fetch isn't noticed when it ends; trouble isn't said, or not when the last good fetch was; an answer that came twice says "Not
   connected" next to a connection that works; disconnecting doesn't ask about the weights, takes them when they are to be kept, or doesn't
   say that Withings wasn't told; Home doesn't name it when it fails;
+- with sleep not allowed, Settings doesn't say so or offers no new sign-in;
 - one weight or all of the scale's can't be opened (`scale-spoil`) and Weight, Settings or Home doesn't say so, or offers the wrong way out; or without an encryption
   key on the server something is offered that can't work.
+
+The sleep page and its card (step `sleep`; screenshots `sleep*`, `home-sleep*`). "Waiting" depends on the clock, so the server's word about last night is replaced for it; the night itself is taken out and
+put back by the fixture (`night-away`, `night-back`). It fails when:
+
+- the last night, the bars of the chart, their loads, the months or the naps are not the server's (`sleep-facts`); the stages don't fill the bar; a number has no comparison;
+- the range or the month doesn't go into the address, or anything is wider than the phone;
+- with no night for today, with Withings not connected or without the permission, or with nothing come for a day, the page doesn't say that;
+- the open page (Sleep, and Home) asks for last night more than once, says something or reloads when that call fails, doesn't ask again when he comes back, or doesn't show the night by itself once it is there;
+- a night that can't be opened isn't said, or all of them gone reads as "no nights"; the first nights are compared with a usual that isn't there;
+- its card isn't suggested, or doesn't come when he says so.
 
 The page "Progress" and Home's lines (step `progress`; screenshots `progress*`, `home-progress`): an athlete of its own with three made-up years
 (`made_up_athlete --progress-years 3`, about 50 s) on a server of its own. It fails when:

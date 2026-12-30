@@ -437,13 +437,15 @@ def test_back_keeps_his_own_and_makes_the_next_fetch_read_everything(the_older_s
     athlete = Athlete.objects.create(email="back@example.invalid")
     clear(athlete, 1, "87.654")
     weight.type_in(athlete, date(2026, 12, 1), 72.0)
-    WithingsLink.objects.create(athlete=athlete, mark="made-up", changes_until=START, whole_at=START)
+    older = MigrationExecutor(connection).loader.project_state([("training", "0020_home_cards")]).apps
+    older.get_model("training", "WithingsLink").objects.create(
+        athlete_id=athlete.pk, mark="made-up", changes_until=START, whole_at=START)
     forward()
     assert WithingsLink.objects.of(athlete).get().whole_at == START
     MigrationExecutor(connection).migrate([("training", "0020_home_cards")])
     assert BodyMeasurement.objects.of(athlete).get().day == date(2026, 12, 1)
-    link = WithingsLink.objects.of(athlete).get()
-    assert (link.changes_until, link.whole_at, link.mark) == (None, None, "made-up")
+    link = WithingsLink.objects.of(athlete).values_list("changes_until", "whole_at", "mark")
+    assert link.get() == (None, None, "made-up")
 
 
 @pytest.mark.django_db(transaction=True)

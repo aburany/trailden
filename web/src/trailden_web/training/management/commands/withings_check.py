@@ -3,16 +3,18 @@ expects? Run on the NAS as ``ops/manage.sh withings_check``, right after ``ops/s
 before connecting.
 
 It asks Withings for its own **demo account** (made-up data of Withings', nobody's here), reads that account's
-list of weighings twice, and prints counts and fixed words only. It stores nothing, writes no file, and needs
-no database.
+list of weighings twice and its list of nights twice, and prints counts and fixed words only. It stores
+nothing, writes no file, and needs no database.
 
 **What it prints is for him, not for a chat with an AI**: Withings' terms (11.2) keep all that comes from
 them out of one, and that is meant for the demo account's counts too. So a failure is one line of our own
 words and codes with FAILED in it, the only line he may paste; Withings' own numbers are on another.
 
 What it settles that no made-up server can: whether our signature is right, whether the list has the shape the
-app reads, which numbers of origin and category come, and whether a list asked for without dates is the
-whole history (the app always asks with dates: ``withings_sync.EVER``).
+app reads, which numbers of origin and category come, and whether a list asked for without dates is the whole
+history (the app always asks with dates: ``withings_sync.EVER``). And of the nights: whether one question may
+span more than 7 days, which their reference says in a way that can be read twice. The app copes with either
+(``withings_nights``), so nobody has to be told.
 
 What it can't: the way back from Withings' sign-in page, the 30 seconds, a deletion.
 """
@@ -22,19 +24,21 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Mapping
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
 
 from trailden_connectors.errors import ErrorCode
 from trailden_connectors.form import FormReply, post_form
-from trailden_connectors.withings import WithingsClient, WithingsError
+from trailden_connectors.withings import NIGHTS, WithingsClient, WithingsError, is_our_question
 from trailden_web import clock
 from trailden_web.training import withings_state
+from trailden_web.training.withings_nights import EVER as FIRST_NIGHT
 from trailden_web.training.withings_sync import EVER, MAX_PAGES
 
-STEPS = {"nonce": "the first signed call", "token": "the demo account's login", "weights": "the list"}
+STEPS = {"nonce": "the first signed call", "token": "the demo account's login", "weights": "the list",
+         "nights": "the list of nights"}
 HINTS = {
     ErrorCode.NO_KEY: "There is no client id and secret. Put them in with: ops/set-secret.sh withings",
     ErrorCode.KEY_REJECTED: ("Withings doesn't take the client id and secret. Copy both again from your app "
@@ -105,6 +109,7 @@ class Command(BaseCommand):
             say(f"entries by category: {_numbers(categories)}")
             say(f"entries without a field the app reads: {_numbers(without)}")
             undated = self._everything(client, access, dated=False)
+            nights = self._nights(client, access)
         except WithingsError as error:
             number = "none" if error.number is None else error.number
             raise CommandError(
@@ -119,6 +124,8 @@ class Command(BaseCommand):
             + " (the app always asks with dates)")
         if not whole.counts["read"]:
             raise CommandError(f"FAILED at the list: no weight could be read\n{PASTE}")
+        for line in nights:
+            say(line)
         say('OK. Next: in the app, Settings, "Connect Withings".')
         say("(To an AI, say only that it ended with OK. Withings doesn't allow the lines above to be given "
             "to one.)")
@@ -146,7 +153,53 @@ class Command(BaseCommand):
         raise WithingsError(ErrorCode.BAD_RESPONSE, stage="weights")
 
 
+    def _nights(self, client: WithingsClient, access: str) -> list[str]:
+        """What to say of them. A demo account without a mat is no failure: there is nothing to try then."""
+        tomorrow = (clock.now() + timedelta(days=1)).date()
+        changed = self._all_nights(client, access, changed_since=EVER)
+        said = [f"the list of nights, by when they changed: {len(changed.nights)} of a mat, "
+                f"{changed.others} of another device, {changed.odd} that can't be read, "
+                f"{changed.empty} without sleep",
+                f"days with more than one: {changed.days_with_more()}"]
+        try:
+            dated = self._all_nights(client, access, days=(FIRST_NIGHT, tomorrow))
+        except WithingsError as error:
+            if not is_our_question(error):
+                raise
+            return [*said, "one question for all years: refused (the app asks week by week then)"]
+        fewer = len(changed.nights - dated.nights)
+        return [*said, "one question for all years: " + (
+            "every night" if not fewer else f"{fewer} nights fewer (the app asks week by week then)")]
+
+    def _all_nights(self, client: WithingsClient, access: str, **what: Any) -> _Nights:
+        found = _Nights()
+        offset: int | None = None
+        for _ in range(MAX_PAGES):
+            page = client.nights(access, offset=offset, **what)
+            found.nights.update(one.number for one in page.nights)
+            found.ends.update(one.end.date() for one in page.nights)
+            found.others += len(page.others)
+            found.odd += page.odd
+            found.empty += page.empty
+            if page.next_offset is None:
+                return found
+            offset = page.next_offset
+        raise WithingsError(ErrorCode.BAD_RESPONSE, stage=NIGHTS)
+
+
 LEFT_OUT = ("doubtful", "others", "empty", "odd")
+
+
+class _Nights:
+    """The list of nights, to its end."""
+
+    def __init__(self) -> None:
+        self.nights: set[int] = set()
+        self.ends: Counter[date] = Counter()
+        self.others = self.odd = self.empty = 0
+
+    def days_with_more(self) -> int:
+        return sum(count > 1 for count in self.ends.values())
 
 
 class _Everything:

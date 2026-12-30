@@ -1,10 +1,12 @@
 // The Withings part of the Settings page: `GET /api/v1/withings` and its three buttons. While a fetch runs (or was
-// asked for) the state is asked again every few seconds, in the background; when it ends the weights are asked again.
+// asked for) the state is asked again every few seconds, in the background; when it ends the weights and the nights are
+// asked again.
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { ApiError, request } from './client'
 import { ask } from './freshness'
 import type { components } from './openapi'
+import { SLEEP } from './sleep'
 import { WEIGHT } from './weight'
 
 export type Withings = components['schemas']['Withings']
@@ -25,13 +27,18 @@ export const withingsQuery = {
   refetchInterval: (query: { state: { data: Withings | undefined } }) => runningInterval(query.state.data),
 }
 
+/** What Withings brought is asked for again. */
+function measuredAgain(client: QueryClient): void {
+  for (const key of [WEIGHT, SLEEP]) void client.invalidateQueries({ queryKey: [key] })
+}
+
 export function useWithings() {
   const client = useQueryClient()
   const query = useQuery(withingsQuery)
   const running = query.data?.running
   const before = useRef<boolean | undefined>(undefined)
   useEffect(() => {
-    if (before.current === true && running === false) void client.invalidateQueries({ queryKey: [WEIGHT] })
+    if (before.current === true && running === false) measuredAgain(client)
     before.current = running
   }, [client, running])
   return query
@@ -63,7 +70,7 @@ export function linkOptions(client: QueryClient) {
     mutationFn: sendLink,
     onSuccess: (found: Withings, change: LinkChange) => {
       client.setQueryData([WITHINGS], found)
-      if (change.kind === 'disconnect') void client.invalidateQueries({ queryKey: [WEIGHT] })
+      if (change.kind === 'disconnect') measuredAgain(client)
     },
     // A refusal says that the page shows something that is no longer so.
     onError: (error: unknown) => {

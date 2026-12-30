@@ -57,8 +57,8 @@ long "Other" workout. They are on Fridays without a swim, away from the trip: th
 on, which the command marks "Not training"; the second from 90 % on, which he has not marked yet. A span of a
 few weeks can have one or none.
 
-**His nights with a breathing machine** (``plan_nights``): the ones ``testing.cards`` plans for a year with an
-AirSense, from a generator of their own. The command writes them as a card and imports that.
+**His nights with a breathing machine** (``plan_machine_nights``): the ones ``testing.cards`` plans for a year
+with an AirSense, from a generator of their own. The command writes them as a card and imports that.
 
 **His resting heart rate** (batch 5): the watch writes one into every file it makes (the same files that
 carry an offset), from a generator of its own: about 56 at the start, down to 50 by the end of the hard block,
@@ -79,7 +79,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from trailden_connectors.withings import Night
 from trailden_engine.geo import EARTH_RADIUS_M
+from trailden_engine.sleep import Measured
 from trailden_engine.testing import cards
 from trailden_engine.testing.cards import MadeNight
 from trailden_engine.testing.synth import (
@@ -602,7 +604,58 @@ def plan_weights(seed: int, start: date, days: int) -> list[PlannedWeight]:
     return out
 
 
-def plan_nights(seed: int, start: date, days: int) -> list[MadeNight]:
+# --- nights on the mat -------------------------------------------------------------------------------------
+
+
+def plan_nights(seed: int, start: date, days: int) -> list[Night]:
+    """Made-up nights over the span, from a generator of their own: to bed around 23:00, later before a day
+    off, never the same; a slow wave over the year. No mat on the trip (``trip_days``) nor in 13 days of each
+    summer, a night missing now and then, none in the first tenth of the span. About one in fifteen is in two
+    parts, and some Sundays have a nap."""
+    rng = random.Random(f"nights-{seed}")  # noqa: S311 (made-up data, not a secret)
+    home = ZoneInfo("Europe/Budapest")
+    away = trip_days(days)
+    out: list[Night] = []
+
+    def add(begins: datetime, minutes: float, nap: bool = False) -> datetime:
+        begins = begins.astimezone(UTC).replace(second=0, microsecond=0)
+        in_bed = int(minutes) * 60
+        awake = 0 if nap else int(rng.uniform(0.04, 0.14) * in_bed)
+        to_sleep = min(awake, rng.randrange(4, 25) * 60)
+        asleep = in_bed - awake
+        deep, rem = (int(asleep * rng.uniform(low, high)) for low, high in ((0.13, 0.24), (0.15, 0.26)))
+        pulse = 49.0 + 2.5 * math.cos(2 * math.pi * n / 365) + rng.gauss(0, 1.6)
+        beats = max(12.0, 46.0 - 1.4 * (pulse - 49.0) + rng.gauss(0, 6.0))
+        end = begins + timedelta(seconds=in_bed)
+        out.append(Night(len(out) + 1, begins, end, "Europe/Budapest", 0, Measured(
+            asleep_s=asleep, in_bed_s=in_bed, light_s=asleep - deep - rem, deep_s=deep, rem_s=rem,
+            awake_s=awake, wake_ups=0 if nap else rng.randrange(0, 5), to_sleep_s=to_sleep,
+            heart_rate=round(pulse, 1), lowest_heart_rate=round(pulse - rng.uniform(3, 7), 1),
+            breathing=round(rng.gauss(14.2, 0.5), 1), snoring_s=max(0, int(rng.gauss(10, 12))) * 60,
+            hrv_start=None if nap else round(beats, 1),
+            hrv_end=None if nap else round(beats + rng.uniform(2, 14), 1))))
+        return end
+
+    for n in range(days // 10, days):
+        day = start + timedelta(days=n)
+        off = day.weekday() >= 5
+        minutes = rng.gauss(470 if off else 440, 35) + 12 * math.cos(2 * math.pi * n / 365)
+        late = rng.gauss(35 if off else 0, 28)
+        missing, parts, nap = rng.random() < 0.06, rng.random() < 0.07, rng.random() < 0.3
+        if n in away or 215 <= n % 365 < 228 or missing:
+            continue
+        bed = datetime.combine(day - timedelta(days=1), time(22, 55), tzinfo=home) + timedelta(minutes=late)
+        if parts:
+            up = add(bed, minutes * 0.55)
+            add(up + timedelta(minutes=rng.randrange(8, 40)), minutes * 0.45)
+        else:
+            add(bed, minutes)
+        if nap and day.weekday() == 6:
+            add(datetime.combine(day, time(14, 10), tzinfo=home), rng.randrange(25, 80), nap=True)
+    return out
+
+
+def plan_machine_nights(seed: int, start: date, days: int) -> list[MadeNight]:
     """His nights with the machine over the span: the evenings of its days, the last one's too."""
     return cards.plan_nights(seed, start, days)
 

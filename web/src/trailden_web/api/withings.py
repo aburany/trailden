@@ -3,12 +3,13 @@
 - ``GET withings``: whether it is connected, and how the last fetch went. The page asks again while one runs.
 - ``POST withings/connect``: the address at Withings to send him to. He comes back to ``/withings/return``.
 - ``POST withings/run``: "Fetch now".
-- ``POST withings/disconnect``: forget the login; ``keep_weights`` says what happens to the scale's weights.
+- ``POST withings/disconnect``: forget the login; ``keep_weights`` says what happens to the scale's weights
+  and the mat's nights.
   ``at_withings`` in its answer: whether Withings took the permission back.
 
 ``409``, and nothing done: ``no_key``, ``no_storage_key``, ``no_return_address``, ``not_connected``,
-``running``, ``waiting``, ``too_soon``, ``login_file``. No answer holds a token, an id of Withings' or a
-weight.
+``running``, ``waiting``, ``too_soon``, ``login_file``. No answer holds a token, an id of Withings', a
+weight or a number of a night.
 """
 
 from __future__ import annotations
@@ -31,7 +32,8 @@ router = Router(tags=["withings"])
 
 
 class WithingsCounts(Schema):
-    """What the last fetch did: numbers of weighings, never a weight."""
+    """What the last fetch did: numbers of weighings and of times in bed (``nights_...``), never what they
+    say."""
 
     new: int
     changed: int
@@ -40,6 +42,12 @@ class WithingsCounts(Schema):
     others: int  # left out: not surely his, or no real weighing
     odd: int  # left out: no weight a person has
     not_believed: int  # kept although the list lacked them: too many at once
+    nights_new: int
+    nights_changed: int
+    nights_removed: int
+    nights_others: int  # left out: from a watch, not from a mat
+    nights_odd: int  # left out: it can't be read
+    nights_not_believed: int
     withings_status: int  # the status number Withings refused the fetch with; 0: none
 
 
@@ -58,6 +66,9 @@ class Withings(Schema):
     counts: WithingsCounts
     scale_weights: int  # how many of the scale's weights are stored
     unreadable: int  # how many of them can't be opened
+    nights: int  # the same two of the mat's: every time in bed, naps too
+    unreadable_nights: int
+    sleep_refused: bool  # connected, and Withings gives the weights only: he left sleep out when he signed in
 
 
 class WithingsDisconnected(Withings):
@@ -122,4 +133,5 @@ def _state(who: Athlete) -> Withings:
         hold_until=there(found.hold_until) if held else None,
         result=found.result,
         counts=WithingsCounts(**{name: found.counts.get(name, 0) for name in WithingsCounts.model_fields}),
-        scale_weights=found.scale_weights, unreadable=found.unreadable)
+        scale_weights=found.scale_weights, unreadable=found.unreadable, nights=found.nights,
+        unreadable_nights=found.unreadable_nights, sleep_refused=found.sleep_refused)

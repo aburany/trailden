@@ -1,9 +1,11 @@
-"""Fetching his weights from Withings, in the worker.
+"""Fetching his weights and his nights from Withings, in the worker: one fetch, one login, one state. The
+nights' part is ``withings_nights``; what this text says of the list is said of the weights.
 
-**When.** A look every five minutes (``due``): each connection is fetched twice a day, and soon after he
-asked. Never two at once for an athlete (a database lock that a killed worker gives back). The same look
-deletes a login's file that belongs to no connection (a dump from before the sign-in was restored), and seals
-what an older release left in the clear.
+**When.** A look every five minutes (``due``): each connection is fetched at 9 in his morning and at 21
+(``SLOTS``, his home zone), and soon after he asked, or the open page did because last night isn't here yet
+(``withings_state.look``). Never two at once for an athlete (a database lock that a killed worker gives back).
+The same look deletes a login's file that belongs to no connection (a dump from before the sign-in was
+restored), and seals what an older release left in the clear.
 
 **What one fetch reads.** What was added or corrected since the last good one, with a day of overlap; then
 the whole list of the last 60 days, because a weighing he deleted is only seen by being missing from a
@@ -28,6 +30,9 @@ after 10 minutes, then 1, 2, 4, 6 hours. What it had stored stays. A worker that
 failure: it hears of it 5 seconds later (``PROCRASTINATE_WORKER_DEFAULTS``) and ends after the request it
 is in.
 
+**One part doesn't stop the other.** What was read well is remembered (``done``) also when what comes after it
+fails; and weights that are not believed don't keep the nights away.
+
 **Without the server's encryption key** (``sealing``) nothing could be stored, so nothing is asked for.
 
 Logged: our own words and codes. No number of Withings', and no count of his weights: he may paste a log.
@@ -39,21 +44,32 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import time as time_of_day
 from typing import Any
 
 from django.db.models import Q
 
 from trailden_connectors.errors import ErrorCode
-from trailden_connectors.withings import RENEW_BEFORE_S, Page, Tokens, WithingsClient, WithingsError
+from trailden_connectors.withings import (
+    NIGHTS,
+    RENEW_BEFORE_S,
+    WEIGHTS,
+    NightPage,
+    Page,
+    Tokens,
+    WithingsClient,
+    WithingsError,
+)
 from trailden_connectors.withings_login import LoginGone
 from trailden_web import clock
-from trailden_web.training import locks, sealing, weight, withings_state
+from trailden_web.training import days, locks, sealing, sleep, weight, withings_nights, withings_state
 from trailden_web.training.codes import (
     WITHINGS_CUT_OFF,
     WITHINGS_INTERNAL,
     WITHINGS_LOGIN_LOST,
     WITHINGS_LOGIN_NOT_SAVED,
+    WITHINGS_NIGHTS_NOT_BELIEVED,
     WITHINGS_NO_STORAGE_KEY,
     WITHINGS_NOT_BELIEVED,
     WITHINGS_OK,
@@ -64,8 +80,9 @@ from trailden_web.training.models import WithingsLink
 
 LOGGER = logging.getLogger("trailden_web.training")
 
-EVERY = timedelta(hours=12)
-RESUME = timedelta(minutes=10)
+SLOTS = (time_of_day(9), time_of_day(21))
+AT_LEAST = timedelta(hours=1)  # after a fetch, a slot that is nearer than this is passed over
+RESUME = withings_state.GO_ON
 OVERLAP = timedelta(days=1)
 RECENT = timedelta(days=60)
 EVER = datetime.fromtimestamp(1, UTC)
@@ -128,33 +145,47 @@ def run(athlete_id: int, stop: Stop) -> str | None:
         counts = _Counts()
         done: dict[str, Any] = {}
         try:
-            done = _fetch(link, now, stop, counts)
+            _fetch(link, now, stop, counts, done)
             result = WITHINGS_OK
         except (weight.ConnectionGone, LoginGone):
             return None  # his disconnect has cleared the row, or his new connect asked for a fetch itself
         except _Stopped:
             _write(link, started_at=None, next_at=now + RESUME, hold_until=None, result=WITHINGS_STOPPED,
-                   counts=counts.values, outages=link.outages, failing_since=link.failing_since)
+                   counts=counts.values, outages=link.outages, failing_since=link.failing_since,
+                   **_kept(done))
             return WITHINGS_STOPPED
         except _Failed as failure:
             result = failure.code
             LOGGER.warning("withings fetch %s", withings_failure(result, "the app"))
-            _refused(link, now, result, counts, None)
+            _refused(link, now, result, counts, None, done)
         except WithingsError as error:
             result = error.code.value
             LOGGER.warning("withings fetch %s", withings_failure(result, error.stage))
             if error.number is not None:
                 counts.add(withings_status=error.number)
-            _refused(link, now, result, counts, error.retry_after)
+            _refused(link, now, result, counts, error.retry_after, done)
         except Exception:
-            _refused(link, now, WITHINGS_INTERNAL, counts, None)
+            _refused(link, now, WITHINGS_INTERNAL, counts, None, done)
             raise  # the job logs its class name
         else:
-            _write(link, started_at=None, next_at=now + EVERY, hold_until=None, refusals=0, outages=0,
-                   last_ok_at=now, failing_since=None, result=result, counts=counts.values,
-                   **done)
+            following = done.get("next_at") or next_slot(now, days.home_zone_of(athlete_id))
+            _write(link, started_at=None, next_at=following, hold_until=None, refusals=0, outages=0,
+                   last_ok_at=now, failing_since=None, result=result, counts=counts.values, **_kept(done))
             LOGGER.info("withings fetch: ok")
         return result
+
+
+def next_slot(now: datetime, home: tzinfo) -> datetime:
+    """The next of ``SLOTS`` on his clock."""
+    here = now.astimezone(home)
+    slots = (datetime.combine(here.date() + timedelta(days=n), slot, home).astimezone(UTC)
+             for n in range(3) for slot in SLOTS)
+    return next(slot for slot in slots if slot - now >= AT_LEAST)
+
+
+def _kept(done: dict[str, Any]) -> dict[str, Any]:
+    """What to remember of a fetch, whatever it came to."""
+    return {name: value for name, value in done.items() if name != "next_at"}
 
 
 def _write(link: WithingsLink, **values: Any) -> bool:
@@ -166,14 +197,15 @@ def _failing_since(link: WithingsLink, now: datetime) -> datetime:
     return link.failing_since if link.failing_since is not None and link.failing_since <= now else now
 
 
-def _refused(link: WithingsLink, now: datetime, code: str, counts: _Counts, asked: int | None) -> None:
+def _refused(link: WithingsLink, now: datetime, code: str, counts: _Counts, asked: int | None,
+             done: dict[str, Any]) -> None:
     outage = code in OUTAGES
     so_far = link.outages if outage else link.refusals
     waits = OUTAGE_WAITS if outage else REFUSED_WAITS
     wait = max(waits[min(so_far, len(waits) - 1)], timedelta(seconds=asked or 0))
     _write(link, started_at=None, next_at=now + wait, hold_until=now + wait, result=code,
            counts=counts.values, failing_since=_failing_since(link, now),
-           outages=link.outages + outage, refusals=link.refusals + (not outage))
+           outages=link.outages + outage, refusals=link.refusals + (not outage), **_kept(done))
 
 
 class _Session:
@@ -204,46 +236,74 @@ class _Session:
         if self._stop():
             raise _Stopped
 
-    def pages(self, **what: Any) -> Iterator[Page]:
+    def weights(self, **what: Any) -> Iterator[Page]:
         """Every answer of one list, to the end."""
+        return self._pages(self._client.weights, WEIGHTS, what)
+
+    def nights(self, **what: Any) -> Iterator[NightPage]:
+        return self._pages(self._client.nights, NIGHTS, what)
+
+    def _pages[P: (Page, NightPage)](self, ask: Callable[..., P], stage: str, what: dict[str, Any]
+                                     ) -> Iterator[P]:
         offset: int | None = None
         for _ in range(MAX_PAGES):
             if self._stop():
                 raise _Stopped
             if time.monotonic() > self._until:
-                raise WithingsError(ErrorCode.NETWORK, stage="weights")
-            page = self._page(offset, what)
+                raise WithingsError(ErrorCode.NETWORK, stage=stage)
+            page = self._page(ask, offset, what)
             yield page
             if page.next_offset is None:
                 return
             offset = page.next_offset
-        raise WithingsError(ErrorCode.BAD_RESPONSE, stage="weights")
+        raise WithingsError(ErrorCode.BAD_RESPONSE, stage=stage)
 
-    def _page(self, offset: int | None, what: dict[str, Any]) -> Page:
+    def _page[P: (Page, NightPage)](self, ask: Callable[..., P], offset: int | None, what: dict[str, Any]
+                                    ) -> P:
         if not self._renewed and self._login.expires_at - RENEW_BEFORE_S <= clock.now().timestamp():
             self._renew()
         try:
-            return self._client.weights(self._login.access, offset=offset, **what)
+            return ask(self._login.access, offset=offset, **what)
         except WithingsError as error:
             if error.code is not ErrorCode.TOKEN_REJECTED or self._renewed:
                 raise
         self._renew()
-        return self._client.weights(self._login.access, offset=offset, **what)
+        return ask(self._login.access, offset=offset, **what)
 
 
-def _fetch(link: WithingsLink, now: datetime, stop: Stop, counts: _Counts) -> dict[str, Any]:
-    """Everything one fetch reads and stores. What to remember of it when it went well."""
+def _fetch(link: WithingsLink, now: datetime, stop: Stop, counts: _Counts, done: dict[str, Any]) -> None:
+    """Everything one fetch reads and stores. ``done``: what to remember of it, part by part."""
     if sealing.sealer() is None:
         raise _Failed(WITHINGS_NO_STORAGE_KEY)
     sealing.move_all_clear([link.athlete_id])
+    if (link.nights_account or "") != link.account:
+        sleep.forget_other_nights(link.athlete_id)
+        link.refresh_from_db()
     session = _Session(link, withings_state.make_client(), stop)
+    not_believed: _Failed | None = None
+    try:
+        done.update(_weights(link, now, session, counts))
+    except _Failed as failure:
+        if failure.code != WITHINGS_NOT_BELIEVED:
+            raise
+        not_believed = failure
+    try:
+        withings_nights.Fetch(link, now, session.nights, counts.values, done).run()
+    except withings_nights.NotBelieved:
+        raise not_believed or _Failed(WITHINGS_NIGHTS_NOT_BELIEVED) from None
+    if not_believed is not None:
+        raise not_believed
+
+
+def _weights(link: WithingsLink, now: datetime, session: _Session, counts: _Counts) -> dict[str, Any]:
+    """The weights' part; what to remember of it."""
     # A moment of the future was written by a wrong clock: as if there were none.
     changes = link.changes_until if link.changes_until is not None and link.changes_until <= now else None
     lately = link.whole_at is not None and timedelta(0) <= now - link.whole_at < WHOLE_EVERY
     whole = changes is None or not lately or weight.some_missing(link.athlete_id) \
         or weight.of_the_scale(link.athlete_id)[1] > 0
     if changes is not None:
-        for page in session.pages(changed_since=changes - OVERLAP):
+        for page in session.weights(changed_since=changes - OVERLAP):
             _keep(link, page, counts)
     if not whole:
         any_listed, not_believed = _complete(link, session, now - RECENT, now, counts)
@@ -266,7 +326,7 @@ def _complete(link: WithingsLink, session: _Session, since: datetime | None, now
     listed: set[int] = set()
     seen = dict.fromkeys(("doubtful", "others", "odd", "empty", "not_believed"), 0)
     unnamed = 0
-    for page in session.pages(days=(since or EVER, now + timedelta(days=1))):
+    for page in session.weights(days=(since or EVER, now + timedelta(days=1))):
         _keep(link, page, counts)
         for name in ("doubtful", "others", "odd", "empty"):
             seen[name] += getattr(page, name)

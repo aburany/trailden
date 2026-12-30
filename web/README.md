@@ -641,22 +641,22 @@ each part, to the digit, to the calendar's weeks, `GET fitness`, `GET records`, 
   `thresholds/offers` beside it, once it shows.
 
 - **The cards** (`training/home_cards.py`, whose text has every rule; tests in `test_training_home_cards.py`): the ones he
-  chose, below all of this. One for each sport but "other", and one for his weight; a card shows when there is data for it.
+  chose, below all of this. One for each sport but "other", one for his weight and one for his sleep; a card shows when there is data for it.
   A sport's: the last 12 weeks (`calendar_read.week_totals` of the same workouts), this year so far and last year up to the
   same day (the page Records' rows and days), and its newest workout. It counts distance, or moving time when fewer
   than half of its workouts of the two years have a distance. The weight's: `weight.read`'s last weight, and how much
-  the smoothed one changed since 4 and 12 weeks before it. "Not training" is in none of it.
+  the smoothed one changed since 4 and 12 weeks before it. The sleep's: the last night there is, with what is usual, as on the page Sleep. "Not training" is in none of it.
 - **One suggestion at a time** (`home_cards.suggest`, a pure function; its test is a table). A week is Monday to Sunday.
   *Show* a sport: workouts in at least 3 of the last 6 weeks, this one included. *Hide* a sport: nothing this week and in the
   6 full weeks before, **and** something else in every one of those (an illness or a holiday hides nothing). *The
-  weight*: the same, with weights on at least 3 days; to hide it, he trained in each of those weeks. To show before to
-  hide, a sport before the weight, the most weeks first. Nothing about sports while something waits for the worker or
-  the Garmin sync fails, nothing about the weight while Withings fails or some of its weights can't be read. **Whatever he says about a card** (on, off, "Not now") keeps
+  weight* and *the sleep*: the same, with weights or nights on at least 3 days; to hide one, he trained in each of those weeks. To show before to
+  hide, a sport before the weight and the weight before the sleep, the most weeks first. Nothing about sports while something waits for the worker or
+  the Garmin sync fails, nothing about the weight or the sleep while Withings fails or some of it can't be read. **Whatever he says about a card** (on, off, "Not now") keeps
   the app quiet about it for 90 days (`HomeSnooze`).
 
 Measured on five made-up years (1,699 workouts, 1,072 weights, the dev box, one process): 88 ms and 10.7 KB for the whole
 answer, 16.5 KB with four cards (before the cards: 66 ms, 10.4 KB); the cards' own part is about 20 ms. The threshold
-suggestions 222 ms. 33 queries with the login's at the most, whatever the history (a test pins it; 28 before the cards), and two
+suggestions 222 ms. 35 queries with the login's at the most, whatever the history (a test pins it; 28 before the cards), and two
 more when workouts are left out of the records.
 
 **The form chart** (step 7c, `api/fitness.py`; tests in `tests/training/test_api_fitness.py`, on planted
@@ -2307,10 +2307,10 @@ one export. The dry run keeps counting them.
 
 ### Weight from Withings (session 1.9)
 
-His weights: from his Withings scale, or typed in. **Weight only.** Code: `connectors/` (`form.py`, `withings.py`,
+His weights: from his Withings scale, or typed in. The nights of his mat come with the same fetch: "Sleep from Withings", below. Code: `connectors/` (`form.py`, `withings.py`,
 `withings_login.py`, `sealing.py`), `trailden_engine/weight.py`, and here `training/weight.py` (the store), `training/sealing.py` (its encryption), `training/withings_state.py` (the
 connection, web side), `training/withings_sync.py` (the fetch, worker side), `withings_return.py`, `api/weight.py`, `api/withings.py`.
-Setting it up on the NAS: `ops/README.md`, "Weight from Withings".
+Setting it up on the NAS: `ops/README.md`, "Weight and sleep from Withings".
 
 **What it builds on.** The API reference (`https://developer.withings.com/api-reference/`) and pages under
 `https://developer.withings.com/developer-guide/v3/integration-guide/public-health-data-api/`, read on 26 Dec 2026:
@@ -2335,16 +2335,15 @@ can't be read is counted and left out, a weight whose `attrib` isn't one of his 
 know ends the fetch and is said in Settings (`withings_status`).
 
 **What their terms of 13 October 2026 ask of us** (kept in the vault): data and login encrypted at rest (10.1, 10.2: "The encryption" below); no more asked for,
-nor more often, than needed (8.14, 13.2: twice a day); **nothing that comes from them may reach an AI model (11.2)**. So nothing he is ever asked to paste
+nor more often, than needed (8.14, 13.2: twice a day, and for last night when he looks for it in the morning); **nothing that comes from them may reach an AI model (11.2)**. So nothing he is ever asked to paste
 holds any of it, counts and their status numbers included: not the status report, not a journal line (`codes.withings_failure`: our code and our
 word for the step), not `withings_check` (only its line with FAILED in it).
 
-**`trailden-web withings_check`** (on the NAS `ops/manage.sh withings_check`) tries the id, the secret, the signature and the list on the demo
+**`trailden-web withings_check`** (on the NAS `ops/manage.sh withings_check`) tries the id, the secret, the signature, the list of weighings and the list of nights on the demo
 account, before anything of his: nothing stored, no database. Its counts are for him; the one line that may be pasted has FAILED in it.
 
-**Two permissions are asked for:** `user.metrics` (weight) and `user.activity`, which holds sleep. Nothing reads sleep yet: it is asked for now so that
-session 2.8 needs no second sign-in (his decision; the page says so). The answer's `scope` says what he gave: without `user.metrics` the
-sign-in ends as `no_weight`; without `user.activity` everything here works.
+**Two permissions are asked for:** `user.metrics` (weight) and `user.activity`, which holds sleep. The answer's `scope` says what he gave: without `user.metrics` the
+sign-in ends as `no_weight`; without `user.activity` the weights come and the nights don't.
 
 **The sign-in.** "Connect Withings" (`POST withings/connect`) makes a random `state`, stores its hash with ten minutes to live, and
 answers the address to send him to. He comes back to `/withings/return`, behind the login like every page: the `state` must be his, is taken
@@ -2359,11 +2358,11 @@ connect, so a fetch that began before a disconnect can write neither weights nor
 nothing else is lost. A renewal begins the end of the old login, so the disk is tried out first (`login_not_saved`: Withings wasn't asked).
 The five-minute look deletes a file that belongs to no connection (a dump from before the sign-in was restored).
 
-**Disconnecting** forgets the login here and, when he says so, the scale's weights, in one transaction. Only then is Withings asked to
+**Disconnecting** forgets the login here and, when he says so, the scale's weights and the mat's nights, in one transaction. Only then is Withings asked to
 take the permission back: one try, two calls of 5 seconds at most. `at_withings` in the answer: `told`, `not_told` (the page says how to do it
 there) or `nothing` (there was no connection). Not done at "Connect again": it would end the new login too.
 
-**The fetch** (`withings_sync`). `trailden.withings_look` looks every five minutes; a connection is due twice a day, or after "Fetch now"
+**The fetch** (`withings_sync`). `trailden.withings_look` looks every five minutes; a connection is due at 9 and at 21 on his clock, or after "Fetch now"
 (`trailden.withings_fetch`). One at a time for an athlete: a database lock, which a killed worker gives back. It reads what changed since the last
 good one (a day of overlap), then the whole list of the last 60 days, because a deleted weighing is only seen by being missing; at first,
 once a week, while a weight waits for a second list or can't be opened, and when the 60 days lack too much (below) the whole history, by its dates. Weighings are matched by Withings' own id, so nothing
@@ -2388,7 +2387,7 @@ doubles, also when a job runs twice.
   at once, except after "too many requests".
 - **A clock that was wrong once** can't stop it: a next fetch or a wait more than 8 days away counts as due, a moment of the future is as if
   there were none.
-- **Another Withings account** can't be connected while weights of the first one are kept.
+- **Another Withings account** can't be connected while weights or nights of the first one are kept.
 
 **The encryption** (`trailden_connectors/sealing.py`, the login's file and the rows alike): AES-256-GCM with a random nonce for each value; the key is made (HKDF) from
 `TRAILDEN_ENCRYPTION_KEY`. A sealed value begins with a version byte. **The place is bound into it** (the table or file, the athlete, the entry's id), so a value
@@ -2396,8 +2395,8 @@ that is changed, or copied to another row or another athlete, doesn't open: `Can
 four bytes of grams, so the length says nothing. Not encrypted, because rows are matched and ordered by them: the moment of a weighing and Withings' id of
 it (`ScaleWeight`), the counts of a fetch and the sha256 of their number for him (`WithingsLink`).
 
-- **What can't be opened is left out and counted** (`unreadable` in `GET weight` and `GET withings`): never a wrong value, never an error. Weight says so, Settings says what to do,
-  Home names Withings (`withings_failing`) and suggests nothing about the weight's card. The next good fetch reads the whole history and writes those rows anew; with another
+- **What can't be opened is left out and counted** (`unreadable` in `GET weight` and `GET withings`): never a wrong value, never an error. Weight and Sleep say so, Settings says what to do,
+  Home names Withings (`withings_failing`) and suggests nothing about that card. The next good fetch reads the whole history and writes those rows anew; with another
   key the login doesn't open either (`login_lost`), so he connects again first.
 - **No key:** nothing is sent to Withings or stored (`no_storage_key`), and the login's file stays as it is.
 - **What v0.7.0 stored in the clear** (rows with `source` "withings" in `BodyMeasurement`, and a login's file that is JSON) is sealed by `sealing.move_clear` and
@@ -2419,7 +2418,7 @@ the six before it, broken after 14 days without a weight; the changes compare th
 |---|---|
 | `GET weight` | all days with their weight and the line, where the line begins again, what he typed in, both changes |
 | `PUT weight/typed`, `DELETE weight/typed?day=` | one typed in (or corrected), one removed. 422 `day_refused` (after today, before 1970), `value_out_of_range`; 404 when there is none |
-| `GET withings` | connected or not, how the last fetch went, how long it waits after a failure, how many of the scale's weights are stored and how many can't be opened, whether the two keys are there |
+| `GET withings` | connected or not, how the last fetch went, how long it waits after a failure, how many of the scale's weights and the mat's nights are stored and how many can't be opened, whether sleep was refused, whether the two keys are there |
 | `POST withings/connect`, `withings/run`, `withings/disconnect` | 409 with the reason: `no_key`, `no_storage_key`, `no_return_address`, `not_connected`, `running`, `waiting`, `too_soon`, `login_file` |
 
 **A weight is a measured value: never in a log, a report or an error.** The status report has two lines: `withings: 12 min ago (ok)` (or
@@ -2431,8 +2430,62 @@ the six before it, broken after 14 days without a weight; the changes compare th
 and deletions: what is stored must be the truth), against a made-up Withings (`fake_withings.py`) that signs, pages, renews and refuses. The server's address is fixed in
 the code: no setting or variable points the app at another one. `made_up_athlete` plans weights too.
 
-**Sleep (session 2.8)** is stored with the same sealing, a place of its own for each entry (`Place`), and needs `user.activity`, which the sign-in asks for already; the login, the renewal, the waits and the section in
-Settings are the same. If he left it out, the sleep call will be refused, and he connects again.
+### Sleep from Withings (session 2.8)
+
+The nights of his Withings mat: how long, from when to when, the stages, wake-ups, heart rate, breathing. Same connection, same login, same fetch and same encryption as the weight
+(above). Code: `trailden_engine/sleep.py` (what a night, a nap and "usual" are; pure), `connectors/.../withings.py` (`nights()`), and here `training/withings_nights.py` (what a fetch asks
+for), `training/sleep.py` (the store), `training/sleep_page.py` (the page, Home's card, "is last night here"), `api/sleep.py`.
+
+**What it builds on.** `POST https://wbsapi.withings.net/v2/sleep`, `action=getsummary`, needs `user.activity`; asked with `lastupdate` or with `startdateymd` and `enddateymd`, and with
+`data_fields`: only the 14 numbers of `NIGHT_FIELDS`. **Not asked for:** their sleep score, and any index of breathing or apnea. Read strictly: a number outside what a person can have is left out,
+not the night; an entry that can't be read is counted and left out alone; only a mat's nights count (`model` 32, `model_id` 60, 61 or 63, or none given), a watch's never.
+
+**Not said clearly there, and what we do** (each works whichever way it is; `withings_check` says on the demo account which one it is):
+
+| Open | The app |
+|---|---|
+| "A single call can span up to 7 days" | asks for the whole span once; an answer is believed to be whole only when it holds nights more than a week apart. Else, and when it is refused, week by week, 60 weeks in one fetch at most, the rest ten minutes later (`nights_back_to`) |
+| Whether a deleted night is marked | reads it as deleted only by being missing from two complete lists, an hour or more apart, as with the weights (`weight.settle`) |
+| `completed: false` | waits up to 12 hours for the finished night, then takes it as it is |
+| `date` | isn't used: which day a night belongs to is ours |
+| Whether an answer has pages | follows `more` and `offset` when they come |
+
+**What one fetch reads:** what changed since the last good one (a day of overlap), then the last 60 days. The whole history at first, every four weeks (a deleted night older than 60 days goes then), and when something is
+missing or can't be opened. Without a single night the history is looked for once a day, so a mat bought later is found. More than two nights and more than half missing: nothing is deleted
+(`nights_not_believed`). **He left the second permission out** (the list is refused, the weights come): no failure; said on Sleep and in Settings (`sleep_refused`), asked again after a week.
+Weights and nights don't wait for each other: what was read well stays when the other part fails.
+
+**When.** At 9 and at 21 on his clock (`withings_sync.SLOTS`; it was every 12 hours since the last one). And when he opens Sleep or Home between 4 and 12 on his clock, last night isn't here, and he slept on
+the mat in the last 30 days: the page sends `POST sleep/look`, and the server has the worker fetch, at most every 30 minutes (`withings_state.may_look`: from the last fetch or the last asking, whatever caused it), and
+never while a failure or Withings says to wait. Nothing else polls.
+
+**The rules** (`trailden_engine.sleep`; our choices):
+
+- a night belongs to the day he wakes up on, on the clock of the zone Withings gives with it (else his home zone's). So a trip or a change of the clocks moves nothing; lengths are Withings' own, never a difference of two clocks;
+- parts of a night with 60 minutes or less between them are one: the time between counts as awake, and as one more wake-up;
+- a nap: under 3 hours asleep **and** over between 10:00 and midnight. Of what else is on a day the longest is its night, the rest is listed with the naps;
+- **usual**: of the last 28 nights before it that have the number, none older than 90 days, at least 7: the middle half, from a quarter to three quarters. The page says "as usual" inside it, else how far from the middle one,
+  as more, less, later or earlier. Nothing says good or bad.
+
+**The store.** `MatNight` (migration 0024), one row a time in bed as Withings lists it, naps and parts too: everything measured, both moments and the zone are sealed, each value as long as the next. In the clear: Withings'
+id of it, the date (UTC) it ended on, `missing_since`. Nights, days, naps and "usual" are worked out when it is read, so a rule can change without a new fetch. Another source (session 2.9) becomes `Stay`s like these.
+`WithingsLink` has five more columns, all of which may be empty: `nights_until`, `nights_whole_at`, `nights_back_to`, `nights_refused_at`, `nights_account`.
+
+**v0.7.2 on this database** runs as before: it knows neither the table nor the columns, passes over a card "sleep" on Home, and leaves the nights alone. What it does meanwhile is put right by the next look of this release: nights
+that were kept for a connection that is over or is another account's are deleted (`sleep.forget_strays`), and a connection newer than what is known of the nights reads all of them again.
+
+**Disconnecting** keeps or deletes weights and nights together (`keep_weights` says both). Another Withings account can't be connected while either is kept.
+
+| Call | What |
+|---|---|
+| `GET sleep` | is last night here (`now`: `here`, `waiting`, `none`, `never`, `first`, `refused`, `not_connected`; `look`: the page should ask), the last night with what is usual, 365 days of hours asleep and training load, the months. 11 queries |
+| `GET sleep/month?month=` | its nights and naps, newest first. 422 `month_refused`. 3 queries |
+| `POST sleep/look` | asks for last night, if it is time; answers `now` |
+
+Five years of nights (1,840 times in bed, dev box): `GET sleep` 47 ms, a month 8 ms; Home as before within 10 ms. **A night is a measured value**: never in a log, a report or an error, and nothing of it goes to an AI model.
+
+**Tests:** `engine/tests/test_sleep.py`, `connectors/tests/test_withings_sleep.py`, and in `tests/training/` `test_withings_nights.py` (both readings of the 7 days, pages, corrections, deletions, refusals, a fetch cut off, the
+clock changes, what v0.7.2 leaves) and `test_api_sleep.py` (every situation, queries, planted values in logs, errors and a dump, the migration both ways). The made-up Withings has a mat too (`fake_withings.py`, `Bed`).
 
 ### Progress: "am I getting better?" (batch 6)
 
@@ -2542,7 +2595,9 @@ nights; the next import of the card brings those back that it still holds.
 `trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
 its thresholds (not suggestions), builds a year of workouts with the engine's `testing/synth.py` and stores
 them through the real store path, then runs the real jobs (a worker that stops when the queue is empty). Home shows
-two cards, running and the weight. It has nights with a breathing machine too, written as a card and imported.
+three cards, running, the weight and the sleep. Its nights on the mat (`madeup.plan_nights`) are irregular, with some missing, naps, nights in two parts, and none in the first tenth of the span or on a
+summer holiday.
+It has nights with a breathing machine too, written as a card and imported.
 Deterministic from `--seed` (default 1); `--start` (default 2025-12-01, a Monday) and `--days` (default 365).
 The weekly pattern: Monday rest; intervals on Tuesday (FIT); an indoor ride with power on Wednesday (FIT, no
 GPS); hills (GPX) or an easy run (FIT) on Thursday; a pool swim (FIT) every other Friday; a long ride with

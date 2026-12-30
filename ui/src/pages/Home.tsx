@@ -5,6 +5,7 @@
 import { QueueListIcon } from '@heroicons/react/20/solid'
 import { useHome } from '../api/home'
 import { useMe } from '../api/me'
+import { useLook } from '../api/sleep'
 import { useOpenOffersBeside } from '../api/thresholds'
 import { EmptyState } from '../blocks/empty-state'
 import { Heading } from '../catalyst/heading'
@@ -32,6 +33,8 @@ function Empty() {
 export default function Home() {
   const query = useHome()
   const home = query.data
+  // In his morning, with last night not here yet: opening Home asks for it, whether or not its card is shown.
+  useLook(home?.sleep, query.dataUpdatedAt)
   const empty = home === undefined || home.latest.length === 0
   // Working the suggestions out takes about as long as all of Home: asked beside the page, once it shows.
   const offers = useOpenOffersBeside(!empty)
@@ -60,7 +63,7 @@ export default function Home() {
             <div className="lg:col-span-2"><Streak home={home} /></div>
           </div>
           {/* A new day is a new Home: a suggestion that waited may show then. */}
-          <HomeCards key={home.today} cards={home.cards} />
+          <HomeCards key={home.today} cards={home.cards} sleep={home.sleep} today={home.today} />
         </>
       )}
     </div>

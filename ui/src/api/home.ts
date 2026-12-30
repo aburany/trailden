@@ -9,6 +9,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { ApiError, request } from './client'
 import { ask } from './freshness'
 import type { components } from './openapi'
+import { nightInterval } from './sleep'
 
 export type HomeAnswer = components['schemas']['Home']
 export type HomeWeek = components['schemas']['HomeWeek']
@@ -29,6 +30,8 @@ export const HOME = 'home'
 
 export const homeQuery = {
   queryKey: [HOME], queryFn: ask<HomeAnswer>('/api/v1/home'), refetchOnWindowFocus: true,
+  // While a fetch runs that may bring last night (api/sleep.ts).
+  refetchInterval: (held: { state: { data: HomeAnswer | undefined } }) => nightInterval(held.state.data?.sleep),
 }
 
 export function useHome() {

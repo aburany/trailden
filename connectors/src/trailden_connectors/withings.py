@@ -1,12 +1,12 @@
-"""Withings' public API, weight only: the sign-in, and the list of weighings.
+"""Withings' public API, weight and sleep: the sign-in, the list of weighings and the list of nights.
 
 What this builds on, and which page says so, is in ``web/README.md`` ("Weight from Withings"). In short:
 
 - He is sent to ``authorize_url``; Withings sends his browser back with a code that lives 30 seconds, which
   ``exchange`` turns into a login (``Tokens``). Asked for: ``user.metrics``, the smallest permission that
-  holds weight, and ``user.activity``, which holds sleep: **nothing uses that yet**, it is asked for now so
-  that sleep needs no second sign-in later (his decision). Weight works without it. The list is asked for
-  weight alone, and nothing else in an answer is read.
+  holds weight, and ``user.activity``, which holds sleep. Weight works without the second. The first list is
+  asked for weight alone, the second for the numbers in ``NIGHT_FIELDS`` alone (their terms, 8.14: no more
+  than is used); nothing else in an answer is read. Not their sleep score, and no index of breathing.
 - The access token lives three hours. ``refresh`` gives a new one **and a new refresh token**; the old one
   stops working eight hours later, or as soon as the new access token is used. So the new login is handed to
   ``save`` first and used only once ``save`` has returned: whatever is cut off in between, one that works is
@@ -16,8 +16,9 @@ What this builds on, and which page says so, is in ``web/README.md`` ("Weight fr
 - **Withings answers 200 to nearly everything, with a status number of its own in the body.** ``_refused``
   maps every number to one of our codes.
 
-No error, log line or ``repr`` holds a weight, a time, an id, a token or Withings' own words: only our code,
-the stage and the status number. The server's address is fixed here; no setting or variable changes it.
+No error, log line or ``repr`` holds a weight, a number of a night, a time, an id, a token or Withings' own
+words: only our code, the stage and the status number. The server's address is fixed here; no setting or
+variable changes it.
 """
 
 from __future__ import annotations
@@ -25,24 +26,28 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlencode
 
 from trailden_connectors.errors import ConnectorError, ErrorCode, status_error
 from trailden_connectors.form import FormReply, FormTransport, post_form
+from trailden_engine.sleep import Measured
 
 SIGN_IN_URL = "https://account.withings.com/oauth2_user/authorize2"
 BASE_URL = "https://wbsapi.withings.net"
 NONCE_PATH = "/v2/signature"
 TOKEN_PATH = "/v2/oauth2"  # noqa: S105 (a path)
 MEASURE_PATH = "/measure"
+SLEEP_PATH = "/v2/sleep"
 NEEDED = "user.metrics"  # weight
-SCOPE = f"{NEEDED},user.activity"  # and sleep, for later
+SCOPE = f"{NEEDED},user.activity"  # and sleep
+WEIGHTS, NIGHTS = "weights", "nights"  # the two lists, as a stage
 WEIGHT_TYPE = 1
 REAL_MEASURES = 1  # the category; 2 is his goals
 
@@ -64,6 +69,26 @@ DOUBTFUL = 1
 # A person's weight. Anything else (a parcel, a cat, another unit) is not one.
 MIN_KG, MAX_KG = Decimal(20), Decimal(400)
 GRAM = Decimal("0.001")
+
+# A night of his mat. ``model`` 32 is "a Sleep Monitor", 16 "a tracker" (a watch); of ``model_id`` these are
+# the mats. A new mat with a number not known here is left out and counted: better none than a watch's guess.
+MONITOR = 32
+MATS = frozenset({60, 61, 63})  # Aura Dock, Aura Sensor, Aura Sensor V2 (the Sleep and the Sleep Analyzer)
+LONGEST_NIGHT = timedelta(hours=24)
+# Said to be unfinished, and over for longer than this: it is taken as it is.
+UNFINISHED_FOR = timedelta(hours=12)
+DAY_S = 24 * 3600
+# Our name of each number, theirs, and what a person can have: a number outside is left out, not the night.
+# The last word: whether 0 is a value (0 heartbeats a minute is "not measured").
+NIGHT_FIELDS: Mapping[str, tuple[str, float, float, bool]] = {
+    "asleep_s": ("total_sleep_time", 0, DAY_S, True), "in_bed_s": ("total_timeinbed", 0, DAY_S, True),
+    "light_s": ("lightsleepduration", 0, DAY_S, True), "deep_s": ("deepsleepduration", 0, DAY_S, True),
+    "rem_s": ("remsleepduration", 0, DAY_S, True), "awake_s": ("wakeupduration", 0, DAY_S, True),
+    "wake_ups": ("wakeupcount", 0, 200, True), "to_sleep_s": ("sleep_latency", 0, DAY_S, True),
+    "heart_rate": ("hr_average", 25, 220, False), "lowest_heart_rate": ("hr_min", 20, 220, False),
+    "breathing": ("rr_average", 3, 60, False), "snoring_s": ("snoring", 0, DAY_S, True),
+    "hrv_start": ("rmssd_start_avg", 1, 500, False), "hrv_end": ("rmssd_end_avg", 1, 500, False),
+}
 
 # Withings' numbers in the body, in the words of its reference: "Authentication failed", "Unauthorized", and
 # "Invalid params: check your tokens and your params".
@@ -131,17 +156,50 @@ class Page:
     next_offset: int | None  # there is more: ask again with this
 
 
+@dataclass(frozen=True)
+class Night:
+    """One time in bed as Withings lists it (a nap too: what is a night is decided elsewhere)."""
+
+    number: int = field(repr=False)  # Withings' id of it
+    start: datetime = field(repr=False)  # UTC
+    end: datetime = field(repr=False)
+    zone: str | None = field(repr=False)  # the zone's name Withings gives with it; None: none we can read
+    changed: int = field(repr=False)  # when Withings last changed it, in seconds since 1970; 0: not said
+    measured: Measured = field(repr=False)
+
+
+@dataclass(frozen=True)
+class NightPage:
+    """One answer of the list of nights; the words are ``Page``'s. ``others``: from a watch or an unknown
+    device, by id. ``unread``: the odd ones, and those not finished yet: one we have is left as it is.
+    ``empty``: nobody slept, or the numbers are gone: as if it weren't listed."""
+
+    nights: tuple[Night, ...]
+    others: tuple[int, ...] = field(repr=False)
+    unread: tuple[int, ...] = field(repr=False)
+    empty: int
+    unnamed: int
+    unfinished: int
+    odd: int
+    next_offset: int | None
+
+
 def authorize_url(client_id: str, return_address: str, state: str) -> str:
     return SIGN_IN_URL + "?" + urlencode({
         "response_type": "code", "client_id": client_id, "scope": SCOPE, "redirect_uri": return_address,
         "state": state})
 
 
+def is_our_question(error: WithingsError) -> bool:
+    """Withings doesn't take what the list was asked for ("invalid params")."""
+    return error.code is ErrorCode.HTTP_ERROR and error.number in _WRONG_INPUT
+
+
 def _refused(number: int, stage: str) -> WithingsError:
     """The error for a status number other than 0. In the calls about the login, "invalid params" is about the
-    login: a signature made with a wrong secret, a code or refresh token that is over. Asking for the list, it
+    login: a signature made with a wrong secret, a code or refresh token that is over. Asking for a list, it
     would be our mistake. Every number not named here ("An error occurred", mostly) is ``http_error``."""
-    if number in _LOGIN or (number in _WRONG_INPUT and stage != "weights"):
+    if number in _LOGIN or (number in _WRONG_INPUT and stage not in (WEIGHTS, NIGHTS)):
         code = ErrorCode.KEY_REJECTED if stage == "nonce" else ErrorCode.TOKEN_REJECTED
     elif number in _NOT_ALLOWED:
         code = ErrorCode.FORBIDDEN
@@ -267,14 +325,12 @@ class WithingsClient:
             form["startdate"], form["enddate"] = (str(int(moment.timestamp())) for moment in days)
         if offset is not None:
             form["offset"] = str(offset)
-        body = self._ask(MEASURE_PATH, form, stage="weights", max_bytes=MAX_LIST_BYTES, whole=WHOLE_S,
+        body = self._ask(MEASURE_PATH, form, stage=WEIGHTS, max_bytes=MAX_LIST_BYTES, whole=WHOLE_S,
                          headers={"Authorization": f"Bearer {access}"})
         return self._page(body, offset or 0)
 
     def _page(self, body: dict[str, Any], offset: int) -> Page:
-        groups = body.get("measuregrps")
-        if not isinstance(groups, list) or len(groups) > MAX_GROUPS:
-            raise WithingsError(ErrorCode.BAD_RESPONSE, stage="weights")
+        groups = _entries(body, "measuregrps", WEIGHTS)
         latest = datetime.fromtimestamp(self._clock(), UTC) + timedelta(days=1)
         weighings: list[Weighing] = []
         not_his: list[int] = []
@@ -305,15 +361,66 @@ class WithingsClient:
                 unread.append(number)
                 continue
             weighings.append(Weighing(number, at, kilograms))
-        more = body.get("more")
-        if more in (None, False, 0):
-            following = None
-        else:
-            following = _whole(body.get("offset"), offset + 1, 2**31 - 1)
-            if following is None:  # "more", without a way to ask for it: never the same page for ever
-                raise WithingsError(ErrorCode.BAD_RESPONSE, stage="weights")
         return Page(tuple(weighings), tuple(not_his), tuple(unread), empty, unnamed, doubtful, others,
-                    len(unread) + unnamed, following)
+                    len(unread) + unnamed, _following(body, offset, WEIGHTS))
+
+    def nights(self, access: str, *, changed_since: datetime | None = None,
+               days: tuple[date, date] | None = None, offset: int | None = None) -> NightPage:
+        """One answer of the list of nights: what was added or changed since a moment, or everything from one
+        day to another (one of the two; Withings takes no other question)."""
+        if (changed_since is None) == (days is None):
+            raise ValueError("a moment, or two days")
+        form = {"action": "getsummary", "data_fields": ",".join(name for name, *_ in NIGHT_FIELDS.values())}
+        if changed_since is not None:
+            form["lastupdate"] = str(int(changed_since.timestamp()))
+        if days is not None:
+            form["startdateymd"], form["enddateymd"] = (day.isoformat() for day in days)
+        if offset is not None:
+            form["offset"] = str(offset)
+        body = self._ask(SLEEP_PATH, form, stage=NIGHTS, max_bytes=MAX_LIST_BYTES, whole=WHOLE_S,
+                         headers={"Authorization": f"Bearer {access}"})
+        return self._night_page(body, offset or 0)
+
+    def _night_page(self, body: dict[str, Any], offset: int) -> NightPage:
+        now = datetime.fromtimestamp(self._clock(), UTC)
+        nights: list[Night] = []
+        others: list[int] = []
+        unread: list[int] = []
+        unnamed = empty = unfinished = 0
+        for entry in _entries(body, "series", NIGHTS):  # as with the weighings: an odd one fails alone
+            number = _whole(entry.get("id"), 1, 2**63 - 1) if isinstance(entry, dict) else None
+            if number is None:
+                unnamed += 1
+                continue
+            model, mat = entry.get("model"), entry.get("model_id")
+            if type(model) is not int or type(mat) not in (int, type(None)):
+                unread.append(number)
+                continue
+            if model != MONITOR or not (mat is None or mat in MATS):
+                others.append(number)
+                continue
+            start, end = (_moment(entry.get(name), now + timedelta(days=1))
+                          for name in ("startdate", "enddate"))
+            data = entry.get("data")
+            data = {} if data == [] else data  # how PHP may write one with nothing in it
+            if start is None or end is None or not isinstance(data, dict):
+                unread.append(number)
+                continue
+            if entry.get("completed") is False and now - end < UNFINISHED_FOR:
+                unfinished += 1
+                unread.append(number)
+                continue
+            measured, readable = _measured(data)
+            if measured is None and readable:
+                empty += 1
+                continue
+            if measured is None or not timedelta(0) < end - start <= LONGEST_NIGHT:
+                unread.append(number)
+                continue
+            nights.append(Night(number, start, end, _zone_name(entry.get("timezone")),
+                                _whole(entry.get("modified"), 0, 2**33) or 0, measured))
+        return NightPage(tuple(nights), tuple(others), tuple(unread), empty, unnamed, unfinished,
+                         len(unread) - unfinished + unnamed, _following(body, offset, NIGHTS))
 
     # --- one call
 
@@ -355,6 +462,46 @@ def _http_refused(reply: FormReply, stage: str) -> WithingsError:
     if stage == "token" and code is ErrorCode.KEY_REJECTED:
         code = ErrorCode.TOKEN_REJECTED
     return WithingsError(code, stage=stage, status=reply.status, retry_after=reply.retry_after)
+
+
+def _entries(body: dict[str, Any], name: str, stage: str) -> list[Any]:
+    entries = body.get(name)
+    if not isinstance(entries, list) or len(entries) > MAX_GROUPS:
+        raise WithingsError(ErrorCode.BAD_RESPONSE, stage=stage)
+    return entries
+
+
+def _following(body: dict[str, Any], offset: int, stage: str) -> int | None:
+    """The offset of the next answer; None: this was the last."""
+    if body.get("more") in (None, False, 0):
+        return None
+    following = _whole(body.get("offset"), offset + 1, 2**31 - 1)
+    if following is None:  # "more", without a way to ask for it: never the same page for ever
+        raise WithingsError(ErrorCode.BAD_RESPONSE, stage=stage)
+    return following
+
+
+def _measured(data: dict[str, Any]) -> tuple[Measured | None, bool]:
+    """The night's numbers. None: there is no time asleep, and whether that is certain (nothing there, or 0)
+    rather than unreadable. A number out of its range is as if it weren't there."""
+    found: dict[str, Any] = {}
+    for ours, (theirs, low, high, zero_counts) in NIGHT_FIELDS.items():
+        value: Any = data.get(theirs)
+        if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high \
+                or (value == 0 and not zero_counts):
+            continue
+        found[ours] = round(value) if ours.endswith(("_s", "_ups")) else round(float(value), 1)
+    asleep = data.get(NIGHT_FIELDS["asleep_s"][0])
+    if "asleep_s" not in found:
+        return None, asleep is None
+    return (Measured(**found), True) if found["asleep_s"] > 0 else (None, True)
+
+
+def _zone_name(value: object) -> str | None:
+    """The name alone, if it could be one ("Europe/Budapest"). Whether there is such a zone: the reader's."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 40 or not value.isascii():
+        return None
+    return value if all(letter.isalnum() or letter in "/_+-" for letter in value) else None
 
 
 def _weight_in(measures: object) -> tuple[dict[str, Any] | None, bool]:

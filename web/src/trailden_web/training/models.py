@@ -1103,6 +1103,37 @@ class ScaleWeight(models.Model):
         return f"ScaleWeight {self.pk}"
 
 
+class MatNight(models.Model):
+    """One time in bed on his Withings mat, a night or a nap, **encrypted** (``training.sealing``): its start
+    and end, its zone and every number. ``sealed`` opens only as this athlete's and this entry's, with the
+    server's key. What makes a night, and its day, is worked out when it is read (``training.sleep``).
+
+    In the clear, because rows are matched and cut out by them: ``source_id``, Withings' id of the entry, and
+    ``ended_on``, the date (UTC) it ended on, no time."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    source_id = models.BigIntegerField()
+    ended_on = models.DateField()
+    sealed = models.BinaryField()
+    # First not found in a complete list of Withings' then. Gone only when a later list lacks it too.
+    missing_since = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "source_id"], name="training_mat_one_per_source_id"),
+        ]
+        indexes = [  # noqa: RUF012 (the same)
+            models.Index(fields=["athlete", "ended_on"], name="training_mat_by_day"),
+        ]
+
+    def __str__(self) -> str:
+        return f"MatNight {self.pk}"
+
+
 class MachineNight(models.Model):
     """One night with his ResMed machine, read from a copy of its card (``importers.card``; what is read, and
     which day a night belongs to: ``trailden_engine.readers.resmed``). One row a night; ``nights`` reads them.
@@ -1161,7 +1192,11 @@ class WithingsLink(models.Model):
     row's lock, so a fetch that was running when he disconnected stores nothing.
 
     ``account``: a sha256 of Withings' number for him, to tell when he signs in as someone else.
-    ``counts``: how many weights the last fetch added and left out; never a weight."""
+    ``counts``: how many weights and nights the last fetch added and left out; never a weight.
+
+    **A release up to v0.7.2 doesn't know the columns ``nights_...``**, so what is in them may be older than a
+    connection or a disconnect it made: a moment there counts only when it is after ``connected_at``, and the
+    stored nights only when ``nights_account`` is ``account`` (``sleep``)."""
 
     athlete = models.OneToOneField(Athlete, on_delete=models.PROTECT, related_name="+")
     mark = models.CharField(max_length=64, default="", blank=True)
@@ -1173,6 +1208,14 @@ class WithingsLink(models.Model):
     # What has been fetched: changes up to here, and when the whole history was last read.
     changes_until = models.DateTimeField(null=True, blank=True)
     whole_at = models.DateTimeField(null=True, blank=True)
+    # The same for the nights. ``nights_back_to``: the whole list is being read week by week, and has come so
+    # far back. ``nights_refused_at``: Withings said that sleep isn't allowed (he left it out).
+    # ``nights_account``: whose nights are stored (as ``account``).
+    nights_until = models.DateTimeField(null=True, blank=True)
+    nights_whole_at = models.DateTimeField(null=True, blank=True)
+    nights_back_to = models.DateField(null=True, blank=True)
+    nights_refused_at = models.DateTimeField(null=True, blank=True)
+    nights_account = models.CharField(max_length=64, null=True, blank=True)
     # The fetching: when it was asked for, runs, is next, and must wait after a refusal.
     asked_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
@@ -1200,8 +1243,8 @@ class WithingsLink(models.Model):
 
 
 class HomeCard(models.Model):
-    """A card he has on Home (``home_cards``): a sport's, or his weight's. No row: no card. The cards stand in
-    the order they were added (the id)."""
+    """A card he has on Home (``home_cards``): a sport's, his weight's or his sleep's. No row: no card. The
+    cards stand in the order they were added (the id)."""
 
     # Gone with the athlete, in the database itself too (migration 0020): the release before this one doesn't
     # know the table.

@@ -3,9 +3,9 @@
 Trailden is my own training app, a Strava alternative. It's personal for now and may become a product later.
 
 - All my workouts in one place: the Strava and Garmin history, new Garmin workouts arriving by themselves,
-  weight from Withings.
+  weight and the nights of my sleep mat from Withings.
 - Load on one scale for all sports, fitness, fatigue and form, records, and a dashboard that follows my routine.
-- Later: progress against my own past, sleep (Withings mat, ResMed machine) and a recovery number each morning.
+- Later: the nights of my ResMed machine and a recovery number each morning.
 
 The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.md`.
 

@@ -767,6 +767,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sleep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sleep */
+        get: operations["sleep"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sleep/month": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sleep Month */
+        get: operations["sleep_month"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sleep/look": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look For Sleep */
+        post: operations["look_for_sleep"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2305,6 +2356,7 @@ export interface components {
             records_to_check: number;
             /** Sync Failing */
             sync_failing: boolean;
+            sleep: components["schemas"]["SleepNow"];
             /** Withings Failing */
             withings_failing: boolean;
             /** Pending */
@@ -2314,12 +2366,13 @@ export interface components {
         };
         /**
          * HomeCard
-         * @description One of the two is there: ``weight`` for the key "weight", ``sport`` for every other one.
+         * @description One of the three is there: ``weight`` and ``sleep`` for those keys, ``sport`` for every other one.
          */
         HomeCard: {
             key: components["schemas"]["HomeCardKey"];
             sport: components["schemas"]["HomeSportCard"] | null;
             weight: components["schemas"]["HomeWeightCard"] | null;
+            sleep: components["schemas"]["SleepLast"] | null;
         };
         /**
          * HomeCardChoice
@@ -2335,7 +2388,7 @@ export interface components {
          * @description The cards he can have on Home: ``codes.HOME_CARD_KEYS``, in its order (a test holds the two equal).
          * @enum {string}
          */
-        HomeCardKey: "ride" | "run" | "swim" | "walk_hike" | "ski" | "row" | "multisport" | "strength" | "weight";
+        HomeCardKey: "ride" | "run" | "swim" | "walk_hike" | "ski" | "row" | "multisport" | "strength" | "weight" | "sleep";
         /** HomeCardWeek */
         HomeCardWeek: {
             /**
@@ -2555,6 +2608,147 @@ export interface components {
             four_weeks: components["schemas"]["WeightChange"] | null;
             twelve_weeks: components["schemas"]["WeightChange"] | null;
         };
+        /**
+         * Situation
+         * @description What the page says about last night: a sentence each.
+         * @enum {string}
+         */
+        Situation: "here" | "waiting" | "none" | "never" | "first" | "refused" | "not_connected";
+        /** SleepDay */
+        SleepDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            night: components["schemas"]["SleepNight"] | null;
+            /** Naps */
+            naps: components["schemas"]["SleepPart"][];
+        };
+        /**
+         * SleepLast
+         * @description The last night there is, with what was usual before it.
+         */
+        SleepLast: {
+            day: components["schemas"]["SleepDay"];
+            usual: components["schemas"]["SleepUsuals"];
+        };
+        /**
+         * SleepNight
+         * @description null: not measured. Seconds; beats and breaths a minute; ``hrv_...``: milliseconds (RMSSD).
+         */
+        SleepNight: {
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Asleep S */
+            asleep_s: number;
+            /** Parts */
+            parts: number;
+            /** In Bed S */
+            in_bed_s: number | null;
+            /** Light S */
+            light_s: number | null;
+            /** Deep S */
+            deep_s: number | null;
+            /** Rem S */
+            rem_s: number | null;
+            /** Awake S */
+            awake_s: number | null;
+            /** Wake Ups */
+            wake_ups: number | null;
+            /** To Sleep S */
+            to_sleep_s: number | null;
+            /** Heart Rate */
+            heart_rate: number | null;
+            /** Lowest Heart Rate */
+            lowest_heart_rate: number | null;
+            /** Breathing */
+            breathing: number | null;
+            /** Snoring S */
+            snoring_s: number | null;
+            /** Hrv Start */
+            hrv_start: number | null;
+            /** Hrv End */
+            hrv_end: number | null;
+        };
+        /**
+         * SleepNow
+         * @description ``situation``: ``here`` (last night is there), ``waiting`` (it is his morning, and it isn't yet),
+         *     ``none`` (no night for today), ``never`` (connected, and no night at all), ``first`` (connected, and not
+         *     read yet), ``refused`` (Withings doesn't allow it), ``not_connected``.
+         */
+        SleepNow: {
+            situation: components["schemas"]["Situation"];
+            /** Running */
+            running: boolean;
+            /** Look */
+            look: boolean;
+            /** Failing */
+            failing: boolean;
+        };
+        /**
+         * SleepPart
+         * @description Moments are on the clock of the place he slept at.
+         */
+        SleepPart: {
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Asleep S */
+            asleep_s: number;
+        };
+        /**
+         * SleepUsual
+         * @description The middle half of his nights, from ``low`` to ``high``, and the middle one.
+         */
+        SleepUsual: {
+            /** Low */
+            low: number;
+            /** Middle */
+            middle: number;
+            /** High */
+            high: number;
+            /** Nights */
+            nights: number;
+        };
+        /**
+         * SleepUsuals
+         * @description What was usual before a night, number by number; null: fewer than 7 nights have it. ``start`` and
+         *     ``end``: minutes on his clock from the midnight the night's day begins with (-45: 23:15 the evening
+         *     before).
+         */
+        SleepUsuals: {
+            start: components["schemas"]["SleepUsual"] | null;
+            end: components["schemas"]["SleepUsual"] | null;
+            asleep_s: components["schemas"]["SleepUsual"] | null;
+            light_s: components["schemas"]["SleepUsual"] | null;
+            deep_s: components["schemas"]["SleepUsual"] | null;
+            rem_s: components["schemas"]["SleepUsual"] | null;
+            awake_s: components["schemas"]["SleepUsual"] | null;
+            wake_ups: components["schemas"]["SleepUsual"] | null;
+            to_sleep_s: components["schemas"]["SleepUsual"] | null;
+            heart_rate: components["schemas"]["SleepUsual"] | null;
+            lowest_heart_rate: components["schemas"]["SleepUsual"] | null;
+            breathing: components["schemas"]["SleepUsual"] | null;
+            snoring_s: components["schemas"]["SleepUsual"] | null;
+            hrv_start: components["schemas"]["SleepUsual"] | null;
+            hrv_end: components["schemas"]["SleepUsual"] | null;
+        };
         /** WeightChange */
         WeightChange: {
             /**
@@ -2630,10 +2824,17 @@ export interface components {
             scale_weights: number;
             /** Unreadable */
             unreadable: number;
+            /** Nights */
+            nights: number;
+            /** Unreadable Nights */
+            unreadable_nights: number;
+            /** Sleep Refused */
+            sleep_refused: boolean;
         };
         /**
          * WithingsCounts
-         * @description What the last fetch did: numbers of weighings, never a weight.
+         * @description What the last fetch did: numbers of weighings and of times in bed (``nights_...``), never what they
+         *     say.
          */
         WithingsCounts: {
             /** New */
@@ -2650,6 +2851,18 @@ export interface components {
             odd: number;
             /** Not Believed */
             not_believed: number;
+            /** Nights New */
+            nights_new: number;
+            /** Nights Changed */
+            nights_changed: number;
+            /** Nights Removed */
+            nights_removed: number;
+            /** Nights Others */
+            nights_others: number;
+            /** Nights Odd */
+            nights_odd: number;
+            /** Nights Not Believed */
+            nights_not_believed: number;
             /** Withings Status */
             withings_status: number;
         };
@@ -2687,6 +2900,12 @@ export interface components {
             scale_weights: number;
             /** Unreadable */
             unreadable: number;
+            /** Nights */
+            nights: number;
+            /** Unreadable Nights */
+            unreadable_nights: number;
+            /** Sleep Refused */
+            sleep_refused: boolean;
             at_withings: components["schemas"]["Told"];
         };
         /** WithingsDisconnectIn */
@@ -2798,6 +3017,43 @@ export interface components {
             sport: components["schemas"]["Sport"];
             /** Text */
             text: string;
+        };
+        /** Sleep */
+        Sleep: {
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            now: components["schemas"]["SleepNow"];
+            last: components["schemas"]["SleepLast"] | null;
+            /**
+             * First
+             * Format: date
+             */
+            first: string;
+            /** Asleep S */
+            asleep_s: (number | null)[];
+            /** Load */
+            load: (number | null)[];
+            /** Months */
+            months: components["schemas"]["SleepMonth"][];
+            /** Unreadable */
+            unreadable: number;
+        };
+        /** SleepMonth */
+        SleepMonth: {
+            /** Month */
+            month: string;
+            /** Days */
+            days: number;
+        };
+        /** SleepMonthDays */
+        SleepMonthDays: {
+            /** Month */
+            month: string;
+            /** Days */
+            days: components["schemas"]["SleepDay"][];
         };
     };
     responses: never;
@@ -4889,6 +5145,131 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Progress"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    sleep: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sleep"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    sleep_month: {
+        parameters: {
+            query: {
+                month: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SleepMonthDays"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    look_for_sleep: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SleepNow"];
                 };
             };
             /** @description Forbidden */

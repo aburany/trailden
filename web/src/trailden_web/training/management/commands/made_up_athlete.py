@@ -4,10 +4,11 @@ It creates the athlete (a fixed made-up email under ``example.invalid``), types 
 workouts with ``trailden_engine.testing.synth`` and stores them through the real store path, stores the
 workouts entered by hand (no file: ``madeup.plan_entered``) through the real path of a source's list
 (``entered.create``), writes its weights (``madeup.plan_weights``: as a scale would have sent them, a few
-typed in; no connection to Withings) and its nights with a breathing machine (``madeup.plan_nights``: written
-as the machine's card and imported as his is), then runs the real jobs (a worker that stops when the queue is
-empty) and marks one of its two motorboat trips "Not training" (``madeup.plan_boats``). Home shows two cards,
-running and the weight (``HOME_CARDS``). Every value is made up.
+typed in; no connection to Withings), its nights on a mat (``madeup.plan_nights``) and with a breathing
+machine (``madeup.plan_machine_nights``: written as the machine's card and imported as his is), then runs the
+real jobs (a worker that stops when the queue is empty) and marks one of its two motorboat trips "Not
+training" (``madeup.plan_boats``). Home shows three cards, running, the weight and the sleep (``HOME_CARDS``).
+Every value is made up.
 
 It refuses:
 - unless the settings allow made-up data (only ``settings_dev`` does, ``TRAILDEN_MADE_UP_DATA_ALLOWED``), and
@@ -55,13 +56,14 @@ from trailden_web.training import (
     store,
     thresholds,
 )
-from trailden_web.training.codes import HOME_CARD_WEIGHT, ConnectionKind, WeightSource
+from trailden_web.training.codes import HOME_CARD_SLEEP, HOME_CARD_WEIGHT, ConnectionKind, WeightSource
 from trailden_web.training.days import home_zone_of
 from trailden_web.training.importers import card
 from trailden_web.training.models import (
     Activity,
     BodyMeasurement,
     ImportBatch,
+    MatNight,
     ScaleWeight,
     SourceConnection,
 )
@@ -70,7 +72,7 @@ DEFAULT_EMAIL = "made-up-athlete@example.invalid"
 ALLOWED_DOMAIN = "example.invalid"
 PRODUCTION_SETTINGS = "trailden_web.settings"
 PRODUCTION_DATA = Path("/srv/training")
-HOME_CARDS = ("run", HOME_CARD_WEIGHT)
+HOME_CARDS = ("run", HOME_CARD_WEIGHT, HOME_CARD_SLEEP)
 
 
 def refuse_unless_allowed() -> None:
@@ -169,9 +171,13 @@ class Command(BaseCommand):
             ScaleWeight(athlete=athlete, source_id=number, measured_at=one.at, sealed=sealing.seal_weight(
                 with_, athlete.pk, number, Decimal(str(one.kilograms))))
             for number, one in enumerate(weights, start=1) if one.at is not None])
+        slept = madeup.plan_nights(int(options["seed"]), start, days)
+        MatNight.objects.of(athlete).bulk_create([
+            MatNight(athlete=athlete, source_id=night.number, ended_on=night.end.date(),
+                     sealed=sealing.seal_night(with_, athlete.pk, night)) for night in slept])
         with tempfile.TemporaryDirectory() as card_folder:
-            made = cards.card_files(madeup.plan_nights(int(options["seed"]), start, days), sparse=True)
-            cards.write_tree(Path(card_folder), made)
+            made = madeup.plan_machine_nights(int(options["seed"]), start, days)
+            cards.write_tree(Path(card_folder), cards.card_files(made, sparse=True))
             read = card.analyse(Path(card_folder), home_zone_of(athlete))
             came = nights.store(athlete, read.nights)
         # The real jobs, by a real worker that stops when the queue is empty.
@@ -186,4 +192,4 @@ class Command(BaseCommand):
         counts = " ".join(f"{key}={report[key]}" for key in ("received", "new", "duplicate", "processed",
                                                               "failed", "waiting"))
         self.stdout.write(f"made-up athlete {athlete.pk}: {counts} entered={len(by_hand)} "
-                          f"weights={len(weights)} nights={len(came.new)}")
+                          f"weights={len(weights)} nights={len(slept)} machine_nights={len(came.new)}")

@@ -1,12 +1,12 @@
 // The words of the Withings part of the Settings page: how a sign-in ended (the one word in the address he comes back
-// to), how the last fetch went (the server's codes) and what it counted. Never a weight, nor anything of Withings'.
+// to), how the last fetch went (the server's codes) and what it counted. Never a weight or a night, nor anything of Withings'.
 import type { Withings, WithingsCounts } from '../api/withings'
 import { formatDay, wallClock } from '../format/units'
 
 /** How a sign-in ended (`withings_state.Ending`). A word that is not here says nothing: anyone can write an address.
  * The bad ones are for when there is no working connection (`endingOf`). */
 export const ENDINGS: Record<string, { good: boolean; text: string }> = {
-  connected: { good: true, text: 'Connected. Your weights are being fetched now.' },
+  connected: { good: true, text: 'Connected. Your weights and your nights are being fetched now.' },
   declined: { good: false, text: 'Not connected: Withings was not given the permission.' },
   late: { good: false, text: 'Not connected: that sign-in was no longer valid. Please sign in again.' },
   no_key: { good: false, text: 'Not connected: the server has no Withings client id and secret.' },
@@ -14,7 +14,7 @@ export const ENDINGS: Record<string, { good: boolean; text: string }> = {
   code_rejected: { good: false, text: 'Not connected: Withings did not accept the sign-in. Try again; if it keeps failing, compare the return address in your Withings app with the one in ops/README.md.' },
   no_weight: { good: false, text: 'Not connected: the permission for your measurements was left out.' },
   unreachable: { good: false, text: 'Not connected: Withings could not be reached. Try again in a few minutes.' },
-  other_account: { good: false, text: 'Not connected: this is another Withings account than the one your stored weights came from. Delete those first, or sign in with the first account.' },
+  other_account: { good: false, text: 'Not connected: this is another Withings account than the one your stored weights and nights came from. Delete those first, or sign in with the first account.' },
   not_saved: { good: false, text: 'Not connected: the server could not save the login. The status page may say why.' },
   failed: { good: false, text: 'Not connected: Withings answered something the app does not understand.' },
 }
@@ -37,6 +37,7 @@ export const TOLD: Record<string, { good: boolean; text: string }> = {
 export const RESULTS: Record<string, string> = {
   cut_off: 'The last fetch was cut off in the middle. What it had fetched is kept.',
   list_not_believed: 'Withings\' list suddenly lacks many of your weights, so nothing was deleted here. If you deleted them there yourself: disconnect, and choose to delete them.',
+  nights_not_believed: 'Withings\' list suddenly lacks many of your nights, so none was deleted here. If you deleted them there yourself: disconnect, and choose to delete them.',
   stopped: 'The last fetch was interrupted: it goes on in a few minutes.',
   login_lost: 'The login is no longer on the server, or can’t be read any more. Connect Withings again.',
   no_storage_key: 'At the last try the server had no encryption key, so nothing was fetched.',
@@ -71,34 +72,50 @@ export function many(count: number, one: string, more: string): string {
   return `${count} ${count === 1 ? one : more}`
 }
 
-/** He has to sign in again: the login is over, or nothing the app stored can be read (another key). Not while a fetch
- * runs: after a new sign-in it is the fetch that writes the weights again. */
-export function mustReconnect(found: Withings): boolean {
-  return found.connected && (['login_lost', 'token_rejected', 'forbidden'].includes(found.result)
-    || (!found.running && found.unreadable > 0 && found.unreadable === found.scale_weights))
+/** "12 weights and 30 nights", or the one of the two there is; null: neither. */
+export function stored(weights: number, nights: number): string | null {
+  const said = [weights > 0 ? many(weights, 'weight', 'weights') : '', nights > 0 ? many(nights, 'night', 'nights') : ''].filter((part) => part !== '')
+  return said.length === 0 ? null : said.join(' and ')
 }
 
-/** Weights of the scale that are stored and can't be read; null: none, or there is no key at all (that is said). */
+/** He has to sign in again: the login is over, or nothing the app stored can be read (another key). Not while a fetch
+ * runs: after a new sign-in it is the fetch that writes the weights and the nights again. */
+export function mustReconnect(found: Withings): boolean {
+  return found.connected && (['login_lost', 'token_rejected', 'forbidden'].includes(found.result)
+    || (!found.running && found.unreadable + found.unreadable_nights > 0
+      && found.unreadable === found.scale_weights && found.unreadable_nights === found.nights))
+}
+
+/** Weights and nights that are stored and can't be read; null: none, or there is no key at all (that is said). */
 export function unreadableText(found: Withings): string | null {
-  if (!found.has_storage_key || found.unreadable === 0 || found.running) return null
-  const which = found.unreadable === found.scale_weights ? 'The weights of your scale' : `${many(found.unreadable, 'weight', 'weights')} of your scale`
+  const said = stored(found.unreadable, found.unreadable_nights)
+  if (!found.has_storage_key || said === null || found.running) return null
+  const all = found.unreadable === found.scale_weights && found.unreadable_nights === found.nights
+  const which = all ? `Everything from Withings (${said})` : `${said} from Withings`
   // Not believed: the next fetch changes nothing either, and that result says what to do.
   const next = !found.connected || mustReconnect(found) ? ' Connect Withings again and they are fetched again.'
-    : found.result === 'list_not_believed' ? '' : ' The next fetch puts that right.'
+    : ['list_not_believed', 'nights_not_believed'].includes(found.result) ? '' : ' The next fetch puts that right.'
   return `${which} can’t be read any more: the server’s encryption key or the stored values have changed.${next} What you typed in yourself is not affected.`
 }
 
-/** What the last fetch did, in one or two sentences. */
+/** What the last fetch did, in a few short sentences. A time in bed counts as a night here, a nap too. */
 export function countsText(counts: WithingsCounts): string {
-  const did = [
-    counts.new > 0 ? `${counts.new} new` : '', counts.changed > 0 ? `${counts.changed} corrected` : '',
-    counts.removed > 0 ? `${counts.removed} removed` : '',
-  ].filter((part) => part !== '')
-  const said = did.length === 0 ? 'Nothing new.' : `${did.join(', ')}.`
+  const did = (name: string, added: number, changed: number, removed: number) => {
+    const parts = [added > 0 ? `${added} new` : '', changed > 0 ? `${changed} corrected` : '', removed > 0 ? `${removed} removed` : ''].filter((part) => part !== '')
+    return parts.length === 0 ? [] : [`${name}: ${parts.join(', ')}.`]
+  }
+  const both = [
+    ...did('Weights', counts.new, counts.changed, counts.removed),
+    ...did('Nights', counts.nights_new, counts.nights_changed, counts.nights_removed),
+  ]
+  const said = both.length === 0 ? 'Nothing new.' : both.join(' ')
   const left = counts.doubtful + counts.others + counts.odd
+  const away = counts.nights_others + counts.nights_odd
   const why = [
     left > 0 ? ` ${many(left, 'measurement was', 'measurements were')} left out: ${counts.odd === left ? 'no weight the app can read' : 'not surely yours'}.` : '',
     counts.not_believed > 0 ? ` ${many(counts.not_believed, 'weight is', 'weights are')} missing from Withings' list, which may be a mistake of theirs, so nothing was deleted.` : '',
+    away > 0 ? ` ${many(away, 'time in bed was', 'times in bed were')} left out: ${counts.nights_odd === away ? 'nothing the app can read' : 'not from a sleep mat'}.` : '',
+    counts.nights_not_believed > 0 ? ` ${many(counts.nights_not_believed, 'night is', 'nights are')} missing from Withings' list, which may be a mistake of theirs, so none was deleted.` : '',
   ]
   return said + why.join('')
 }

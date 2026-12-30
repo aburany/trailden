@@ -26,3 +26,17 @@ export const PROGRESS_COLOURS = {
   zero: 'rgba(113, 113, 122, 0.9)',
   grid: 'rgba(113, 113, 122, 0.25)',
 } as const
+
+// The sleep charts'. The three stages are told apart by eye, by a colour-blind one too, on the light page and on the
+// dark one (checked: neighbours in the bar, deutan 8.8 at least); each also has its name and its length beside it. Awake is
+// the grey between them. Names of things, not good or bad.
+export const SLEEP_COLOURS = {
+  deep: '#1d4ed8', // blue-700
+  light: '#0ea5e9', // sky-500
+  rem: '#a855f7', // purple-500
+  awake: '#a1a1aa', // zinc-400
+  asleep: '#0d9488', // teal-600: the whole night, in the chart of the nights: none of the stages
+  load: '#71717a', // zinc-500: the day's training load under it
+  words: '#71717a', // zinc-500
+  grid: 'rgba(113, 113, 122, 0.25)',
+} as const

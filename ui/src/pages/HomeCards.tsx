@@ -8,6 +8,7 @@
 import { AdjustmentsHorizontalIcon } from '@heroicons/react/16/solid'
 import { useRef, useState, type ReactNode } from 'react'
 import { useSayOfCard, type CardSaid, type HomeCard, type HomeCardKey, type HomeCards as Cards, type HomeSportCard, type HomeSuggestion, type HomeWeightCard } from '../api/home'
+import type { SleepLast, SleepNow } from '../api/sleep'
 import { SportMark } from '../blocks/sport-mark'
 import { StackedList } from '../blocks/stacked-list'
 import { Stats } from '../blocks/stats'
@@ -17,8 +18,11 @@ import { Label } from '../catalyst/fieldset'
 import { Subheading } from '../catalyst/heading'
 import { Switch, SwitchField, SwitchGroup } from '../catalyst/switch'
 import { Text, TextLink } from '../catalyst/text'
+import type { Day } from '../format/units'
 import { SPORTS } from '../sport'
-import { CARDS_ON_HOME, allOf, answeredText, barsText, cardName, cardPending, suggestionText, weekBars, weightStats, yearStats } from './homeCardsText'
+import {
+  CARDS_ON_HOME, allOf, answeredText, barsText, cardName, cardPending, sleepCardText, sleepStats, suggestionText, weekBars, weightStats, yearStats,
+} from './homeCardsText'
 import { WorkoutRow } from './HomeLists'
 import { SaveProblem } from './Problem'
 
@@ -65,7 +69,17 @@ function WeightCardView({ card }: { card: HomeWeightCard }) {
   )
 }
 
-function CardView({ card }: { card: HomeCard }) {
+/** Last night, or the last one there is: said which. */
+function SleepCardView({ last, now, today }: { last: SleepLast; now: SleepNow; today: Day }) {
+  return (
+    <>
+      <Stats className="mt-3" data-card-numbers="" stats={sleepStats(last)} />
+      <Text className="mt-2" data-sleep-situation={now.situation}>{sleepCardText(last, now, today)} <TextLink href="/sleep">Sleep</TextLink></Text>
+    </>
+  )
+}
+
+function CardView({ card, now, today }: { card: HomeCard; now: SleepNow; today: Day }) {
   return (
     <section aria-labelledby={`card-${card.key}`} data-home-card={card.key}>
       <Subheading id={`card-${card.key}`} className="flex items-center gap-x-2">
@@ -73,6 +87,7 @@ function CardView({ card }: { card: HomeCard }) {
       </Subheading>
       {card.sport !== null && <SportCardView card={card.sport} />}
       {card.weight !== null && <WeightCardView card={card.weight} />}
+      {card.sleep !== null && <SleepCardView last={card.sleep} now={now} today={today} />}
     </section>
   )
 }
@@ -110,7 +125,7 @@ function CardsDialog({ cards, onClose }: { cards: Cards; onClose: () => void }) 
  * hide, where it stood and how high it was. */
 type Pressed = CardSaid & { height: number; gone: { at: number; height: number } | null }
 
-export function HomeCards({ cards }: { cards: Cards }) {
+export function HomeCards({ cards, sleep: now, today }: { cards: Cards; sleep: SleepNow; today: Day }) {
   const [offered] = useState<HomeSuggestion | null>(cards.suggestion) // as Home opened
   const [pressed, setPressed] = useState<Pressed | null>(null)
   const [choosing, setChoosing] = useState(false)
@@ -133,7 +148,7 @@ export function HomeCards({ cards }: { cards: Cards }) {
   const added = pressed?.say === 'show' ? cards.cards.find((card) => card.key === pressed.key) : undefined
   const placeView = offered !== null && (
     <div key="place" ref={place} tabIndex={-1} className="outline-hidden" data-suggestion-place="">
-      {added !== undefined ? <CardView card={added} /> : inPlace()}
+      {added !== undefined ? <CardView card={added} now={now} today={today} /> : inPlace()}
     </div>
   )
   /** The suggestion, or the line that answers him. */
@@ -169,7 +184,7 @@ export function HomeCards({ cards }: { cards: Cards }) {
     )
   }
 
-  const items: ReactNode[] = cards.cards.map((card) => card === added ? placeView : <CardView key={card.key} card={card} />)
+  const items: ReactNode[] = cards.cards.map((card) => card === added ? placeView : <CardView key={card.key} card={card} now={now} today={today} />)
   if (added === undefined) items.push(placeView)
   if (pressed?.gone && !cards.cards.some((card) => card.key === pressed.key)) {
     items.splice(pressed.gone.at, 0, <div key="gone" data-card-gone="" style={{ minHeight: pressed.gone.height }} />)
