@@ -183,7 +183,7 @@ def same_day_last_year(day: date) -> date:
 
 
 def read(athlete_id: int, *, now: datetime, home: tzinfo, recent: Sequence[Workout], sure_of_sports: bool,
-         sure_of_withings: bool, slept: sleep_page.ForHome) -> Cards:
+         sure_of_weight: bool, sure_of_sleep: bool, slept: sleep_page.ForHome) -> Cards:
     """``recent``: the workouts from the Monday ``CARD_WEEKS - 1`` weeks before this week's on, up to its
     Sunday (``activities_read.between``), "Not training" ones included. Six queries: his cards, what he said,
     the newest workout of each sport, the workouts of the two years, his weights (two)."""
@@ -219,8 +219,8 @@ def read(athlete_id: int, *, now: datetime, home: tzinfo, recent: Sequence[Worko
         suggestion=suggest(today=today, trained=[(w.sport, w.day) for w in counted], weighed=weights.days,
                            shown=[key for key in chosen if key in has_data],
                            quiet=quiet_keys(said, now), seen=seen, sure_of_sports=sure_of_sports,
-                           slept=slept.slept, sure_of_weight=sure_of_withings and not weights.unreadable,
-                           sure_of_sleep=sure_of_withings and not slept.unreadable
+                           slept=slept.slept, sure_of_weight=sure_of_weight and not weights.unreadable,
+                           sure_of_sleep=sure_of_sleep and not slept.unreadable
                            and slept.now.situation is not sleep_page.Situation.REFUSED),
         unreadable_weights=weights.unreadable)
 

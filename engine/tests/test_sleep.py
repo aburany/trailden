@@ -62,18 +62,19 @@ def test_a_nap_is_apart_and_never_the_night_of_its_day() -> None:
 
 def test_two_parts_with_a_short_gap_are_one_night() -> None:
     first = stay("12-28T23:00", "12-29T02:00", 2.5, in_bed_s=3 * HOUR, light_s=2 * HOUR, deep_s=1000,
-                 rem_s=800, awake_s=1800, wake_ups=1, to_sleep_s=600, heart_rate=50,
+                 rem_s=800, awake_s=1800, wake_ups=1, got_up=0, to_sleep_s=600, heart_rate=50,
                  lowest_heart_rate=47, breathing=14, snoring_s=0, hrv_start=40, hrv_end=45)
     second = stay("12-29T03:00", "12-29T07:00", 3.75, in_bed_s=4 * HOUR, light_s=3 * HOUR, deep_s=2000,
-                  rem_s=700, awake_s=900, wake_ups=2, to_sleep_s=60, heart_rate=54, lowest_heart_rate=45,
-                  breathing=14, snoring_s=300, hrv_start=50, hrv_end=60)
+                  rem_s=700, awake_s=900, wake_ups=2, got_up=1, to_sleep_s=60, heart_rate=54,
+                  lowest_heart_rate=45, breathing=14, snoring_s=300, hrv_start=50, hrv_end=60)
     [one] = sleep.by_day([second, first])
     assert one.night is not None
     assert (one.night.start, one.night.end, one.night.parts, one.naps) == (first.start, second.end, 2, ())
     found = one.night.measured
     assert (found.asleep_s, found.in_bed_s, found.light_s, found.deep_s, found.rem_s) == (
         int(6.25 * HOUR), 7 * HOUR, 5 * HOUR, 3000, 1500)
-    assert (found.awake_s, found.wake_ups, found.to_sleep_s) == (1800 + 900 + HOUR, 4, 600)
+    assert (found.awake_s, found.wake_ups, found.got_up, found.to_sleep_s) == (
+        1800 + 900 + HOUR, 3, 2, 600)  # up between the two
     assert found.heart_rate == pytest.approx((50 * 2.5 + 54 * 3.75) / 6.25)
     assert (found.lowest_heart_rate, found.breathing, found.snoring_s) == (45, 14, 300)
     assert (found.hrv_start, found.hrv_end) == (40, 60)

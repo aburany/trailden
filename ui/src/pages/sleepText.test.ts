@@ -2,17 +2,17 @@ import { describe, expect, it } from 'vitest'
 import type { SleepLast, SleepNight, SleepNow, SleepUsuals } from '../api/sleep'
 import { sleepCardText, sleepStats, suggestionText } from './homeCardsText'
 import {
-  barText, comparedText, hours, mainFacts, minutesOf, monthOf, monthText, moreFacts, napText, nightLine, noUsualText, rangeKey, shown,
+  barText, besideText, comparedText, hours, mainFacts, minutesOf, monthOf, monthText, moreFacts, nightLine, noUsualText, rangeKey, shown,
   situationText, stages, usuallyText,
 } from './sleepText'
 
 const NO_USUAL: SleepUsuals = {
-  start: null, end: null, asleep_s: null, light_s: null, deep_s: null, rem_s: null, awake_s: null, wake_ups: null, to_sleep_s: null,
+  start: null, end: null, asleep_s: null, light_s: null, deep_s: null, rem_s: null, awake_s: null, wake_ups: null, got_up: null, to_sleep_s: null,
   heart_rate: null, lowest_heart_rate: null, breathing: null, snoring_s: null, hrv_start: null, hrv_end: null,
 }
 const NIGHT: SleepNight = {
   start: '2026-12-19T23:15:00+01:00', end: '2026-12-20T06:50:00+01:00', parts: 1, asleep_s: 25_920, in_bed_s: 27_300, light_s: 14_400,
-  deep_s: 5_400, rem_s: 6_120, awake_s: 1_380, wake_ups: 2, to_sleep_s: 600, heart_rate: 51.4, lowest_heart_rate: 44, breathing: 14.2,
+  deep_s: 5_400, rem_s: 6_120, awake_s: 1_380, wake_ups: 2, got_up: 1, to_sleep_s: 600, heart_rate: 51.4, lowest_heart_rate: 44, breathing: 14.2,
   snoring_s: null, hrv_start: null, hrv_end: null,
 }
 const of = (low: number, middle: number, high: number) => ({ low, middle, high, nights: 28 })
@@ -47,10 +47,10 @@ describe('the words of the page "Sleep"', () => {
 
   it('shows what was measured and leaves out the rest', () => {
     expect(mainFacts(LAST, NIGHT).map(({ name, value, compared }) => [name, value, compared])).toEqual([
-      ['Began', '23:15', '35 min later than usual'], ['Ended', '06:50', 'as usual'], ['Woke up', '2 times', 'as usual'],
-      ['Time to fall asleep', '10 min', null], ['Heart rate', '51 bpm', '3 more than usual'], ['Breathing', '14 a minute', null]])
-    expect(moreFacts(LAST, NIGHT).map(({ key }) => key)).toEqual(['lowest_heart_rate'])
-    expect(mainFacts(LAST, { ...NIGHT, heart_rate: null, breathing: null, wake_ups: 1 }).map(({ value }) => value)).toEqual(['23:15', '06:50', '1 time', '10 min'])
+      ['Began', '23:15', '35 min later than usual'], ['Ended', '06:50', 'as usual'], ['Woke up in bed', '2 times', 'as usual'],
+      ['Got up', '1 time', null], ['Heart rate', '51 bpm', '3 more than usual'], ['Breathing', '14 a minute', null]])
+    expect(moreFacts(LAST, NIGHT).map(({ key }) => key)).toEqual(['to_sleep_s', 'lowest_heart_rate'])
+    expect(mainFacts(LAST, { ...NIGHT, heart_rate: null, breathing: null, wake_ups: 1 }).map(({ value }) => value)).toEqual(['23:15', '06:50', '1 time', '1 time'])
   })
 
   it('shares the bar out between the stages', () => {
@@ -67,6 +67,7 @@ describe('the words of the page "Sleep"', () => {
     expect(said.every((text) => text !== null && text.length > 10)).toBe(true)
     expect(situationText(NOW, true)).toBeNull()
     expect(situationText({ ...NOW, situation: 'none' }, false)).toBe('There is no night yet, only sleep in the day.')
+    expect(situationText({ ...NOW, situation: 'none', running: true }, true)).toContain('asking Withings')
     expect([noUsualText(NO_USUAL) === null, noUsualText(LAST.usual)]).toEqual([false, null])
   })
 
@@ -86,10 +87,11 @@ describe('the list', () => {
   })
 
   it('says a night, a nap and the month in a line', () => {
-    expect([nightLine(NIGHT), nightLine({ ...NIGHT, wake_ups: null }), nightLine({ ...NIGHT, wake_ups: 1, heart_rate: null })])
-      .toEqual(['2 wake-ups, 51 bpm', '51 bpm', '1 wake-up'])
-    expect(nightLine({ ...NIGHT, wake_ups: 0, heart_rate: null })).toBe('no wake-ups')
-    expect(napText({ start: '2026-12-20T14:05:00+01:00', end: '2026-12-20T14:50:00+01:00', asleep_s: 2_400 })).toBe('Nap 14:05 to 14:50, 40 min asleep')
+    expect([nightLine(NIGHT), nightLine({ ...NIGHT, wake_ups: null, got_up: null }), nightLine({ ...NIGHT, wake_ups: 1, got_up: 2, heart_rate: null })])
+      .toEqual(['2 wake-ups, got up once, 51 bpm', '51 bpm', '1 wake-up, got up twice'])
+    expect([0, 1, 3].map((got_up) => nightLine({ ...NIGHT, wake_ups: 0, got_up, heart_rate: null }))).toEqual(['no wake-ups', 'no wake-ups, got up once', 'no wake-ups, got up 3 times'])
+    const nap = { start: '2026-12-20T14:05:00+01:00', end: '2026-12-20T14:50:00+01:00', asleep_s: 2_400, nap: true }
+    expect([besideText(nap), besideText({ ...nap, nap: false })]).toEqual(['Nap 14:05 to 14:50, 40 min asleep', 'Also slept 14:05 to 14:50, 40 min asleep'])
     expect(monthText({ days: [LAST.day, { day: '2026-12-19', night: null, naps: [] }] })).toBe('1 night, 7 h 12 min asleep on average')
     expect(monthText({ days: [] })).toBeNull()
   })
@@ -130,7 +132,7 @@ describe('the sleep on Home', () => {
     expect(sleepCardText(LAST, NOW, '2026-12-20')).toBe('Last night.')
     expect(sleepCardText(LAST, { ...NOW, situation: 'waiting' }, '2026-12-21')).toBe('The night to Sun 20 Dec 2026. Last night isn’t here yet.')
     expect(sleepCardText(LAST, { ...NOW, situation: 'waiting', running: true }, '2026-12-21')).toContain('Asking Withings')
-    expect(sleepCardText(LAST, { ...NOW, situation: 'none' }, '2026-12-22')).toBe('The night to Sun 20 Dec 2026. There is no night for today.')
+    expect(sleepCardText(LAST, { ...NOW, situation: 'none' }, '2026-12-22')).toBe('The night to Sun 20 Dec 2026. No night for today has come from Withings.')
   })
 
   it('has words for its suggestion', () => {

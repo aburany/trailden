@@ -365,12 +365,12 @@ def test_a_list_that_suddenly_lacks_most_is_not_believed(world: World, athlete: 
     link = world.link(athlete)
     assert (100 in stored(athlete)) == (left > 0)
     assert (link.changes_until, link.whole_at) == (before.changes_until, before.whole_at)
-    assert withings_state.failing(athlete.pk, world.now)  # and he is told
+    assert withings_state.fails(world.link(athlete), world.now)  # and he is told
     world.server.groups = kept
     world.pass_time(hours=24)
     assert world.fetch(athlete) == "ok"
     assert stored(athlete).keys() >= kept.keys()
-    assert not withings_state.failing(athlete.pk, world.now)
+    assert not withings_state.fails(world.link(athlete), world.now)
 
 
 def test_a_fetch_that_never_gets_to_its_run_counts_as_failing_a_day_after_its_hour(
@@ -382,18 +382,18 @@ def test_a_fetch_that_never_gets_to_its_run_counts_as_failing_a_day_after_its_ho
     assert link.next_at is not None
     due = link.next_at
     for after, told in ((timedelta(days=1), False), (timedelta(days=1, minutes=1), True)):
-        assert withings_state.failing(athlete.pk, due + after) is told
+        assert withings_state.fails(world.link(athlete), due + after) is told
         assert withings_state.status(due + after).failing is told
     # Withings made us wait for days: not overdue until a day after that.
     held = due + timedelta(days=5)
     WithingsLink.objects.of(athlete).update(next_at=held, hold_until=held)
-    assert not withings_state.failing(athlete.pk, held)
+    assert not withings_state.fails(world.link(athlete), held)
     # A moment written by a wrong clock is no wait: the last fetch counts.
     WithingsLink.objects.of(athlete).update(next_at=due + timedelta(days=400), hold_until=None)
-    assert withings_state.failing(athlete.pk, due + timedelta(days=2))
+    assert withings_state.fails(world.link(athlete), due + timedelta(days=2))
     # Without a connection there is nothing to fetch.
     WithingsLink.objects.of(athlete).update(mark="")
-    assert not withings_state.failing(athlete.pk, due + timedelta(days=9))
+    assert withings_state.status(due + timedelta(days=9)).connected == 0
 
 
 def test_an_empty_answer_moves_no_mark_and_deletes_nothing(world: World, athlete: Athlete) -> None:
@@ -525,8 +525,8 @@ def test_a_worker_killed_at_the_same_point_each_time_waits_longer_and_is_told(
             world.now = hold
     assert waits == [10, 60, 120, 240, 360, 360]
     assert world.link(athlete).failing_since == began
-    assert not withings_state.failing(athlete.pk, began + timedelta(hours=23))
-    assert withings_state.failing(athlete.pk, began + timedelta(hours=24))
+    assert not withings_state.fails(world.link(athlete), began + timedelta(hours=23))
+    assert withings_state.fails(world.link(athlete), began + timedelta(hours=24))
     assert withings_state.status(began + timedelta(hours=24)).failing
     world.server.now = world.now
     assert world.fetch(athlete) == "ok"

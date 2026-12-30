@@ -8247,6 +8247,37 @@
         "title": "Situation",
         "type": "string"
       },
+      "SleepBeside": {
+        "description": "Another sleep of the day, not counted in its night. ``nap`` false: too long or too early for a nap, and\ntoo far from the night to be a part of it.",
+        "properties": {
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "asleep_s": {
+            "title": "Asleep S",
+            "type": "integer"
+          },
+          "nap": {
+            "title": "Nap",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "asleep_s",
+          "nap"
+        ],
+        "title": "SleepBeside",
+        "type": "object"
+      },
       "SleepDay": {
         "properties": {
           "day": {
@@ -8266,7 +8297,7 @@
           },
           "naps": {
             "items": {
-              "$ref": "#/components/schemas/SleepPart"
+              "$ref": "#/components/schemas/SleepBeside"
             },
             "title": "Naps",
             "type": "array"
@@ -8384,6 +8415,17 @@
             ],
             "title": "Wake Ups"
           },
+          "got_up": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Got Up"
+          },
           "to_sleep_s": {
             "anyOf": [
               {
@@ -8473,6 +8515,7 @@
           "rem_s",
           "awake_s",
           "wake_ups",
+          "got_up",
           "to_sleep_s",
           "heart_rate",
           "lowest_heart_rate",
@@ -8485,7 +8528,7 @@
         "type": "object"
       },
       "SleepNow": {
-        "description": "``situation``: ``here`` (last night is there), ``waiting`` (it is his morning, and it isn't yet),\n``none`` (no night for today), ``never`` (connected, and no night at all), ``first`` (connected, and not\nread yet), ``refused`` (Withings doesn't allow it), ``not_connected``.",
+        "description": "``situation``: ``here`` (last night is there), ``waiting`` (it is his morning, and it isn't yet),\n``none`` (none has come for today), ``never`` (connected, and no night at all), ``first`` (connected, and\nnot read yet), ``refused`` (Withings doesn't allow it), ``not_connected``.",
         "properties": {
           "situation": {
             "$ref": "#/components/schemas/Situation"
@@ -8510,32 +8553,6 @@
           "failing"
         ],
         "title": "SleepNow",
-        "type": "object"
-      },
-      "SleepPart": {
-        "description": "Moments are on the clock of the place he slept at.",
-        "properties": {
-          "start": {
-            "format": "date-time",
-            "title": "Start",
-            "type": "string"
-          },
-          "end": {
-            "format": "date-time",
-            "title": "End",
-            "type": "string"
-          },
-          "asleep_s": {
-            "title": "Asleep S",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "start",
-          "end",
-          "asleep_s"
-        ],
-        "title": "SleepPart",
         "type": "object"
       },
       "SleepUsual": {
@@ -8650,6 +8667,16 @@
               }
             ]
           },
+          "got_up": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepUsual"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "to_sleep_s": {
             "anyOf": [
               {
@@ -8730,6 +8757,7 @@
           "rem_s",
           "awake_s",
           "wake_ups",
+          "got_up",
           "to_sleep_s",
           "heart_rate",
           "lowest_heart_rate",
@@ -8957,6 +8985,10 @@
             "title": "Unreadable Nights",
             "type": "integer"
           },
+          "nights_result": {
+            "title": "Nights Result",
+            "type": "string"
+          },
           "sleep_refused": {
             "title": "Sleep Refused",
             "type": "boolean"
@@ -8976,6 +9008,7 @@
           "unreadable",
           "nights",
           "unreadable_nights",
+          "nights_result",
           "sleep_refused"
         ],
         "title": "Withings",
@@ -9160,6 +9193,10 @@
             "title": "Unreadable Nights",
             "type": "integer"
           },
+          "nights_result": {
+            "title": "Nights Result",
+            "type": "string"
+          },
           "sleep_refused": {
             "title": "Sleep Refused",
             "type": "boolean"
@@ -9182,6 +9219,7 @@
           "unreadable",
           "nights",
           "unreadable_nights",
+          "nights_result",
           "sleep_refused",
           "at_withings"
         ],

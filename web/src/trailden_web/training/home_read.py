@@ -176,17 +176,20 @@ def home(athlete: Athlete | int, *, now: datetime) -> Home:
     pending = chart.pending or streaks.freshness.pending
     sync_failing = garmin_sync_state.failing(athlete_id, now)
     link = WithingsLink.objects.of(athlete_id).first()
-    withings_failing = link is not None and bool(link.mark) and withings_state.fails(link, now)
+    connected = link if link is not None and link.mark else None
+    withings_failing = connected is not None and withings_state.fails(connected, now)
+    nights_failing = connected is not None and withings_state.nights_fail(connected, now)
     slept = sleep_page.for_home(athlete_id, link, home=zone, now=now)
     cards = home_cards.read(athlete_id, now=now, home=zone, recent=recent,
                             sure_of_sports=not (pending or sync_failing),
-                            sure_of_withings=not withings_failing, slept=slept)
+                            sure_of_weight=not withings_failing, sure_of_sleep=not nights_failing,
+                            slept=slept)
     return Home(
         today=today, week=_week(by_week, this, today, activities_read.first_day(athlete, home=zone)),
         fitness=chart, latest=latest, records_since=since, records=listed, records_more=more,
         progress=progress_read.home_lines(athlete, now=now), records_to_check=len(check.suspects),
         sync_failing=sync_failing,
-        withings_failing=withings_failing or cards.unreadable_weights > 0 or slept.unreadable > 0,
+        withings_failing=nights_failing or cards.unreadable_weights > 0 or slept.unreadable > 0,
         sleep=slept.now,
         milestones=_milestones(records_read.milestones_since(athlete, since, items=counted, home=zone)),
         streaks=streaks, squares=_squares(by_week, this),

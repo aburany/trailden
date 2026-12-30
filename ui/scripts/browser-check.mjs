@@ -1686,7 +1686,7 @@ async function sleepPage(page, size, screens) {
     const answer = await route.fetch()
     const found = await answer.json()
     const day = { ...found.last.day, night: { ...found.last.day.night, parts: 2 },
-      naps: [{ start: `${wanted.last_day}T14:05:00+01:00`, end: `${wanted.last_day}T14:50:00+01:00`, asleep_s: 2400 }] }
+      naps: [{ start: `${wanted.last_day}T14:05:00+01:00`, end: `${wanted.last_day}T14:50:00+01:00`, asleep_s: 2400, nap: true }] }
     await route.fulfill({ response: answer, json: { ...found, asleep_s: found.asleep_s.map((one, i) => i < 362 ? null : one ?? 25_000),
       months: [{ month: first(0).slice(0, 7), days: 3 }], last: { day, usual: Object.fromEntries(Object.keys(found.last.usual).map((key) => [key, null])) } } })
   })
@@ -1745,9 +1745,11 @@ async function noLastNight(page, size, screens, { wanted, shows, card }) {
       if (state === 'ok') await card.scrollIntoViewIfNeeded()
       if (state === 'ok') await shotHere(page, screens, size, 'home-sleep-none')
     }
-    fixture('withings', 'overdue')
-    await go(page, '/sleep')
-    await seen(page, '[data-sleep-failing]', 'that nothing comes from Withings')
+    for (const state of ['no-nights', 'overdue']) {
+      fixture('withings', state)
+      await go(page, '/sleep')
+      await seen(page, '[data-sleep-failing]', `that no nights come (${state})`)
+    }
     await shot(page, screens, size, 'sleep-failing')
     // His morning, on Sleep and on Home.
     for (const [path, key, place] of [['/sleep', 'now', '[data-sleep-says="waiting"]'], ['/', 'sleep', '[data-sleep-situation="waiting"]']]) {
@@ -1877,6 +1879,12 @@ async function withingsSection(page, size, screens) {
   await seen(page, '[data-withings-connect]', 'a new sign-in for it')
   await seen(page, '[data-withings-run]:not([disabled])', '"Fetch now" all the same')
   await picture('no-sleep')
+  // The weights come and the nights don't: the connection works, and what is wrong is said.
+  await open('no-nights')
+  await seen(page, '[data-withings-nights-trouble="http_error"]', 'that the nights did not come')
+  await page.locator('[data-withings-last]').getByText('Weights: 1 new.').waitFor()
+  if ((await page.locator('[data-withings-connect]').count()) !== 0) throw new Error('a new sign-in is offered, and would change nothing')
+  await picture('no-nights')
   await open('refused')
   // Disconnect: the weights stay unless he says so (this check only looks: the weights are the other steps').
   await page.locator('[data-withings-disconnect]').click()

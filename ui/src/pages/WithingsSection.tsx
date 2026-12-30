@@ -12,7 +12,7 @@ import { Subheading } from '../catalyst/heading'
 import { Radio, RadioField, RadioGroup } from '../catalyst/radio'
 import { Text, TextLink } from '../catalyst/text'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
-import { ENDINGS, REFUSED, TOLD, endingOf, lastText, momentText, mustReconnect, resultText, stored, unreadableText } from './withingsText'
+import { ENDINGS, REFUSED, TOLD, endingOf, lastText, momentText, mustReconnect, nightsRefused, nightsText, resultText, stored, unreadableText } from './withingsText'
 
 const NOTICE = 'mt-4 rounded-lg px-4 py-3 text-sm/6 ring-1'
 const PLAIN = `${NOTICE} bg-zinc-50 text-zinc-700 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10`
@@ -82,7 +82,9 @@ export function WithingsSection() {
   const reconnect = found !== undefined && mustReconnect(found)
   const unread = found === undefined ? null : unreadableText(found)
   const noSleep = found?.connected === true && found.sleep_refused && !reconnect
-  const canSignIn = found !== undefined && found.has_key && found.has_storage_key && (!found.connected || reconnect || noSleep)
+  const noNights = found === undefined || !found.connected || found.running || reconnect ? null : nightsText(found.nights_result)
+  const again = reconnect || noSleep || (found !== undefined && nightsRefused(found))
+  const canSignIn = found !== undefined && found.has_key && found.has_storage_key && (!found.connected || again)
   const kept = found === undefined || found.connected ? null : stored(found.scale_weights, found.nights)
   // How the sign-in ended: once it is known whether there is a connection. Connected, and the first fetch is over:
   // no longer news. After a disconnect, that is the news.
@@ -93,7 +95,7 @@ export function WithingsSection() {
   const leaving = connect.isPending || connect.isSuccess
   const signIn = (
     <Button disabled={leaving} onClick={() => connect.mutate()} data-withings-connect="">
-      {leaving ? 'Going to Withings…' : reconnect || noSleep ? 'Connect again' : 'Connect Withings'}
+      {leaving ? 'Going to Withings…' : again ? 'Connect again' : 'Connect Withings'}
     </Button>
   )
   return (
@@ -102,7 +104,7 @@ export function WithingsSection() {
       <Text className="mt-2">
         The app fetches the weights of your Withings scale and the nights of your sleep mat twice a day, and nothing else
         of Withings. They are on the pages <TextLink href="/weight">Weight</TextLink> and <TextLink href="/sleep">Sleep</TextLink>.
-        Opening Sleep or Home in the morning asks for last night.
+        Opening Sleep or Home asks for last night, if it isn’t there yet.
       </Text>
       {after !== null && <p role="status" className={after.good ? PLAIN : AMBER} data-withings-told={told ?? ''}>{after.text}</p>}
       {news !== null && <p role="status" className={news.good ? PLAIN : AMBER} data-withings-ending={ending ?? ''}>{news.text}</p>}
@@ -137,6 +139,12 @@ export function WithingsSection() {
             </p>
           )}
           {unread !== null && <p role="status" className={AMBER} data-withings-unreadable={found.unreadable + found.unreadable_nights}>{unread}</p>}
+          {noNights !== null && (
+            <p role="status" className={AMBER} data-withings-nights-trouble={found.nights_result}>
+              {noNights}
+              {found.counts.withings_status > 0 && ` (Withings' number for it: ${found.counts.withings_status}.)`}
+            </p>
+          )}
           {noSleep && (
             <p role="status" className={AMBER} data-withings-no-sleep="">
               Withings doesn’t let the app read your sleep: the permission for your activity was left out when you signed in. Your weights

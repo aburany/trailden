@@ -57,6 +57,22 @@ export function resultText(result: string): string | null {
   return RESULTS[result] ?? 'Withings answered something the app does not understand.'
 }
 
+const NOT_ALLOWED = ['forbidden', 'token_rejected']
+
+/** The nights alone are not allowed any more, while the weights come: a new sign-in may help. */
+export function nightsRefused(found: Withings): boolean {
+  return found.connected && NOT_ALLOWED.includes(found.nights_result)
+}
+
+/** Why the nights alone could not be fetched the last time, while the weights came (`nights_result`); null: they could. */
+export function nightsText(result: string): string | null {
+  if (result === '') return null
+  if (result === 'nights_not_believed') return RESULTS.nights_not_believed
+  const why = NOT_ALLOWED.includes(result) ? 'Withings didn’t allow it' : 'Withings answered something the app does not understand'
+  const then = NOT_ALLOWED.includes(result) ? ' If it stays so, connect Withings again.' : ''
+  return `Your weights came, your nights didn’t: ${why}. The next fetch tries again.${then}`
+}
+
 export const REFUSED: Record<string, string> = {
   no_key: 'The server has no Withings client id and secret.',
   no_storage_key: 'The server has no encryption key, so the login could not be stored.',
@@ -94,7 +110,7 @@ export function unreadableText(found: Withings): string | null {
   const which = all ? `Everything from Withings (${said})` : `${said} from Withings`
   // Not believed: the next fetch changes nothing either, and that result says what to do.
   const next = !found.connected || mustReconnect(found) ? ' Connect Withings again and they are fetched again.'
-    : ['list_not_believed', 'nights_not_believed'].includes(found.result) ? '' : ' The next fetch puts that right.'
+    : found.result === 'list_not_believed' || found.nights_result === 'nights_not_believed' ? '' : ' The next fetch puts that right.'
   return `${which} can’t be read any more: the server’s encryption key or the stored values have changed.${next} What you typed in yourself is not affected.`
 }
 

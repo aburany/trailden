@@ -2437,14 +2437,14 @@ The nights of his Withings mat: how long, from when to when, the stages, wake-up
 for), `training/sleep.py` (the store), `training/sleep_page.py` (the page, Home's card, "is last night here"), `api/sleep.py`.
 
 **What it builds on.** `POST https://wbsapi.withings.net/v2/sleep`, `action=getsummary`, needs `user.activity`; asked with `lastupdate` or with `startdateymd` and `enddateymd`, and with
-`data_fields`: only the 14 numbers of `NIGHT_FIELDS`. **Not asked for:** their sleep score, and any index of breathing or apnea. Read strictly: a number outside what a person can have is left out,
+`data_fields`: only the 15 numbers of `NIGHT_FIELDS`. **Not asked for:** their sleep score, and any index of breathing or apnea. Read strictly: a number outside what a person can have is left out,
 not the night; an entry that can't be read is counted and left out alone; only a mat's nights count (`model` 32, `model_id` 60, 61 or 63, or none given), a watch's never.
 
 **Not said clearly there, and what we do** (each works whichever way it is; `withings_check` says on the demo account which one it is):
 
 | Open | The app |
 |---|---|
-| "A single call can span up to 7 days" | asks for the whole span once; an answer is believed to be whole only when it holds nights more than a week apart. Else, and when it is refused, week by week, 60 weeks in one fetch at most, the rest ten minutes later (`nights_back_to`) |
+| "A single call can span up to 7 days" | asks for the whole span once; an answer is believed to be whole only when it holds nights more than a week apart. Else, and when it is refused, week by week, 60 weeks in one fetch at most (fewer when the answers are slow or the worker is stopped), the rest ten minutes later (`nights_back_to`). Each week shares a day with the next. The first time it reads back to 2014 whatever is missing on the way, unless one question for all changes says that there is no night at all: about 790 questions, once. Later it stops half a year past the oldest night |
 | Whether a deleted night is marked | reads it as deleted only by being missing from two complete lists, an hour or more apart, as with the weights (`weight.settle`) |
 | `completed: false` | waits up to 12 hours for the finished night, then takes it as it is |
 | `date` | isn't used: which day a night belongs to is ours |
@@ -2452,24 +2452,26 @@ not the night; an entry that can't be read is counted and left out alone; only a
 
 **What one fetch reads:** what changed since the last good one (a day of overlap), then the last 60 days. The whole history at first, every four weeks (a deleted night older than 60 days goes then), and when something is
 missing or can't be opened. Without a single night the history is looked for once a day, so a mat bought later is found. More than two nights and more than half missing: nothing is deleted
-(`nights_not_believed`). **He left the second permission out** (the list is refused, the weights come): no failure; said on Sleep and in Settings (`sleep_refused`), asked again after a week.
-Weights and nights don't wait for each other: what was read well stays when the other part fails.
+(`nights_not_believed`). **He left the second permission out** (Withings itself says that the list isn't allowed, the weights come, and no list of nights was ever answered over this connection): no failure; said on Sleep and in Settings
+(`sleep_refused`), asked again after a week or with "Fetch now". **The nights alone fail** (refused later, an answer the app can't read, too many missing): the fetch has gone well, the weights go on at their
+times, and the nights are tried with every fetch. Settings says why (`nights_result`); after a day Sleep, Home and the status report say it too (`withings_state.nights_fail`). What passes by itself (no network,
+a problem of Withings', "wait") counts for the whole fetch.
 
-**When.** At 9 and at 21 on his clock (`withings_sync.SLOTS`; it was every 12 hours since the last one). And when he opens Sleep or Home between 4 and 12 on his clock, last night isn't here, and he slept on
-the mat in the last 30 days: the page sends `POST sleep/look`, and the server has the worker fetch, at most every 30 minutes (`withings_state.may_look`: from the last fetch or the last asking, whatever caused it), and
+**When.** At 9 and at 21 on his clock (`withings_sync.SLOTS`; it was every 12 hours since the last one), whatever was fetched just before. And when he opens Sleep or Home between 4 and 21 on his clock, last night isn't here, and he slept on
+the mat in the last 30 days (until 12 the page says that it may still come, then that none has come): the page sends `POST sleep/look`, and the server has the worker fetch, at most every 30 minutes (`withings_state.may_look`: from the last fetch or the last asking, whatever caused it), and
 never while a failure or Withings says to wait. Nothing else polls.
 
 **The rules** (`trailden_engine.sleep`; our choices):
 
 - a night belongs to the day he wakes up on, on the clock of the zone Withings gives with it (else his home zone's). So a trip or a change of the clocks moves nothing; lengths are Withings' own, never a difference of two clocks;
-- parts of a night with 60 minutes or less between them are one: the time between counts as awake, and as one more wake-up;
-- a nap: under 3 hours asleep **and** over between 10:00 and midnight. Of what else is on a day the longest is its night, the rest is listed with the naps;
+- parts of a night with 60 minutes or less between them are one: the time between counts as awake, and as getting up once more. Withings' wake-ups leave out getting up, so the page shows both, "Woke up in bed" and "Got up";
+- a nap: under 3 hours asleep **and** over between 10:00 and midnight. Of what else is on a day the longest is its night, the rest is listed with the naps, as "Also slept" (`nap` false);
 - **usual**: of the last 28 nights before it that have the number, none older than 90 days, at least 7: the middle half, from a quarter to three quarters. The page says "as usual" inside it, else how far from the middle one,
   as more, less, later or earlier. Nothing says good or bad.
 
 **The store.** `MatNight` (migration 0024), one row a time in bed as Withings lists it, naps and parts too: everything measured, both moments and the zone are sealed, each value as long as the next. In the clear: Withings'
 id of it, the date (UTC) it ended on, `missing_since`. Nights, days, naps and "usual" are worked out when it is read, so a rule can change without a new fetch. Another source (session 2.9) becomes `Stay`s like these.
-`WithingsLink` has five more columns, all of which may be empty: `nights_until`, `nights_whole_at`, `nights_back_to`, `nights_refused_at`, `nights_account`.
+`WithingsLink` has seven more columns, all of which may be empty: `nights_until`, `nights_whole_at`, `nights_back_to`, `nights_refused_at`, `nights_account`, `nights_result`, `nights_failing_since`.
 
 **v0.7.2 on this database** runs as before: it knows neither the table nor the columns, passes over a card "sleep" on Home, and leaves the nights alone. What it does meanwhile is put right by the next look of this release: nights
 that were kept for a connection that is over or is another account's are deleted (`sleep.forget_strays`), and a connection newer than what is known of the nights reads all of them again.

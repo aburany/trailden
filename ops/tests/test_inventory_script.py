@@ -357,6 +357,8 @@ def test_the_engine_gets_the_path_on_standard_input_and_never_on_a_command_line(
 # "systemctl stop" ends it (the sandbox's systemctl stops a unit by the pid noted here). It makes the folder
 # it was given (--into) and touches "unpacking" in $FAKE_STATE once the unit is running.
 SLOW_UNPACK_UNIT = r"""#!/bin/bash
+# Without this, bash goes on when Ctrl-C comes just as one of the short sleeps below ends by itself.
+trap 'trap - INT; kill -INT $$' INT
 echo "systemd-run $*" >>"$FAKE_STATE/calls"
 unit="" into="" previous=""
 for word in "$@"; do

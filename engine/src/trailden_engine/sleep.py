@@ -6,7 +6,7 @@ place he slept at (the caller attaches the zone), so a day and a time are what h
 - **Of times in bed that overlap, one counts** (``one_at_a_time``): nobody is in two beds. The one its source
   still lists before one it seems to have dropped, then the one changed last.
 - **A night in two parts is one**: with ``JOIN_MIN`` minutes or less between them. The time between counts as
-  awake, and as one more wake-up.
+  awake, and as getting up once more.
 - **A night belongs to the day he wakes up on**: the date of its end.
 - **A nap is no night**: less than ``NAP_UNDER_S`` asleep **and** over between 10:00 and midnight. Of what is
   left of a day the longest is its night; the rest is listed with the naps.
@@ -47,7 +47,8 @@ class Measured:
     deep_s: int | None = None
     rem_s: int | None = None
     awake_s: int | None = None
-    wake_ups: int | None = None
+    wake_ups: int | None = None  # in bed: getting up is not among them
+    got_up: int | None = None
     to_sleep_s: int | None = None
     heart_rate: float | None = None
     lowest_heart_rate: float | None = None
@@ -153,14 +154,15 @@ def _one(parts: Sequence[Stay]) -> Sleep:
     all_of = [part.measured for part in parts]
     between = sum(max(0, int(seconds_between(earlier.end, later.start)))
                   for earlier, later in pairwise(parts))
-    awake, wake_ups = _sum([m.awake_s for m in all_of]), _sum([m.wake_ups for m in all_of])
+    awake, got_up = _sum([m.awake_s for m in all_of]), _sum([m.got_up for m in all_of])
     lowest = [m.lowest_heart_rate for m in all_of if m.lowest_heart_rate is not None]
     asleep = sum(m.asleep_s for m in all_of)
     return Sleep(parts[0].start, max((part.end for part in parts), key=datetime.timestamp), Measured(
         asleep_s=asleep, in_bed_s=_sum([m.in_bed_s for m in all_of]),
         light_s=_sum([m.light_s for m in all_of]), deep_s=_sum([m.deep_s for m in all_of]),
         rem_s=_sum([m.rem_s for m in all_of]), awake_s=None if awake is None else awake + between,
-        wake_ups=None if wake_ups is None else wake_ups + len(parts) - 1, to_sleep_s=all_of[0].to_sleep_s,
+        wake_ups=_sum([m.wake_ups for m in all_of]),
+        got_up=None if got_up is None else got_up + len(parts) - 1, to_sleep_s=all_of[0].to_sleep_s,
         heart_rate=_average(all_of, lambda m: m.heart_rate), lowest_heart_rate=min(lowest, default=None),
         breathing=_average(all_of, lambda m: m.breathing), snoring_s=_sum([m.snoring_s for m in all_of]),
         hrv_start=all_of[0].hrv_start, hrv_end=all_of[-1].hrv_end), len(parts))
@@ -214,6 +216,7 @@ NUMBERS: Mapping[str, Callable[[Sleep], float | None]] = {
     "rem_s": lambda s: s.measured.rem_s,
     "awake_s": lambda s: s.measured.awake_s,
     "wake_ups": lambda s: s.measured.wake_ups,
+    "got_up": lambda s: s.measured.got_up,
     "to_sleep_s": lambda s: s.measured.to_sleep_s,
     "heart_rate": lambda s: s.measured.heart_rate,
     "lowest_heart_rate": lambda s: s.measured.lowest_heart_rate,

@@ -135,12 +135,23 @@ def test_a_month_with_its_naps(api: ApiClient, owner: Athlete) -> None:
     assert [(one["day"], one["night"] is not None, len(one["naps"])) for one in found["days"]] == [
         ("2026-12-20", True, 0), ("2026-12-05", False, 1), ("2026-12-01", True, 0)]
     assert found["days"][1]["naps"][0] == {"start": "2026-12-05T14:00:00+01:00",
-                                           "end": "2026-12-05T15:00:00+01:00", "asleep_s": 3000}
+                                           "end": "2026-12-05T15:00:00+01:00", "asleep_s": 3000,
+                                           "nap": True}
     assert [one["day"] for one in body(api.get("sleep/month", month="2026-11"))["days"]] == ["2026-11-30"]
     for month in ("2026-13", "2026-00", "0001-01"):
         assert body(api.get("sleep/month", month=month), 422)["code"] == "month_refused"
     for month in ("", "2026", "2026-1", "x"):
         assert api.get("sleep/month", month=month).status_code == 422
+
+
+def test_the_other_half_of_a_broken_night_is_no_nap(api: ApiClient, owner: Athlete) -> None:
+    """Up for 65 minutes: two sleeps, and the shorter one is over three hours."""
+    hours = ((21, 0), (25, 0)), ((26, 5), (29, 30))
+    seal_nights(owner, *(night(n, *(datetime(2026, 12, 14, tzinfo=UTC) + timedelta(hours=h, minutes=m)
+                                    for h, m in one)) for n, one in enumerate(hours, 1)))
+    [found] = body(api.get("sleep/month", month="2026-12"))["days"]
+    assert found["night"]["end"] == "2026-12-15T02:00:00+01:00"
+    assert [(one["start"], one["nap"]) for one in found["naps"]] == [("2026-12-15T03:05:00+01:00", False)]
 
 
 def test_a_night_is_on_the_clock_of_where_he_slept(api: ApiClient, owner: Athlete) -> None:
@@ -175,7 +186,10 @@ def test_a_night_is_on_the_clock_of_where_he_slept(api: ApiClient, owner: Athlet
     (4, 1, {}, "waiting", True),
     (3, 1, {}, "none", False),  # he may still be up
     (11, 1, {}, "waiting", True),
-    (12, 1, {}, "none", False),
+    (12, 1, {}, "none", True),  # a long morning in bed: still asked for
+    (20, 1, {}, "none", True),
+    (21, 1, {}, "none", False),  # the evening's fetch comes
+    (12, 31, {}, "none", False),
     (9, 30, {}, "waiting", True),
     (9, 31, {}, "none", False),  # the mat isn't in use
     (9, 1, {"mark": ""}, "not_connected", False),
@@ -184,6 +198,7 @@ def test_a_night_is_on_the_clock_of_where_he_slept(api: ApiClient, owner: Athlet
     (9, 1, {"asked_at": START - timedelta(minutes=20)}, "waiting", False),
     (9, 1, {"hold_until": START + timedelta(hours=1)}, "waiting", False),
     (9, 1, {"nights_refused_at": START - DAY}, "refused", False),
+    (9, 1, {"nights_failing_since": START - DAY, "nights_result": "http_error"}, "waiting", True),
     (9, 1, {"nights_refused_at": START - 40 * DAY}, "waiting", True),  # of the connection before
     (9, None, {}, "never", False),
     (9, None, {"nights_whole_at": None}, "first", False),
@@ -250,6 +265,33 @@ def test_the_card_is_the_pages_last_night(api: ApiClient, owner: Athlete) -> Non
     [card] = home["cards"]
     assert (card["key"], card["sport"], card["weight"], home["suggestion"]) == ("sleep", None, None, None)
     assert card["sleep"] == body(api.get("sleep"))["last"]
+
+
+def test_the_card_says_the_same_as_the_page_or_nothing(api: ApiClient, owner: Athlete,
+                                                       clock_at: Callable[[datetime], None]) -> None:
+    seal_nights(owner, *(bed(n, asleep_h=5 + n % 9 / 4) for n in range(0, 110, 2)))
+    connected(owner)
+    home_cards.set_card(owner, "sleep", True, now=START)
+    clock_at(START + 90 * DAY)
+    [card] = [one for one in body(api.get("home"))["cards"]["cards"] if one["key"] == "sleep"]
+    page = body(api.get("sleep"))["last"]
+    assert (card["sleep"], page["usual"]["asleep_s"]["nights"]) == (page, 28)
+    clock_at(START + 91 * DAY)  # too old for Home
+    assert body(api.get("home"))["cards"]["cards"] == []
+    assert body(api.get("sleep"))["last"] == page
+
+
+def test_when_the_nights_alone_fail_only_they_are_doubted(api: ApiClient, owner: Athlete) -> None:
+    seal_nights(owner, *(bed(n) for n in range(1, 20)))
+    connected(owner, nights_failing_since=START - 2 * DAY, nights_result="http_error")
+    found = body(api.get("home"))
+    assert (found["withings_failing"], found["cards"]["suggestion"]) == (True, None)
+    assert body(api.get("sleep"))["now"]["failing"] is True
+    settings = body(api.get("withings"))
+    assert (settings["result"], settings["nights_result"]) == ("ok", "http_error")
+    # Of the connection before, or without one: nothing.
+    connected(owner, at=START - DAY)
+    assert body(api.get("withings"))["nights_result"] == ""
 
 
 def test_nothing_is_suggested_that_may_be_untrue(api: ApiClient, owner: Athlete) -> None:
@@ -353,7 +395,8 @@ def test_no_number_of_a_night_is_in_a_dump_a_log_or_a_report(world: World, athle
     world.server.always["nights"] = Answer(body=json.dumps(PLANTED).encode())
     MatNight.objects.filter(source_id=4_455_001).update(sealed=b"\x01")
     world.pass_time(hours=12)
-    assert world.fetch(athlete) == "bad_response"
+    assert world.fetch(athlete) == "ok"
+    assert withings_state.state_of(athlete, world.now).nights_result == "bad_response"
     sleep.read(athlete)
     out = StringIO()
     call_command("status_report", stdout=out)

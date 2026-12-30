@@ -68,6 +68,7 @@ class Withings(Schema):
     unreadable: int  # how many of them can't be opened
     nights: int  # the same two of the mat's: every time in bed, naps too
     unreadable_nights: int
+    nights_result: str  # why the nights alone could not be fetched the last time, as ``result``; empty: no
     sleep_refused: bool  # connected, and Withings gives the weights only: he left sleep out when he signed in
 
 
@@ -134,4 +135,5 @@ def _state(who: Athlete) -> Withings:
         result=found.result,
         counts=WithingsCounts(**{name: found.counts.get(name, 0) for name in WithingsCounts.model_fields}),
         scale_weights=found.scale_weights, unreadable=found.unreadable, nights=found.nights,
-        unreadable_nights=found.unreadable_nights, sleep_refused=found.sleep_refused)
+        unreadable_nights=found.unreadable_nights, nights_result=found.nights_result,
+        sleep_refused=found.sleep_refused)

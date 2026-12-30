@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { Withings } from '../api/withings'
-import { ENDINGS, REFUSED, RESULTS, TOLD, UNCHANGED, countsText, endingOf, lastText, mustReconnect, resultText, unreadableText } from './withingsText'
+import { ENDINGS, REFUSED, RESULTS, TOLD, UNCHANGED, countsText, endingOf, lastText, mustReconnect, nightsRefused, nightsText, resultText, unreadableText } from './withingsText'
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 
@@ -18,7 +18,7 @@ const NONE = { new: 0, changed: 0, removed: 0, doubtful: 0, others: 0, odd: 0, n
   nights_not_believed: 0, withings_status: 0 }
 const FOUND: Withings = {
   has_key: true, has_storage_key: true, connected: true, running: false, last_run_at: '2026-12-20T09:00:00+01:00', last_ok_at: '2026-12-20T09:00:00+01:00',
-  hold_until: null, result: 'ok', counts: { ...NONE, new: 2 }, scale_weights: 2, unreadable: 0, nights: 0, unreadable_nights: 0, sleep_refused: false,
+  hold_until: null, result: 'ok', counts: { ...NONE, new: 2 }, scale_weights: 2, unreadable: 0, nights: 0, unreadable_nights: 0, nights_result: '', sleep_refused: false,
 }
 
 describe('the words of the Withings part', () => {
@@ -53,7 +53,7 @@ describe('the words of the Withings part', () => {
     const one = { ...FOUND, unreadable: 1 }
     expect(unreadableText(one)).toContain('1 weight from Withings can’t be read any more')
     expect(unreadableText(one)).toContain('have changed. The next fetch puts that right. What')
-    for (const result of ['list_not_believed', 'nights_not_believed']) expect(unreadableText({ ...one, result })).toContain('have changed. What')
+    for (const not of [{ result: 'list_not_believed' }, { nights_result: 'nights_not_believed' }]) expect(unreadableText({ ...one, ...not })).toContain('have changed. What')
     expect(mustReconnect(one)).toBe(false)
     const all = { ...FOUND, unreadable: 2 }
     expect(unreadableText(all)).toMatch(/^Everything from Withings \(2 weights\) can’t .* Connect Withings again and they are fetched again\. What you typed in/)
@@ -71,6 +71,14 @@ describe('the words of the Withings part', () => {
     expect(mustReconnect({ ...FOUND, running: true, result: 'login_lost' })).toBe(true)
     // No key at all has words of its own.
     expect(unreadableText({ ...all, has_storage_key: false })).toBeNull()
+  })
+
+  it('says when only the nights didn’t come', () => {
+    expect(nightsText('')).toBeNull()
+    expect(nightsText('http_error')).toBe('Your weights came, your nights didn’t: Withings answered something the app does not understand. The next fetch tries again.')
+    expect(nightsText('forbidden')).toContain('didn’t allow it. The next fetch tries again. If it stays so, connect Withings again.')
+    expect(nightsText('nights_not_believed')).toContain('so none was deleted here')
+    expect([nightsRefused(FOUND), nightsRefused({ ...FOUND, nights_result: 'token_rejected' }), nightsRefused({ ...FOUND, nights_result: 'http_error' })]).toEqual([false, true, false])
   })
 
   it('says what a fetch did', () => {

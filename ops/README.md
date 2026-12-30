@@ -428,8 +428,11 @@ output that holds one. Below it says each time what you may paste.
    is signed in there in this browser, their weights and nights would come in as yours. (It happened? Disconnect, choose to delete them, sign out at
    Withings, connect again.) It asks for two permissions: your measurements, and your activity (sleep is part of it). Without the
    second one the weights come and the nights don't; Settings then says so and lets you connect again. Don't stay on the page for long.
-   You come back to Settings, and the whole history is fetched. After that the app asks at 9 and at 21, or when you press "Fetch now". Open Sleep or
-   Home in the morning before last night is there, and it asks for it too (at most every 30 minutes).
+   You come back to Settings, and the whole history is fetched. Many years of nights may take a few hours, a part every ten minutes. After that the app
+   asks at 9 and at 21, or when you press "Fetch now". Open Sleep or Home before last night is there, and it asks for it too (at most every 30 minutes).
+
+**Connected already, from before the sleep page?** There is nothing to do: you allowed both permissions then. The nights come with the first fetch after
+the update, at 9 or at 21, or at once with "Fetch now" in Settings. If Settings says that Withings doesn't let the app read your sleep, connect again there.
 
 Withings keeps who weighed how: weighings it isn't sure are yours are left out and counted. Say in the Withings app that one is yours and
 it comes with the next fetch. One you delete there goes here after two fetches in a row without it. Weights that another app hands to

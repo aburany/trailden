@@ -5,9 +5,9 @@ are: ``trailden_engine/sleep.py``).
 - ``GET sleep``: the page. It says in ``now`` whether last night is here, and whether the page should ask for
   it.
 - ``GET sleep/month?month=``: the nights and naps of a month.
-- ``POST sleep/look``: the open page asks for last night. The server decides whether anything is fetched (in
-  his morning, at most every 30 minutes), and answers how it stands; the page then asks ``GET sleep`` again
-  until the fetch is over.
+- ``POST sleep/look``: the open page asks for last night. The server decides whether anything is fetched
+  (from his morning to the evening's fetch, at most every 30 minutes), and answers how it stands; the page
+  then asks ``GET sleep`` again until the fetch is over.
 
 A month is in the query, never in the path: a refused call's path is logged. ``422``: ``month_refused``.
 """
@@ -36,13 +36,13 @@ MONTH_PATTERN = r"^[0-9]{4}-[0-9]{2}$"
 
 class SleepNow(Schema):
     """``situation``: ``here`` (last night is there), ``waiting`` (it is his morning, and it isn't yet),
-    ``none`` (no night for today), ``never`` (connected, and no night at all), ``first`` (connected, and not
-    read yet), ``refused`` (Withings doesn't allow it), ``not_connected``."""
+    ``none`` (none has come for today), ``never`` (connected, and no night at all), ``first`` (connected, and
+    not read yet), ``refused`` (Withings doesn't allow it), ``not_connected``."""
 
     situation: Situation
     running: bool  # a fetch runs, or will in a moment
     look: bool  # the page should send ``POST sleep/look`` now
-    failing: bool  # nothing has come from Withings for more than a day
+    failing: bool  # the nights could not be fetched for more than a day
 
 
 class SleepPart(Schema):
@@ -62,7 +62,8 @@ class SleepNight(SleepPart):
     deep_s: int | None
     rem_s: int | None
     awake_s: int | None
-    wake_ups: int | None
+    wake_ups: int | None  # in bed
+    got_up: int | None
     to_sleep_s: int | None
     heart_rate: float | None
     lowest_heart_rate: float | None
@@ -70,6 +71,13 @@ class SleepNight(SleepPart):
     snoring_s: int | None
     hrv_start: float | None
     hrv_end: float | None
+
+
+class SleepBeside(SleepPart):
+    """Another sleep of the day, not counted in its night. ``nap`` false: too long or too early for a nap, and
+    too far from the night to be a part of it."""
+
+    nap: bool
 
 
 class SleepUsual(Schema):
@@ -94,6 +102,7 @@ class SleepUsuals(Schema):
     rem_s: SleepUsual | None
     awake_s: SleepUsual | None
     wake_ups: SleepUsual | None
+    got_up: SleepUsual | None
     to_sleep_s: SleepUsual | None
     heart_rate: SleepUsual | None
     lowest_heart_rate: SleepUsual | None
@@ -106,7 +115,7 @@ class SleepUsuals(Schema):
 class SleepDay(Schema):
     day: date  # the day he woke up on
     night: SleepNight | None  # null: he only slept in the day
-    naps: list[SleepPart]
+    naps: list[SleepBeside]  # and every other sleep of the day that is not in the night
 
 
 class SleepLast(Schema):
@@ -175,8 +184,8 @@ def last_of(day: engine.SleepDay, usual: dict[str, engine.Usual]) -> SleepLast:
 
 def _day(found: engine.SleepDay) -> SleepDay:
     return SleepDay(day=found.day, night=None if found.night is None else _night(found.night),
-                    naps=[SleepPart(start=nap.start, end=nap.end, asleep_s=nap.measured.asleep_s)
-                          for nap in found.naps])
+                    naps=[SleepBeside(start=nap.start, end=nap.end, asleep_s=nap.measured.asleep_s,
+                                      nap=engine.is_nap(nap)) for nap in found.naps])
 
 
 def _night(found: engine.Sleep) -> SleepNight:
@@ -184,7 +193,7 @@ def _night(found: engine.Sleep) -> SleepNight:
     return SleepNight(
         start=found.start, end=found.end, parts=found.parts, asleep_s=of.asleep_s, in_bed_s=of.in_bed_s,
         light_s=of.light_s, deep_s=of.deep_s, rem_s=of.rem_s, awake_s=of.awake_s, wake_ups=of.wake_ups,
-        to_sleep_s=of.to_sleep_s, heart_rate=_rounded(of.heart_rate),
+        got_up=of.got_up, to_sleep_s=of.to_sleep_s, heart_rate=_rounded(of.heart_rate),
         lowest_heart_rate=_rounded(of.lowest_heart_rate), breathing=_rounded(of.breathing),
         snoring_s=of.snoring_s, hrv_start=_rounded(of.hrv_start), hrv_end=_rounded(of.hrv_end))
 

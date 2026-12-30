@@ -629,7 +629,8 @@ def plan_nights(seed: int, start: date, days: int) -> list[Night]:
         end = begins + timedelta(seconds=in_bed)
         out.append(Night(len(out) + 1, begins, end, "Europe/Budapest", 0, Measured(
             asleep_s=asleep, in_bed_s=in_bed, light_s=asleep - deep - rem, deep_s=deep, rem_s=rem,
-            awake_s=awake, wake_ups=0 if nap else rng.randrange(0, 5), to_sleep_s=to_sleep,
+            awake_s=awake, wake_ups=0 if nap else rng.randrange(0, 5), got_up=int(n % 3 == 0 and not nap),
+            to_sleep_s=to_sleep,
             heart_rate=round(pulse, 1), lowest_heart_rate=round(pulse - rng.uniform(3, 7), 1),
             breathing=round(rng.gauss(14.2, 0.5), 1), snoring_s=max(0, int(rng.gauss(10, 12))) * 60,
             hrv_start=None if nap else round(beats, 1),

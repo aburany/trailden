@@ -18,8 +18,9 @@ END = int(NOW.timestamp()) - 6 * 3600
 START = END - 8 * 3600
 DATA = {"total_timeinbed": 28800, "total_sleep_time": 25200, "lightsleepduration": 14400,
         "deepsleepduration": 5400, "remsleepduration": 5400, "wakeupduration": 3600, "wakeupcount": 3,
-        "sleep_latency": 720, "hr_average": 51, "hr_min": 44, "rr_average": 14, "snoring": 600,
-        "rmssd_start_avg": 41.26, "rmssd_end_avg": 55, "sleep_score": 81, "apnea_hypopnea_index": 7}
+        "out_of_bed_count": 1, "sleep_latency": 720, "hr_average": 51, "hr_min": 44, "rr_average": 14,
+        "snoring": 600, "rmssd_start_avg": 41.26, "rmssd_end_avg": 55, "sleep_score": 81,
+        "apnea_hypopnea_index": 7}
 
 
 def night(number: int = 9001, **changes: Any) -> dict[str, Any]:
@@ -68,7 +69,8 @@ def test_a_night_in_our_words() -> None:
     assert (one.start, one.end) == (datetime.fromtimestamp(START, UTC), datetime.fromtimestamp(END, UTC))
     assert asdict(one.measured) == {
         "asleep_s": 25200, "in_bed_s": 28800, "light_s": 14400, "deep_s": 5400, "rem_s": 5400,
-        "awake_s": 3600, "wake_ups": 3, "to_sleep_s": 720, "heart_rate": 51.0, "lowest_heart_rate": 44.0,
+        "awake_s": 3600, "wake_ups": 3, "got_up": 1, "to_sleep_s": 720, "heart_rate": 51.0,
+        "lowest_heart_rate": 44.0,
         "breathing": 14.0, "snoring_s": 600, "hrv_start": 41.3, "hrv_end": 55.0}
 
 

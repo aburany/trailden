@@ -5,9 +5,10 @@ decides what a night is and what is usual).
 of the day he woke up on, so the training that came after the night. Never good or bad, and no word of what
 one does to the other.
 
-**Last night isn't here yet** (``Now.look``): from 4 to 12 on his clock, when he has slept on the mat within
-the last 30 days. The open page then asks once (``look``), and the worker fetches (``withings_state.look``: at
-most every 30 minutes). Reading a page never fetches by itself.
+**Last night isn't here yet** (``Now.look``): from 4 on his clock until the evening's fetch, when he has slept
+on the mat within the last 30 days. The open page then asks once (``look``), and the worker fetches
+(``withings_state.look``: at most every 30 minutes). Until 12 the page says that it may still come. Reading a
+page never fetches by itself.
 """
 
 from __future__ import annotations
@@ -20,14 +21,15 @@ from enum import StrEnum
 from trailden_engine.fitness import SCOPE_ALL
 from trailden_engine.sleep import USUAL_WITHIN_DAYS, SleepDay, Usual
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, fitness_read, sleep, withings_state
+from trailden_web.training import days, fitness_read, sleep, withings_state, withings_sync
 from trailden_web.training.models import WithingsLink
 
 MORNING = (time(4), time(12))
+ASKS_UNTIL = withings_sync.SLOTS[-1]
 LATELY = timedelta(days=30)  # no night for so long: the mat isn't in use, and nothing is waited for
 CHART_DAYS = 365
-# How far back Home reads: a last night this side of the middle has its whole "usual" behind it.
-CARD_DAYS = 2 * USUAL_WITHIN_DAYS
+# Home's card shows no older night. It reads twice as far back: what was usual before the oldest of them.
+CARD_DAYS = USUAL_WITHIN_DAYS
 
 
 class Situation(StrEnum):
@@ -35,7 +37,7 @@ class Situation(StrEnum):
 
     HERE = "here"
     WAITING = "waiting"  # it is his morning, and it isn't here yet
-    NONE = "none"  # no night for today
+    NONE = "none"  # none has come for today
     NEVER = "never"  # connected and read, and there is no night at all
     FIRST = "first"  # connected; the nights have not been read yet
     REFUSED = "refused"  # connected, and Withings doesn't allow sleep: he left it out when he signed in
@@ -47,7 +49,7 @@ class Now:
     situation: Situation
     running: bool = False  # a fetch runs, or will in a moment
     look: bool = False  # the open page should ask for last night now (``look``)
-    failing: bool = False  # Withings has not been read for a day or more
+    failing: bool = False  # the nights could not be fetched for a day or more
 
 
 def now_of(link: WithingsLink | None, nights: Sequence[SleepDay], *, home: tzinfo, now: datetime) -> Now:
@@ -57,7 +59,7 @@ def now_of(link: WithingsLink | None, nights: Sequence[SleepDay], *, home: tzinf
     last = max((one.day for one in nights if one.night is not None), default=None)
     if link is None or not connected:
         return Now(Situation.HERE if last is not None and last >= here.date() else Situation.NOT_CONNECTED)
-    running, failing = withings_state.is_coming(link, now), withings_state.fails(link, now)
+    running, failing = withings_state.is_coming(link, now), withings_state.nights_fail(link, now)
     if last is not None and last >= here.date():
         return Now(Situation.HERE, running, failing=failing)
     if withings_state.since_connected(link, link.nights_refused_at, now) is not None:
@@ -65,10 +67,11 @@ def now_of(link: WithingsLink | None, nights: Sequence[SleepDay], *, home: tzinf
     if not nights:
         read = withings_state.since_connected(link, link.nights_whole_at, now) is not None
         return Now(Situation.NEVER if read else Situation.FIRST, running, failing=failing)
-    if (last is None or here.date() - last > LATELY
-            or not MORNING[0] <= here.time().replace(tzinfo=None) < MORNING[1]):
+    at = here.time().replace(tzinfo=None)
+    if last is None or here.date() - last > LATELY or not MORNING[0] <= at < ASKS_UNTIL:
         return Now(Situation.NONE, running, failing=failing)
-    return Now(Situation.WAITING, running, look=withings_state.may_look(link, now), failing=failing)
+    return Now(Situation.WAITING if at < MORNING[1] else Situation.NONE, running,
+               look=withings_state.may_look(link, now), failing=failing)
 
 
 @dataclass(frozen=True)
@@ -146,9 +149,9 @@ class ForHome:
 
 def for_home(athlete_id: int, link: WithingsLink | None, *, home: tzinfo, now: datetime) -> ForHome:
     """One query."""
-    found = sleep.read(athlete_id, home=home,
-                       first=now.astimezone(home).date() - timedelta(days=CARD_DAYS))
-    latest = next((one for one in reversed(found.days) if one.night is not None), None)
+    since = now.astimezone(home).date() - timedelta(days=CARD_DAYS)
+    found = sleep.read(athlete_id, home=home, first=since - timedelta(days=USUAL_WITHIN_DAYS))
+    latest = next((one for one in reversed(found.days) if one.night is not None and one.day >= since), None)
     return ForHome(now_of(link, found.days, home=home, now=now),
                    None if latest is None else Card(latest, found.usual_before(latest.day)),
                    [one.day for one in found.days if one.night is not None], found.unreadable)

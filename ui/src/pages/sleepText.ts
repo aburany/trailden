@@ -1,6 +1,6 @@
 // The words and numbers of the page "Sleep" and of its card on Home, and what the chart draws: pure, so a test reads them.
 // More and less, later and earlier; never good or bad, no score and no medical word.
-import type { Sleep, SleepLast, SleepMonthDays, SleepNight, SleepNow, SleepPart, SleepUsual, SleepUsuals } from '../api/sleep'
+import type { Sleep, SleepBeside, SleepLast, SleepMonthDays, SleepNight, SleepNow, SleepUsual, SleepUsuals } from '../api/sleep'
 import { NONE, addDays, daysFromTo, dayToUtcMs, formatDay, wallClock, type Day } from '../format/units'
 import { plural } from './homeText'
 
@@ -24,7 +24,7 @@ export function hours(seconds: number | null): string {
 }
 
 /** "23:15 to 06:50", on the clock of the place he slept at. */
-export function fromTo(part: Pick<SleepPart, 'start' | 'end'>): string {
+export function fromTo(part: Pick<SleepBeside, 'start' | 'end'>): string {
   return `${wallClock(part.start)} to ${wallClock(part.end)}`
 }
 
@@ -86,8 +86,8 @@ export function mainFacts(last: SleepLast, night: SleepNight): Fact[] {
   const { began, ended } = times(last, night)
   return there([
     began, ended,
-    fact('wake_ups', 'Woke up', 'count', night.wake_ups, last.usual, night.wake_ups === 1 ? ' time' : ' times'),
-    fact('to_sleep_s', 'Time to fall asleep', 'length', night.to_sleep_s, last.usual),
+    fact('wake_ups', 'Woke up in bed', 'count', night.wake_ups, last.usual, night.wake_ups === 1 ? ' time' : ' times'),
+    fact('got_up', 'Got up', 'count', night.got_up, last.usual, night.got_up === 1 ? ' time' : ' times'),
     fact('heart_rate', 'Heart rate', 'count', night.heart_rate, last.usual, ' bpm'),
     fact('breathing', 'Breathing', 'count', night.breathing, last.usual, ' a minute'),
   ])
@@ -95,6 +95,7 @@ export function mainFacts(last: SleepLast, night: SleepNight): Fact[] {
 
 export function moreFacts({ usual }: SleepLast, night: SleepNight): Fact[] {
   return there([
+    fact('to_sleep_s', 'Time to fall asleep', 'length', night.to_sleep_s, usual),
     fact('lowest_heart_rate', 'Lowest heart rate', 'count', night.lowest_heart_rate, usual, ' bpm'),
     fact('snoring_s', 'Snoring', 'length', night.snoring_s, usual),
     fact('hrv_start', 'Heart rate variability, start of the night', 'count', night.hrv_start, usual, ' ms'),
@@ -135,7 +136,8 @@ export function situationText(now: SleepNow, any: boolean): string | null {
       return now.running ? 'Last night isn’t here yet. The app is asking Withings for it now.'
         : 'Last night isn’t here yet. The mat sends it some time after you get up. Opening this page asks for it again, at most every 30 minutes.'
     case 'none':
-      return any ? 'There is no night for today.' : 'There is no night yet, only sleep in the day.'
+      return !any ? 'There is no night yet, only sleep in the day.'
+        : now.running ? 'No night for today has come yet. The app is asking Withings for it now.' : 'No night for today has come from Withings.'
     case 'first':
       return now.running ? 'Your nights are being fetched from Withings now.' : 'Your nights have not been fetched from Withings yet. That comes with the next fetch.'
     case 'never':
@@ -154,11 +156,13 @@ export function situationText(now: SleepNow, any: boolean): string | null {
 export function nightLine(night: SleepNight): string {
   const heart = night.heart_rate === null ? '' : `${Math.round(night.heart_rate)} bpm`
   const woke = night.wake_ups === null ? '' : night.wake_ups === 0 ? 'no wake-ups' : plural(night.wake_ups, 'wake-up')
-  return [woke, heart].filter((part) => part !== '').join(', ')
+  const up = night.got_up === null || night.got_up === 0 ? '' : `got up ${['', 'once', 'twice'][night.got_up] ?? `${night.got_up} times`}`
+  return [woke, up, heart].filter((part) => part !== '').join(', ')
 }
 
-export function napText(nap: SleepPart): string {
-  return `Nap ${fromTo(nap)}, ${hours(nap.asleep_s)} asleep`
+/** Another sleep of the day: a nap, or one that is too long or too early to be called that. */
+export function besideText(one: SleepBeside): string {
+  return `${one.nap ? 'Nap' : 'Also slept'} ${fromTo(one)}, ${hours(one.asleep_s)} asleep`
 }
 
 /** The month shown (the one asked for when it has a night, else the newest), and its neighbours that have one. */

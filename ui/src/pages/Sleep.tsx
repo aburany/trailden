@@ -19,7 +19,7 @@ import { formatDay, formatMonth } from '../format/units'
 import { lazyPage } from '../lazyPage'
 import { Problem, RefreshProblem } from './Problem'
 import {
-  RANGES, comparedText, fromTo, hours, mainFacts, monthOf, monthText, moreFacts, napText, nightLine, nightName, noUsualText,
+  RANGES, besideText, comparedText, fromTo, hours, mainFacts, monthOf, monthText, moreFacts, nightLine, nightName, noUsualText,
   rangeKey, shown, situationText, stages, usuallyText, type Fact,
 } from './sleepText'
 
@@ -45,7 +45,7 @@ function Notices({ page }: { page: SleepData }) {
       )}
       {page.now.failing && (
         <p role="status" className={AMBER} data-sleep-failing="">
-          Nothing has come from Withings for more than a day. <Settings>The settings</Settings> say why.
+          Your nights could not be fetched for more than a day. <Settings>The settings</Settings> say why.
         </p>
       )}
       {page.unreadable > 0 && (
@@ -118,7 +118,7 @@ function LastNight({ page, last, night }: { page: SleepData; last: SleepLast; ni
       {day.day === page.today && <Text>{fromTo(night)}</Text>}
       {day.day !== page.today && <Text>From {fromTo(night)}</Text>}
       {night.parts > 1 && <Text data-parts={night.parts}>In {night.parts} parts: the time up in between counts as awake.</Text>}
-      {day.naps.map((nap) => <Text key={nap.start} data-nap="">{napText(nap)}, not counted in the night</Text>)}
+      {day.naps.map((nap) => <Text key={nap.start} data-nap="">{besideText(nap)}, not counted in the night</Text>)}
       <Stages last={last} night={night} />
       <Facts facts={mainFacts(last, night)} data-facts="main" />
       {none !== null && <Text className="mt-4" data-no-usual="">{none}</Text>}
@@ -155,7 +155,7 @@ function Months({ page, asked, range }: { page: SleepData; asked: string | null;
                 <div className="min-w-0">
                   <p className={`text-sm/6 ${STRONG}`}><time dateTime={day}>{formatDay(day)}</time></p>
                   {night !== null && <p className={SMALL}>{nightLine(night)}</p>}
-                  {naps.map((nap) => <p key={nap.start} className={SMALL} data-nap="">{napText(nap)}</p>)}
+                  {naps.map((nap) => <p key={nap.start} className={SMALL} data-nap="">{besideText(nap)}</p>)}
                 </div>
                 {night !== null ? (
                   <div className="flex-none text-right">
@@ -228,7 +228,8 @@ export default function Sleep() {
           <p>“Usual” is the middle half of your last 28 nights before this one (at least 7, none older than 90 days): a quarter of them lie below
             it, a quarter above. The difference is counted from the middle one.</p>
           <p>Two parts of a night with an hour or less between them are one night. Under three hours of sleep that end between 10:00 and
-            midnight are a nap: it is listed, and counts for no night.</p>
+            midnight are a nap. A nap, and any other sleep of the day beside the night, is listed and not counted in the night.</p>
+          <p>“Woke up in bed” leaves out the times you got up: those are “Got up”.</p>
           <p>The numbers are the mat’s own estimates. Times are on the clock of the place you slept at.</p>
         </HowItWorks>
       )}

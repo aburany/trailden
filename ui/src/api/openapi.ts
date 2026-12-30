@@ -2614,6 +2614,27 @@ export interface components {
          * @enum {string}
          */
         Situation: "here" | "waiting" | "none" | "never" | "first" | "refused" | "not_connected";
+        /**
+         * SleepBeside
+         * @description Another sleep of the day, not counted in its night. ``nap`` false: too long or too early for a nap, and
+         *     too far from the night to be a part of it.
+         */
+        SleepBeside: {
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Asleep S */
+            asleep_s: number;
+            /** Nap */
+            nap: boolean;
+        };
         /** SleepDay */
         SleepDay: {
             /**
@@ -2623,7 +2644,7 @@ export interface components {
             day: string;
             night: components["schemas"]["SleepNight"] | null;
             /** Naps */
-            naps: components["schemas"]["SleepPart"][];
+            naps: components["schemas"]["SleepBeside"][];
         };
         /**
          * SleepLast
@@ -2664,6 +2685,8 @@ export interface components {
             awake_s: number | null;
             /** Wake Ups */
             wake_ups: number | null;
+            /** Got Up */
+            got_up: number | null;
             /** To Sleep S */
             to_sleep_s: number | null;
             /** Heart Rate */
@@ -2682,8 +2705,8 @@ export interface components {
         /**
          * SleepNow
          * @description ``situation``: ``here`` (last night is there), ``waiting`` (it is his morning, and it isn't yet),
-         *     ``none`` (no night for today), ``never`` (connected, and no night at all), ``first`` (connected, and not
-         *     read yet), ``refused`` (Withings doesn't allow it), ``not_connected``.
+         *     ``none`` (none has come for today), ``never`` (connected, and no night at all), ``first`` (connected, and
+         *     not read yet), ``refused`` (Withings doesn't allow it), ``not_connected``.
          */
         SleepNow: {
             situation: components["schemas"]["Situation"];
@@ -2693,24 +2716,6 @@ export interface components {
             look: boolean;
             /** Failing */
             failing: boolean;
-        };
-        /**
-         * SleepPart
-         * @description Moments are on the clock of the place he slept at.
-         */
-        SleepPart: {
-            /**
-             * Start
-             * Format: date-time
-             */
-            start: string;
-            /**
-             * End
-             * Format: date-time
-             */
-            end: string;
-            /** Asleep S */
-            asleep_s: number;
         };
         /**
          * SleepUsual
@@ -2741,6 +2746,7 @@ export interface components {
             rem_s: components["schemas"]["SleepUsual"] | null;
             awake_s: components["schemas"]["SleepUsual"] | null;
             wake_ups: components["schemas"]["SleepUsual"] | null;
+            got_up: components["schemas"]["SleepUsual"] | null;
             to_sleep_s: components["schemas"]["SleepUsual"] | null;
             heart_rate: components["schemas"]["SleepUsual"] | null;
             lowest_heart_rate: components["schemas"]["SleepUsual"] | null;
@@ -2828,6 +2834,8 @@ export interface components {
             nights: number;
             /** Unreadable Nights */
             unreadable_nights: number;
+            /** Nights Result */
+            nights_result: string;
             /** Sleep Refused */
             sleep_refused: boolean;
         };
@@ -2904,6 +2912,8 @@ export interface components {
             nights: number;
             /** Unreadable Nights */
             unreadable_nights: number;
+            /** Nights Result */
+            nights_result: string;
             /** Sleep Refused */
             sleep_refused: boolean;
             at_withings: components["schemas"]["Told"];

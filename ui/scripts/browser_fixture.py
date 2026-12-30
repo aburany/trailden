@@ -101,7 +101,7 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``withings EMAIL STATE``: the connection to Withings as the Settings page may find it: ``off`` (never connected),
   ``kept`` (disconnected, the scale's weights kept), ``running``, ``ok``, ``waiting`` (too many requests) or
   ``refused`` (the login is over, with Withings' own number), ``no-sleep`` (the weights only: the permission for the
-  nights was left out). No login is made: nothing could be fetched.
+  nights was left out) or ``no-nights`` (the weights come, the nights have failed for two days). No login is made: nothing could be fetched.
 
 Every value is made up.
 """
@@ -771,6 +771,9 @@ def withings(athlete: Athlete, state: str) -> None:
         row.started_at = now
     elif state == "no-sleep":  # he left the second permission out when he signed in
         row.nights_refused_at, row.nights_until, row.nights_whole_at = now - timedelta(hours=2), None, None
+    elif state == "no-nights":
+        row.nights_result, row.nights_failing_since = "http_error", now - timedelta(days=2)
+        row.counts = {"new": 1, "withings_status": 9999}
     elif state == "overdue":  # its job fails before the fetch begins: "ok" is all the row knows
         row.last_run_at = row.last_ok_at = now - timedelta(days=2)
         row.next_at = now - timedelta(days=2) + timedelta(hours=12)

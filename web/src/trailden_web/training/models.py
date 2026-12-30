@@ -1210,12 +1210,15 @@ class WithingsLink(models.Model):
     whole_at = models.DateTimeField(null=True, blank=True)
     # The same for the nights. ``nights_back_to``: the whole list is being read week by week, and has come so
     # far back. ``nights_refused_at``: Withings said that sleep isn't allowed (he left it out).
-    # ``nights_account``: whose nights are stored (as ``account``).
+    # ``nights_account``: whose nights are stored (as ``account``). ``nights_result``,
+    # ``nights_failing_since``: the nights alone fail, while the weights come.
     nights_until = models.DateTimeField(null=True, blank=True)
     nights_whole_at = models.DateTimeField(null=True, blank=True)
     nights_back_to = models.DateField(null=True, blank=True)
     nights_refused_at = models.DateTimeField(null=True, blank=True)
     nights_account = models.CharField(max_length=64, null=True, blank=True)
+    nights_result = models.CharField(max_length=32, null=True, blank=True)  # of ``WITHINGS_RESULTS``
+    nights_failing_since = models.DateTimeField(null=True, blank=True)
     # The fetching: when it was asked for, runs, is next, and must wait after a refusal.
     asked_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)

@@ -31,7 +31,10 @@ failure: it hears of it 5 seconds later (``PROCRASTINATE_WORKER_DEFAULTS``) and 
 is in.
 
 **One part doesn't stop the other.** What was read well is remembered (``done``) also when what comes after it
-fails; and weights that are not believed don't keep the nights away.
+fails; and weights that are not believed don't keep the nights away. When the nights alone are refused,
+answered in a way we can't read, or not believed, the fetch has gone well: the weights come at their times,
+the nights are tried again with them, and ``nights_result`` says what is wrong
+(``withings_state.nights_fail``).
 
 **Without the server's encryption key** (``sealing``) nothing could be stored, so nothing is asked for.
 
@@ -81,7 +84,6 @@ from trailden_web.training.models import WithingsLink
 LOGGER = logging.getLogger("trailden_web.training")
 
 SLOTS = (time_of_day(9), time_of_day(21))
-AT_LEAST = timedelta(hours=1)  # after a fetch, a slot that is nearer than this is passed over
 RESUME = withings_state.GO_ON
 OVERLAP = timedelta(days=1)
 RECENT = timedelta(days=60)
@@ -89,6 +91,7 @@ EVER = datetime.fromtimestamp(1, UTC)
 WHOLE_EVERY = timedelta(days=7)
 MAX_PAGES = 200
 RUN_FOR_S = 200.0  # one fetch; well under ``withings_state.RUN_AT_MOST``. More is an outage, not patience
+PART_FOR_S = 140.0  # after so long no new part of a long history is begun: the next fetch goes on
 REFUSED_WAITS = tuple(timedelta(hours=hours) for hours in (1, 2, 4, 8, 16, 24))
 OUTAGE_WAITS = tuple(timedelta(hours=hours) for hours in (1, 2, 4, 6))
 # Not his or our mistake: worth asking again soon.
@@ -176,11 +179,12 @@ def run(athlete_id: int, stop: Stop) -> str | None:
 
 
 def next_slot(now: datetime, home: tzinfo) -> datetime:
-    """The next of ``SLOTS`` on his clock."""
+    """The next of ``SLOTS`` on his clock, also when it is minutes away: what the page asked for just before 9
+    may have been too early for last night."""
     here = now.astimezone(home)
     slots = (datetime.combine(here.date() + timedelta(days=n), slot, home).astimezone(UTC)
              for n in range(3) for slot in SLOTS)
-    return next(slot for slot in slots if slot - now >= AT_LEAST)
+    return next(slot for slot in slots if slot > now)
 
 
 def _kept(done: dict[str, Any]) -> dict[str, Any]:
@@ -221,7 +225,7 @@ class _Session:
             raise _Failed(WITHINGS_LOGIN_LOST)
         self._login: Tokens = login
         self._renewed = False
-        self._until = time.monotonic() + RUN_FOR_S
+        self._began = time.monotonic()
 
     def _renew(self) -> None:
         try:
@@ -243,13 +247,17 @@ class _Session:
     def nights(self, **what: Any) -> Iterator[NightPage]:
         return self._pages(self._client.nights, NIGHTS, what)
 
+    def enough(self) -> bool:
+        """A long history had better go on in the next fetch."""
+        return self._stop() or time.monotonic() - self._began > PART_FOR_S
+
     def _pages[P: (Page, NightPage)](self, ask: Callable[..., P], stage: str, what: dict[str, Any]
                                      ) -> Iterator[P]:
         offset: int | None = None
         for _ in range(MAX_PAGES):
             if self._stop():
                 raise _Stopped
-            if time.monotonic() > self._until:
+            if time.monotonic() - self._began > RUN_FOR_S:
                 raise WithingsError(ErrorCode.NETWORK, stage=stage)
             page = self._page(ask, offset, what)
             yield page
@@ -278,7 +286,7 @@ def _fetch(link: WithingsLink, now: datetime, stop: Stop, counts: _Counts, done:
     sealing.move_all_clear([link.athlete_id])
     if (link.nights_account or "") != link.account:
         sleep.forget_other_nights(link.athlete_id)
-        link.refresh_from_db()
+        link.refresh_from_db(fields=["nights_account", *withings_state.NO_NIGHTS_READ])
     session = _Session(link, withings_state.make_client(), stop)
     not_believed: _Failed | None = None
     try:
@@ -287,10 +295,22 @@ def _fetch(link: WithingsLink, now: datetime, stop: Stop, counts: _Counts, done:
         if failure.code != WITHINGS_NOT_BELIEVED:
             raise
         not_believed = failure
+    trouble = ""
     try:
-        withings_nights.Fetch(link, now, session.nights, counts.values, done).run()
+        withings_nights.Fetch(link, now, session.nights, session.enough, counts.values, done).run()
     except withings_nights.NotBelieved:
-        raise not_believed or _Failed(WITHINGS_NIGHTS_NOT_BELIEVED) from None
+        trouble = WITHINGS_NIGHTS_NOT_BELIEVED
+    except WithingsError as error:
+        # What passes by itself, and "wait", is the whole connection's; so is what the login comes to.
+        if error.stage != NIGHTS or error.code.value in OUTAGES or error.code is ErrorCode.RATE_LIMITED:
+            raise
+        trouble = error.code.value
+        if error.number is not None:
+            counts.add(withings_status=error.number)
+    if trouble:
+        LOGGER.warning("withings fetch %s", withings_failure(trouble, NIGHTS))
+    failing = withings_state.since_connected(link, link.nights_failing_since, now) or now
+    done.update(nights_result=trouble or None, nights_failing_since=failing if trouble else None)
     if not_believed is not None:
         raise not_believed
 

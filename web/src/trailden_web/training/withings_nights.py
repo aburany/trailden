@@ -12,12 +12,19 @@ for complete when it holds nights more than a week apart. Refused, or nothing fu
 for again week by week (``_weeks``). For the last 60 days only when a night we have is missing from the
 answer: otherwise there is nothing to find out.
 
-**Week by week** goes backwards from tomorrow, at most ``WEEKS_A_RUN`` in one fetch; how far it came is kept
-(``nights_back_to``), and the next part comes ten minutes later. It ends after half a year without a night
-(five weeks, if there never was one), past the oldest night we have.
+**Week by week** goes backwards from tomorrow, at most ``WEEKS_A_RUN`` in one fetch, fewer when the answers
+are slow or the worker is stopped; how far it came is kept (``nights_back_to``), and the next part comes ten
+minutes later. Each week shares a day with the next: nobody says what comes of a night that lies across their
+edge. The first time it goes back to before there were mats, whatever is missing on the way (he may not have
+used his for a year); unless there is no night at all, which one question without days in it tells
+(``_any``). Later, and then, it ends after half a year without a night (five weeks, if there never was one),
+past the oldest night we have.
 
 **He left sleep out when he signed in**: Withings refuses this list and gives the weights. That is no failure:
-it is said on the page and in the settings, and asked again after a week.
+it is said on the page and in the settings, and asked again after a week, or when he presses "Fetch now". It
+is taken for that only when Withings says so in its own words, and no list of nights was ever answered over
+this connection. Every other refusal is a failure of the nights, tried again with the next fetch
+(``withings_sync``).
 
 An empty list proves nothing and removes nothing. While there is no night at all the history is looked for
 once a day, so a mat he buys later is found. ``date`` in an entry is not used: which day a night belongs to is
@@ -28,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from trailden_connectors.errors import ErrorCode
@@ -46,7 +53,7 @@ EVER = date(2014, 1, 1)  # before the first mat
 WEEK = 7
 WEEKS_A_RUN = 60
 EMPTY_WEEKS = 26
-EMPTY_WEEKS_AT_FIRST = 5
+EMPTY_WEEKS_NONE_YET = 5
 MARGIN = timedelta(days=2)  # from a list's edge, where the days of a night could be counted differently
 
 Pages = Callable[..., Iterator[NightPage]]
@@ -78,21 +85,24 @@ class Fetch:
     """One fetch of the nights. ``pages`` asks (``withings_sync``'s session); ``done`` takes what to remember
     of it, as far as it went well, and ``counts`` what it did."""
 
-    def __init__(self, link: WithingsLink, now: datetime, pages: Pages, counts: dict[str, int],
-                 done: dict[str, Any]) -> None:
-        self._link, self._now, self._pages, self._counts, self._done = link, now, pages, counts, done
+    def __init__(self, link: WithingsLink, now: datetime, pages: Pages, enough: Callable[[], bool],
+                 counts: dict[str, int], done: dict[str, Any]) -> None:
+        self._link, self._now, self._pages, self._enough = link, now, pages, enough
+        self._counts, self._done = counts, done
         self._today = now.astimezone(UTC).date()
 
     def run(self) -> None:
         link, now = self._link, self._now
         refused = withings_state.since_connected(link, link.nights_refused_at, now)
-        if refused is not None and now - refused < REFUSED_FOR:
+        if refused is not None and now - refused < REFUSED_FOR and not withings_state.was_asked(link, now):
             return
         try:
             self._read()
         except WithingsError as error:
             # The weights came with this very login: so it is the sleep that isn't allowed, not the login.
-            if error.stage != NIGHTS or error.code not in (ErrorCode.FORBIDDEN, ErrorCode.TOKEN_REJECTED):
+            if (error.stage != NIGHTS or error.code not in (ErrorCode.FORBIDDEN, ErrorCode.TOKEN_REJECTED)
+                    or error.number is None
+                    or withings_state.since_connected(link, link.nights_until, now) is not None):
                 raise
             self._done["nights_refused_at"] = now
         else:
@@ -114,7 +124,7 @@ class Fetch:
         if not whole and not self._recent(recent):
             whole = True  # few of the last 60 days can be few of everything
         if whole:
-            if self._history(back_to, held):
+            if self._history(back_to, held, first_time=whole_at is None):
                 self._done["nights_whole_at"] = now
             else:
                 self._done["next_at"] = now + withings_state.GO_ON
@@ -181,7 +191,7 @@ class Fetch:
                     self._list(first, end, listed)
         return self._compared(listed, since + MARGIN, None) <= MISSING_ALWAYS_BELIEVED
 
-    def _history(self, back_to: date | None, held: sleep.Held) -> bool:
+    def _history(self, back_to: date | None, held: sleep.Held, *, first_time: bool) -> bool:
         """Everything; or the next part of it. True: it is all read."""
         tomorrow = self._today + timedelta(days=1)
         if back_to is None:
@@ -190,9 +200,10 @@ class Fetch:
                 self._believed(self._compared(listed, None, None))
                 self._done["nights_back_to"] = None
                 return True
+        any_yet = held.stored > 0 or back_to is not None
+        to_the_end = first_time and (any_yet or self._any())
         start = tomorrow if back_to is None else back_to + 2 * MARGIN
         listed, empty, low, finished = Listed(set()), 0, start, True
-        any_yet = held.stored > 0 or back_to is not None
         for number, first, last in _weeks(start, EVER):
             before = len(listed.numbers)
             self._list(first, last, listed)
@@ -200,9 +211,9 @@ class Fetch:
             empty = 0 if len(listed.numbers) > before else empty + 1
             any_yet = any_yet or empty == 0
             past = held.oldest is None or first < held.oldest - MARGIN
-            if past and empty >= (EMPTY_WEEKS if any_yet else EMPTY_WEEKS_AT_FIRST):
+            if not to_the_end and past and empty >= (EMPTY_WEEKS if any_yet else EMPTY_WEEKS_NONE_YET):
                 break
-            if number == WEEKS_A_RUN:
+            if number == WEEKS_A_RUN or self._enough():
                 finished = first <= EVER
                 break
         self._believed(self._compared(listed, None if finished else low + MARGIN,
@@ -210,15 +221,24 @@ class Fetch:
         self._done["nights_back_to"] = None if finished else low
         return finished
 
+    def _any(self) -> bool:
+        """Is there any night? What was ever added or changed; what comes is kept."""
+        found = False
+        for page in self._pages(changed_since=datetime.combine(EVER, time.min, UTC)):
+            self._keep(page)
+            found = found or bool(page.nights or page.unread)
+        return found
+
     def _believed(self, missing: int) -> None:
         if missing > MISSING_ALWAYS_BELIEVED:
             raise NotBelieved
 
 
 def _weeks(last: date, down_to: date) -> Iterator[tuple[int, date, date]]:
-    """1, and the seven days up to ``last``; 2, and the seven before; ... until ``down_to`` is among them."""
+    """1, and the seven days up to ``last``; 2, and seven more, of which the last is the first of those; ...
+    until ``down_to`` is among them."""
     number = 0
-    while last >= down_to:
+    while last > down_to:
         number, first = number + 1, last - timedelta(days=WEEK - 1)
         yield number, first, last
-        last = first - timedelta(days=1)
+        last = first

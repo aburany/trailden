@@ -42,6 +42,7 @@ KINDS = {NONCE_PATH: "nonce", TOKEN_PATH: "token", MEASURE_PATH: "list", SLEEP_P
 # What stands under one of the two dates of the nights' list, "a single call can span up to 7 days", read four
 # ways: it is not enforced, a longer question is refused, or its answer is cut to the first or last 7 days.
 NO_LIMIT, REFUSES, FIRST_WEEK, LAST_WEEK = "no limit", "refuses", "first week", "last week"
+INSIDE = "inside"  # refused as well; and only the nights that begin and end within the dates
 
 
 @dataclass
@@ -80,6 +81,10 @@ class Bed:
     @property
     def date(self) -> str:
         return self.end.astimezone(ZoneInfo(self.zone)).date().isoformat()
+
+    @property
+    def evening(self) -> str:
+        return self.start.astimezone(ZoneInfo(self.zone)).date().isoformat()
 
     def entry(self, asked: str) -> dict[str, Any]:
         """As the reference shows one. ``data`` holds the fields asked for, and one nobody asked for."""
@@ -126,6 +131,7 @@ class FakeWithings:
         self.groups: dict[int, Group] = {}
         self.beds: dict[int, Bed] = {}
         self.week_rule = NO_LIMIT
+        self.changes_reach: timedelta | None = None  # a list of changes holds only nights of so lately
         self.asked: list[tuple[str, dict[str, str]]] = []
         self.plan: dict[str, list[Answer | None]] = defaultdict(list)
         self.always: dict[str, Answer] = {}
@@ -157,8 +163,9 @@ class FakeWithings:
         data = {"total_timeinbed": int((end - start).total_seconds()), "total_sleep_time": asleep,
                 "lightsleepduration": asleep // 2, "deepsleepduration": asleep // 4,
                 "remsleepduration": asleep - asleep // 2 - asleep // 4, "wakeupduration": 1800,
-                "wakeupcount": 2, "sleep_latency": 600, "hr_average": 51, "hr_min": 44, "rr_average": 14,
-                "snoring": 300, "rmssd_start_avg": 41, "rmssd_end_avg": 55, **more.pop("data", {})}
+                "wakeupcount": 2, "out_of_bed_count": 1, "sleep_latency": 600, "hr_average": 51,
+                "hr_min": 44, "rr_average": 14, "snoring": 300, "rmssd_start_avg": 41,
+                "rmssd_end_avg": 55, **more.pop("data", {})}
         self.beds[number] = Bed(number, start, end, self.now, data, **more)
 
     def correct_night(self, number: int, **data: Any) -> None:
@@ -274,16 +281,18 @@ class FakeWithings:
         assert ("lastupdate" in form) != ("startdateymd" in form and "enddateymd" in form)
         found = sorted(self.beds.values(), key=lambda one: one.start)
         if "lastupdate" in form:
-            found = [one for one in found if one.changed.timestamp() >= int(form["lastupdate"])]
+            found = [one for one in found if one.changed.timestamp() >= int(form["lastupdate"])
+                     and (self.changes_reach is None or self.now - one.end < self.changes_reach)]
         else:
             first, last = (date.fromisoformat(form[name]) for name in ("startdateymd", "enddateymd"))
-            if (last - first).days > 7 and self.week_rule == REFUSES:
+            if (last - first).days > 7 and self.week_rule in (REFUSES, INSIDE):
                 return 503
             if self.week_rule == FIRST_WEEK:
                 last = min(last, first + timedelta(days=7))
             if self.week_rule == LAST_WEEK:
                 first = max(first, last - timedelta(days=7))
-            found = [one for one in found if first.isoformat() <= one.date <= last.isoformat()]
+            found = [one for one in found if first.isoformat() <= one.date <= last.isoformat() and (
+                self.week_rule != INSIDE or one.evening >= first.isoformat())]
         offset = int(form.get("offset", "0"))
         page = found[offset:offset + self.page_size]
         rest = offset + len(page) < len(found)

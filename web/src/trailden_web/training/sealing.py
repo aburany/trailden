@@ -70,9 +70,9 @@ def open_weight(with_: Sealer, athlete_id: int, number: int, sealed: bytes) -> D
 # not measured), and the zone's name. Every one is as long as the next. **The order is what is stored**: a
 # number added later needs a layout of its own.
 _LAYOUT = 1
-_NUMBERS = ("asleep_s", "in_bed_s", "light_s", "deep_s", "rem_s", "awake_s", "wake_ups", "to_sleep_s",
-            "heart_rate", "lowest_heart_rate", "breathing", "snoring_s", "hrv_start", "hrv_end")
-_WHOLE = frozenset(name for name in _NUMBERS if name.endswith(("_s", "_ups")))
+_NUMBERS = ("asleep_s", "in_bed_s", "light_s", "deep_s", "rem_s", "awake_s", "wake_ups", "got_up",
+            "to_sleep_s", "heart_rate", "lowest_heart_rate", "breathing", "snoring_s", "hrv_start", "hrv_end")
+_WHOLE = frozenset(name for name in _NUMBERS if name.endswith(("_s", "_ups", "_up")))
 _NIGHT = struct.Struct(f">B3q{len(_NUMBERS)}i40s")
 
 

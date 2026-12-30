@@ -84,7 +84,8 @@ NIGHT_FIELDS: Mapping[str, tuple[str, float, float, bool]] = {
     "asleep_s": ("total_sleep_time", 0, DAY_S, True), "in_bed_s": ("total_timeinbed", 0, DAY_S, True),
     "light_s": ("lightsleepduration", 0, DAY_S, True), "deep_s": ("deepsleepduration", 0, DAY_S, True),
     "rem_s": ("remsleepduration", 0, DAY_S, True), "awake_s": ("wakeupduration", 0, DAY_S, True),
-    "wake_ups": ("wakeupcount", 0, 200, True), "to_sleep_s": ("sleep_latency", 0, DAY_S, True),
+    "wake_ups": ("wakeupcount", 0, 200, True), "got_up": ("out_of_bed_count", 0, 200, True),
+    "to_sleep_s": ("sleep_latency", 0, DAY_S, True),
     "heart_rate": ("hr_average", 25, 220, False), "lowest_heart_rate": ("hr_min", 20, 220, False),
     "breathing": ("rr_average", 3, 60, False), "snoring_s": ("snoring", 0, DAY_S, True),
     "hrv_start": ("rmssd_start_avg", 1, 500, False), "hrv_end": ("rmssd_end_avg", 1, 500, False),
@@ -490,7 +491,7 @@ def _measured(data: dict[str, Any]) -> tuple[Measured | None, bool]:
         if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high \
                 or (value == 0 and not zero_counts):
             continue
-        found[ours] = round(value) if ours.endswith(("_s", "_ups")) else round(float(value), 1)
+        found[ours] = round(value) if ours.endswith(("_s", "_ups", "_up")) else round(float(value), 1)
     asleep = data.get(NIGHT_FIELDS["asleep_s"][0])
     if "asleep_s" not in found:
         return None, asleep is None

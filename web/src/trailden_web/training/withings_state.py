@@ -45,6 +45,7 @@ from trailden_web.core.models import Athlete
 from trailden_web.training import sealing, sleep, weight
 from trailden_web.training.codes import (
     WITHINGS_COUNTS,
+    WITHINGS_OK,
     WITHINGS_RESULTS,
     WITHINGS_RUNNING,
     WeightSource,
@@ -70,7 +71,8 @@ TOO_FAR = timedelta(days=8)
 
 # Nothing is known of what was read of the nights: they are read again from the beginning.
 NO_NIGHTS_READ: dict[str, None] = dict.fromkeys(
-    ("nights_until", "nights_whole_at", "nights_back_to", "nights_refused_at"))
+    ("nights_until", "nights_whole_at", "nights_back_to", "nights_refused_at", "nights_result",
+     "nights_failing_since"))
 
 
 class Refusal(StrEnum):
@@ -313,12 +315,16 @@ def is_running(row: WithingsLink, now: datetime) -> bool:
     return row.started_at is not None and timedelta(0) <= now - row.started_at < RUN_AT_MOST
 
 
+def was_asked(row: WithingsLink, now: datetime) -> bool:
+    """Somebody asked for a fetch, and none has begun since."""
+    last_run = _past(row.last_run_at, now)
+    return row.asked_at is not None and (last_run is None or last_run < row.asked_at)
+
+
 def is_coming(row: WithingsLink, now: datetime) -> bool:
     """A fetch runs, or was asked for and will start in a moment."""
-    last_run = _past(row.last_run_at, now)
-    waits = row.asked_at is not None and (last_run is None or last_run < row.asked_at) \
-        and timedelta(0) <= now - row.asked_at < RUN_AT_MOST
-    return is_running(row, now) or waits
+    return is_running(row, now) or (row.asked_at is not None and was_asked(row, now)
+                                    and timedelta(0) <= now - row.asked_at < RUN_AT_MOST)
 
 
 def since_connected(row: WithingsLink, moment: datetime | None, now: datetime) -> datetime | None:
@@ -385,6 +391,7 @@ class LinkState:
     nights: int = 0  # the same two of the mat's (naps too)
     unreadable_nights: int = 0
     sleep_refused: bool = False  # Withings gives this connection the weights only
+    nights_result: str = ""  # why the nights alone could not be fetched the last time, while the weights came
     has_storage_key: bool = True  # the server's encryption key is there
 
 
@@ -418,11 +425,18 @@ def fails(row: WithingsLink, now: datetime) -> bool:
     return due is not None and now - due > FAILING_AFTER
 
 
-def failing(athlete_id: int, now: datetime) -> bool:
-    """He is connected, and no fetch has gone well for a day or more, or one is overdue for that long. One
-    query."""
-    row = WithingsLink.objects.of(athlete_id).first()
-    return row is not None and bool(row.mark) and fails(row, now)
+def nights_trouble(row: WithingsLink, now: datetime) -> str:
+    """The code of why the nights alone could not be fetched the last time; empty: they could, or nothing
+    could."""
+    if since_connected(row, row.nights_failing_since, now) is None:
+        return ""
+    return row.nights_result if row.nights_result in WITHINGS_RESULTS else ""
+
+
+def nights_fail(row: WithingsLink, now: datetime) -> bool:
+    """For a day or more no nights have come: the whole connection fails, or they alone do."""
+    since = since_connected(row, row.nights_failing_since, now)
+    return fails(row, now) or (since is not None and now - since >= FAILING_AFTER)
 
 
 def state_of(athlete: Athlete, now: datetime) -> LinkState:
@@ -440,6 +454,7 @@ def state_of(athlete: Athlete, now: datetime) -> LinkState:
         connected_at=row.connected_at, last_run_at=_past(row.last_run_at, now),
         last_ok_at=_past(row.last_ok_at, now),
         sleep_refused=since_connected(row, row.nights_refused_at, now) is not None,
+        nights_result=nights_trouble(row, now),
         hold_until=row.hold_until,
         result=row.result if row.result in WITHINGS_RESULTS else "", counts=known_counts(row.counts),
         **held)
@@ -460,8 +475,10 @@ def status(now: datetime) -> LinkReading:
     rows = list(WithingsLink.objects.exclude(mark="").order_by("pk"))
     if not rows:
         return LinkReading(connected=0)
-    row = min(rows, key=lambda one: (not fails(one, now), one.failing_since or now))
+    row = min(rows, key=lambda one: (not nights_fail(one, now), one.failing_since or now))
     # A fetch that goes on is on record as cut off until it ends.
     result = WITHINGS_RUNNING if is_running(row, now) else row.result
+    if result == WITHINGS_OK:
+        result = nights_trouble(row, now) or result
     return LinkReading(connected=len(rows), last_run_at=_past(row.last_run_at, now),
-                       result=result if result in WITHINGS_RESULTS else "", failing=fails(row, now))
+                       result=result if result in WITHINGS_RESULTS else "", failing=nights_fail(row, now))
