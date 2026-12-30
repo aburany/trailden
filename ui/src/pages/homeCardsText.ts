@@ -100,13 +100,14 @@ export function cardPending(card: HomeSportCard): string | null {
   return count === 0 ? null : `${plural(count, 'workout')} ${count === 1 ? 'is' : 'are'} still being worked out and not in the numbers yet.`
 }
 
-/** The last weight, and how much the smoothed one changed since 4 and 12 weeks before it. */
+/** The last weight, and how much the smoothed one changed since 4 and 12 weeks before it: days with their year, unless it
+ * is the last weight's, which stands beside them. */
 export function weightStats(card: HomeWeightCard): Stat[] {
   const change = (key: string, name: string, found: HomeWeightCard['four_weeks']): Stat => {
     if (found === null) return { key, name, value: NONE, note: 'no weight then' }
     const size = Math.abs(found.kilograms).toFixed(1)
     const sign = size === '0.0' ? '' : found.kilograms > 0 ? '+' : '−'
-    return { key, name, value: `${sign}${size} kg`, note: `since ${plainDay(found.since)}` }
+    return { key, name, value: `${sign}${size} kg`, note: `since ${found.since.slice(0, 4) === card.day.slice(0, 4) ? dayOfYear(found.since) : plainDay(found.since)}` }
   }
   return [
     { key: 'last-weight', name: 'Last', value: kilograms(card.kilograms), note: plainDay(card.day) },

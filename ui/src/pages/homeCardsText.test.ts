@@ -77,6 +77,9 @@ it('says how the weight changed, with no word for better or worse', () => {
     four_weeks: four === null ? null : { since: '2026-04-01', kilograms: four },
     twelve_weeks: twelve === null ? null : { since: '2026-02-04', kilograms: twelve },
   }).map((stat) => `${stat.name}: ${stat.value} (${stat.note})`)
-  expect(found(-0.44, 1.25)).toEqual(['Last: 70.3 kg (29 Apr 2026)', '4 weeks: −0.4 kg (since 1 Apr 2026)', '12 weeks: +1.3 kg (since 4 Feb 2026)'])
-  expect(found(0.04, null).slice(1)).toEqual(['4 weeks: 0.0 kg (since 1 Apr 2026)', '12 weeks: – (no weight then)'])
+  expect(found(-0.44, 1.25)).toEqual(['Last: 70.3 kg (29 Apr 2026)', '4 weeks: −0.4 kg (since 1 Apr)', '12 weeks: +1.3 kg (since 4 Feb)'])
+  expect(found(0.04, null).slice(1)).toEqual(['4 weeks: 0.0 kg (since 1 Apr)', '12 weeks: – (no weight then)'])
+  // A year back: said, for the last weight's is another.
+  expect(weightStats({ day: '2026-01-20', kilograms: 70, four_weeks: { since: '2025-12-23', kilograms: 0.2 }, twelve_weeks: null })[1].note)
+    .toBe('since 23 Dec 2025')
 })
