@@ -32,7 +32,7 @@ import json
 import logging
 import os
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -57,6 +57,7 @@ from trailden_web.training import (
     processing,
     recompute,
     records,
+    records_read,
     routes,
     store,
     swim_check,
@@ -228,6 +229,9 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         for which in thresholds.Offers:
             thresholds.offers(athlete, which, now)
         home_read.home(athlete, now=now)  # the first page: his days, records and loads, none of it logged
+        # The milestones, and what they print as: their days, sums and workouts are in neither.
+        steps = records_read.milestones_since(athlete, date.min)
+        summed = repr(records_read.milestones(athlete, now=now)) + repr(steps)
         arguments, names = arguments + job_arguments(), names + job_names()
         call_command("procrastinate", "worker", "--one-shot")
         days.set_home_zone(athlete, SECOND_ZONE)
@@ -278,7 +282,7 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
     assert "JobFailed: internal_error" in caplog.text
     printed = capsys.readouterr()
     everything = "\n".join([caplog.text, out.getvalue(), printed.out, printed.err, json.dumps(report),
-                            json.dumps(codes), *shown,
+                            json.dumps(codes), *shown, summed,
                             *(str(r.msg) for r in caplog.records), *(repr(r.args) for r in caplog.records),
                             str(refused.value), repr(refused.value)])
     # The routes held the planted place, in the database and in what the readers return (a count in a local:

@@ -533,6 +533,7 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/records?sport=&year=` (`records`) | each sport's records (step 7c, below): `sport` (null: every sport with records), `year` (null: all-time), `sports` (each `sport` and its `efforts`: `effort`, the engine's code, and `entries`, today's best three: `rank_now`, `rank_at_time`, `value` with its `unit`, `day`, `workout_id`, `new`), `index` (every sport with records and the `years` it has records of), `pending`, `outdated`. `sport` from `Sport` (422 `enum` otherwise); `year` 1900 to 9998 |
 | `GET /api/v1/records/new?limit=` (`records_new`) | the entries announced as new and found in the last 7 days, newest first: `since`, `records` (each `sport`, `effort`, `year`, `rank_at_time`, `rank_now`, `value`, `unit`, `day`, `workout_id`, `found_at`), `pending`, `outdated`. `limit` 1 to 50 (default 50) |
 | `GET /api/v1/records/check` (`records_check`) | the check of the records (swim records fix, part 2, below): `sports` (the sports checked: `swim`), `suspects` (the workouts whose all-time records or places look wrong, newest first: each `workout_id`, `sport`, `day`, `reasons` (codes: `watch_distance`, `far_ahead`: its records' together) and `records`: every all-time record it holds, and its 2nd and 3rd places that have a reason: `effort`, `place` (1: the record), `value`, `unit`, `race_clock_s`, `next_value` and `next_race_clock_s` (the record's: the all-time 2nd's), `reasons` (its own; empty: it looks right)), `left_out` (the workouts left out of the records, any sport, newest first: `workout_id`, `sport`, `day`), `pending`, `outdated` |
+| `GET /api/v1/records/milestones` (`records_milestones`) | what the training adds up to (below): `today`, `sports` (all sports together, `sport` null, then each sport with a workout: `ladders` (`measure`: `workouts`, `distance`, `climb` or `moving_time`; `total`; `steps`, lowest first: `goal`, `name` (`everest` or null), `day`, `workout_id`; `next`: `goal`, `name`, `missing`, or null), `eddington` (`number`, `unit_m`, `days_missing`; null for a sport without one), `best` (`measure`, and `month`, `year`, `this_month`, `this_year`, each `first_day` and `value`; null for all sports)), `pending`, `outdated`. Metres, seconds or a count. No parameter |
 | `GET /api/v1/streaks` (`streaks`) | the streaks for the athlete's today: `today`, `days_current`, `days_longest`, `weeks_current`, `weeks_longest` (each `length`, `first_day`, `last_day`), `today_counts`, `this_week_counts`, `pending`, `outdated` |
 | `GET /api/v1/totals?period=&count=&scope=&skip=` (`totals`) | the last `count` weeks, months or years up to the athlete's today, and the one after it when a workout is dated there already (a trip east), oldest first, **every one listed** (one without a workout as zeros): `period`, `scope`, `today`, `totals` (each `first_day`, `workouts`, `distance_m`, `moving_s`, `climb_m`, `load_points`, `without_points`), `pending`, `outdated`. `period` one of `week`, `month`, `year` (required); `count` 1 to 1000 (default 12); `scope` `all` (default) or `sport:<family>`; `skip` 0 to 10,000 (default 0): the `count` periods that end so many before today's (page fixes, S5: the page's "Earlier") |
 | `GET /api/v1/heatmap?year=&sport=` (`heatmap`) | one year's light (25 m) lines of the outdoor workouts anywhere in the world, or every year's without a year (step 7c and heatmap round 2, below; `display_read.heatmap`), oldest first: `year` (null: every year), `sport` (null: every sport), `lines` (each `workout_id`, `sport`, `segments`: lists of `[longitude, latitude]` to 5 decimals, the training segments only, never a cut one), `points`, `capped`, and `pending`, `missing`, `outdated` of that year (of the whole history without one). `year` 1900 to 9998 (local days; optional); `sport` a `Sport`. No box: a position never goes into a URL (a box sent anyway is ignored, as every query parameter an operation doesn't name) |
@@ -786,7 +787,7 @@ retired by the records pass, as any entry no longer made.
 
 **The records page** (step 7c, phase B, `api/records.py`; tests in `tests/training/test_api_records.py`, on a
 season planted by `training_helpers.plant_workouts`: best-efforts and load rows, the records worked out by the
-real pass). Through `records_read` only; "now" and "today" from the one clock. Five calls, each with
+real pass). Through `records_read` only; "now" and "today" from the one clock. Six calls, each with
 `pending` and `outdated` (`records_read.Freshness`):
 
 - **The records** (`records`): one sport (`Sport`), or every sport with records at once (`records_by_family`:
@@ -800,6 +801,10 @@ real pass). Through `records_read` only; "now" and "today" from the one clock. F
   records"). A call of its own, not a part of `records` (our choice): it is all-time and swims only, whatever
   sport and year `records` is asked for, and the page asks for it again alone after the switch.
 - **The streaks** (`streaks`): `streaks` for the clock's now.
+- **The milestones** (`records_milestones`; tests in `tests/training/test_training_milestones.py`): `milestones` for the
+  clock's now, every sport's at once: they come from the same rows, so the page's sport picker asks nothing. Measured on
+  five made-up years (1,825 workouts): 28 ms and 10 KB, the reader alone 25 ms; 4 queries with the login's, whatever the
+  history.
 - **The totals** (`totals`): **the last `count` periods up to today, every one listed**, the empty ones as
   zeros (`last_periods`): the server says which weeks, months or years there are, so the page does no day
   arithmetic (our choice over a range of days, as the form chart takes: a period's count is what a page
@@ -1508,11 +1513,12 @@ announced=…`). An unexpected failure is logged by its class name only and fail
 the next change or the next update saves the job again (`mark_if_outdated` re-saves the job of a mark that is
 left).
 
-**Streaks and totals are worked out on read** (our choice), by the engine's `streaks_of` and `totals_of` over
-the stored best-efforts rows, from their columns, never their jsonb:
+**Streaks, totals and milestones are worked out on read** (our choice), by the engine's `streaks_of`, `totals_of` and
+`milestones_of` over the stored best-efforts rows, from their columns, never their jsonb:
 
 - Streaks depend on "now" (the athlete's local today in the home zone): stored streaks would need a job at
   every midnight, and a reader would still have to check the day.
+- A milestone's day moves when an older workout comes in, is edited or is taken out: nothing to keep up to date.
 - Totals carry the load points (`picked_points`), which change without any stage-A write. Read here, they are
   always the stored load's, with nothing to keep up to date and no trigger on load rows. An activity without a
   load row adds no points and is counted in `without_points`.
@@ -1541,6 +1547,11 @@ record settings; the next update works them out again):
 - `totals(athlete, period, first, last, scope="all")`: the engine's `PeriodTotal` of every week, month or
   year from the one holding `first` to the one holding `last`, for `all` or `sport:<family>`. Periods without
   an activity have no total (a page shows them as zero).
+- `milestones(athlete, now=None)`: the engine's `Milestones`: the round numbers reached, the Eddington numbers, each
+  sport's best month and year.
+- `milestones_since(athlete, since)`: the steps reached on the local day `since` or later (`ReachedStep`: scope, measure,
+  step, name), **most telling first** (our choice): one with a name, then the further up its ladder, then distance,
+  climbing, workouts, time, then the newest. For Home. Two queries.
 - For the records page (step 7c): `records_by_family(athlete, year=None)` (every family's records in one
   query, each what `family_records` gives: a test holds them equal), `record_years(athlete)` (which families
   have entries, and of which years: one query), `is_new(record, now)` (the rule of `new_entries` for one entry:
@@ -1556,7 +1567,7 @@ on the heatmap, and counts for no load, fitness, record, streak, total or thresh
   before this one can still write an edit row). As with every edit: the form and his word on the records leave it, and
   the merge never deletes a row that carries it.
 - **One rule**, `models.is_training("activity__")`, asked by whatever makes a number: `fitness.counted_loads` (so
-  `load_rows`), `records.ranked_rows`, `records_read`'s streaks, totals and check, `thresholds.stored_curves` and
+  `load_rows`), `records.ranked_rows`, `records_read`'s streaks, totals, milestones and check, `thresholds.stored_curves` and
   `_span`, `thresholds_read`, `activities_read.first_day`. Read through those, or ask the rule yourself.
 - **A new reader can't forget it**: `test_every_reader_of_workouts_was_looked_at` lists every function that reads
   workouts, with what it does about the marked ones, and fails for one that isn't in the list. Another test compares

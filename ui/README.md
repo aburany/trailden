@@ -230,7 +230,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   workout), each sport's
   records (each effort's best three, all-time or in one year, each with its value, its day as a link to its
   workout, "New", and "was 1st", its place when he did it, when that differs), the streaks of days and of weeks
-  (stats) and the totals of the last 12 weeks, the last 12
+  (stats), the milestones (below) and the totals of the last 12 weeks, the last 12
   months or every year from the first workout's (a Catalyst table, newest first; climbing hidden on a phone).
   **Weeks and months can be paged back**, 12 at a time, to the first workout's (page fixes, S5: `back` in the
   address, `totalsPages`, tested; another sport or period starts at the newest again). "How this works" says what
@@ -250,9 +250,17 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   the new choice over the previous answer while it loads ("Loading..." beside them; review of 7c, C6). The
   page says when the records may change
   (`pending`) and when some aren't up to date (`outdated`: older maths, or a workout without its best efforts
-  yet, `records_read`'s rule), from any of its four answers; both can show at once (the made-up athlete's
+  yet, `records_read`'s rule), from any of its answers; both can show at once (the made-up athlete's
   pending workout keeps the records outdated, so the check's "pending" step shows both). No chart: the totals are a
   table, so the page loads no ECharts (a Python test reads the build).
+  **"Milestones"** (`GET records/milestones`, `useMilestones`; `src/pages/RecordsMilestones.tsx`, its words in
+  `src/milestones.ts`, tested), after the streaks: all sports together, then each sport, or the picker's alone. A row for each
+  of workouts, distance, climb and moving time that has reached a step: the last round number, its day as a link to
+  the workout that reached it, and the next one with what is missing ("Next: 5,000 km, 312.4 km to go"); every earlier step is
+  folded shut. Then the Eddington number with the sentence that says what it is, and the best month and year next to
+  this one. **A sport with few workouts shows little** (`shownOf`): a measure without a step isn't there, an Eddington
+  number of 0 or 1 neither, and without any step it is one line ("3 workouts so far; the first step is 10."). A
+  sport without workouts has nothing. No forecast, no praise, no badge.
   **"6 workouts to check"** (swim records fix, part 2; `GET records/check`, `useRecordsCheck`), over the records, shut:
   a line that opens to the
   all-time swim record holders that look wrong, a line each: a link to its workout, its reasons as badges in his
@@ -630,6 +638,13 @@ Step 7c's records page (phase B), at both sizes (screenshots `records`, `records
   waits; with entries of other record settings (`records-outdated`; `records-current` puts them back) it doesn't
   say they come from older maths;
 - any policy violation, or any request but the app.
+
+The milestones on the records page, at both sizes (step `milestones`; screenshots `records-milestones`,
+`records-milestones-open`, `records-milestones-dark`). It fails when a sport's last step, its link, "Next", the count of
+earlier steps, the Eddington number or the best month and year aren't the server's; the earlier steps are open at first; the
+picker's sport shows another sport's; a sport without workouts shows a section; a step's link doesn't lead to its workout;
+or a made-up long history (long numbers, Everest, a ladder that ended, nothing yet this month, a sport of three
+workouts) reads wrong or makes the page scroll sideways.
 
 Step 7c's heatmap (phase C), at both sizes (screenshots `heatmap`, `heatmap-ride`, `heatmap-year`,
 `heatmap-pending`, `heatmap-missing`, and `heatmap-empty` for the athlete without workouts). The fixture says what

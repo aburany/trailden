@@ -1,7 +1,8 @@
 // The records page (step 7c, phase B): `GET /api/v1/records` (each sport's records, all-time or in one year, and
 // which sports have records of which years), `records/new` (what is new: the last 7 days), `streaks` and `totals`
 // (the last weeks, months or years up to the athlete's today, every one listed: the server says which periods
-// there are), and `records/check` (swim records fix, part 2: the all-time record holders that look wrong, and the
+// there are), `records/milestones` (the round numbers reached, the Eddington numbers, the best months and years; its
+// words are `src/milestones.ts`'s), and `records/check` (swim records fix, part 2: the all-time record holders that look wrong, and the
 // workouts left out of the records; the switch that changes it is `api/workout.ts`). Typed from the contract
 // (openapi.ts).
 //
@@ -28,12 +29,14 @@ export type SuspectWorkout = components['schemas']['SuspectWorkout']
 export type CheckedRecord = components['schemas']['CheckedRecord']
 export type CheckReason = components['schemas']['CheckReason']
 export type LeftOutWorkout = components['schemas']['LeftOutWorkout']
+export type Milestones = components['schemas']['Milestones']
 
 export const RECORDS = 'records'
 export const RECORDS_NEW = 'records-new'
 export const STREAKS = 'streaks'
 export const TOTALS = 'totals'
 export const RECORDS_CHECK = 'records-check'
+export const RECORDS_MILESTONES = 'records-milestones'
 export const TOTALS_MAX = 1000 // the server's cap (api/records.py)
 export const YEAR_MIN = 1900 // the years the server takes (api/records.py)
 export const YEAR_MAX = 9998
@@ -136,6 +139,13 @@ export const streaksQuery = { queryKey: [STREAKS], queryFn: ask<Streaks>('/api/v
 
 export function useStreaks() {
   return useQuery(streaksQuery)
+}
+
+/** Every sport's at once, so the page's sport picker asks nothing. */
+export const milestonesQuery = { queryKey: [RECORDS_MILESTONES], queryFn: ask<Milestones>('/api/v1/records/milestones') }
+
+export function useMilestones() {
+  return useQuery(milestonesQuery)
 }
 
 /** `skip`: how many of the last periods to pass over (`back` pages of RECENT_PERIODS). */

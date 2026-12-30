@@ -11,6 +11,9 @@
   workouts he left out of the records, any sport. A call of its own, not a part of ``records``: it is
   all-time and swims only whatever the sport and year asked for there, and the page asks for it again alone
   after the switch.
+- ``GET records/milestones`` (``records_milestones``): the round numbers reached, of all sports together and
+  of each sport (every step with its day and its workout's id), the next ones, the Eddington numbers, and each
+  sport's best month and year. No parameter: all of it comes from the same rows, and the page picks the sport.
 - ``GET streaks`` (``streaks``): the current and the longest streaks of days and of weeks, for the athlete's
   today.
 - ``GET totals`` (``totals``): the last weeks, months or years up to the athlete's today (and the next one
@@ -30,9 +33,13 @@ from typing import Annotated
 from django.http import HttpRequest
 from ninja import Field, Router
 
-from trailden_engine.records import PERIOD_ALL, Streak
+from trailden_engine.fitness import family_of
+from trailden_engine.records import PERIOD_ALL, Bests, Eddington, MilestoneLadder, Streak
+from trailden_engine.records import BestPeriod as EngineBestPeriod
 from trailden_engine.records.history import YEAR_PREFIX
+from trailden_engine.records.milestones import goal_name
 from trailden_web import clock
+from trailden_web.api import schemas
 from trailden_web.api.core import as_known, athlete, log_unknown
 from trailden_web.api.schemas import (
     CheckedRecord,
@@ -40,13 +47,18 @@ from trailden_web.api.schemas import (
     EffortRecords,
     FitnessScope,
     LeftOutWorkout,
+    MilestoneMeasure,
+    MilestoneName,
+    Milestones,
     NewRecord,
     NewRecords,
+    NextMilestone,
     PeriodTotals,
     RecordRow,
     Records,
     RecordsCheck,
     Sport,
+    SportMilestones,
     SportRecords,
     SportYears,
     StreakDays,
@@ -143,6 +155,57 @@ def records_check(request: HttpRequest) -> RecordsCheck:
             for s, known in suspects],
         left_out=[LeftOutWorkout(workout_id=w.activity_id, sport=known, day=w.day) for w, known in left_out],
         pending=found.freshness.pending, outdated=found.freshness.outdated)
+
+
+def _name(measure: str, goal: int) -> MilestoneName | None:
+    name = goal_name(measure, goal)
+    return None if name is None else MilestoneName(name)
+
+
+def _ladder(found: MilestoneLadder) -> schemas.MilestoneLadder:
+    following = None
+    if found.next_goal is not None and found.missing is not None:
+        following = NextMilestone(goal=found.next_goal, name=_name(found.measure, found.next_goal),
+                                  missing=found.missing)
+    return schemas.MilestoneLadder(
+        measure=MilestoneMeasure(found.measure), total=found.total, next=following,
+        steps=[schemas.MilestoneStep(goal=s.goal, name=_name(found.measure, s.goal), day=s.day,
+                                     workout_id=s.ref) for s in found.steps])
+
+
+def _eddington(found: Eddington | None) -> schemas.EddingtonNumber | None:
+    return None if found is None else schemas.EddingtonNumber(number=found.number, unit_m=found.unit_m,
+                                                              days_missing=found.days_missing)
+
+
+def _best(found: Bests | None) -> schemas.BestPeriods | None:
+    if found is None:
+        return None
+
+    def period(one: EngineBestPeriod) -> schemas.BestPeriod:
+        return schemas.BestPeriod(first_day=one.first_day, value=one.value)
+
+    return schemas.BestPeriods(measure=MilestoneMeasure(found.measure), month=period(found.month),
+                               year=period(found.year), this_month=period(found.this_month),
+                               this_year=period(found.this_year))
+
+
+@router.get("/records/milestones", operation_id="records_milestones", response=responses(Milestones))
+def records_milestones(request: HttpRequest) -> Milestones:
+    """What the training adds up to: the round numbers reached and the next ones, the Eddington numbers, and
+    each sport's best month and year, with this month and this year."""
+    found = records_read.milestones(athlete(request), now=clock.now())
+    listed = []
+    for one in found.milestones.sports:
+        family = family_of(one.scope)
+        sport = None if family is None else as_known(Sport, family)
+        if family is not None and sport is None:
+            continue
+        listed.append(SportMilestones(sport=sport, ladders=[_ladder(ladder) for ladder in one.ladders],
+                                      eddington=_eddington(one.eddington), best=_best(one.bests)))
+    log_unknown("records_milestones", "sport", len(found.milestones.sports) - len(listed))
+    return Milestones(today=found.milestones.today, sports=listed, pending=found.freshness.pending,
+                      outdated=found.freshness.outdated)
 
 
 def streak_of(found: Streak) -> StreakDays:

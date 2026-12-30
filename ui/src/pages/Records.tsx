@@ -1,5 +1,6 @@
 // The records page, `/records` (step 7c, phase B): what is new (the last 7 days), each sport's records (each effort's
 // best three, all-time or in one year, each with its day and a link to its workout), the streaks of days and of weeks,
+// the milestones (round numbers reached, the Eddington number, the best month and year: RecordsMilestones.tsx),
 // and the totals of the last weeks, months or years, all sports or one. The address says the view
 // (`/records?sport=run&year=2026&period=week`): the sport counts for the records and the totals, the year for the
 // records, the period for the totals, which can be turned back 12 weeks or months at a time to the first workout's
@@ -19,7 +20,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useFreshnessAnswer } from '../api/freshness'
 import { useMe } from '../api/me'
 import {
-  PERIODS, RECENT_PERIODS, checkShown, periodCount, recordsHref, totalsPages, useNewRecords, useRecords, useRecordsCheck, useStreaks, useTotals, viewOf,
+  PERIODS, RECENT_PERIODS, checkShown, periodCount, recordsHref, totalsPages, useMilestones, useNewRecords, useRecords, useRecordsCheck, useStreaks, useTotals, viewOf,
   type PeriodTotals, type Records as RecordsAnswer, type RecordsCheck, type RecordsView, type StreakDays, type Streaks,
   type TotalsPeriod,
 } from '../api/records'
@@ -41,6 +42,7 @@ import { CHECK_REASONS, CHECK_REASONS_SHORT, checkNotice, checkedRecordText, clo
 import { SPORTS, type Sport } from '../sport'
 import { saveProblemText } from './editFields'
 import { Problem, SaveProblem } from './Problem'
+import { MilestonesSection } from './RecordsMilestones'
 
 /** The sport of a totals scope (`sport:run`), or null for all sports. */
 function sportOfScope(scope: string): Sport | null {
@@ -357,6 +359,7 @@ export default function Records() {
   const me = useMe()
   const records = useRecords(view.sport, view.year)
   const streaks = useStreaks()
+  const milestones = useMilestones()
   const count = me.data === undefined ? null : periodCount(view.period, me.data.today, me.data.first_workout_day)
   const totals = useTotals(view.period, count, view.sport, view.back * RECENT_PERIODS)
   const freshness = useFreshnessAnswer()
@@ -366,7 +369,7 @@ export default function Records() {
       <>
         <Heading>Records</Heading>
         <EmptyState icon={TrophyIcon} title="No workouts yet" className="mt-10" data-empty="records">
-          Records, streaks and totals come from the workouts: once there are some, they show here.
+          Records, streaks, milestones and totals come from the workouts: once there are some, they show here.
         </EmptyState>
       </>
     )
@@ -392,12 +395,13 @@ export default function Records() {
       <HowItWorks className="mt-2">
         <p>Best times run on the clock, pauses included. Only a pool swim with recorded lengths leaves out the rests at the wall.
           Its race clock counts them, and may come from another part of the same swim.</p>
-        <p>The longest time, the streaks and the totals count moving time.</p>
+        <p>The longest time, the streaks, the milestones and the totals count moving time.</p>
         <p>A stretch by car or lift never counts, except the lifts of a ski day.</p>
         <p>&ldquo;Was 1st&rdquo; is the place a workout had when you did it.</p>
         <p>A day counts for a streak with 10 minutes of moving time, all sports together; a week with one such day.</p>
+        <p>A milestone&apos;s day is the day of the workout that brought the sum to it: an older workout that comes in later can move it.</p>
       </HowItWorks>
-      <StateNotices answers={[records.data, streaks.data, totals.data]} updating={freshness.data?.pending === true} />
+      <StateNotices answers={[records.data, streaks.data, milestones.data, totals.data]} updating={freshness.data?.pending === true} />
 
       <Field className="mt-6 w-full sm:w-72">
         <Label>Sport</Label>
@@ -441,6 +445,9 @@ export default function Records() {
 
       {streaks.isError && <div className="mt-8"><Problem error={streaks.error} retry={() => void streaks.refetch()} /></div>}
       {streaks.data !== undefined && <StreaksSection found={streaks.data} sport={view.sport} />}
+
+      {milestones.isError && <div className="mt-8"><Problem error={milestones.error} retry={() => void milestones.refetch()} /></div>}
+      {milestones.data !== undefined && <MilestonesSection found={milestones.data} sport={view.sport} />}
 
       <section className="mt-10" aria-labelledby="totals-heading" data-totals={view.period}>
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">

@@ -715,6 +715,84 @@ class Streaks(Schema):
     outdated: bool
 
 
+class MilestoneMeasure(StrEnum):
+    """What a milestone counts, and so the unit of its numbers."""
+
+    WORKOUTS = "workouts"  # a count
+    DISTANCE = "distance"  # metres
+    CLIMB = "climb"  # metres
+    MOVING_TIME = "moving_time"  # seconds
+
+
+class MilestoneName(StrEnum):
+    """The steps that have a name."""
+
+    EVEREST = "everest"  # 8,849 m of climbing
+
+
+class MilestoneStep(Schema):
+    """A step reached: the workout that brought the sum to it, and that workout's local day."""
+
+    goal: int
+    name: MilestoneName | None
+    day: date
+    workout_id: int
+
+
+class NextMilestone(Schema):
+    goal: int
+    name: MilestoneName | None
+    missing: float  # how much more it takes (over 0)
+
+
+class MilestoneLadder(Schema):
+    """One measure's sum so far, the steps reached (lowest first) and the next one (null: none left)."""
+
+    measure: MilestoneMeasure
+    total: float
+    steps: list[MilestoneStep]
+    next: NextMilestone | None
+
+
+class EddingtonNumber(Schema):
+    """``number`` days with at least ``number`` units each, a unit being ``unit_m`` metres."""
+
+    number: int
+    unit_m: int  # 1000; swims: 100
+    days_missing: int  # days of at least ``number + 1`` units still missing to the next number
+
+
+class BestPeriod(Schema):
+    first_day: date  # the 1st of the month, 1 January of the year
+    value: float  # metres or seconds (``BestPeriods.measure``)
+
+
+class BestPeriods(Schema):
+    """A sport's best month and best year, and this month and this year (0 with nothing in them yet)."""
+
+    measure: MilestoneMeasure  # distance, or moving_time for a sport without distances
+    month: BestPeriod
+    year: BestPeriod
+    this_month: BestPeriod
+    this_year: BestPeriod
+
+
+class SportMilestones(Schema):
+    sport: Sport | None  # null: all sports together
+    ladders: list[MilestoneLadder]
+    eddington: EddingtonNumber | None  # rides, runs, walks and hikes, swims
+    best: BestPeriods | None  # null for all sports together, and for a sport with nothing to add up
+
+
+class Milestones(Schema):
+    """What the training adds up to: all sports together, then each sport that has a workout."""
+
+    today: date  # the day this month and this year are of
+    sports: list[SportMilestones]
+    pending: bool
+    outdated: bool
+
+
 class TotalsPeriod(StrEnum):
     WEEK = "week"  # Monday to Sunday
     MONTH = "month"

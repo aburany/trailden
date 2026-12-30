@@ -327,6 +327,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/records/milestones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Records Milestones
+         * @description What the training adds up to: the round numbers reached and the next ones, the Eddington numbers, and
+         *     each sport's best month and year, with this month and this year.
+         */
+        get: operations["records_milestones"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/streaks": {
         parameters: {
             query?: never;
@@ -1596,6 +1617,112 @@ export interface components {
             reasons: components["schemas"]["CheckReason"][];
             /** Records */
             records: components["schemas"]["CheckedRecord"][];
+        };
+        /** BestPeriod */
+        BestPeriod: {
+            /**
+             * First Day
+             * Format: date
+             */
+            first_day: string;
+            /** Value */
+            value: number;
+        };
+        /**
+         * BestPeriods
+         * @description A sport's best month and best year, and this month and this year (0 with nothing in them yet).
+         */
+        BestPeriods: {
+            measure: components["schemas"]["MilestoneMeasure"];
+            month: components["schemas"]["BestPeriod"];
+            year: components["schemas"]["BestPeriod"];
+            this_month: components["schemas"]["BestPeriod"];
+            this_year: components["schemas"]["BestPeriod"];
+        };
+        /**
+         * EddingtonNumber
+         * @description ``number`` days with at least ``number`` units each, a unit being ``unit_m`` metres.
+         */
+        EddingtonNumber: {
+            /** Number */
+            number: number;
+            /** Unit M */
+            unit_m: number;
+            /** Days Missing */
+            days_missing: number;
+        };
+        /**
+         * MilestoneLadder
+         * @description One measure's sum so far, the steps reached (lowest first) and the next one (null: none left).
+         */
+        MilestoneLadder: {
+            measure: components["schemas"]["MilestoneMeasure"];
+            /** Total */
+            total: number;
+            /** Steps */
+            steps: components["schemas"]["MilestoneStep"][];
+            next: components["schemas"]["NextMilestone"] | null;
+        };
+        /**
+         * MilestoneMeasure
+         * @description What a milestone counts, and so the unit of its numbers.
+         * @enum {string}
+         */
+        MilestoneMeasure: "workouts" | "distance" | "climb" | "moving_time";
+        /**
+         * MilestoneName
+         * @description The steps that have a name.
+         * @enum {string}
+         */
+        MilestoneName: "everest";
+        /**
+         * MilestoneStep
+         * @description A step reached: the workout that brought the sum to it, and that workout's local day.
+         */
+        MilestoneStep: {
+            /** Goal */
+            goal: number;
+            name: components["schemas"]["MilestoneName"] | null;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Workout Id */
+            workout_id: number;
+        };
+        /**
+         * Milestones
+         * @description What the training adds up to: all sports together, then each sport that has a workout.
+         */
+        Milestones: {
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            /** Sports */
+            sports: components["schemas"]["SportMilestones"][];
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /** NextMilestone */
+        NextMilestone: {
+            /** Goal */
+            goal: number;
+            name: components["schemas"]["MilestoneName"] | null;
+            /** Missing */
+            missing: number;
+        };
+        /** SportMilestones */
+        SportMilestones: {
+            sport: components["schemas"]["Sport"] | null;
+            /** Ladders */
+            ladders: components["schemas"]["MilestoneLadder"][];
+            eddington: components["schemas"]["EddingtonNumber"] | null;
+            best: components["schemas"]["BestPeriods"] | null;
         };
         /**
          * StreakDays
@@ -3348,6 +3475,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecordsCheck"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    records_milestones: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Milestones"];
                 };
             };
             /** @description Forbidden */

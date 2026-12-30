@@ -1,4 +1,4 @@
-"""What the pages read of best efforts, records, streaks and totals (step 7 makes the pages): plain functions.
+"""What the pages read of best efforts, records, streaks, totals and milestones: plain functions.
 
 - ``family_records(athlete, family, year=None)``: a family's records, all-time or in one year: for every
   effort, today's best three (the stored entries whose rank now is 3 or better), best first.
@@ -9,6 +9,9 @@
   athlete's local today.
 - ``totals(athlete, period, first, last, scope="all")``: the totals of the weeks, months or years from the
   one holding ``first`` to the one holding ``last``, for all sports or one (``sport:<family>``).
+- ``milestones(athlete, now=None)``: the round numbers reached (workouts, distance, climbing, moving time),
+  the Eddington numbers, and each sport's best month and year.
+- ``milestones_since(athlete, since)``: the steps reached on ``since`` or later, most telling first (Home).
 - ``records_since(athlete, since)``: today's all-time records set on ``since`` or later, each with the record
   it took the place of (Home).
 - For the records page (step 7c): ``records_by_family(athlete, year=None)`` (every family's records in one
@@ -16,22 +19,25 @@
   (the rule of ``new_entries``, for one entry) and ``last_periods`` (the first days of the last weeks, months
   or years up to a day: the server's, so a page does no day arithmetic).
 
-**The records are stored** (``Achievement``, kept up to date by the records job). **Streaks and totals are
-worked out here, on read** (our choice), by the engine's ``streaks_of`` and ``totals_of`` over every stored
-stage-A row, from the row's columns (start, offset, family, distance, moving time, climbing), never its jsonb:
+**The records are stored** (``Achievement``, kept up to date by the records job). **Streaks, totals and
+milestones are worked out here, on read** (our choice), by the engine's ``streaks_of``, ``totals_of`` and
+``milestones_of`` over every stored stage-A row, from the row's columns (start, offset, family, distance,
+moving time, climbing), never its jsonb:
 - streaks depend on "now" (the athlete's local today), and a day starts at midnight in the home zone, not
   when a job runs; stored streaks would need a job every midnight, and the reader would need the rows anyway;
 - totals carry the load points, which change without any stage-A write (a threshold recompute, an RPE edit).
-  Read here, the points are always the stored load's (``picked_points``), with nothing to keep up to date.
+  Read here, the points are always the stored load's (``picked_points``), with nothing to keep up to date;
+- a milestone's day moves when an older workout comes in, is edited or is taken out: read here, it is always
+  the one today's history gives.
 Ten years of a workout a day are read in tens of milliseconds (web README, "Best efforts, records, streaks
 and totals").
 
-A workout without a file (entered by hand, importer part 2) is in the streaks and the totals through its
-stage-A row (its totals only, as its list gives them: ``records.store_entered``), and never in the records
-(``records.stored_items`` leaves it out).
+A workout without a file (entered by hand, importer part 2) is in the streaks, the totals and the
+milestones through its stage-A row (its totals only, as its list gives them: ``records.store_entered``), and
+never in the records (``records.stored_items`` leaves it out).
 
 A workout he marked "Not training" is in none of it (``models.is_training``): the records leave it out as they
-do one he left out, and the streaks and totals skip its row.
+do one he left out, and the streaks, totals and milestones skip its row.
 
 Every result says whether it is up to date (``Freshness``): something that will change it may still wait for
 the worker (``pending``), or stored rows are of another engine version or other settings (``outdated``: the
@@ -59,24 +65,32 @@ from trailden_engine.records import (
     EFFORT_MOST_CLIMB,
     KIND_DISTANCE,
     KIND_DURATION,
+    MEASURE_CLIMB,
+    MEASURE_DISTANCE,
+    MEASURE_MOVING_TIME,
+    MEASURE_WORKOUTS,
     PERIOD_ALL,
     PERIOD_MONTH,
     PERIOD_WEEK,
     PERIOD_YEAR,
     ActivityEfforts,
     HistoryItem,
+    Milestones,
+    MilestoneStep,
     PeriodTotal,
     RecordEntry,
     Streaks,
     distance_code,
     duration_channel,
     effort_kind,
+    milestones_of,
     streaks_of,
     totals_of,
     year_period,
 )
 from trailden_engine.records.history import YEAR_PREFIX
 from trailden_engine.records.items import month_of, week_of, year_of
+from trailden_engine.records.milestones import goal_name, ladders_of
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, records
@@ -660,7 +674,8 @@ _POINTS = "activity__load__picked_points"  # a left join: None when the activity
 
 
 def _counted_rows(athlete_id: int) -> QuerySet[BestEffort]:
-    """The stage-A rows the streaks and the totals are made of: every workout's that is training."""
+    """The stage-A rows the streaks, the totals and the milestones are made of: every workout's that is
+    training."""
     return BestEffort.objects.of(athlete_id).filter(is_training("activity__"))
 
 
@@ -792,3 +807,59 @@ def recent_totals(athlete: Athlete | int, period: str, today: date, count: int, 
         return (*starts, following), found
     kept = tuple(t for t in found.totals if t.first_day <= starts[-1])
     return starts, Totals(found.period, starts[0], starts[-1], scope, kept, found.freshness)
+
+
+# ------------------------------------------------------------------ milestones, worked out on read
+
+
+@dataclass(frozen=True)
+class MilestonesNow:
+    milestones: Milestones  # the engine's: all sports together, then each sport that has a workout
+    freshness: Freshness
+
+
+def _milestones(athlete_id: int, now: datetime | None) -> Milestones:
+    rows = _counted_rows(athlete_id).values_list(*_COLUMNS)  # no points: nothing here reads them
+    return milestones_of(_items(rows), days.home_zone_of(athlete_id), timezone.now() if now is None else now)
+
+
+def milestones(athlete: Athlete | int, *, now: datetime | None = None) -> MilestonesNow:
+    """The milestones, the Eddington numbers and the best months and years, from every stored stage-A row (the
+    engine's ``milestones_of``); this month and this year are ``now``'s, the athlete's local ones. Two queries
+    and the freshness', whatever the history."""
+    athlete_id = _athlete_id(athlete)
+    return MilestonesNow(_milestones(athlete_id, now), freshness(athlete_id))
+
+
+@dataclass(frozen=True)
+class ReachedStep:
+    """A step reached: what of, how far, when, and by which workout."""
+
+    scope: str  # "all" or "sport:<family>"
+    measure: str  # "workouts", "distance", "climb" or "moving_time"
+    step: MilestoneStep  # its goal (a count, metres or seconds), its local day, its workout (``ref``)
+    name: str | None  # a step with a name: "everest"
+
+    @property
+    def activity_id(self) -> int:
+        return self.step.ref
+
+
+# Of two steps equally far up, the one that says more.
+_TELLING = (MEASURE_DISTANCE, MEASURE_CLIMB, MEASURE_WORKOUTS, MEASURE_MOVING_TIME)
+
+
+def milestones_since(athlete: Athlete | int, since: date) -> tuple[ReachedStep, ...]:
+    """The steps reached on the local day ``since`` or later, **most telling first** (our choice): a step with
+    a name (Everest), then the further up its ladder the better (the 1,000th swim before the first 100 km),
+    then distance, climbing, workouts and time in that order, then the newest. Two queries whatever the
+    history. A workout that came in late counts with its own day, not with the day it came in."""
+    found = _milestones(_athlete_id(athlete), None)  # "now" is only for this month and this year
+    order = [one.scope for one in found.sports]
+    reached = [(ladders_of(one.scope)[ladder.measure].index(step.goal),
+                ReachedStep(one.scope, ladder.measure, step, goal_name(ladder.measure, step.goal)))
+               for one in found.sports for ladder in one.ladders for step in ladder.steps
+               if step.day >= since]
+    reached.sort(key=lambda pair: (pair[1].name is None, -pair[0], _TELLING.index(pair[1].measure),
+                                   -pair[1].step.day.toordinal(), order.index(pair[1].scope)))
+    return tuple(step for _, step in reached)

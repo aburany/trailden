@@ -36,6 +36,10 @@
 // address), the totals by weeks, each effort's best three with links (one followed to its workout), what is new,
 // and the page saying when the records may change (pending) or come from older maths (outdated).
 //
+// The milestones on that page: every sport's last step, its workout and the next step as the server has them, the
+// earlier ones folded shut, the sport picker's choice, and a made-up long history: numbers of every length on a phone,
+// a step with a name, a sport with three workouts as one line.
+//
 // Step 7c's heatmap (phase C): the last workout's year drawn where most lines are (the trip abroad counted as
 // away), what the map says is in view read back by id: never the indoor virtual ride, of the car drive only its training
 // segments; a sport and a year from the pickers (two workouts moved back a year for it) changing what is drawn; a
@@ -2582,6 +2586,140 @@ async function recordsPage(page, size, screens) {
   }
 }
 
+// A made-up long history, for the section's words and widths: long numbers, a step with a name, a ladder that ended, a
+// best month that is this one, nothing yet this month, and a sport of three workouts.
+const MANY_YEARS = (() => {
+  const step = (goal, day, name = null) => ({ goal, name, day, workout_id: 1 })
+  const next = (goal, missing, name = null) => ({ goal, name, missing })
+  const best = (measure, month, year, thisMonth, thisYear) => ({
+    measure, month: { first_day: month[0], value: month[1] }, year: { first_day: year[0], value: year[1] },
+    this_month: { first_day: '2026-12-01', value: thisMonth }, this_year: { first_day: '2026-01-01', value: thisYear },
+  })
+  return {
+    today: '2026-12-30', pending: false, outdated: false,
+    sports: [
+      { sport: null, eddington: null, best: null, ladders: [
+        { measure: 'workouts', total: 1732, next: next(2500, 768),
+          steps: [step(10, '2015-05-02'), step(25, '2015-06-20'), step(50, '2015-09-12'), step(100, '2016-03-05'), step(250, '2017-04-22'), step(500, '2018-12-01'), step(1000, '2021-08-14')] },
+        { measure: 'moving_time', total: 6_480_000, next: next(9_000_000, 2_520_000), steps: [step(3_600_000, '2020-02-29'), step(3_600_000 * 1.5, '2024-02-29')] },
+      ] },
+      { sport: 'ride', eddington: { number: 71, unit_m: 1000, days_missing: 14 },
+        best: best('distance', ['2019-07-01', 1_204_300], ['2019-01-01', 5_812_900], 0, 1_020_400), ladders: [
+          { measure: 'workouts', total: 412, next: next(500, 88), steps: [step(100, '2017-06-17'), step(250, '2020-05-09')] },
+          { measure: 'distance', total: 24_100_000, next: next(25_000_000, 900_050), steps: [step(5_000_000, '2017-09-02'), step(10_000_000, '2019-07-20')] },
+          { measure: 'climb', total: 251_000, next: next(500_000, 249_000), steps: [step(8849, '2016-05-15', 'everest'), step(10_000, '2016-05-29'), step(250_000, '2026-10-04')] },
+        ] },
+      { sport: 'walk_hike', eddington: { number: 17, unit_m: 1000, days_missing: 1 },
+        best: best('distance', ['2026-12-01', 88_000], ['2026-01-01', 402_000], 88_000, 402_000), ladders: [
+          { measure: 'climb', total: 9100, next: next(10_000, 900), steps: [step(5000, '2024-08-10'), step(8849, '2026-12-27', 'everest')] },
+        ] },
+      { sport: 'swim', eddington: { number: 31, unit_m: 100, days_missing: 6 },
+        best: best('distance', ['2022-01-01', 41_250], ['2022-01-01', 268_400], 12_000, 190_100), ladders: [
+          { measure: 'distance', total: 1_004_000, next: null, steps: [step(1_000_000, '2026-11-19')] },
+        ] },
+      { sport: 'run', eddington: { number: 1, unit_m: 1000, days_missing: 1 }, best: best('distance', ['2023-05-01', 9000], ['2023-01-01', 14_000], 0, 0), ladders: [
+        { measure: 'workouts', total: 3, next: next(10, 7), steps: [] },
+        { measure: 'distance', total: 14_000, next: next(50_000, 36_000), steps: [] },
+        { measure: 'climb', total: 60, next: next(1000, 940), steps: [] },
+      ] },
+    ],
+  }
+})()
+
+/** The section "Milestones" of the records page: what the server has, at the last step of each measure, the rest behind
+ * the fold, a step's link to its workout, the sport from the address; and a made-up long history in it. */
+async function milestonesSection(page, size, screens) {
+  fixture('clear')
+  await go(page, '/records')
+  await seen(page, '[data-milestones="all"] [data-milestones-of="all"] [data-milestone]', 'the milestones of all sports')
+  const answer = await page.evaluate(async () => (await fetch('/api/v1/records/milestones')).json())
+  const reached = (one) => one.ladders.filter((ladder) => ladder.steps.length > 0)
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('[data-milestones-of]')].map((part) => ({
+    sport: part.getAttribute('data-milestones-of'),
+    rows: [...part.querySelectorAll('[data-milestone]')].map((row) => [row.getAttribute('data-milestone'), Number(row.getAttribute('data-milestone-goal')),
+      row.querySelector('a')?.getAttribute('href'), row.querySelector('[data-milestone-next]') !== null]),
+    earlier: Number(part.querySelector('[data-milestones-earlier]')?.getAttribute('data-milestones-earlier') ?? 0),
+    listed: part.querySelectorAll('[data-milestone-earlier]').length,
+    eddington: part.querySelector('[data-eddington]')?.getAttribute('data-eddington') ?? null,
+    best: part.querySelectorAll('[data-best]').length,
+    waiting: part.querySelector('[data-milestones-waiting]') !== null,
+  })))
+  const expected = (sports) => sports.map((one) => {
+    const ladders = reached(one)
+    const earlier = ladders.reduce((sum, ladder) => sum + ladder.steps.length - 1, 0)
+    return {
+      sport: one.sport ?? 'all',
+      rows: ladders.map((ladder) => [ladder.measure, ladder.steps.at(-1).goal, `/workouts/${ladder.steps.at(-1).workout_id}`, ladder.next !== null]),
+      earlier, listed: earlier,
+      eddington: ladders.length > 0 && (one.eddington?.number ?? 0) >= 2 ? String(one.eddington.number) : null,
+      best: ladders.length > 0 && one.best !== null ? 2 : 0,
+      waiting: ladders.length === 0,
+    }
+  })
+  const holds = async (sports, what) => {
+    const [is, want] = [JSON.stringify(await shown()), JSON.stringify(expected(sports))]
+    if (is !== want) throw new Error(`${what}: the milestones show ${is}, not ${want}`)
+  }
+  if (!answer.sports.some((one) => one.sport !== null && reached(one).length > 0)) throw new Error('the made-up athlete has reached no step in any sport')
+  await holds(answer.sports, 'all sports')
+  // The earlier steps: shut at first, open with a click.
+  const fold = page.locator('[data-milestones-earlier]').first()
+  if (await fold.locator('[data-milestone-earlier]').first().isVisible()) throw new Error('the earlier milestones are open at first')
+  await fold.locator('summary').click()
+  await fold.locator('[data-milestone-earlier]').first().waitFor({ state: 'visible' })
+  await noSidewaysScroll(page, 'the milestones')
+  // One sport, as the page's picker has it: the section is only that sport's.
+  await page.locator('select[name="sport"]').selectOption('swim')
+  await seen(page, '[data-milestones="swim"]', 'the swim\'s milestones')
+  await holds(answer.sports.filter((one) => one.sport === 'swim'), 'the swim')
+  // A sport without workouts: nothing at all.
+  if (answer.sports.some((one) => one.sport === 'row')) throw new Error('the made-up athlete rows: choose another sport for this')
+  await go(page, '/records?sport=row')
+  await seen(page, '[data-streaks]', 'the page of a sport without workouts')
+  await seen(page, '[data-totals="month"] [data-totals-rows]', 'its totals')
+  if ((await page.locator('[data-milestones]').count()) !== 0) throw new Error('a sport without workouts has milestones')
+  // A step's link leads to its workout.
+  await go(page, '/records?sport=swim')
+  const link = page.locator('[data-milestone] [data-milestone-workout]').first()
+  const id = await link.getAttribute('data-milestone-workout')
+  await link.click()
+  await seen(page, `[data-workout-page="${id}"]`, 'the workout that reached a step')
+  await workoutSettled(page, id)
+  // The made-up long history.
+  const asked = (url) => url.pathname === '/api/v1/records/milestones'
+  const made = (route) => route.fulfill({ json: MANY_YEARS })
+  await page.route(asked, made)
+  try {
+    await go(page, '/records')
+    await seen(page, '[data-milestones-of="walk_hike"] [data-milestone="climb"]', 'the long history\'s milestones')
+    await holds(MANY_YEARS.sports, 'the long history')
+    const words = (await page.locator('[data-milestones]').innerText()).replace(/\s+/g, ' ')
+    for (const text of ['8,849 m, the height of Everest', 'Next: 2,500 workouts, 768 to go', 'Next: 25,000 km, 900.1 km to go',
+      '71 days with at least 71 km each. 14 more days of 72 km or more make it 72.', '31 days with at least 3,100 m each.',
+      'One more day of 18 km or more makes it 18.', 'This month: nothing yet', 'It is this month', '3 workouts so far; the first step is 10.']) {
+      if (!words.includes(text)) throw new Error(`the long history doesn't say "${text}"`)
+    }
+    await unfold(page, '[data-milestones]')
+    await noSidewaysScroll(page, 'the long history')
+    const section = page.locator('[data-milestones]')
+    if (screens) {
+      await section.screenshot({ path: join(screens, `${size}-records-milestones-open.png`) })
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await go(page, '/records')
+      await seen(page, '[data-milestones-of="walk_hike"] [data-milestone="climb"]', 'the long history in the dark')
+      await section.screenshot({ path: join(screens, `${size}-records-milestones-dark.png`) })
+      await page.emulateMedia({ colorScheme: 'light' })
+      await go(page, '/records')
+      await seen(page, '[data-milestones-of="walk_hike"] [data-milestone="climb"]', 'the long history in the light')
+      await section.screenshot({ path: join(screens, `${size}-records-milestones.png`) })
+    }
+  } finally {
+    await page.unroute(asked, made)
+    await page.emulateMedia({ colorScheme: 'light' })
+  }
+  notes.push(`${size}: the milestones are the server's, of ${answer.sports.map((one) => one.sport ?? 'all').join(', ')}`)
+}
+
 /** Swim records fix, part 2: the check of the records, with the old-style pool swim the fixture planted
  * (scripts/browser_fixture.py, suspect-swim). Leave out, the next holder, put back, it's fine; on its page, "It's
  * fine" taken back and the switch. Ends as it began (nothing said, the records worked out), for the next size. */
@@ -2597,9 +2735,9 @@ async function recordsCheck(page, size, screens) {
   if (await page.locator(entry).isVisible()) throw new Error('the workouts to check are open at first')
   const line = await page.locator('[data-check-fold] summary').first().innerText()
   if (!/^\d+ workouts? to check$/.test(line.trim())) throw new Error(`the line of the check reads ${JSON.stringify(line)}`)
-  const places = await page.evaluate(() => ['[data-check-fold]', '[data-record-entry]', '[data-streaks]', '[data-totals]']
+  const places = await page.evaluate(() => ['[data-check-fold]', '[data-record-entry]', '[data-streaks]', '[data-milestones]', '[data-totals]']
     .map((where) => document.querySelector(where).getBoundingClientRect().top))
-  if (places.join() !== [...places].sort((a, b) => a - b).join()) throw new Error('the records page: not check, records, streaks, totals')
+  if (places.join() !== [...places].sort((a, b) => a - b).join()) throw new Error('the records page: not check, records, streaks, milestones, totals')
   await page.locator('[data-check-fold] summary').first().click()
   await seen(page, entry, 'the old-style pool swim on the list to check')
   if (await page.locator(`${entry} [data-check-record]`).first().isVisible()) throw new Error('its records are open at first')
@@ -3968,6 +4106,7 @@ async function walk(browser, base, size, screens) {
   await step('workout route pending', () => pendingRoute(page, size, screens))
   await step('fitness', () => fitnessPage(page, size, screens))
   await step('records', () => recordsPage(page, size, screens))
+  await step('milestones', () => milestonesSection(page, size, screens))
   await step('records check', () => recordsCheck(page, size, screens))
   await step('records left out', () => leftOutRun(page, size, screens))
   await step('not training', () => notTraining(page, size, screens))
@@ -4286,7 +4425,8 @@ async function progressPage(page, size, screens, as) {
   if ((await page.title()) !== 'Progress - Trailden') throw new Error(`its title is ${JSON.stringify(await page.title())}`)
   const answer = await page.evaluate(async () => (await fetch('/api/v1/progress')).json())
   const order = await page.evaluate(() => [...document.querySelectorAll('[data-progress-sport]')].map((part) => part.dataset.progressSport))
-  if (order.join() !== 'swim,ride,walk_hike' || order.join() !== answer.sports.map((s) => s.sport).join()) throw new Error(`the sports: ${order}`)
+  // The most trained of the last 365 days first: rides and hikes are level in the made-up plan, so the day decides.
+  if ([...order].sort().join() !== 'ride,swim,walk_hike' || order[0] !== 'swim' || order.join() !== answer.sports.map((s) => s.sport).join()) throw new Error(`the sports: ${order}`)
   for (const sport of answer.sports) {
     const part = page.locator(`[data-progress-sport="${sport.sport}"]`)
     await seen(page, `[data-progress-sport="${sport.sport}"] [data-chart="ready"]`, `the chart of ${sport.sport}`)

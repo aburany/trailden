@@ -334,7 +334,7 @@ def numbers(api: ApiClient, dropped: frozenset[int]) -> dict[str, Any]:
     for sport in ("ride", "run", "swim", "other", "walk_hike"):
         ask("records", sport=sport)
         ask("records", sport=sport, year=2026)
-    for path in ("records/check", "streaks", "thresholds"):
+    for path in ("records/check", "records/milestones", "streaks", "thresholds"):
         ask(path)
     for period in ("week", "month", "year"):
         for scope in ("all", "sport:other", "sport:run"):
@@ -534,7 +534,7 @@ def test_the_week_says_how_many_it_does_not_count(api: ApiClient, owner: Athlete
 def test_the_mark_costs_no_query_more(api: ApiClient, owner: Athlete, season: dict[str, Activity]) -> None:
     """The rule is part of each reader's own query. The switch reads and writes none of its rows."""
     paths = ("home", "calendar", "workouts", "fitness?first=2026-03-01&last=2026-03-19",
-             "records?sport=ride", "records/check", "streaks",
+             "records?sport=ride", "records/check", "records/milestones", "streaks",
              "totals?period=month", "thresholds", "thresholds/offers?offers=open",
              f"workouts/{season['boat'].pk}")
 
@@ -573,7 +573,7 @@ ROWS = "keeps every workout's rows whole and up to date, so taking the mark away
 READERS: dict[str, str] = {
     "training/fitness.counted_loads": RULE,  # load_rows: fitness, a day explained; thresholds_read
     "training/records.ranked_rows": RULE,  # stored_items: the records, and what marks them
-    "training/records_read._counted_rows": RULE,  # streaks, totals
+    "training/records_read._counted_rows": RULE,  # streaks, totals, milestones
     "training/thresholds.stored_curves": RULE,  # both lists of suggestions
     "training/thresholds._span": RULE,  # from when "all my past workouts" counts
     "training/thresholds_read._workouts_of": RULE,  # the workouts a suggestion rests on

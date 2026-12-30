@@ -1305,6 +1305,49 @@
         ]
       }
     },
+    "/api/v1/records/milestones": {
+      "get": {
+        "operationId": "records_milestones",
+        "summary": "Records Milestones",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Milestones"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "What the training adds up to: the round numbers reached and the next ones, the Eddington numbers, and\neach sport's best month and year, with this month and this year.",
+        "tags": [
+          "records"
+        ]
+      }
+    },
     "/api/v1/streaks": {
       "get": {
         "operationId": "streaks",
@@ -5380,6 +5423,281 @@
           "records"
         ],
         "title": "SuspectWorkout",
+        "type": "object"
+      },
+      "BestPeriod": {
+        "properties": {
+          "first_day": {
+            "format": "date",
+            "title": "First Day",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "first_day",
+          "value"
+        ],
+        "title": "BestPeriod",
+        "type": "object"
+      },
+      "BestPeriods": {
+        "description": "A sport's best month and best year, and this month and this year (0 with nothing in them yet).",
+        "properties": {
+          "measure": {
+            "$ref": "#/components/schemas/MilestoneMeasure"
+          },
+          "month": {
+            "$ref": "#/components/schemas/BestPeriod"
+          },
+          "year": {
+            "$ref": "#/components/schemas/BestPeriod"
+          },
+          "this_month": {
+            "$ref": "#/components/schemas/BestPeriod"
+          },
+          "this_year": {
+            "$ref": "#/components/schemas/BestPeriod"
+          }
+        },
+        "required": [
+          "measure",
+          "month",
+          "year",
+          "this_month",
+          "this_year"
+        ],
+        "title": "BestPeriods",
+        "type": "object"
+      },
+      "EddingtonNumber": {
+        "description": "``number`` days with at least ``number`` units each, a unit being ``unit_m`` metres.",
+        "properties": {
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "unit_m": {
+            "title": "Unit M",
+            "type": "integer"
+          },
+          "days_missing": {
+            "title": "Days Missing",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number",
+          "unit_m",
+          "days_missing"
+        ],
+        "title": "EddingtonNumber",
+        "type": "object"
+      },
+      "MilestoneLadder": {
+        "description": "One measure's sum so far, the steps reached (lowest first) and the next one (null: none left).",
+        "properties": {
+          "measure": {
+            "$ref": "#/components/schemas/MilestoneMeasure"
+          },
+          "total": {
+            "title": "Total",
+            "type": "number"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/MilestoneStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NextMilestone"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "measure",
+          "total",
+          "steps",
+          "next"
+        ],
+        "title": "MilestoneLadder",
+        "type": "object"
+      },
+      "MilestoneMeasure": {
+        "description": "What a milestone counts, and so the unit of its numbers.",
+        "enum": [
+          "workouts",
+          "distance",
+          "climb",
+          "moving_time"
+        ],
+        "title": "MilestoneMeasure",
+        "type": "string"
+      },
+      "MilestoneName": {
+        "description": "The steps that have a name.",
+        "enum": [
+          "everest"
+        ],
+        "title": "MilestoneName",
+        "type": "string"
+      },
+      "MilestoneStep": {
+        "description": "A step reached: the workout that brought the sum to it, and that workout's local day.",
+        "properties": {
+          "goal": {
+            "title": "Goal",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MilestoneName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "goal",
+          "name",
+          "day",
+          "workout_id"
+        ],
+        "title": "MilestoneStep",
+        "type": "object"
+      },
+      "Milestones": {
+        "description": "What the training adds up to: all sports together, then each sport that has a workout.",
+        "properties": {
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "sports": {
+            "items": {
+              "$ref": "#/components/schemas/SportMilestones"
+            },
+            "title": "Sports",
+            "type": "array"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "today",
+          "sports",
+          "pending",
+          "outdated"
+        ],
+        "title": "Milestones",
+        "type": "object"
+      },
+      "NextMilestone": {
+        "properties": {
+          "goal": {
+            "title": "Goal",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MilestoneName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing": {
+            "title": "Missing",
+            "type": "number"
+          }
+        },
+        "required": [
+          "goal",
+          "name",
+          "missing"
+        ],
+        "title": "NextMilestone",
+        "type": "object"
+      },
+      "SportMilestones": {
+        "properties": {
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ladders": {
+            "items": {
+              "$ref": "#/components/schemas/MilestoneLadder"
+            },
+            "title": "Ladders",
+            "type": "array"
+          },
+          "eddington": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EddingtonNumber"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "best": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BestPeriods"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sport",
+          "ladders",
+          "eddington",
+          "best"
+        ],
+        "title": "SportMilestones",
         "type": "object"
       },
       "StreakDays": {

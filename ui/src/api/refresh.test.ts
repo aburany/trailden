@@ -38,7 +38,7 @@ async function questions(): Promise<Record<string, Query>> {
   const { homeQuery } = await import('./home')
   const { meQuery } = await import('./me')
   const { progressQuery } = await import('./progress')
-  const { newRecordsQuery, recordsCheckQuery, recordsQuery, streaksQuery, totalsQuery } = await import('./records')
+  const { milestonesQuery, newRecordsQuery, recordsCheckQuery, recordsQuery, streaksQuery, totalsQuery } = await import('./records')
   const { thresholdOffersQuery, thresholdsQuery } = await import('./thresholds')
   const { workoutChartQuery, workoutQuery, workoutRouteQuery } = await import('./workout')
   const { calendarQuery, workoutsQuery } = await import('./workouts')
@@ -46,7 +46,7 @@ async function questions(): Promise<Record<string, Query>> {
   const { withingsQuery } = await import('./withings')
   const all = {
     calendar: calendarQuery(null), fitness: fitnessChartQuery('all', { first: '2026-01-01', last: '2026-01-02', capped: false }),
-    fitnessDay: fitnessDayQuery('all', '2026-01-01'), garminSync: garminSyncQuery, heatmap: heatmapQuery(2026), home: homeQuery, me: meQuery, newRecords: newRecordsQuery, progress: progressQuery,
+    fitnessDay: fitnessDayQuery('all', '2026-01-01'), garminSync: garminSyncQuery, heatmap: heatmapQuery(2026), home: homeQuery, me: meQuery, milestones: milestonesQuery, newRecords: newRecordsQuery, progress: progressQuery,
     records: recordsQuery(null, null), recordsCheck: recordsCheckQuery, streaks: streaksQuery,
     thresholdOffers: thresholdOffersQuery('open'), thresholds: thresholdsQuery, totals: totalsQuery('week', 12, null, 0),
     weight: weightQuery, withings: withingsQuery, workout: workoutQuery(7), workoutChart: workoutChartQuery(7, 100, null),
@@ -55,7 +55,7 @@ async function questions(): Promise<Record<string, Query>> {
   return all as unknown as Record<string, Query>
 }
 
-const NAMES = ['calendar', 'fitness', 'fitnessDay', 'garminSync', 'heatmap', 'home', 'me', 'newRecords', 'progress', 'records', 'recordsCheck', 'streaks',
+const NAMES = ['calendar', 'fitness', 'fitnessDay', 'garminSync', 'heatmap', 'home', 'me', 'milestones', 'newRecords', 'progress', 'records', 'recordsCheck', 'streaks',
   'thresholdOffers', 'thresholds', 'totals', 'weight', 'withings', 'workout', 'workoutChart', 'workoutRoute', 'workouts']
 
 describe('a question beside a page', () => {

@@ -1496,7 +1496,7 @@ Step 5c (`trailden_engine.records`): the maths behind the plan's "records, strea
 Python and numpy; nothing is stored here and no page is made.
 
 ```python
-from trailden_engine.records import HistoryItem, efforts_of, records_of, streaks_of, totals_of
+from trailden_engine.records import HistoryItem, efforts_of, milestones_of, records_of, streaks_of, totals_of
 
 efforts = efforts_of(activity, prepared=prepared, curves=curves)   # stage A: once per activity, then stored
 
@@ -1504,6 +1504,7 @@ items = [HistoryItem(ref, efforts, points) ...]     # stage B: the stored result
 entries = records_of(items, home)                   # ranks at the time and now, each with its key
 streaks = streaks_of(items, home, now)              # days and weeks in a row: current and longest
 totals = totals_of(items, home)                     # per week, month and year; per sport and all
+milestones = milestones_of(items, home, now)        # round numbers reached, Eddington, best month and year
 ```
 
 **Two stages** (the step's own shape). Stage A reads one activity's 1 Hz streams and gives a small plain
@@ -1680,10 +1681,40 @@ total is what I did, a record is what can be compared). Sums are made with `math
 of its months and `all` the sum of the sports. Pure functions: what is stored and what is worked out on
 read is the storage part's choice.
 
+### Milestones, the Eddington number, the best month and year (stage B; every rule **our choice**)
+
+`milestones_of(items, home, now)` (`records/milestones.py`) says what long training adds up to: for `all` and each
+sport that has a workout. Same items, same local days and same sums (`math.fsum`) as the totals; a test holds every
+number to `totals_of`.
+
+- **Milestones:** ladders of round numbers (10, 25, 50, 100, 250, ...), fixed in `LADDERS`:
+
+  | Scope | Workouts | Distance | Climbing | Moving time |
+  |---|---|---|---|---|
+  | `all` | from 10 | none: adding swim and ride kilometres says nothing | none | from 10 h |
+  | rides | from 10 | from 100 km | from 1,000 m | |
+  | runs, walks and hikes | from 10 | from 50 km | from 1,000 m | |
+  | swims | from 10 | from 10 km | | |
+  | rowing | from 10 | from 50 km | | |
+  | skiing (its lifts are in its distance and climbing), strength, other, multisport | from 10 | | | |
+
+  Climbing has one step with a name: 8,849 m, the height of Everest (`everest`).
+- **Who reached a step:** the workout that brought the sum to it, in the order of the start instants (two that start
+  together: by `ref`), on its own local day. The order the items come in never matters. A plain running sum can end a
+  rounding beside the total a page shows, so `fsum` has the last word on the workout. A workout added, edited or taken
+  out later moves the day: it is a fact of today's history, not a log.
+- **Next:** the lowest step not reached and how much is missing. No forecast.
+- **The Eddington number:** E days with at least E units each. The unit is a kilometre (rides, runs, walks and hikes)
+  or 100 m (swims); a day is the sum of its workouts. `days_missing`: the days of E + 1 units still missing to the next.
+- **The best month and year** of a sport by distance; by moving time for strength, `other` and `multisport` (mixtures) and
+  for a sport none of whose workouts has a distance. Of two equal ones the earlier. This month and this year stand next to
+  them, 0 when empty; "today" is the streaks'.
+- 5 ms for five years of a workout a day, 10 ms for ten (the dev box). Nothing depends on a setting; no result prints a value.
+
 ### Results and errors
 
 Plain frozen dataclasses with strict `to_dict()` / `from_dict()` (NaN and infinity become `None`; tested
-with `json.dumps(..., allow_nan=False)`): `EffortSettings`, `ActivityEfforts`, `RecordSettings`,
+with `json.dumps(..., allow_nan=False)`): `Milestones` and its parts, `EffortSettings`, `ActivityEfforts`, `RecordSettings`,
 `RecordEntry`, `StreakSettings`, `Streak`, `Streaks`, `PeriodTotal`. Each result carries `ENGINE_VERSION`,
 and where a setting changes it a `settings_version` (the engine version and 16 hex digits of a hash of the
 settings, as the fitness model's `model_version`): `EffortSettings.version()` on a stage-A result,
@@ -2396,7 +2427,7 @@ FIT file, both byte orders, each code), `session_facts` and the made-up Garmin a
 file without it, gzipped or not; everything else refused as before).
 `tests/test_records_efforts.py` is stage A of the records (activities from arrays: a steady run, a pause
 inside a stretch, a GPS jump, a car, a lift, pool lengths in jumps), `tests/test_records_history.py` the
-ranks, the years and the keys, and `tests/test_records_streaks_totals.py` the streaks, the totals and ten
+ranks, the years and the keys, and `tests/test_records_milestones.py` the milestones, `tests/test_records_streaks_totals.py` the streaks, the totals and ten
 years of daily workouts made one at a time. Stage B's histories are stage-A results written by hand
 (`records_helpers.made`), because stage B reads nothing else.
 `tests/test_display_simplify.py` is the simplifier on flat lines in metres (a straight line, an L, a square,
