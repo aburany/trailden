@@ -201,7 +201,8 @@ def finish(athlete: Athlete, answer: Mapping[str, str], now: datetime) -> Ending
     try:
         with transaction.atomic():
             row = _row(athlete)
-            if row.account and row.account != account and (
+            # No account on record and weights all the same: v0.7.0 forgot it, and can't delete sealed ones.
+            if row.account != account and (
                     ScaleWeight.objects.of(athlete).exists() or _clear_rows(athlete).exists()):
                 return Ending.OTHER_ACCOUNT
             WithingsLink.objects.of(athlete).filter(pk=row.pk).update(

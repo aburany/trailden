@@ -254,6 +254,8 @@ def _fetch(link: WithingsLink, now: datetime, stop: Stop, counts: _Counts) -> di
             raise _Failed(WITHINGS_NOT_BELIEVED)
     if not any_listed:
         return {}  # an empty list may be a broken answer: the next fetch asks for the same time again
+    if whole:
+        sealing.wipe_the_old_table()  # what the update may have left of the clear ones
     return {"changes_until": now, **({"whole_at": now} if whole else {})}
 
 

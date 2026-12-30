@@ -117,7 +117,10 @@ def move_all_clear(athletes: Sequence[int] | None = None) -> None:
 
 def wipe_the_old_table() -> None:
     """Deleted rows stay in a table's file until it is written anew, and samples of them in the server's own
-    statistics (of a table that is empty now, for good). Neither is in a dump. Not in a transaction."""
+    statistics (of a table that is empty now, for good). Neither is in a dump. Not in a transaction.
+
+    One try is not enough: it may be stopped or locked out, and it keeps what an older snapshot can still
+    see. So a fetch of the whole history (once a week) does it again. The table is tiny."""
     if connection.in_atomic_block:
         return
     table = "training_bodymeasurement"

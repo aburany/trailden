@@ -291,6 +291,28 @@ def test_clear_ones_left_are_deleted_with_a_disconnect_and_guard_the_account(
     assert in_the_clear(athlete) == 0
 
 
+def test_an_account_v070_forgot_does_not_let_another_one_in(world: World, athlete: Athlete) -> None:
+    """Its "disconnect and delete" empties the account and can't delete the sealed weights."""
+    connected(world, athlete, 71.4)
+    WithingsLink.objects.of(athlete).update(mark="", account="")
+    world.server.person = 5
+    assert world.connect(athlete) is Ending.OTHER_ACCOUNT
+    assert stored(athlete) == {1: 71.4}
+    withings_state.disconnect(athlete, keep_weights=False)
+    assert world.connect(athlete) is Ending.CONNECTED
+
+
+def test_the_old_table_is_written_anew_once_a_week(world: World, athlete: Athlete,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    connected(world, athlete, 71.4)
+    wiped: list[int] = []
+    monkeypatch.setattr(sealing, "wipe_the_old_table", lambda: wiped.append(1))
+    for days, times in ((1, 0), (7, 1), (1, 1)):
+        world.pass_time(days=days)
+        assert world.fetch(athlete) == "ok"
+        assert len(wiped) == times
+
+
 def test_a_login_that_can_not_be_sealed_is_a_failed_job_and_stays(world: World, athlete: Athlete,
                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     connected(world, athlete, 71.4)
@@ -376,6 +398,25 @@ def test_the_migration_seals_every_weight_and_leaves_none_behind(the_older_schem
         cursor.execute("SELECT count(*) FROM pg_stats WHERE tablename = 'training_bodymeasurement' "
                        "AND most_common_vals::text LIKE '%%87.654%%'")
         assert cursor.fetchone() == (0,)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_migration_stopped_before_its_last_step_leaves_none_behind_the_next_time(
+        the_older_schema: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    athlete = Athlete.objects.create(email="stopped@example.invalid")
+    clear(athlete, 1, "87.654")
+
+    def stopped() -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sealing, "wipe_the_old_table", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            forward()
+    assert (in_the_clear(athlete), on_disk(PLANTED) in table_file("training_bodymeasurement")) == (0, True)
+    forward()
+    assert stored(athlete) == {1: 87.654}
+    assert on_disk(PLANTED) not in table_file("training_bodymeasurement")
 
 
 @pytest.mark.django_db(transaction=True)

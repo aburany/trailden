@@ -25,11 +25,11 @@ def seal(apps: Any, _editor: object) -> None:
     tables = sealing.Tables(*(apps.get_model("training", name)
                               for name in ("BodyMeasurement", "ScaleWeight", "WithingsLink")))
     athletes = sealing.athletes_in_the_clear(tables)
-    if with_ is None or not athletes:
+    if with_ is None:
         return
     for athlete_id in athletes:
         sealing.move_clear(with_, athlete_id, tables)
-    sealing.wipe_the_old_table()
+    sealing.wipe_the_old_table()  # also with nobody left: the last run may have stopped just before it
 
 
 class Migration(migrations.Migration):

@@ -51,7 +51,8 @@ describe('the words of the Withings part', () => {
     expect([unreadableText(FOUND), mustReconnect(FOUND)]).toEqual([null, false])
     const one = { ...FOUND, unreadable: 1 }
     expect(unreadableText(one)).toContain('1 weight of your scale can’t be read any more')
-    expect(unreadableText(one)).toContain('The next fetch brings it back.')
+    expect(unreadableText(one)).toContain('have changed. The next fetch puts that right. What')
+    expect(unreadableText({ ...one, result: 'list_not_believed' })).toContain('have changed. What')
     expect(mustReconnect(one)).toBe(false)
     const all = { ...FOUND, unreadable: 2 }
     expect(unreadableText(all)).toMatch(/^The weights of your scale can’t .* Connect Withings again and they are fetched again\. What you typed in/)

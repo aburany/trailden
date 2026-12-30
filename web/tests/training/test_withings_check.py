@@ -1,5 +1,5 @@
 """``ops/manage.sh withings_check``: Withings' demo account, asked before anything of his. What it prints is
-held to counts and fixed words; only the line that begins with FAILED may go into a chat, and it holds nothing
+held to counts and fixed words; only the line with FAILED in it may go into a chat, and it holds nothing
 of Withings'. No test here may touch a database."""
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def test_the_one_line_to_paste_is_named_and_no_other(world: World, checked: Any)
     world.server.always = {"list": Answer(number=2554)}
     said, failed = checked()
     assert "Paste these" not in failed + "".join(said)
-    assert "the line that begins with FAILED to Claude, and no other line" in failed
+    assert "the line with FAILED in it to Claude, and no other line" in failed
 
 
 def test_without_the_secrets_nothing_is_asked(world: World, checked: Any,

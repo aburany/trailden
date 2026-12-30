@@ -1709,7 +1709,7 @@ async function unreadableWeights(page, size, screens, picture) {
       fixture('scale-spoil', String(count))
     }
   }
-  await spoilt(1, 'The next fetch brings it back.', 'run')
+  await spoilt(1, 'The next fetch puts that right.', 'run')
   await spoilt(0, 'Connect Withings again and they are fetched again.', 'connect')
   await go(page, '/weight')
   await seen(page, '[data-last]', 'the weights, right again')

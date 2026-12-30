@@ -2,7 +2,8 @@
 
 The app runs in its own container, `training`, on the NAS (Ubuntu 24.04). Claude has no login there:
 Ákos runs these scripts as root inside it (`ssh truenas`, then `sudo incus exec training -- bash`) and
-pastes what they print. Every line they print is safe to paste: no secrets, nothing from the data.
+pastes what they print. Every line they print is safe to paste: no secrets, nothing from the data. One exception:
+`ops/manage.sh withings_check` (see "Weight from Withings").
 
 | Script | What it does |
 |---|---|
@@ -422,7 +423,7 @@ output that holds one. Below it says each time what you may paste.
    prints (two lengths of your own keys, two restarts; nothing from Withings).
 4. **Try them, before anything of yours is asked for:** `ops/manage.sh withings_check`. It reads Withings' own demo account (made-up data) and
    stores nothing. **Don't paste what it prints.** In the chat, say in your own words whether it ended with `OK`. If it didn't, you may paste the
-   one line that begins with `FAILED` (our own words and codes), and no other.
+   one line with `FAILED` in it (our own words and codes), and no other.
 5. **In the app:** Settings, "Connect Withings". **Look whose Withings account it is** before you allow anything: if somebody else in the house
    is signed in there in this browser, their weights would come in as yours. (It happened? Disconnect, choose to delete the weights, sign out at
    Withings, connect again.) It asks for two permissions: your measurements, and your activity (sleep is part of it). The app reads weight only; the
@@ -437,7 +438,7 @@ Withings (Apple Health, for example) are in its list too, and come along.
 
 ```
 /opt/training/app/ops/manage.sh status-report
-journalctl -u trailden-web -u trailden-worker --since -2h --no-pager | grep -i withings
+journalctl -u trailden-web -u trailden-worker --since -2h --no-pager | grep -i withings | grep -v withings_status
 ```
 
 ### What is encrypted, and what is not

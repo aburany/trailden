@@ -8,7 +8,7 @@ no database.
 
 **What it prints is for him, not for a chat with an AI**: Withings' terms (11.2) keep all that comes from
 them out of one, and that is meant for the demo account's counts too. So a failure is one line of our own
-words and codes that begins with FAILED, the only line he may paste; Withings' own numbers are on another.
+words and codes with FAILED in it, the only line he may paste; Withings' own numbers are on another.
 
 What it settles that no made-up server can: whether our signature is right, whether the list has the shape the
 app reads, which numbers of origin and category come, and whether a list asked for without dates is the
@@ -43,7 +43,7 @@ HINTS = {
     ErrorCode.UNAVAILABLE: "Withings has a problem of its own. Try again later.",
     ErrorCode.RATE_LIMITED: "Withings says too many requests. Try again in an hour.",
 }
-PASTE = ("You may paste the line that begins with FAILED to Claude, and no other line: Withings doesn't "
+PASTE = ("You may paste the line with FAILED in it to Claude, and no other line: Withings doesn't "
          "allow what it sends to be given to an AI.")
 FIELDS = ("grpid", "attrib", "date", "category", "measures")  # what the app reads of an entry
 

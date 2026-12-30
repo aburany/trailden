@@ -39,7 +39,7 @@ export const RESULTS: Record<string, string> = {
   list_not_believed: 'Withings\' list suddenly lacks many of your weights, so nothing was deleted here. If you deleted them there yourself: disconnect, and choose to delete them.',
   stopped: 'The last fetch was interrupted: it goes on in a few minutes.',
   login_lost: 'The login is no longer on the server, or can’t be read any more. Connect Withings again.',
-  no_storage_key: 'The server has no encryption key, so nothing was fetched.',
+  no_storage_key: 'At the last try the server had no encryption key, so nothing was fetched.',
   login_not_saved: 'The server could not save the renewed login: look at the free space on the status page.',
   internal_error: 'The last fetch failed in the app itself.',
   no_key: 'The server has no Withings client id and secret.',
@@ -82,9 +82,10 @@ export function mustReconnect(found: Withings): boolean {
 export function unreadableText(found: Withings): string | null {
   if (!found.has_storage_key || found.unreadable === 0 || found.running) return null
   const which = found.unreadable === found.scale_weights ? 'The weights of your scale' : `${many(found.unreadable, 'weight', 'weights')} of your scale`
-  const next = !found.connected || mustReconnect(found) ? 'Connect Withings again and they are fetched again.'
-    : `The next fetch brings ${found.unreadable === 1 ? 'it' : 'them'} back.`
-  return `${which} can’t be read any more: the server’s encryption key or the stored values have changed. ${next} What you typed in yourself is not affected.`
+  // Not believed: the next fetch changes nothing either, and that result says what to do.
+  const next = !found.connected || mustReconnect(found) ? ' Connect Withings again and they are fetched again.'
+    : found.result === 'list_not_believed' ? '' : ' The next fetch puts that right.'
+  return `${which} can’t be read any more: the server’s encryption key or the stored values have changed.${next} What you typed in yourself is not affected.`
 }
 
 /** What the last fetch did, in one or two sentences. */

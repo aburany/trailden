@@ -2336,10 +2336,10 @@ know ends the fetch and is said in Settings (`withings_status`).
 **What their terms of 13 October 2026 ask of us** (kept in the vault): data and login encrypted at rest (10.1, 10.2: "The encryption" below); no more asked for,
 nor more often, than needed (8.14, 13.2: twice a day); **nothing that comes from them may reach an AI model (11.2)**. So nothing he is ever asked to paste
 holds any of it, counts and their status numbers included: not the status report, not a journal line (`codes.withings_failure`: our code and our
-word for the step), not `withings_check` (only its line that begins with FAILED).
+word for the step), not `withings_check` (only its line with FAILED in it).
 
 **`trailden-web withings_check`** (on the NAS `ops/manage.sh withings_check`) tries the id, the secret, the signature and the list on the demo
-account, before anything of his: nothing stored, no database. Its counts are for him; the one line that may be pasted begins with FAILED.
+account, before anything of his: nothing stored, no database. Its counts are for him; the one line that may be pasted has FAILED in it.
 
 **Two permissions are asked for:** `user.metrics` (weight) and `user.activity`, which holds sleep. Nothing reads sleep yet: it is asked for now so that
 session 2.8 needs no second sign-in (his decision; the page says so). The answer's `scope` says what he gave: without `user.metrics` the
@@ -2402,7 +2402,8 @@ it (`ScaleWeight`), the counts of a fetch and the sha256 of their number for him
 - **What v0.7.0 stored in the clear** (rows with `source` "withings" in `BodyMeasurement`, and a login's file that is JSON) is sealed by `sealing.move_clear` and
   `LoginFile.seal_clear`, once and without doubling: a clear row of the same entry was written later, so it wins. Migration 0022 does it, and again the worker's five-minute look and every
   fetch, for a migration without a key and for a time in which v0.7.0 ran on the new tables (it can: 0021 only adds a table). Then the old table's file is written anew
-  (`VACUUM FULL`) and its column's statistics are dropped: no weight is left in the database's files. (PostgreSQL's write-ahead log holds old pages until it is recycled; it is in no dump.)
+  (`VACUUM FULL`) and its column's statistics are dropped, and again with every fetch of the whole history (once a week), for a time it was stopped, locked out or kept what an older
+  snapshot could still see. Old bytes can stay for a while in PostgreSQL's own files (its write-ahead log, deleted rows of `pg_statistic`) and in free disk blocks. None of that is in a dump.
 - 3,000 weights: the migration takes under a second; `GET home` and `GET weight` take some 15 to 25 ms more than before.
 
 **The store.** `ScaleWeight`: one weighing of the scale, sealed, with its moment in UTC and Withings' id. `BodyMeasurement`: the ones he typed in, by their day. Kilograms to the gram. The day of a scale's
