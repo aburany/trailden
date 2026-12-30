@@ -314,7 +314,8 @@ def test_status_report_runs_on_a_broken_build_and_names_it_while_check_still_sto
     database here either."""
     broken = plant_build(tmp_path / "MARKER-broken", files=(SCRIPT, STYLE))
     env = {"TRAILDEN_DB_HOST": str(tmp_path / "no-database-here"), "TRAILDEN_DATA_DIR": str(tmp_path),
-           "TRAILDEN_RELEASE_FILE": str(tmp_path / "release"), "TRAILDEN_STATE_DIR": str(tmp_path / "state")}
+           "TRAILDEN_RELEASE_FILE": str(tmp_path / "release"), "TRAILDEN_STATE_DIR": str(tmp_path / "state"),
+           "TRAILDEN_ENCRYPTION_KEY": "MARKER-a-made-up-key-of-forty-characters"}
     for build in (broken, tmp_path / "MARKER-none"):
         report = _command(build, env, "status-report")
         assert report.returncode == 0, report.stderr[-2000:]
@@ -331,6 +332,9 @@ def test_status_report_runs_on_a_broken_build_and_names_it_while_check_still_sto
     whole = _command(plant_build(tmp_path / "ok"), env, "status-report")
     assert whole.returncode == 0, whole.stderr[-2000:]
     assert "problems: database_down, login_not_configured, backup_never_ran\n" in whole.stdout
+    del env["TRAILDEN_ENCRYPTION_KEY"]
+    without = _command(plant_build(tmp_path / "ok-too"), env, "status-report")
+    assert "backup_never_ran, encryption_key_missing\n" in without.stdout
 
 
 def test_the_manifest_this_check_reads_is_vites_shape() -> None:
