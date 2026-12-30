@@ -63,34 +63,36 @@ def test_the_folders_and_the_kinds_of_a_night(card: Inventory) -> None:
     assert layout.several_files_of_a_kind == "some"
     assert layout.file_names_as_expected == "all"
     assert (layout.file_date_is_folder_date, layout.file_date_is_next_day) == ("some", "some")
-    assert layout.top_level == {"Identification.crc": 1, "Identification.json": 1, "JOURNAL.dat": 1,
-                                "SETTINGS/": 2, "STR.crc": 1, "STR.edf": 1}
+    assert layout.top_level == {"Identification.crc": 1, "Identification.json": 1, "JOURNAL.jnl": 1,
+                                "SETTINGS/": 2, "STR.edf": 1}
     assert (layout.other_top_level_files, layout.other_top_level_folders, layout.other_folders_in_datalog,
-            layout.files_in_datalog_itself, layout.files_deeper_than_a_night) == (0, 0, 0, 0, 0)
+            layout.files_in_datalog_itself, layout.files_deeper_than_a_night) == (2, 1, 0, 0, 0)
 
 
 def test_each_kind_of_edf_file_has_its_signals_units_and_rates(card: Inventory) -> None:
     assert [(row.kind, row.files, row.read) for row in card.edf] == [
-        ("STR", 1, 1), ("BRP", 7, 7), ("PLD", 7, 7), ("SA2", 7, 7), ("EVE", 5, 5), ("CSL", 5, 5)]
-    assert all(row.crc_beside == "all" and row.not_read == {} for row in card.edf)
+        ("STR", 1, 1), ("BRP", 7, 7), ("PLD", 7, 7), ("SA2", 7, 7), ("EVE", 7, 7), ("CSL", 7, 7)]
+    assert all(row.crc_beside == "none" and row.not_read == {} for row in card.edf)
     [layout] = kind(card, "BRP").layouts
-    assert (layout.files, layout.variant, layout.record_length) == (7, "EDF+C", "60 s")
+    assert (layout.files, layout.variant, layout.record_length) == (7, "other", "60 s")
     assert [(row.position, row.label, row.unit, row.rate, row.ranges) for row in layout.signals] == [
         (1, "Flow.40ms", "L/s", "25 Hz", "same"), (2, "Press.40ms", "cmH2O", "25 Hz", "same"),
         (3, "Crc16", "no unit", "1 a record", "same")]
     [summary] = kind(card, "STR").layouts
-    assert (summary.variant, summary.record_length) == ("EDF", "1 day")
-    assert ("MaskOn", "min", "10 a record") in [(row.label, row.unit, row.rate) for row in summary.signals]
+    assert (summary.variant, summary.record_length, len(summary.signals)) == ("other", "1 day", 78)
+    assert (2, "MaskOn", "<unit 4-8 chars>", "20 a record") in [
+        (row.position, row.label, row.unit, row.rate) for row in summary.signals]
     assert {row.rate for row in kind(card, "PLD").layouts[0].signals} == {"0.5 Hz", "1 a record"}
 
 
 def test_event_texts_and_the_oximeter(card: Inventory) -> None:
     events = kind(card, "EVE")
     assert [(row.text, row.with_a_length) for row in events.event_texts] == [
-        ("Hypopnea", "all"), ("Obstructive apnea", "all"), ("Recording starts", "none")]
+        ("Hypopnea", "all"), ("Obstructive apnea", "all"), ("Recording starts", "all")]
     assert events.other_event_texts == "1"
     assert kind(card, "SA2").oximeter_values_change == "some"  # one night of five
     assert kind(card, "SA2").same_start_as_a_flow_file == "all"
+    assert events.same_start_as_a_flow_file == "none"
     assert kind(card, "STR").oximeter_values_change == "-"  # never said of the summary
 
 
@@ -163,6 +165,14 @@ def test_what_is_not_known_is_counted_as_such(tmp_path: Path) -> None:
     assert kind(inventory, "BRP").crc_beside == "none"
 
 
+def test_checksums_beside_the_files_are_said(tmp_path: Path) -> None:
+    stem = "DATALOG/20310715/20310715_2231"
+    inventory = tree(tmp_path / "t", {f"{stem}00_BRP.edf": flow_file(START, 1), f"{stem}00_BRP.crc": b"ab",
+                                      f"{stem}00_EVE.edf": events_file(START, []), f"{stem}00_EVE.crc": b"ab",
+                                      f"{stem}01_EVE.edf": events_file(START, [])})
+    assert (kind(inventory, "BRP").crc_beside, kind(inventory, "EVE").crc_beside) == ("all", "some")
+
+
 def test_an_empty_night_folder_counts_as_a_night_without_files(tmp_path: Path) -> None:
     (tmp_path / "t" / "DATALOG" / "20310720").mkdir(parents=True)
     inventory = tree(tmp_path / "t", {"DATALOG/20310715/20310715_223100_EVE.edf": events_file(START, [])})
@@ -230,7 +240,7 @@ def test_a_file_over_the_size_cap_is_not_read(tmp_path: Path, monkeypatch: pytes
 
 
 def test_a_year_of_small_files_goes_through_the_unpacking_and_the_report(tmp_path: Path) -> None:
-    """365 nights, some 5,000 files: within the default limits, and quick."""
+    """365 nights of five files: within the default limits, and quick."""
     one = build_card(nights=1, minutes=1).files
     night = {name.rpartition("_")[2]: data for name, data in one.items() if name.startswith("DATALOG/")}
     days = [datetime.fromordinal(START.toordinal() + n) for n in range(365)]
@@ -240,7 +250,7 @@ def test_a_year_of_small_files_goes_through_the_unpacking_and_the_report(tmp_pat
     started = time.monotonic()
     inventory = inventory_archive(tmp_path / "card.zip", tmp_path / "unpacked")
     assert time.monotonic() - started < 60
-    assert inventory.archive.files == 365 * 10
+    assert inventory.archive.files == 365 * 5
     assert inventory.card is not None
     assert (inventory.card.night_folders, inventory.card.span) == (365, "up to a year")
     assert kind(inventory, "BRP").read == 365

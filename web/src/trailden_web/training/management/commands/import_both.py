@@ -151,6 +151,21 @@ def after_the_jobs(athlete_id: int, failed_before: int | None) -> str:
     return "\n".join(lines)
 
 
+def athlete_of(command: str, athlete_id: int | None, *, required: bool) -> Athlete | None:
+    """The athlete an import is for: the one named, else the only one. Refused with a fixed word."""
+    if athlete_id is not None:
+        found = Athlete.objects.filter(pk=athlete_id).first()
+        if found is None:
+            raise CommandError(f"{command}: refused: no_such_athlete")
+        return found
+    athletes = list(Athlete.objects.order_by("pk")[:2])
+    if len(athletes) > 1:
+        raise CommandError(f"{command}: refused: athlete_ambiguous (give --athlete-id)")
+    if not athletes and required:
+        raise CommandError(f"{command}: refused: no_athlete")
+    return athletes[0] if athletes else None
+
+
 class Command(BaseCommand):
     help = ("Both exports together (Strava's and Garmin's, each unpacked by 'trailden-engine unpack'). "
             "--dry-run: each export's own dry run, then the merge; writes nothing. "
@@ -202,11 +217,11 @@ class Command(BaseCommand):
             found = layout.kind_of(folder)
             if found is not wanted:
                 raise CommandError(f"{NAME}: refused: {layout.refusal(number, found)}")
-        athlete = self._athlete(options["athlete_id"], required=bool(options["real"]))
+        athlete = athlete_of(NAME, options["athlete_id"], required=bool(options["real"]))
         strava_analysis = strava.analyse(folders[0][0])
         garmin_analysis = garmin.analyse(folders[1][0])
         if options["real"]:
-            assert athlete is not None  # _athlete refuses none for the real mode
+            assert athlete is not None  # athlete_of refuses none for the real mode
             self._import(athlete, strava_analysis, garmin_analysis, strava_number, garmin_number,
                          options["wait_minutes"])
             return
@@ -267,17 +282,3 @@ class Command(BaseCommand):
                 self.stdout.flush()
                 next_line = now + PROGRESS_S
             time.sleep(POLL_S)
-
-    @staticmethod
-    def _athlete(athlete_id: int | None, *, required: bool) -> Athlete | None:
-        if athlete_id is not None:
-            found = Athlete.objects.filter(pk=athlete_id).first()
-            if found is None:
-                raise CommandError(f"{NAME}: refused: no_such_athlete")
-            return found
-        athletes = list(Athlete.objects.order_by("pk")[:2])
-        if len(athletes) > 1:
-            raise CommandError(f"{NAME}: refused: athlete_ambiguous (give --athlete-id)")
-        if not athletes and required:
-            raise CommandError(f"{NAME}: refused: no_athlete")
-        return athletes[0] if athletes else None

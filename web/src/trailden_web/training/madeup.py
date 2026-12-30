@@ -57,6 +57,9 @@ long "Other" workout. They are on Fridays without a swim, away from the trip: th
 on, which the command marks "Not training"; the second from 90 % on, which he has not marked yet. A span of a
 few weeks can have one or none.
 
+**His nights with a breathing machine** (``plan_nights``): the ones ``testing.cards`` plans for a year with an
+AirSense, from a generator of their own. The command writes them as a card and imports that.
+
 **His resting heart rate** (batch 5): the watch writes one into every file it makes (the same files that
 carry an offset), from a generator of its own: about 56 at the start, down to 50 by the end of the hard block,
 a beat or two off on any day, and now and then a bad night's ten too high. He types none in, so the load
@@ -77,6 +80,8 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from trailden_engine.geo import EARTH_RADIUS_M
+from trailden_engine.testing import cards
+from trailden_engine.testing.cards import MadeNight
 from trailden_engine.testing.synth import (
     LOOP,
     OUT_AND_BACK,
@@ -595,6 +600,11 @@ def plan_weights(seed: int, start: date, days: int) -> list[PlannedWeight]:
             out.append(PlannedWeight(day, (morning + timedelta(hours=14)).astimezone(UTC),
                                      round(value + 0.9, 2)))
     return out
+
+
+def plan_nights(seed: int, start: date, days: int) -> list[MadeNight]:
+    """His nights with the machine over the span: the evenings of its days, the last one's too."""
+    return cards.plan_nights(seed, start, days)
 
 
 # --- years for the page "Progress" --------------------------------------------------------------------------

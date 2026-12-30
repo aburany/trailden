@@ -15,6 +15,7 @@ A child row's athlete is always its parent's: besides Django's foreign key, the 
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
 from django.db import models
@@ -25,6 +26,7 @@ from django.utils import timezone
 from trailden_engine.days import MAX_OFFSET_MIN, MIN_OFFSET_MIN, OFFSET_STEP_MIN
 from trailden_engine.load.codes import Method
 from trailden_engine.readers.fit import RESTING_HR_MAX, RESTING_HR_MIN
+from trailden_engine.readers.resmed import MAX_USE_S
 from trailden_web.core.models import Athlete
 from trailden_web.training.codes import (
     CONFIDENCES,
@@ -1099,6 +1101,55 @@ class ScaleWeight(models.Model):
 
     def __str__(self) -> str:
         return f"ScaleWeight {self.pk}"
+
+
+class MachineNight(models.Model):
+    """One night with his ResMed machine, read from a copy of its card (``importers.card``; what is read, and
+    which day a night belongs to: ``trailden_engine.readers.resmed``). One row a night; ``nights`` reads them.
+
+    Not sealed: that is for what Withings sends. It is therapy data all the same: no time and no value of it
+    in a log, an error or a report."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    day = models.DateField()  # the day he woke up: the morning the machine's day of noon to noon ends on
+    began_at = models.DateTimeField()  # the first time the mask was on
+    use_s = models.PositiveIntegerField()  # how long it was on, all together
+    counted = models.PositiveSmallIntegerField()  # the apneas and hypopneas (no arousals)
+    # Everything of the night on the card could be read. If not, there may have been more events than these.
+    whole = models.BooleanField()
+    # The machine's own numbers for the day. None: not on the card.
+    machine_use_min = models.PositiveSmallIntegerField(null=True, blank=True)
+    machine_per_hour = models.FloatField(null=True, blank=True)
+    leak_median = models.FloatField(null=True, blank=True)  # litres a minute
+    leak_95 = models.FloatField(null=True, blank=True)
+    # In whole seconds that really passed after ``began_at``: [[start, length], ...], by start.
+    uses = models.JSONField()
+    # {kind: [[the time the machine wrote, length], ...]}, ``EventKind``'s words; a kind that didn't happen is
+    # left out.
+    events = models.JSONField()
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "day"], name="training_night_one_a_day"),
+            models.CheckConstraint(condition=Q(use_s__gte=1) & Q(use_s__lte=MAX_USE_S),
+                                   name="training_night_length_possible"),
+        ]
+
+    def __str__(self) -> str:
+        return f"MachineNight {self.pk}"  # never its day
+
+    @property
+    def ended_at(self) -> datetime:
+        """When the mask came off for the last time."""
+        return self.began_at + timedelta(seconds=max(start + length for start, length in self.uses))
+
+    @property
+    def per_hour(self) -> float | None:
+        """Apneas and hypopneas in an hour of use, as we count them. None: the night isn't whole."""
+        return self.counted * 3600 / self.use_s if self.whole else None
 
 
 class WithingsLink(models.Model):

@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 from ops_helpers import OPS, ROOT, Sandbox, hold_lock_file, stop_holder, write_script
 
-from trailden_engine.testing import archives
+from trailden_engine.testing import archives, cards
 
 # Step 1 (trailden-engine): run it. Step 2 (trailden-web): record it, say whether the folder is there, print a
 # made-up report. "web-fails" in $FAKE_STATE makes step 2 fail.
@@ -38,7 +38,9 @@ if [[ $1 == */trailden-web ]]; then
         [[ $word == */unpacked/* && -d $word ]] && echo "there: ${word##*/}" >>"$FAKE_STATE/web-folders"
     done
     name=${2#import_}
-    if [[ " $* " == *" --import-for-real "* ]]; then
+    if [[ $name == card && " $* " == *" --import-for-real "* ]]; then
+        echo "TRAILDEN CARD IMPORT, REAL: made up for the test"
+    elif [[ " $* " == *" --import-for-real "* ]]; then
         echo "TRAILDEN BOTH IMPORTS, REAL: made up for the test"
     else
         echo "TRAILDEN ${name^^} IMPORT, DRY RUN: made up for the test"
@@ -99,6 +101,11 @@ class Box:
     def garmin(self, name: str = "a_garmin_zorbald.quixley@mailzz.example.zip") -> Path:
         path = self.inbox / name
         archives.build_garmin_export(path)
+        return path
+
+    def card(self, name: str = "m_card_zorbald.quixley.zip") -> Path:
+        path = self.inbox / name
+        cards.build_card_archive(path, nights=1)
         return path
 
     def stamps(self) -> list[Path]:
@@ -824,6 +831,160 @@ def test_a_stop_during_the_real_import_says_it_goes_on_and_where_its_check_is(re
     assert "THE IMPORT GOES ON without this terminal (the unit trailden-import-both)" in out
     assert f"rm -r {first} {second}" in out
     assert "Its check, when it has ended: ops/manage.sh merge_audit" in out
+
+
+# ------------------------------------------------------------------ the nights of a ResMed card
+
+
+CARD = ["card", "3", "--import-for-real"]
+
+
+def test_the_dry_run_of_a_card(real_box: Box) -> None:
+    box = real_box
+    card = box.card()  # 3
+    result = box.run("card", "3", "--dry-run", "--athlete-id", "3")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr == ""
+    unpack_call, web_call = box.calls()
+    # The same sandbox as every other archive's (the first test holds it equal to the inventory's).
+    assert "--unit=trailden-import" in unpack_call.split()
+    assert f"--property=ReadWritePaths={box.unpacked}" in unpack_call.split()
+    assert unpack_call.endswith(" --number 3")
+    assert re.search(r"--unit=trailden-import-card .* import_card \S+ --dry-run --number 3 --athlete-id 3$",
+                     web_call), web_call
+    assert (box.sandbox.fake / "web").read_text() == "folder there\n"
+    assert "Step 2 of 2: reading it as the app user (--dry-run)" in result.stdout
+    assert "everything from TRAILDEN CARD IMPORT on" in result.stdout
+    assert manifest(box) == []
+    assert box.stamps() == []
+    for marker in [*MARKERS, f"{box.inbox}/"]:
+        assert marker not in unpack_call + web_call + result.stdout, marker
+    assert (box.sandbox.fake / "stdin").read_bytes() == os.fsencode(card)
+
+
+def test_the_real_import_of_a_card_backs_up_first_and_names_this_runs_dump(real_box: Box) -> None:
+    box = real_box
+    box.card()
+    assert box.run(*REAL).returncode == 0  # both exports went in before: their dump is the oldest one kept
+    [first] = [line.split()[0] for line in manifest(box)]
+    before = len(box.sandbox.calls())
+    time.sleep(1.1)  # the dump's name is its second
+    result = box.run(*CARD)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [call for call in box.sandbox.calls()[before:] if not call.startswith("systemctl")]
+    assert [call.split()[0] for call in calls] == ["systemd-run", "pg_dump", "pg_restore", "systemd-run"]
+    assert re.search(r"--unit=trailden-import-card .* import_card \S+ --import-for-real --number 3$",
+                     calls[-1])
+    out = result.stdout
+    steps = [line[:12] for line in out.splitlines() if line.startswith("Step ")]
+    assert steps == ["Step 1 of 3:", "Step 2 of 3:", "Step 3 of 3:"]
+    assert "storing the nights" in out
+    assert "TRAILDEN CARD IMPORT, REAL" in out
+    # The way back is this run's dump, never the one from before the exports: that would undo them too.
+    assert way_back(out) != first
+    assert way_back(out) == [line.split()[0] for line in manifest(box)][-1]
+    assert first not in out
+    assert box.stamps() == []
+
+
+def test_a_card_import_that_fails_says_nothing_was_imported(real_box: Box) -> None:
+    box = real_box
+    box.card()
+    box.sandbox.switch("web-fails")
+    result = box.run(*CARD)
+    assert result.returncode == 1
+    assert re.search(r"^import, step 3 \(#3\): +FAILED: exit 1\.", result.stdout, re.MULTILINE)
+    assert "Nothing was imported: the nights go in all together or not at all. To run it again: " \
+           "ops/import.sh card 3 --import-for-real\n" in result.stdout
+    assert "what was stored stays" not in result.stdout
+    box.sandbox.switch("dump-fails")
+    calls = len(box.calls())
+    result = box.run(*CARD)
+    assert result.returncode == 1
+    assert "no backup, no import. Nothing was imported." in result.stdout
+    assert len(box.calls()) == calls + 1  # the unpacking only
+    assert box.stamps() == []
+
+
+@pytest.mark.parametrize(("args", "said"), [
+    (["card", "1", "--dry-run"], "archive #1: this looks like a Garmin export"),
+    (["card", "2", "--import-for-real"], "archive #2: this looks like a Strava export"),
+    (["card", "4", "--dry-run"], "archive #4: this doesn't look like the card of a ResMed machine"),
+    (["strava", "3", "--dry-run"], "archive #3: this looks like the card of a ResMed machine"),
+    (["both", "--strava", "3", "--garmin", "1", "--import-for-real"],
+     "archive #3: this looks like the card of a ResMed machine"),
+])
+def test_a_card_and_an_export_are_never_taken_for_each_other(real_box: Box, args: list[str],
+                                                             said: str) -> None:
+    box = real_box
+    box.card()
+    archives.FINE["headerless_csv"](box.inbox / "x_other_Zorbald.zip")  # 4
+    result = box.run(*args)
+    assert result.returncode == 4, result.stdout
+    assert f"import: {said}. Nothing was read." in result.stdout
+    assert len(box.calls()) == 1
+    assert manifest(box) == []
+    assert box.stamps() == []
+
+
+@pytest.mark.parametrize("flags", [
+    ["card", "--dry-run"], ["card", "3", "--dry-run", "--import-for-real"], ["card", "3", "--dry-run", "x"],
+    ["card", "3", "--dry-run", "--compare", "2"], [*CARD, "--wait-minutes", "10"],
+    ["card", "3", "--dry-run", "--strava", "2"], ["card", "3", "--real-import-before-the-merge"],
+])
+def test_a_cards_usage_errors_change_nothing(real_box: Box, flags: list[str]) -> None:
+    real_box.card()
+    result = real_box.run(*flags)
+    assert result.returncode == 2, result.stdout
+    assert "Usage:" in result.stdout
+    assert not real_box.sandbox.calls()
+    assert not real_box.unpacked.exists()
+
+
+def test_a_card_needs_a_mode_and_waits_for_no_other_import(real_box: Box) -> None:
+    box = real_box
+    box.card()
+    result = box.run("card", "3")
+    assert result.returncode == 2
+    assert "ops/import.sh card 3 --dry-run" in result.stdout
+    assert "ops/import.sh card 3 --import-for-real" in result.stdout
+    for unit, said in (("both", "an import of both exports is still running"),
+                       ("card", "an import of a card is still running")):
+        box.sandbox.switch(f"active-trailden-import-{unit}.service")
+        for args in (CARD, ["strava", "2", "--dry-run"]):
+            result = box.run(*args)
+            assert result.returncode == 75, args
+            assert said in result.stdout
+        box.sandbox.switch(f"active-trailden-import-{unit}.service", False)
+    assert not box.calls()
+
+
+@pytest.mark.parametrize("mode", ["--dry-run", "--import-for-real"])
+def test_a_hang_up_while_a_card_is_read_leaves_its_folder_and_says_so(real_box: Box, mode: str) -> None:
+    box = real_box
+    box.card()
+    write_script(box.sandbox.bin / "systemd-run", SLOW_WEB)
+    process = subprocess.Popen([str(OPS / "import.sh"), "card", "3", mode],  # noqa: S603
+                               env=box.sandbox.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not (box.sandbox.fake / "web-started").exists():
+            assert time.monotonic() < deadline, "the last step never started"
+            assert process.poll() is None, process.communicate()
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGINT)
+        out, _ = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert process.returncode == 130
+    [stamp] = box.stamps()
+    assert f"rm -r {stamp}\n" in out
+    assert "merge_audit" not in out
+    if mode == "--import-for-real":
+        assert "THE IMPORT GOES ON without this terminal (the unit trailden-import-card)" in out
+        assert "ops/import.sh card 3 --dry-run (after a whole import no night is new)" in out
 
 
 @pytest.mark.parametrize("names", [("1", "1"), ("a_garmin_zorbald.quixley@mailzz.example.zip", "1")])

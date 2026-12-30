@@ -1048,6 +1048,7 @@ code to check) (named in the plan).
 | `RecordsRecomputeMark` | one per athlete: its records must be worked out again (our choice, as `FitnessRecomputeMark`) |
 | `HomeCard` | a card he has on Home: one row per athlete and key (`codes.HOME_CARD_KEYS`, held by a check constraint: a new key needs a migration), in the order of their ids. Goes with the athlete in the database itself, so the release before migration 0020 can still delete him |
 | `HomeSnooze` | when he last said something about a card (shown, hidden, "Not now"): one row per athlete and key. The same |
+| `MachineNight` | one night with his ResMed machine, one row per athlete and day: use, events, the machine's own numbers. On no page yet. See "Nights with the ResMed machine" |
 
 The database checks what it can (our choice): one raw file per sha256 per athlete; one load and one curves
 row per activity; a failed raw file has a known code, and only a failed one has a code; a sha256 is 64
@@ -2504,12 +2505,43 @@ shares and fixed words: safe to paste. It writes nothing. For him: `ops/README.m
 knowing the new columns. Only the pool swims read since
 have streams files with five columns, which it refuses to read; its own `recompute --all` writes them anew.
 
+### Nights with the ResMed machine
+
+`trailden-web import_card FOLDER (--dry-run | --import-for-real) [--number N] [--athlete-id N]` reads an unpacked card (on the
+NAS: `ops/import.sh card N ...`, `ops/README.md`, "The nights of the ResMed card"). The engine reads the card
+(`engine/README.md`, "The nights of a card"); `importers/card.py` makes the report, `nights.py` stores the nights and reads them.
+**No page and no answer of the API holds them yet.** A page that does must move `MachineNight` in `changes_read` to `seen`.
+
+**A row** (`MachineNight`): the day he woke up; when the mask went on first (UTC); how long it was on (seconds); how many apneas
+and hypopneas; whether the night is whole; the machine's own minutes of use, events per hour and leak (median and 95 %, in
+litres a minute), each empty when it isn't on the card; and two JSON columns, in seconds that really passed since the start: the uses
+(`[[start, length], ...]`) and the events by kind (`{"hypopnea": [[at, length], ...]}`). `per_hour` is worked out, and None for a
+night that isn't whole. One table and no table of events: nobody asks for an event without its night, and a year of nights is
+340 rows and about 0.4 MB.
+
+- `nights.between(athlete, first, last)`: a span in one query, without the events (a year: 5 ms).
+- `nights.night_of(athlete, day)`: one night, whole, in one query.
+
+**A card only adds** (`nights.decide`). A stored night is replaced when the card knows at least as much of it in every way and
+more in one: use, each kind of event, being whole, the machine's numbers. The same: not a byte is written. Less, or more of one thing and
+less of another: it stays, and is counted. A night that isn't on the card stays. A card is stored in one transaction, under the athlete's
+lock. The times are worked out once, in the home zone of that day: changing the home zone later doesn't move stored nights.
+
+**The report** (`importers/card.py`) holds counts of nights and files and fixed words. A test gives it two very different lives with
+the machine and holds that both reports are the same.
+
+**Not encrypted**, unlike what Withings sends: that is a promise about their data. It is therapy data all the same: no day,
+time or value of it in a log line, an error or a report (`test_training_card_import.py`).
+
+**Back to the release before:** migration 0023 adds one table and changes no other, so v0.7.1 runs on it. Migrating back drops the
+nights; the next import of the card brings those back that it still holds.
+
 ### The made-up athlete
 
 `trailden-web made_up_athlete` creates one made-up athlete (`made-up-athlete@example.invalid`), types in
 its thresholds (not suggestions), builds a year of workouts with the engine's `testing/synth.py` and stores
 them through the real store path, then runs the real jobs (a worker that stops when the queue is empty). Home shows
-two cards, running and the weight.
+two cards, running and the weight. It has nights with a breathing machine too, written as a card and imported.
 Deterministic from `--seed` (default 1); `--start` (default 2025-12-01, a Monday) and `--days` (default 365).
 The weekly pattern: Monday rest; intervals on Tuesday (FIT); an indoor ride with power on Wednesday (FIT, no
 GPS); hills (GPX) or an easy run (FIT) on Thursday; a pool swim (FIT) every other Friday; a long ride with

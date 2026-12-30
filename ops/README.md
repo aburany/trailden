@@ -18,7 +18,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `set-config.sh access` | Asks for your Cloudflare team name, the Access application's AUD tag and your email (not secret, so they show as you type; nothing is printed back), checks them with the app's own rules, saves them in `app.env` and restarts the web app. |
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin, or a ZIP of the ResMed card) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
-| `import.sh` | Imports your export ZIPs (Strava's and Garmin's). `strava N --dry-run`, `garmin N --dry-run` and `both --strava N --garmin M --dry-run` are **dry runs**: they write nothing and print counts and fixed codes only (safe to paste). `both --strava N --garmin M --import-for-real` is **the real import of both exports together** (a backup of the database first, then the import, a wait for the worker and the merge's check). One export alone is never imported for real. Without an argument it lists the inbox. See "Importing an export". |
+| `import.sh` | Imports your export ZIPs (Strava's and Garmin's). `strava N --dry-run`, `garmin N --dry-run` and `both --strava N --garmin M --dry-run` are **dry runs**: they write nothing and print counts and fixed codes only (safe to paste). `both --strava N --garmin M --import-for-real` is **the real import of both exports together** (a backup of the database first, then the import, a wait for the worker and the merge's check). One export alone is never imported for real. `card N --dry-run` and `card N --import-for-real` do the same for the ZIP of the ResMed card. Without an argument it lists the inbox. See "Importing an export" and "The nights of the ResMed card". |
 | `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"), `ops/manage.sh progress_check` checks the page Progress on your data (see "Checking the progress answers"). No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
 | `keys/cloudflare-main.gpg` | The key that signs Cloudflare's package repository. The NAS copies it from here and never downloads it (see "The signing key" below). |
@@ -890,10 +890,58 @@ ops/inventory.sh 1           # with that number
 ```
 
 **Paste the report**, from `TRAILDEN INVENTORY` to the end, and not the list. Then delete the unpacked files (the script prints the
-`rm -r` line) and keep `card.zip` in the inbox: the importer will want it.
+`rm -r` line) and keep `card.zip` in the inbox: the import takes it.
 
 If a step fails, paste the lines it printed; they hold no values either. The limits are the exports' (step 4 above) and far
 above what a card holds.
+
+## The nights of the ResMed card
+
+This reads the nights into the app: when the mask was on, each event with its time, and the machine's own numbers for hours,
+events per hour and leak. Nothing else on the card is kept: no flow, no pressure, no setting, no serial number. **No page
+shows them yet**; the page comes in a later release.
+
+In the container, as root, from `/opt/training/app`, with `card.zip` in the inbox (steps 1 to 6 above):
+
+```
+ops/import.sh                               # the list: find the number of card.zip
+ops/import.sh card 3 --dry-run              # with that number: writes nothing
+ops/import.sh card 3 --import-for-real      # only after the dry run was looked at
+```
+
+**The first time, stop after the dry run and paste the report** (from `TRAILDEN CARD IMPORT` on). How the machine writes its
+files is known from other people's programs, not from ResMed, so the dry run checks it on your card. It has three parts:
+
+- **the card**: night folders, nights read, and what was left out, by a fixed code.
+- **the nights in the app**: how many are new, would be replaced, or stay.
+- **what we take for granted about the card**: on how many nights our hours equal the machine's, our events per hour equal
+  its number, and so on. Nearly every night should stand under "to a minute" or "to 0.1". Many under "further" mean we
+  read something wrong: don't import then.
+
+It holds counts of nights and files and fixed words. It never says how long you slept, how many events you had, an average, a
+date or a serial number. The sizes in the unpacking's lines are rounded up for the same reason.
+
+**The real import** makes a backup of the database first, then stores all nights together or, on any failure, none. The
+unpacked files are removed at the end.
+
+**How often.** Your card held about a year of nights when it was described. That is what one card showed, not a promise by
+ResMed. A copy every month or two is plenty. Copy the whole card each time, as above, and import it:
+
+- a night the app has already is not stored twice;
+- a night is replaced only when the new copy knows more of it (a night that was cut off, for example);
+- an older copy takes nothing away, and nights that are no longer on the card stay in the app.
+
+**Which day.** A night belongs to the day you woke up. The machine counts from noon to noon, so a nap in the afternoon
+goes with the night after it.
+
+**The clock.** The machine's clock is read in your home time zone. If you use it abroad on another clock, the times of
+those nights are off by the difference; the hours of use are not.
+
+**To go back:** the end of the script names the dump it made. `ops/restore.sh` with that name puts back the whole database as it
+was, so everything since then is lost. For these nights alone that is rarely worth it: ask first.
+
+If it says "an import of a card is still running": a run whose terminal was closed goes on by itself. Wait for it. The
+status is `systemctl is-active trailden-import-card`.
 
 ## Importing an export
 
@@ -983,10 +1031,11 @@ the other, each into a folder of its own):
    input, never on a command line. The limit flags (`--max-total-gb` ...) and `--memory-gb` are the inventory's.
    **Right after each unpacking, the kind is checked** (the inbox numbers are by file name and shift when a ZIP is
    added): `strava N` needs Strava's layout (`activities.csv`), `garmin N` Garmin's (an uploaded-files folder and
-   `summarizedActivities`), `--compare M` Strava's. A wrong one is refused with exit 4 and one of three sentences:
+   `summarizedActivities`), `--compare M` Strava's. A wrong one is refused with exit 4 and one fixed sentence:
    "archive #N: this looks like a Strava export", "... a Garmin export", "... neither a Garmin nor a Strava export"
    (nothing else: the check looks for fixed names, as the app user, and prints none it finds). What was unpacked is
-   removed, and nothing more is unpacked or read. The web command checks the same again before it reads.
+   removed, and nothing more is unpacked or read. The web command checks the same again before it reads. (A ZIP of the
+   ResMed card: "this looks like the card of a ResMed machine".)
 2. `trailden-web import_strava <the unpacked folder> --dry-run --number N` (or `import_garmin`, with `--compare <the
    second folder> --compare-number M`) through `ops/manage.sh`: as the app user, with the app's settings and the
    database. Its command line holds only the folders' time stamps. It reads the unpacked files and the database and

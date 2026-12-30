@@ -66,6 +66,8 @@ readonly MIGRATE_UNIT=trailden-migrate
 # The unit ops/manage.sh gives "import_both" (the dry run of both exports, and their real import): a fixed name, so a
 # second one can't be started while one still runs (a real import whose terminal was closed goes on as this unit).
 readonly IMPORT_BOTH_UNIT=trailden-import-both
+# The same for "import_card" (the nights of a ResMed card).
+readonly IMPORT_CARD_UNIT=trailden-import-card
 
 # --- the Cloudflare tunnel ------------------------------------------------------------------------------
 readonly TUNNEL_UNIT=trailden-tunnel.service

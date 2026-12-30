@@ -300,7 +300,7 @@ trailden-engine unpack (ARCHIVE | --archive-from-stdin) --into FOLDER [--number 
 Only the unpacking above, with the same rules, limits, flags and stop handling as `inventory` (SIGTERM and SIGHUP end
 it like Ctrl-C, so a half-made `.partial-*` folder is removed), and nothing else: it prints one JSON object of counts
 (`files`, `folders`, `nested_archives`, `nested_unreadable`, `names_not_utf8`, `archive_mb`, `unpacked_mb`) or a
-refusal in fixed words, exit 0 or 2. `ops/import.sh` runs it in the inventory's sandbox; the importer reads the
+refusal in fixed words, exit 0 or 2. The sizes of a ResMed card are rounded up to 1, 10, 100... MB there too. `ops/import.sh` runs it in the inventory's sandbox; the importer reads the
 folder afterwards, as the app user (`web/README.md`, "The Strava importer").
 
 ### White space before the declaration: the tolerant TCX reader (importer part 2)
@@ -568,7 +568,35 @@ its counts and sizes allocate nothing and loop over nothing. A file cut off in i
 record, and `length` says so. Caps: 64 MiB a file, 512 signals, 4 MiB and 200,000 notes; notes and oximeter are each read
 in one pass, however many such signals a header claims. None of its objects shows its content in its `repr`. It does not
 check the `.crc` files: which checksum they hold is not known yet. `testing/cards.py` writes made-up EDF files and
-cards, and one file for each way an EDF file can be wrong (`ODD_FILES`).
+cards in the layout his card has (session 2.9's report), one file for each way an EDF file can be wrong (`ODD_FILES`), and
+a year of nights (`plan_nights`).
+
+**The nights of a card** (`readers/resmed.py`). `read_card(folder, home)` gives a night for each folder in `DATALOG`, and
+counts by a fixed code whatever it leaves out. It opens `BRP`, `PLD`, `SA2` and `EVE` files and `STR.edf`, and nothing else on
+the card: not the settings, not the serial number. Of `STR.edf` it looks at eleven signals by name.
+
+- *Which day:* the day he woke up. The machine's day goes from noon to noon and its folder has the evening's date, so a night
+  belongs to **the folder's date plus one**, whatever is in it: a start after midnight, two uses with a long gap, a nap.
+  A nap before noon of the next day is in the evening's folder too, so it counts to that night. A lone nap in the
+  afternoon, with no night after it, counts to the next morning.
+- *How long the mask was on:* the whole records of a recording, from the file's real size, times the length of a
+  record. That length is checked against the signals' names (`Flow.40ms`), so a header can't make a night longer. The flow
+  file (`BRP`) says it; when it is odd or cut off, the pressure file or the oximeter's beside it does. All cut off: the
+  longest counts, and the night is not *whole*.
+- *Events:* the notes of the `EVE` files, the kinds on our list. Events per hour are apneas and hypopneas; arousals are
+  not in it. A text we don't know, a length over an hour or a cut-off file: the night is not whole.
+- *Times:* the clock of the machine is read as the home zone's clock. Lengths come from the records, never from two
+  clock times, so a clock change adds and takes nothing. In the autumn hour that comes twice a start is the first one,
+  unless the recording before it was still going on then. In the spring hour that doesn't exist, the clock wasn't
+  changed yet.
+- *The machine's numbers* for the day: `Duration`, `AHI` and its parts, `Leak.50` and `Leak.95` (in litres a minute). A number
+  that isn't possible, or in a unit we don't know, is left out.
+
+What we took from other programs' descriptions and can't know yet is not trusted: `readers/resmed_checks.py` compares, night
+by night, what we worked out with what the machine says of itself, and gives only how many nights fit. It also finds out
+whether an event's time is its start or its end: two events can't overlap, so it counts which reading makes them.
+Bounds: 5,000 nights, 1,000 files and 5,000 events a night, 26 hours a recording. `CardNight` and its parts don't show their
+content in their `repr`.
 
 **What still passes** (said plainly; review 1-4, A2). The lists cannot know every name, so a value spelled only with list
 words can still be shown:
@@ -605,6 +633,7 @@ Strava's and Garmin's own files have real headers and fixed keys, so the likelie
 | a CSV of 105 MB with 3.2 million rows | 30 MB | 1.5 s |
 | a CSV of 105 MB made of 100 lines of 524,000 cells | 42 MB | 0.7 s |
 | a ResMed card of 2,000 nights, 20,000 small files | 33 MB | 2.7 s |
+| the nights of a ResMed card, a year (340 nights, full-size files) | under 30 MB | under 1 s |
 | the worst EDF files of up to 62 MB (one sample a record; 512 oximeter signals; notes without end) | 90 MB | 0.6 s |
 | a JSON of 63 MB of records (8 keys each) | 0.36 GB | 2 s |
 | a JSON of 63 MB of empty `{}` or `[]` | 1.7 GB | 3-4 s |

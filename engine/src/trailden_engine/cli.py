@@ -29,8 +29,10 @@ from typing import Any, NoReturn
 from trailden_engine.archive import DEFAULT_LIMITS, ArchiveError, ArchiveErrorCode, ArchiveLimits, unpack
 from trailden_engine.errors import EngineError
 from trailden_engine.inventory import inventory_archive, report_paths
+from trailden_engine.inventory.cardscan import rounded_mb
 from trailden_engine.loading import load_path
 from trailden_engine.pipeline import read_activity
+from trailden_engine.readers.resmed import holds_a_card
 from trailden_engine.structure import describe
 from trailden_engine.version import ENGINE_VERSION
 
@@ -233,11 +235,14 @@ def _run_unpack(args: argparse.Namespace, limits: ArchiveLimits, kept: list[bool
         if args.debug:
             traceback.print_exception(exc, file=sys.stderr)
         return 2
-    print(json.dumps({"archive": args.number, "unpacked": True, "archive_mb": _whole_mb(size),
+    # The exact size of a ResMed card, with its number of nights, would tell the hours of use a night.
+    card = holds_a_card(args.into)
+    mb = rounded_mb if card else _whole_mb
+    print(json.dumps({"archive": args.number, "unpacked": True, "archive_mb": mb(size),
                       "files": result.files, "folders": result.folders,
                       "nested_archives": result.nested_archives,
                       "nested_unreadable": result.nested_unreadable, "names_not_utf8": result.names_not_utf8,
-                      "unpacked_mb": _whole_mb(result.bytes_written),
+                      "unpacked_mb": mb(result.bytes_written), **({"sizes_rounded_up": True} if card else {}),
                       "engine_version": ENGINE_VERSION, **_left_behind(args.into, before)}, indent=2))
     return 0
 

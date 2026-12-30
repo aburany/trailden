@@ -4,9 +4,10 @@ It creates the athlete (a fixed made-up email under ``example.invalid``), types 
 workouts with ``trailden_engine.testing.synth`` and stores them through the real store path, stores the
 workouts entered by hand (no file: ``madeup.plan_entered``) through the real path of a source's list
 (``entered.create``), writes its weights (``madeup.plan_weights``: as a scale would have sent them, a few
-typed in; no connection to Withings), then runs the real jobs (a worker that stops when the queue is empty)
-and marks one of its two motorboat trips "Not training" (``madeup.plan_boats``). Home shows two cards, running
-and the weight (``HOME_CARDS``). Every value is made up.
+typed in; no connection to Withings) and its nights with a breathing machine (``madeup.plan_nights``: written
+as the machine's card and imported as his is), then runs the real jobs (a worker that stops when the queue is
+empty) and marks one of its two motorboat trips "Not training" (``madeup.plan_boats``). Home shows two cards,
+running and the weight (``HOME_CARDS``). Every value is made up.
 
 It refuses:
 - unless the settings allow made-up data (only ``settings_dev`` does, ``TRAILDEN_MADE_UP_DATA_ALLOWED``), and
@@ -28,6 +29,7 @@ Prints counts only.
 from __future__ import annotations
 
 import os
+import tempfile
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -47,12 +49,15 @@ from trailden_web.training import (
     files,
     home_cards,
     locks,
+    nights,
     processing,
     sealing,
     store,
     thresholds,
 )
 from trailden_web.training.codes import HOME_CARD_WEIGHT, ConnectionKind, WeightSource
+from trailden_web.training.days import home_zone_of
+from trailden_web.training.importers import card
 from trailden_web.training.models import (
     Activity,
     BodyMeasurement,
@@ -112,6 +117,7 @@ class Command(BaseCommand):
         years = int(options["progress_years"])
         if not 0 <= years <= 12:
             raise CommandError("refused: --progress-years must be between 0 and 12")
+        from trailden_engine.testing import cards
         from trailden_web.training import madeup  # the synth code is loaded only here
 
         start: date = options["start"]
@@ -163,6 +169,11 @@ class Command(BaseCommand):
             ScaleWeight(athlete=athlete, source_id=number, measured_at=one.at, sealed=sealing.seal_weight(
                 with_, athlete.pk, number, Decimal(str(one.kilograms))))
             for number, one in enumerate(weights, start=1) if one.at is not None])
+        with tempfile.TemporaryDirectory() as card_folder:
+            made = cards.card_files(madeup.plan_nights(int(options["seed"]), start, days), sparse=True)
+            cards.write_tree(Path(card_folder), made)
+            read = card.analyse(Path(card_folder), home_zone_of(athlete))
+            came = nights.store(athlete, read.nights)
         # The real jobs, by a real worker that stops when the queue is empty.
         call_command("procrastinate", "worker", "--one-shot")
         marked = [boat.scenario.start for boat in boats if boat.variant == madeup.BOAT_MARKED]
@@ -175,4 +186,4 @@ class Command(BaseCommand):
         counts = " ".join(f"{key}={report[key]}" for key in ("received", "new", "duplicate", "processed",
                                                               "failed", "waiting"))
         self.stdout.write(f"made-up athlete {athlete.pk}: {counts} entered={len(by_hand)} "
-                          f"weights={len(weights)}")
+                          f"weights={len(weights)} nights={len(came.new)}")

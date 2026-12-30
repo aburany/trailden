@@ -42,7 +42,7 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   makes a report of what is in it without any personal value, to paste into the chat before the importers are written
   (`engine/README.md`, "Archives and the inventory"; `ops/README.md`, "Describing an export"). It also describes the SD
   card of a ResMed breathing machine, as one ZIP (`ops/README.md`, "Describing the ResMed card"): the first step of the
-  sleep import. There is no importer for it yet.
+  sleep import. The second, the import of the card's nights (`ops/import.sh card`), is built too; no page shows them yet.
 - Step 5a (engine only) is built: training load per sport on one scale (one hour at threshold = 100 points), the
   thresholds found from my own data with a history, and the cleaning and curves they need. Which method counts
   for the points of one sport is an open question, kept as an input (`engine/README.md`, "Load and thresholds").

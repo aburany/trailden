@@ -47,6 +47,7 @@ from trailden_web.training.models import (
     HomeSnooze,
     ImportBatch,
     LoadRecomputeMark,
+    MachineNight,
     MetricSnapshot,
     ProgressAnswers,
     ProgressDue,
@@ -61,6 +62,7 @@ from trailden_web.training.models import (
 
 NOT_SEEN = {
     MetricSnapshot: "the daily fitness rows: their job shows as pending, and its end asks again",
+    MachineNight: "on no page yet: the page that shows the nights must move it to ``seen``",
     LoadRecomputeMark: "says pending", FitnessRecomputeMark: "says pending",
     RecordsRecomputeMark: "says pending",
     GarminSync: "changes with every sync; the settings ask for it themselves",

@@ -380,7 +380,7 @@ def test_the_command_makes_the_athlete_and_a_second_run_changes_nothing(data_dir
     out = make("--days", str(DAYS))
     athlete = Athlete.objects.get(email=EMAIL)
     assert out == (f"made-up athlete {athlete.pk}: received=17 new=17 duplicate=0 processed=17 failed=0 "
-                   "waiting=0 entered=3 weights=13\n")
+                   "waiting=0 entered=3 weights=13 nights=19\n")
     # The files' 17, and the three workouts entered by hand (Mondays: two gym sessions, a walk).
     families = Counter(Activity.objects.of(athlete).values_list("family", flat=True))
     assert families == {"run": 8, "ride": 6, "swim": 2, "walk_hike": 2, "strength": 2}

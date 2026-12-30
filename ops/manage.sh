@@ -26,12 +26,13 @@ fi
 # fixed unit name: update.sh stops it by that name after a bootstrap that was cut off, and
 # "systemctl stop trailden-migrate" does the same by hand. "import_both" (both exports together: the dry run, and
 # the real import, which goes on when its terminal is closed) has a fixed name too, so a second one can't start
-# while one runs: systemd refuses a name that is in use. Every other command gets a name systemd makes up.
+# while one runs: systemd refuses a name that is in use; "import_card" likewise. Every other command gets a name systemd makes up.
 # The unit has no time limit and no memory limit of its own (systemd-run sets none unless asked): a command runs
 # as long as it needs, the real import of both and its wait for the worker included.
 unit=()
 if [[ $1 == migrate ]]; then unit=(--unit="$MIGRATE_UNIT"); fi
 if [[ $1 == import_both ]]; then unit=(--unit="$IMPORT_BOTH_UNIT"); fi
+if [[ $1 == import_card ]]; then unit=(--unit="$IMPORT_CARD_UNIT"); fi
 # systemd puts a value of the unit's environment, which holds the secrets, where its command line says $NAME: every $
 # typed here is doubled, which systemd reads as one plain $.
 dollar='$'
