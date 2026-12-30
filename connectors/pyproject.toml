@@ -3,7 +3,10 @@ name = "trailden-connectors"
 version = "0.1.2"
 description = "Talks to outside services (Garmin first). Plain Python, no web code."
 requires-python = ">=3.12"
-dependencies = ["trailden-engine"]
+dependencies = [
+    "trailden-engine",
+    "cryptography>=50.0.2",  # sealing.py; in the lock file through pyjwt before
+]
 
 [project.scripts]
 trailden-garmin-check = "trailden_connectors.garmin_check:main"

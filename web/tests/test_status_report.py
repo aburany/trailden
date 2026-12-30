@@ -44,7 +44,7 @@ def healthy(**changes: Any) -> Status:
                   update_check=Stamped(180, "ok"),
                   update_result=NEVER, last_backup=Stamped(300, "ok"), backups_kept=15,
                   last_restore_test=Stamped(2 * 24 * 60, "ok"),
-                  withings=WithingsReading(1, 12, "ok", {"new": 2, "changed": 0, "doubtful": 1}))
+                  withings=WithingsReading(1, 12, "ok"), encryption_key=True)
     return replace(base, **changes)
 
 
@@ -76,7 +76,7 @@ def test_a_healthy_report() -> None:
         "garmin_sync: off\n"
         "garmin_last_run: none\n"
         "withings: 12 min ago (ok)\n"
-        "withings_last_fetch: new 2, doubtful 1\n"
+        "encryption_key: there\n"
         "progress_answers: up to date\n"
         "problems: none\n"
     )
@@ -88,7 +88,7 @@ def test_the_report_keys_are_fixed() -> None:
         "status", "version", "release", "time_utc", "database", "migrations_unapplied",
         "worker_last_seen", "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel",
         "update_available", "last_update", "last_check_age", "last_backup", "backups_kept",
-        "last_restore_test", "garmin_sync", "garmin_last_run", "withings", "withings_last_fetch",
+        "last_restore_test", "garmin_sync", "garmin_last_run", "withings", "encryption_key",
         "progress_answers", "problems")
 
 
@@ -120,6 +120,8 @@ def test_the_report_keys_are_fixed() -> None:
     ({"withings": WithingsReading(1, 5, "network_error")}, ()),  # a first failure is none yet
     ({"withings": WithingsReading(1, 5, "network_error", failing=True)}, (Problem.WITHINGS_FAILING,)),
     ({"withings": None}, (Problem.WITHINGS_UNREADABLE,)),
+    ({"encryption_key": False}, (Problem.ENCRYPTION_KEY_MISSING,)),
+    ({"encryption_key": "a-key-that-came-here-by-mistake"}, (Problem.ENCRYPTION_KEY_MISSING,)),
     ({"progress": ProgressReading(23)}, ()),  # being worked out, or not for a day yet
     ({"progress": ProgressReading(25, failing=True)}, (Problem.PROGRESS_FAILING,)),
     ({"progress": None, "unreadable": frozenset({Check.PROGRESS})}, ()),  # the database's line says why
@@ -232,7 +234,11 @@ def test_the_page_rows_follow_the_report() -> None:
     assert rows["Tunnel (web address)"].value == "running"
     assert rows["Tunnel (web address)"].good is True
     assert rows["Weights from Withings"].value == "12 min ago (ok)"
-    assert len(rows) == 17  # the first 10, two of the backups, of the Garmin sync and of Withings, Progress
+    assert len(rows) == 16  # the first 10, two of the backups and of the Garmin sync, Withings, Progress
+    assert "Key for what Withings sends" not in rows  # only when it is missing
+    keyless = {row.label: row for row in page_rows(healthy(encryption_key=False), UTC)}
+    found = keyless["Key for what Withings sends"]
+    assert (found.value, found.word) == ("missing", "check")
     assert rows["Answers of the page Progress"].word == "ok"
     late = {row.label: row for row in page_rows(healthy(progress=ProgressReading(30, failing=True)), UTC)}
     found = late["Answers of the page Progress"]
@@ -248,19 +254,20 @@ def test_the_page_says_his_own_time_and_no_ok_for_what_nobody_could_read() -> No
     assert (rows["Database"].word, rows["Jobs failed"].word) == ("ok", "ok")
 
 
-@pytest.mark.parametrize(("reading", "word", "counts"), [
-    (WithingsReading(0), "off", "none"), (WithingsReading(1), "never", "none"), (None, "unknown", "unknown"),
-    (WithingsReading(1, 90, "token_rejected", {"new": 0}, True), "90 min ago (token_rejected)", "none"),
-    (WithingsReading(1, 5, "71.4 kg", {"new": 71.4, "71.4": 3}),  # type: ignore[dict-item]
-     "5 min ago (unknown)", "none"),
-    (WithingsReading(1, 5, "ok", {"removed": 2, "not_believed": 30}), "5 min ago (ok)",
-     "removed 2, not_believed 30"),
-    ("71.4", "unknown", "unknown"),
+@pytest.mark.parametrize(("reading", "word"), [
+    (WithingsReading(0), "off"), (WithingsReading(1), "never"), (None, "unknown"),
+    (WithingsReading(1, 90, "token_rejected", True), "90 min ago (token_rejected)"),
+    (WithingsReading(1, 5, "71.4 kg"), "5 min ago (unknown)"), ("71.4", "unknown"),
 ])
-def test_the_withings_lines_hold_ages_codes_and_counts_only(reading: Any, word: str, counts: str) -> None:
+def test_the_withings_line_holds_an_age_and_a_code_only(reading: Any, word: str) -> None:
     values = lines(healthy(withings=reading))
-    assert (values["withings"], values["withings_last_fetch"]) == (word, counts)
+    assert values["withings"] == word
     assert_shapes(values)
+
+
+def test_of_the_encryption_key_only_whether_it_is_there() -> None:
+    assert lines(healthy(encryption_key="KEYMARKER"))["encryption_key"] == "missing"
+    assert "KEYMARKER" not in build_report(healthy(encryption_key="KEYMARKER"))
 
 
 def test_a_tunnel_that_is_not_running_is_marked_on_the_page_and_in_the_report() -> None:

@@ -9,6 +9,7 @@ from trailden_web.settings_common import *  # noqa: F403 (the shared settings ar
 
 DEBUG = False
 SECRET_KEY = "a-made-up-key-for-tests-only-0123456789abcdef"
+TRAILDEN_ENCRYPTION_KEY = "a-made-up-encryption-key-for-tests-only-0123456789"
 ALLOWED_HOSTS = ["testserver", "trailden.wolfsden.zone", "127.0.0.1", "localhost"]
 CSRF_TRUSTED_ORIGINS = ["https://trailden.wolfsden.zone"]
 # Like production: the host-bound cookie name needs the Secure flag.

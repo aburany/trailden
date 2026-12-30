@@ -5,7 +5,7 @@ import { changeText, kilogramAxis, kilograms, rangeKey, shown, sinceText, typedK
 const DATA: Weight = {
   today: '2026-12-20', days: ['2025-10-01', '2026-11-01', '2026-11-02', '2026-12-19'], kilograms: [75, 72.4, 72, 71.25],
   smoothed: [75, 72.4, 72.2, 71.25], line_starts: ['2025-10-01', '2026-11-01', '2026-12-19'], typed: [],
-  four_weeks: null, a_year: null,
+  four_weeks: null, a_year: null, unreadable: 0,
 }
 
 describe('the words of the page "Weight"', () => {

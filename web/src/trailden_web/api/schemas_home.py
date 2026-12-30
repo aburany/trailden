@@ -210,6 +210,8 @@ class Home(Schema):
     progress: list[HomeProgress]  # the sports that have a word now, the most trained first; mostly none
     records_to_check: int  # workouts under "Check these records" on the records page
     sync_failing: bool  # the Garmin sync has failed for more than a day (Settings says why)
-    withings_failing: bool  # the fetches from Withings have failed for more than a day (Settings says why)
+    # The fetches from Withings have failed for more than a day, or some of its weights can't be read
+    # (Settings says why).
+    withings_failing: bool
     pending: bool  # something that will change these numbers waits for the worker
     outdated: bool  # rows of other settings or another engine version: the next update works them out again

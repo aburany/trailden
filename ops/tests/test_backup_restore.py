@@ -784,6 +784,53 @@ def test_restore_replaces_the_database_and_runs_the_services_again(
     assert stop < migrate < start < tunnel_start < health
 
 
+def test_an_older_dump_with_weights_in_the_clear_is_sealed_after_its_restore(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    """A dump of v0.7.0's: the restore loads it, and the ``migrate`` after it (here: the app's real one, as
+    restore.sh starts it) encrypts, with the key that is in no dump. Without a key nothing is lost."""
+    key = "KEYMARKER-made-up-" + "0" * 32
+    cluster.migrate("training", "0020_home_cards")
+    cluster.sql(
+        "training",
+        "INSERT INTO training_bodymeasurement (athlete_id, source, source_id, measured_at, kilograms, "
+        "created_at, updated_at) SELECT id, 'withings', 1, now(), 87.654, now(), now() FROM core_athlete",
+    )
+    assert box.run("backup.sh").returncode == 0
+    [old] = backup_files(box)
+
+    def left() -> tuple[int, int]:
+        clear = "training_bodymeasurement WHERE source = 'withings'"
+        return count(cluster, clear), count(cluster, "training_scaleweight")
+
+    def restore() -> None:
+        assert box.run("restore.sh", "--yes", "--db-only", old).returncode == 0
+
+    def in_the_dump(name: str) -> str:
+        return cluster.tool("pg_restore", "-f", "-", str(box.backups / name)).stdout
+
+    assert "87.654" in in_the_dump(old)
+    restore()
+    cluster.migrate()
+    assert left() == (2, 0)
+    restore()
+    said = cluster.migrate(TRAILDEN_ENCRYPTION_KEY=key)
+    assert left() == (0, 2)
+    # The next dump holds the sealed ones, no weight and no key.
+    time.sleep(1.1)  # another second: another name
+    assert box.run("backup.sh").returncode == 0
+    [new] = set(backup_files(box)) - {old}
+    text = in_the_dump(new)
+    sealed = cluster.sql("training", "SELECT sealed FROM training_scaleweight ORDER BY id")
+    assert all(one in text for one in sealed.splitlines())
+    assert not [word for word in ("87.654", "KEYMARKER") if word in text + said]
+    # And that one comes back as it is, whether there is a key or not.
+    old = new
+    restore()
+    cluster.migrate()
+    assert cluster.sql("training", "SELECT sealed FROM training_scaleweight ORDER BY id") == sealed
+
+
 def test_a_tunnel_that_was_not_running_is_not_started(box: Sandbox) -> None:
     assert box.run("backup.sh").returncode == 0
     [name] = backup_files(box)

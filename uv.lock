@@ -1018,11 +1018,15 @@ name = "trailden-connectors"
 version = "0.1.2"
 source = { editable = "connectors" }
 dependencies = [
+    { name = "cryptography" },
     { name = "trailden-engine" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "trailden-engine", editable = "engine" }]
+requires-dist = [
+    { name = "cryptography", specifier = ">=50.0.2" },
+    { name = "trailden-engine", editable = "engine" },
+]
 
 [[package]]
 name = "trailden-engine"

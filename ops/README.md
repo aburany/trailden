@@ -31,7 +31,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/usr/local/bin/uv` | uv, pinned version, checked against its sha256 before use | root |
 | `/etc/training/deploy_key` | the container's read-only GitHub deploy key | root, 600 |
 | `/etc/training/known_hosts` | GitHub's published host key | root |
-| `/etc/training/secrets.env` | secrets, as `NAME='value'` lines (the Garmin key, the app's secret key, the Withings client id and secret) | root, 600 |
+| `/etc/training/secrets.env` | secrets, as `NAME='value'` lines (the Garmin key, the app's secret key, the key that encrypts what Withings sends, the Withings client id and secret). In no dump | root, 600 |
 | `/etc/training/app.env` | settings that are not secret, as `NAME='value'` lines (the allowed host names; the three Cloudflare Access values, written by `set-config.sh access`) | root, 600 |
 | `/etc/training/tunnel-token` | the Cloudflare tunnel token and nothing else: no `NAME=`, no quotes, no line end. Not in `secrets.env`, so the web app never sees it | root, 600 |
 | `/etc/training/tunnel-token.sha256` | the sha256 of the token file the tunnel was last started with, so a changed token restarts it. Never printed | root, 600 |
@@ -46,7 +46,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/var/lib/trailden-state/update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result` | what the scripts tell the status page, as `key=value` lines of fixed words (see "What the status page reads") | root, 644 |
 | `/var/lib/trailden-state/backups` | the **manifest**: one line for each dump `backup.sh` made (name, size, sha256, kind, time). Only a dump listed here, whose sha256 still matches, is restored, tested or rotated away. It lives on the container's own disk, so it is lost with the container (see "After a disaster") | root, 644 |
 | `/var/lib/training` | the app user's home: state such as the Garmin token cache | training, 700 |
-| `/var/lib/training/withings-login-<N>.json`, `.lock` | the Withings login (its two tokens), written by the app itself every few hours. In no backup, on purpose: when it is lost, connect again in Settings | training, 600 |
+| `/var/lib/training/withings-login-<N>.json`, `.lock` | the Withings login (its two tokens), encrypted, written by the app itself with every fetch. In no backup, on purpose: when it is lost, connect again in Settings | training, 600 |
 | `/var/lib/training/update-request` | the one line the status page's buttons leave for root: `check` or `update vN.N.N`. The only file in the app's home that root looks at: it reads it without blocking (a plain file, at most 64 bytes) and deletes it as soon as it is read. Files an older release kept in the app's home (`release`, `update-result` and the others above) are removed by `bootstrap.sh` and never read | training, 640 |
 | `/srv/training/data/backups` | the database dumps, `trailden-<UTC time>.dump`. Written by the app user: it is the one user known to reach the dataset. Nothing in it is believed unless the manifest lists it | training, 750 (files 640) |
 | `/var/log/training-update.log`, `/var/log/training-backup.log` | the tools' own output for `update.sh`, and for `backup.sh`, `restore.sh` and `restore-test.sh` (never printed) | root, 600 |
@@ -84,6 +84,7 @@ and a re-run changes only what is missing or different.
 | state | makes `/var/lib/trailden-state` if it is missing (root, 755; one that is there is refused if it is a link, not root's own, or writable by anybody else) and removes the files older releases left in the app's home (`release`, `update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`), by name, with `rm -f`: never read, never followed |
 | updates | points git at the read-only deploy key, with `BatchMode=yes` (git never waits for a question; set on every run, so an existing install gets it) |
 | secret key | if `TRAILDEN_SECRET_KEY` isn't in `secrets.env`, makes one (64 URL-safe characters from Python's `secrets`) and stores it. Never printed, never on a command line. A key that is there but shorter than 32 characters is not replaced: the step fails and says so |
+| encryption key | the same for `TRAILDEN_ENCRYPTION_KEY`, which encrypts what comes from Withings. Before `migrate`, which encrypts what an older release stored. A key made now also makes the `services` step start the app again |
 | app config | creates `app.env` with `TRAILDEN_ALLOWED_HOSTS` if the file is missing. An existing file is never rewritten (only its mode is put right) |
 | release | writes the checkout's exact git tag (or `unknown`) to `/var/lib/trailden-state/release` |
 | migrate | `ops/manage.sh migrate --noinput` (the app's tables and Procrastinate's). It runs as the unit `trailden-migrate.service`, so it can be found and stopped by name (see "If an update fails", point 4) |
@@ -401,6 +402,12 @@ Later:
 
 Only if you want the scale's weights by themselves: the page "Weight" also works with weights you type in.
 
+**Who can:** it is free for Withings accounts made before 13 October 2026. A newer account needs their paid Withings+. Their terms of that date
+are kept in the vault.
+
+**Never give an AI (Claude, for example) anything that comes from Withings.** Their terms (11.2) forbid it: no weight, no count, no line of
+output that holds one. Below it says each time what you may paste.
+
 1. **Make the free developer app** (once). At https://developer.withings.com sign in with your Withings account, open the Developer
    Dashboard and create an application for the **public API** (free, no contract, their European servers). It asks for a name and a
    description (anything, for example "Trailden", personal use) and for the return address, also called callback or redirect URI. That one must be
@@ -412,26 +419,47 @@ Only if you want the scale's weights by themselves: the page "Weight" also works
    "can't be reached" (Cloudflare Access answers in the app's place), stop there and tell Claude: nothing is broken.
 2. It shows a **client id** and a **client secret** (perhaps called consumer secret).
 3. **On the NAS:** `ops/set-secret.sh withings`. Paste the two when asked; nothing shows on the screen. Safe to paste into the chat: what it
-   prints (two lengths, two restarts).
+   prints (two lengths of your own keys, two restarts; nothing from Withings).
 4. **Try them, before anything of yours is asked for:** `ops/manage.sh withings_check`. It reads Withings' own demo account (made-up data) and
-   stores nothing. All it prints is counts and fixed words: **paste it into the chat, also when it went well**, because it answers things
-   Withings' pages leave open. It ends with `OK. Next: ...`, or with `FAILED at ...` and what to do.
+   stores nothing. **Don't paste what it prints.** In the chat, say in your own words whether it ended with `OK`. If it didn't, you may paste the
+   one line that begins with `FAILED` (our own words and codes), and no other.
 5. **In the app:** Settings, "Connect Withings". **Look whose Withings account it is** before you allow anything: if somebody else in the house
    is signed in there in this browser, their weights would come in as yours. (It happened? Disconnect, choose to delete the weights, sign out at
    Withings, connect again.) It asks for two permissions: your measurements, and your activity (sleep is part of it). The app reads weight only; the
    second one is for the sleep page that comes later, and weight works without it. Don't stay on the page for long.
-   You come back to Settings, and the whole history is fetched. After that the app asks every six hours, or when you press "Fetch now".
+   You come back to Settings, and the whole history is fetched. After that the app asks twice a day, or when you press "Fetch now".
 
 Withings keeps who weighed how: weighings it isn't sure are yours are left out and counted. Say in the Withings app that one is yours and
 it comes with the next fetch. One you delete there goes here after two fetches in a row without it. Weights that another app hands to
 Withings (Apple Health, for example) are in its list too, and come along.
 
-**If it fails**, paste these two. Neither holds a weight, a name or a key:
+**If it fails**, paste these two. They hold ages and our own codes only: nothing Withings sent, no count, no name, no key:
 
 ```
 /opt/training/app/ops/manage.sh status-report
 journalctl -u trailden-web -u trailden-worker --since -2h --no-pager | grep -i withings
 ```
+
+### What is encrypted, and what is not
+
+Withings' terms (10.1, 10.2) ask for it, for the data and the login.
+
+| | |
+|---|---|
+| Encrypted | each weight of the scale, and the login's file. Changed, or moved to another day's row, it doesn't open |
+| Readable | when each of those weighings was, and Withings' number for it (the app finds and orders the rows by them); how many a fetch brought; a hash of Withings' number for you |
+| Readable, not Withings' | the weights you typed in yourself. They never need the key |
+
+- **The key** is `TRAILDEN_ENCRYPTION_KEY` in `/etc/training/secrets.env`. `ops/bootstrap.sh` makes it once, so every update does if it is missing.
+  It is never printed, and in no dump. The status report says only `encryption_key: there` or `missing`.
+- **Lost or changed key:** nothing breaks. Weight, Home and Settings say that the scale's weights can't be read. Connect Withings again in
+  Settings: everything is fetched again and stored with the new key. So the key needs no backup.
+- **Older dumps** (made up to v0.7.0) hold the scale's weights in the clear until they are rotated away: the nightly ones after 14 days, but the
+  newest of each month stays for 12 months; the ones before an update after five more updates; the ones before an import after three more, and
+  the very first of those is never deleted. They are in `/srv/training/data/backups`; copies and snapshots you made of that folder are yours to
+  delete. An older dump that is restored is encrypted again by itself.
+
+### Later
 
 - **New client secret at Withings:** step 3 again, both values. The connection stays.
 - **Disconnect** in Settings forgets the login, asks whether to keep the scale's weights, and tells Withings to take the permission back. When
@@ -439,8 +467,11 @@ journalctl -u trailden-web -u trailden-worker --since -2h --no-pager | grep -i w
   second copy of the app with the same client id would have to connect again too.
 - **After a dump was restored** (`ops/restore.sh`): the login is not in it. A dump from before you connected: the app deletes the login's file by
   itself within five minutes; connect again. A newer one goes on as it was.
-- **Going back to a release from before this one** (an update that is rolled back by hand): the older app runs on the newer database and
+- **Going back to a release from before the weights** (an update that is rolled back by hand): the older app runs on the newer database and
   leaves the weights alone. Only a restore of an older dump loses what was typed in since; the scale's weights are fetched again.
+- **Going back to v0.7.0** (before the encryption): it runs on the newer database and shows the weights you typed in. It can't read the encrypted
+  login, so it asks you to connect Withings again; then it has the scale's weights again, in the clear. The next update encrypts them, and the login,
+  within five minutes, and nothing is there twice. (An update that fails and goes back by itself may ask for the same new sign-in.)
 
 ## What the status page reads
 
@@ -568,7 +599,7 @@ An update is rolled back when:
 
 - the checkout of the new release fails (step `checkout`);
 - any core step of the new release's `bootstrap.sh` fails (step `bootstrap`). That is every step but the three optional
-  ones (`recompute` and the two tunnel ones): `packages`, `uv`, `user`, `state`, `python`, `database`, `updates`, `secret key`, `app config`, `release`,
+  ones (`recompute` and the two tunnel ones): `packages`, `uv`, `user`, `state`, `python`, `database`, `updates`, `secret key`, `encryption key`, `app config`, `release`,
   `migrate`, `services`, `timers`, `health`, `secrets`. The health check is only one of them;
 - the new release's bootstrap does not end within 15 minutes, or is killed (step `bootstrap` too). A tunnel step
   that **hangs** until then is a rollback like any other; in practice that can only be `apt-get` installing

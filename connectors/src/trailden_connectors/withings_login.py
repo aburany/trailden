@@ -1,6 +1,12 @@
-"""The Withings login's file: one per athlete, in a folder of the app user, readable by that user only.
+"""The Withings login's file: one per athlete, in a folder of the app user, readable by that user only, and
+sealed as a whole (``sealing``: athlete 7's file doesn't open as athlete 8's).
 
-Not in the database (its dumps are the backups) and in no backup. When the file is lost, he connects again.
+Not in the database (its dumps are the backups) and in no backup. When the file is lost, or the key it was
+sealed with, he connects again. Without a key nothing is read and nothing is written (``NoKey``); forgetting
+the login needs none.
+
+**Up to v0.7.0 the file was JSON in the clear**, under the same name. Such a one is still read, and
+``seal_clear`` writes it back sealed. (That release can't read a sealed one, and asks him to connect again.)
 
 **A crash can't lose the login.** A new one is written to a file beside it, flushed to the disk, and then put
 in the old one's place in one step: at every moment the file holds the old login or the new one, whole. And
@@ -24,6 +30,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from trailden_connectors.sealing import CannotOpen, NoKey, Place, Sealer
 from trailden_connectors.withings import Tokens
 
 MAX_FILE_BYTES = 64 * 1024
@@ -34,20 +41,25 @@ class LoginGone(Exception):
 
 
 class LoginFile:
-    def __init__(self, folder: Path, athlete_id: int) -> None:
+    """``sealer``: None when there is no key."""
+
+    def __init__(self, folder: Path, athlete_id: int, sealer: Sealer | None) -> None:
         self._path = folder / f"withings-login-{int(athlete_id)}.json"
         self._lock = folder / f"withings-login-{int(athlete_id)}.lock"
+        self._place: Place = ("withings-login", int(athlete_id))
+        self._sealer = sealer
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"
 
     def read(self, mark: str) -> Tokens | None:
-        """The login that was stored under ``mark``; None: there is none, another one, or it can't be read."""
+        """The login that was stored under ``mark``; None: there is none, another one, or it can't be read
+        (without the key it was sealed with, for one)."""
         found = self._read()
         return found[1] if found is not None and found[0] == mark else None
 
     def store(self, mark: str, tokens: Tokens) -> None:
-        """He connected. Raises ``OSError`` when it can't be written."""
+        """He connected. Raises ``OSError`` when it can't be written, ``NoKey`` without a key."""
         with self._locked():
             self._write(mark, tokens)
 
@@ -69,6 +81,16 @@ class LoginFile:
             if found is None or found[0] != mark:
                 raise LoginGone
             self._write(mark, tokens)
+
+    def seal_clear(self) -> bool:
+        """A login in the clear is written back sealed, as safely as a renewed one. True: it was one."""
+        with self._locked():
+            stored = self._bytes()
+            found = None if self._sealer is None or not _is_clear(stored) else _login_in(stored)
+            if found is None:
+                return False
+            self._write(*found)
+            return True
 
     def forget(self) -> None:
         """Raises ``OSError`` when a file is there and can't be deleted."""
@@ -99,32 +121,37 @@ class LoginFile:
         finally:
             os.close(descriptor)  # and the lock with it
 
-    def _read(self) -> tuple[str, Tokens] | None:
+    def _bytes(self) -> bytes:
         try:
             with self._path.open("rb") as handle:
-                stored = json.loads(handle.read(MAX_FILE_BYTES))
-        except (OSError, ValueError, RecursionError):
+                return handle.read(MAX_FILE_BYTES)
+        except OSError:
+            return b""
+
+    def _read(self) -> tuple[str, Tokens] | None:
+        stored = self._bytes()
+        if self._sealer is None:
             return None
-        if not isinstance(stored, dict):
-            return None
-        words = [stored.get(name) for name in ("mark", "access", "refresh", "user_id")]
-        expires_at = stored.get("expires_at")
-        if not all(isinstance(word, str) and word for word in words):
-            return None
-        if not isinstance(expires_at, int | float) or not math.isfinite(expires_at):
-            return None
-        mark, access, refresh, user_id = (str(word) for word in words)
-        return mark, Tokens(access, refresh, float(expires_at), user_id)
+        if not _is_clear(stored):
+            try:
+                stored = self._sealer.open(self._place, stored)
+            except CannotOpen:
+                return None
+        return _login_in(stored)
 
     def _write_beside(self, mark: str, tokens: Tokens) -> None:
+        if self._sealer is None:
+            raise NoKey
+        sealed = self._sealer.seal(self._place, json.dumps(
+            {"mark": mark, "access": tokens.access, "refresh": tokens.refresh,
+             "expires_at": tokens.expires_at, "user_id": tokens.user_id}).encode("ascii"))
         beside = self._beside()
         with contextlib.suppress(FileNotFoundError):
             beside.unlink()  # left by a crash; made anew, so its mode is ours
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         descriptor = os.open(beside, flags, 0o600)
-        with os.fdopen(descriptor, "w", encoding="ascii") as handle:
-            json.dump({"mark": mark, "access": tokens.access, "refresh": tokens.refresh,
-                       "expires_at": tokens.expires_at, "user_id": tokens.user_id}, handle)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(sealed)
             handle.flush()
             os.fsync(handle.fileno())
 
@@ -136,3 +163,25 @@ class LoginFile:
             os.fsync(folder)
         finally:
             os.close(folder)
+
+
+def _is_clear(stored: bytes) -> bool:
+    """As v0.7.0 wrote it. A sealed one begins with its version byte."""
+    return stored.startswith(b"{")
+
+
+def _login_in(stored: bytes) -> tuple[str, Tokens] | None:
+    try:
+        found = json.loads(stored)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(found, dict):
+        return None
+    words = [found.get(name) for name in ("mark", "access", "refresh", "user_id")]
+    expires_at = found.get("expires_at")
+    if not all(isinstance(word, str) and word for word in words):
+        return None
+    if not isinstance(expires_at, int | float) or not math.isfinite(expires_at):
+        return None
+    mark, access, refresh, user_id = (str(word) for word in words)
+    return mark, Tokens(access, refresh, float(expires_at), user_id)

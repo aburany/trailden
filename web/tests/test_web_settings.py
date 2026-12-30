@@ -146,6 +146,18 @@ def test_production_refuses_to_start_without_a_proper_secret_key(env: dict[str, 
     assert "TRAILDEN_SECRET_KEY" in reply.stderr
 
 
+@pytest.mark.parametrize(("value", "found"), [
+    (GOOD_KEY, True), ("", False), ("   ", False), ("too-short", False), ("é" * 40, False),
+    (envconf.THROWAWAY_ENCRYPTION_KEY, False), (None, False),
+])
+def test_production_starts_without_an_encryption_key_and_takes_no_bad_one(value: str | None,
+                                                                          found: bool) -> None:
+    env = {} if value is None else {"TRAILDEN_ENCRYPTION_KEY": value}
+    got = envconf.encryption_key(env)
+    assert got == (value if found else None)
+    assert load("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY, **env).returncode == 0
+
+
 @pytest.mark.parametrize("value", ["dev@example.invalid", "", "x"])
 def test_production_refuses_the_dev_login_even_empty(value: str) -> None:
     reply = load("trailden_web.settings", TRAILDEN_SECRET_KEY=GOOD_KEY, TRAILDEN_DEV_LOGIN_EMAIL=value)

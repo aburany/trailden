@@ -16,6 +16,7 @@ import { Dialog, DialogActions, DialogBody, DialogDescription, DialogTitle } fro
 import { ErrorMessage, Field, FieldGroup, Label } from '../catalyst/fieldset'
 import { Heading, Subheading } from '../catalyst/heading'
 import { Input } from '../catalyst/input'
+import { Link } from '../catalyst/link'
 import { Text, TextLink } from '../catalyst/text'
 import { WEIGHT_COLOURS } from '../chart/colours'
 import { formatDay, type Day } from '../format/units'
@@ -176,6 +177,13 @@ export default function Weight() {
         <Button onClick={() => setForm({ day: null })} data-type-weight="">Type in a weight</Button>
       </div>
 
+      {page.unreadable > 0 && (
+        <p role="status" data-weight-unreadable={page.unreadable}
+          className="mt-6 max-w-xl rounded-lg bg-amber-50 px-4 py-3 text-sm/6 text-amber-900 ring-1 ring-amber-600/20 dark:bg-amber-400/10 dark:text-amber-200 dark:ring-amber-400/20">
+          {page.unreadable === 1 ? '1 weight' : `${page.unreadable} weights`} of your scale can’t be read, so {page.unreadable === 1 ? 'it isn’t' : 'they aren’t'} shown
+          here. <Link href="/settings" className="font-medium underline">The settings</Link> say what to do.
+        </p>
+      )}
       {lastDay === undefined ? (
         <EmptyState icon={ScaleIcon} title="No weight yet" className="mt-10" data-empty="weight">
           Type one in, or <TextLink href="/settings">connect your Withings scale</TextLink> in the settings.

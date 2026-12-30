@@ -17,24 +17,19 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from django.db import connection, connections
 from fake_withings import CLIENT_ID, MARKERS, PERSON, RETURN, Answer
-from withings_world import START, World
+from withings_world import START, World, opened, stored
 
 from trailden_connectors import withings, withings_login
 from trailden_connectors.errors import ConnectorError, ErrorCode
 from trailden_connectors.withings import WithingsClient
 from trailden_web.core.models import Athlete
 from trailden_web.training import locks, weight, withings_state, withings_sync
-from trailden_web.training.models import BodyMeasurement, WithingsLink
+from trailden_web.training.models import BodyMeasurement, ScaleWeight, WithingsLink
 from trailden_web.training.withings_state import Ending, LinkRefused, Refusal, Told
 
 pytestmark = pytest.mark.django_db
 
 MORNING = START - timedelta(hours=1)
-
-
-def stored(athlete: Athlete) -> dict[int | None, float]:
-    rows = BodyMeasurement.objects.of(athlete).filter(source="withings").order_by("source_id")
-    return {row.source_id: float(row.kilograms) for row in rows}
 
 
 def waiting_jobs() -> list[str]:
@@ -53,12 +48,13 @@ def test_the_first_connect_brings_the_whole_history(world: World, athlete: Athle
     assert waiting_jobs() == [withings_state.FETCH_TASK]
     assert world.fetch(athlete) == "ok"
     assert stored(athlete) == {1: 80.25, 2: 71.4}
-    row = BodyMeasurement.objects.of(athlete).get(source_id=2)
-    assert (row.measured_at, row.day, row.kilograms) == (MORNING, None, Decimal("71.400"))
+    row = ScaleWeight.objects.of(athlete).get(source_id=2)
+    assert (row.measured_at, opened(row)) == (MORNING, Decimal("71.400"))
+    assert not BodyMeasurement.objects.of(athlete).exists()
     assert world.server.lists() == [{"action": "getmeas", "meastypes": "1", "category": "1", "startdate": "1",
                                      "enddate": str(int((START + timedelta(days=1)).timestamp()))}]
     link = world.link(athlete)
-    assert (link.result, link.next_at, link.whole_at) == ("ok", START + timedelta(hours=6), START)
+    assert (link.result, link.next_at, link.whole_at) == ("ok", START + timedelta(hours=12), START)
     assert withings_state.known_counts(link.counts) == {
         "new": 2, "changed": 0, "removed": 0, "doubtful": 0, "others": 0, "odd": 0, "empty": 0,
         "not_believed": 0}
@@ -132,7 +128,7 @@ def test_he_says_no_or_leaves_the_permission_out(world: World, athlete: Athlete)
     world.server.scope = "user.metrics"  # sleep left out: weight works
     world.server.weigh(1, MORNING, 71.4)
     assert (world.connect(athlete), world.fetch(athlete)) == (Ending.CONNECTED, "ok")
-    world.pass_time(hours=6)  # and through a renewal
+    world.pass_time(hours=12)  # and through a renewal
     assert (world.fetch(athlete), stored(athlete)) == ("ok", {1: 71.4})
 
 
@@ -195,7 +191,7 @@ def connected(world: World, athlete: Athlete) -> None:
 
 def test_later_only_changes_and_the_last_60_days_are_read(world: World, athlete: Athlete) -> None:
     connected(world, athlete)
-    world.pass_time(hours=5)
+    world.pass_time(hours=11)
     assert world.fetch(athlete) is None  # not due
     assert world.server.asked == []
     world.pass_time(hours=1)
@@ -216,7 +212,7 @@ def test_a_correction_arrives_and_a_deletion_when_two_lists_say_so(world: World,
     world.server.weigh(3, MORNING - timedelta(days=400), 75.0)
     world.server.weigh(2, MORNING - timedelta(days=3), 71.0)
     connected(world, athlete)
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.server.correct(1, kilograms=70.9)
     world.server.correct(3, kilograms=74.0)  # old: the list of changes has it
     del world.server.groups[2]
@@ -226,7 +222,7 @@ def test_a_correction_arrives_and_a_deletion_when_two_lists_say_so(world: World,
     withings_state.ask(athlete, world.now)
     assert world.fetch(athlete) == "ok"
     assert stored(athlete).keys() == {1, 2, 3}  # nor is one right after it
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     assert world.fetch(athlete) == "ok"
     assert stored(athlete) == {1: 70.9, 3: 74.0}
     assert counted(world, athlete, "removed") == 1
@@ -251,10 +247,10 @@ def test_a_deleted_weight_goes_also_when_its_emptied_group_stays_listed(world: W
     connected(world, athlete)
     world.server.correct(3, more={"measures": left})
     world.server.correct(4, more={"measures": [{"value": "?", "type": 1, "unit": -3}]})
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     assert world.fetch(athlete) == "ok"
     assert 3 in stored(athlete)  # one list alone is not believed
-    assert pass_days(world, athlete, 0.5) == ["ok", "ok"]
+    assert pass_days(world, athlete, 1) == ["ok", "ok"]
     assert sorted(stored(athlete), key=str) == [1, 2, 4, 5, 6, 7]
     counts = world.link(athlete).counts
     assert (counts["empty"], counts["odd"]) == (1, 1)
@@ -270,13 +266,13 @@ def test_a_household_clean_up_of_the_last_weeks_is_believed_in_two_fetches(world
     connected(world, athlete)
     for number in (1, 3, 5):
         del world.server.groups[number]
-    assert pass_days(world, athlete, 0.5) == ["ok", "ok"]
+    assert pass_days(world, athlete, 1) == ["ok", "ok"]
     assert len(stored(athlete)) == 397
     assert not {1, 3, 5} & set(stored(athlete))
     # And the two of the last 60 days that are left: that list is then empty.
     for number in (2, 4):
         del world.server.groups[number]
-    assert pass_days(world, athlete, 0.5) == ["ok", "ok"]
+    assert pass_days(world, athlete, 1) == ["ok", "ok"]
     assert len(stored(athlete)) == 395
 
 
@@ -299,7 +295,7 @@ def test_one_that_is_back_in_the_next_list_was_never_gone(world: World, athlete:
         world.server.groups.pop(2, None)
         if there:
             world.server.groups[2] = left_out
-        world.pass_time(hours=6)
+        world.pass_time(hours=12)
         assert world.fetch(athlete) == "ok"
         assert stored(athlete).keys() == {1, 2}
 
@@ -309,16 +305,16 @@ def test_an_old_deleted_one_goes_after_the_weekly_reading_of_everything(world: W
     world.server.weigh(3, MORNING - timedelta(days=400), 75.0)
     connected(world, athlete)
     del world.server.groups[3]
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.fetch(athlete)
     assert stored(athlete) == {1: 71.4, 3: 75.0}
     world.pass_time(days=7)
     assert world.fetch(athlete) == "ok"
-    world.pass_time(hours=6)  # and the second list comes with the next fetch, not a week later
+    world.pass_time(hours=12)  # and the second list comes with the next fetch, not a week later
     assert world.fetch(athlete) == "ok"
     assert stored(athlete) == {1: 71.4}
     world.server.asked.clear()
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.fetch(athlete)
     assert "startdate" in world.server.lists()[-1]  # and the short list is enough again
 
@@ -333,7 +329,7 @@ def test_two_scales_and_a_household(world: World, athlete: Athlete) -> None:
     counts = withings_state.known_counts(world.link(athlete).counts)
     assert (counts["doubtful"], counts["others"], counts["odd"]) == (1, 1, 1)
     # He says in Withings' app: this one was mine, that one was not.
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.server.correct(3, origin=7)
     world.server.correct(2, origin=1)
     world.fetch(athlete)
@@ -403,7 +399,7 @@ def test_an_empty_answer_moves_no_mark_and_deletes_nothing(world: World, athlete
     before = world.link(athlete)
     kept, world.server.groups = world.server.groups, {}
     for _ in range(3):
-        world.pass_time(hours=6)
+        world.pass_time(hours=12)
         assert world.fetch(athlete) == "ok"  # a single one may well have been deleted
     assert stored(athlete) == {1: 71.4}
     link = world.link(athlete)
@@ -426,13 +422,13 @@ def test_an_odd_entry_stops_neither_the_others_nor_later_fetches(world: World, a
     nameless = world.server.groups[1]
     nameless.number = "\ud800"  # type: ignore[assignment]
     for _ in range(3):
-        world.pass_time(hours=6)
+        world.pass_time(hours=12)
         assert world.fetch(athlete) == "ok"
         assert stored(athlete) == {1: 71.4, 2: 71.0, 3: 71.0, 4: 71.2}
         assert (counted(world, athlete, "odd"), counted(world, athlete, "removed")) == (2, 0)
     nameless.number = 1  # every entry has its id again: what is missing can be told
     for _ in range(3):
-        world.pass_time(hours=6)
+        world.pass_time(hours=12)
         assert world.fetch(athlete) == "ok"
     assert stored(athlete) == {1: 71.4, 2: 71.0, 4: 71.2}  # 3 is gone; 2 is listed, only unreadable
 
@@ -441,7 +437,7 @@ def test_nothing_of_a_list_that_breaks_off_is_taken_for_deleted(world: World, at
     for number in range(2, 9):
         world.server.weigh(number, MORNING - timedelta(days=number), 70.0)
     connected(world, athlete)
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.server.page_size = 3
     world.server.plan["list"] = [None, None, None, None, Answer(cut=True)]  # in the list of the 60 days
     assert world.fetch(athlete) == "network_error"
@@ -453,17 +449,17 @@ def test_nothing_of_a_list_that_breaks_off_is_taken_for_deleted(world: World, at
 
 def test_a_login_about_to_end_is_renewed_and_the_new_one_is_stored(world: World, athlete: Athlete) -> None:
     connected(world, athlete)
-    before = world.login_files()[0].read_text()
+    before = world.login_files()[0].read_bytes()
     for _ in range(4):
-        world.pass_time(hours=6)
+        world.pass_time(hours=12)
         assert world.fetch(athlete) == "ok"
     assert world.server.count("token") == 4
-    assert world.login_files()[0].read_text() != before
+    assert world.login_files()[0].read_bytes() != before
 
 
 def test_a_login_refused_before_its_time_is_renewed_once(world: World, athlete: Athlete) -> None:
     connected(world, athlete)
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.server.plan["list"] = [None, Answer(number=401)]
     assert world.fetch(athlete) == "token_rejected"  # renewed at the start of this run already
     world.pass_time(hours=1)
@@ -486,7 +482,7 @@ def test_a_worker_killed_right_after_a_renewal_still_has_a_login(world: World, a
 
     connected(world, athlete)
     for owner, name in ((withings_login.LoginFile, "replace"), (WithingsClient, "weights")):
-        world.pass_time(hours=6)
+        world.pass_time(hours=12)
         with monkeypatch.context() as patched:
             patched.setattr(owner, name, kill)
             with pytest.raises(Killed):
@@ -508,7 +504,7 @@ def test_a_worker_killed_at_the_same_point_each_time_waits_longer_and_is_told(
 
     connected(world, athlete)
     good = world.link(athlete).last_ok_at
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     began, waits = world.now, []
     with monkeypatch.context() as patched:
         patched.setattr(WithingsClient, "weights", kill)
@@ -538,7 +534,7 @@ def test_a_worker_killed_at_the_same_point_each_time_waits_longer_and_is_told(
 
 def test_a_job_that_runs_twice_fetches_once(world: World, athlete: Athlete) -> None:
     connected(world, athlete)
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     assert [world.fetch(athlete), world.fetch(athlete)] == ["ok", None]
 
 
@@ -549,7 +545,7 @@ def test_a_clock_that_was_wrong_once(world: World, athlete: Athlete) -> None:
     WithingsLink.objects.of(athlete).update(
         next_at=wrong, hold_until=wrong, last_run_at=wrong, last_ok_at=wrong, started_at=wrong,
         asked_at=wrong, failing_since=wrong, changes_until=wrong, whole_at=wrong)
-    BodyMeasurement.objects.of(athlete).update(missing_since=wrong)
+    ScaleWeight.objects.of(athlete).update(missing_since=wrong)
     state = withings_state.state_of(athlete, right)
     assert (state.running, state.last_run_at, state.last_ok_at) == (False, None, None)
     assert withings_state.status(right).last_run_at is None
@@ -562,7 +558,7 @@ def test_a_clock_that_was_wrong_once(world: World, athlete: Athlete) -> None:
         right, right, right, None)
     WithingsLink.objects.of(athlete).update(changes_until=wrong)
     world.server.weigh(3, MORNING - timedelta(days=700), 75.0)
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     assert world.fetch(athlete) == "ok"
     assert 3 in stored(athlete)  # not "what changed since the year after next"
 
@@ -606,7 +602,7 @@ def test_a_new_login_that_cannot_be_written_is_never_used(world: World, athlete:
     def full(*_: object) -> None:
         raise OSError("no space")
 
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     with monkeypatch.context() as patched:
         patched.setattr(withings_login.os, "replace", full)
         assert world.fetch(athlete) == "login_not_saved"
@@ -634,7 +630,7 @@ def test_a_disk_that_is_full_for_a_day_does_not_cost_the_login(world: World, ath
 def test_a_lost_login_asks_nothing_and_he_connects_again(world: World, athlete: Athlete) -> None:
     connected(world, athlete)
     world.login_files()[0].unlink()
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     assert world.fetch(athlete) == "login_lost"
     assert world.server.asked == []
     assert world.connect(athlete) is Ending.CONNECTED
@@ -646,7 +642,7 @@ def test_a_dead_refresh_token_waits_longer_each_time(world: World, athlete: Athl
     connected(world, athlete)
     world.server.refreshes.clear()
     waits = []
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     for _ in range(7):
         assert world.fetch(athlete) == "token_rejected"
         hold = world.link(athlete).hold_until
@@ -654,7 +650,7 @@ def test_a_dead_refresh_token_waits_longer_each_time(world: World, athlete: Athl
         waits.append((hold - world.now) / timedelta(hours=1))
         world.pass_time(hours=waits[-1])
     assert waits == [1, 2, 4, 8, 16, 24, 24]
-    assert world.link(athlete).failing_since == START + timedelta(hours=6)
+    assert world.link(athlete).failing_since == START + timedelta(hours=12)
     assert withings_state.status(world.now).failing
 
 
@@ -672,7 +668,7 @@ def test_a_dead_refresh_token_waits_longer_each_time(world: World, athlete: Athl
 def test_a_failure_is_a_code_and_a_wait(world: World, athlete: Athlete, answer: Answer, code: str,
                                         hours: int, caplog: pytest.LogCaptureFixture) -> None:
     connected(world, athlete)
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.server.always["list"] = answer
     with caplog.at_level(logging.DEBUG):
         assert world.fetch(athlete) == code
@@ -686,7 +682,7 @@ def test_a_failure_is_a_code_and_a_wait(world: World, athlete: Athlete, answer: 
 
 def test_a_good_fetch_clears_the_wait(world: World, athlete: Athlete) -> None:
     connected(world, athlete)
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.server.plan["list"] = [Answer(number=601)]
     world.fetch(athlete)
     world.pass_time(hours=1)
@@ -852,7 +848,7 @@ def test_a_login_that_belongs_to_no_connection_is_deleted(world: World, athlete:
     withings_state.forget_strays()
     assert [path.name for path in world.login_files()] == [f"withings-login-{other_athlete.pk}.json"]
     withings_state.forget_strays()
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     assert world.fetch(other_athlete) == "ok"
     WithingsLink.objects.of(other_athlete).update(mark="")
     withings_state.forget_strays()
@@ -861,7 +857,7 @@ def test_a_login_that_belongs_to_no_connection_is_deleted(world: World, athlete:
 
 def test_a_fetch_that_runs_while_he_disconnects_stores_nothing(world: World, athlete: Athlete) -> None:
     connected(world, athlete)
-    world.pass_time(hours=6)
+    world.pass_time(hours=12)
     world.server.weigh(2, world.now, 70.0)
 
     def disconnect_first() -> bool:
@@ -932,8 +928,8 @@ def test_nothing_private_is_stored_beside_the_weights(world: World, athlete: Ath
     connected(world, athlete)
     with connection.cursor() as cursor:
         cursor.execute("SELECT (SELECT json_agg(l) FROM training_withingslink l)::text || "
-                       "(SELECT json_agg(b) FROM training_bodymeasurement b)::text || "
+                       "(SELECT json_agg(b) FROM training_scaleweight b)::text || "
                        "coalesce((SELECT json_agg(j) FROM procrastinate_jobs j)::text, '')")
         row = cursor.fetchone()
     assert row is not None
-    assert not [marker for marker in MARKERS if marker in row[0]]
+    assert not [marker for marker in (*MARKERS, "71.4", "71400") if marker in row[0]]

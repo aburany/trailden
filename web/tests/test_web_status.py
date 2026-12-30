@@ -330,7 +330,8 @@ def test_trailden_web_status_report_works_when_the_database_is_down(tmp_path: Pa
     # No systemctl in this process (run_console_script), so the tunnel reads "unknown".
     assert "tunnel: unknown\n" in out
     # No backup has ever run in this made-up setup, and the report says so.
-    assert "problems: database_down, login_not_configured, backup_never_ran\n" in out
+    assert ("problems: database_down, login_not_configured, backup_never_ran, encryption_key_missing\n"
+            in out)
     assert "last_backup: never\n" in out
     assert "backups_kept: 0\n" in out
     assert "status: not ok\n" in out

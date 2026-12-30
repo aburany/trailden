@@ -38,7 +38,7 @@ from trailden_web.report import (
     safe_release,
     safe_version,
 )
-from trailden_web.training import garmin_sync_state, progress, withings_state
+from trailden_web.training import garmin_sync_state, progress, sealing, withings_state
 
 LOGGER = logging.getLogger("trailden_web.status")
 
@@ -174,7 +174,7 @@ def _withings(now: datetime) -> WithingsReading:
     found = withings_state.status(now)
     ran = found.last_run_at
     minutes = None if ran is None else max(0, int((now - ran).total_seconds() // 60))
-    return WithingsReading(found.connected, minutes, found.result, found.counts, found.failing)
+    return WithingsReading(found.connected, minutes, found.result, found.failing)
 
 
 def _progress(now: datetime) -> ProgressReading:
@@ -251,5 +251,6 @@ def collect_status(*, now: datetime | None = None) -> Status:
         build_complete=read_build(),
         garmin=UNKNOWN if garmin is None else garmin,
         withings=withings,
+        encryption_key=sealing.sealer() is not None,
         progress=due,
     )

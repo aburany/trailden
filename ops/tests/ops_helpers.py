@@ -365,6 +365,12 @@ class PrivateCluster:
         self.tool(
             "createdb", "-E", "UTF8", "--locale=C.UTF-8", "-T", "template0", "-O", "training", "training"
         )
+        self.migrate()
+        # A copy of the migrated, empty database: each test starts from it.
+        self.sql("postgres", "CREATE DATABASE training_template TEMPLATE training OWNER training")
+
+    def migrate(self, *what: str, **secrets: str) -> str:
+        """The app's real ``migrate`` with the production settings, on ``training``. What it printed."""
         env = {key: value for key, value in os.environ.items() if not key.startswith(("TRAILDEN_", "PG"))}
         env.update(
             {
@@ -372,10 +378,11 @@ class PrivateCluster:
                 "TRAILDEN_SECRET_KEY": "k" * 40,
                 "TRAILDEN_DB_HOST": str(self.socket),
                 "TRAILDEN_DB_USER": "training",
+                **secrets,
             }
         )
         migrate = subprocess.run(
-            [sys.executable, "-m", "trailden_web.manage", "migrate", "--noinput"],
+            [sys.executable, "-m", "trailden_web.manage", "migrate", "--noinput", *what],
             env=env,
             capture_output=True,
             text=True,
@@ -383,8 +390,7 @@ class PrivateCluster:
         )
         if migrate.returncode != 0:
             pytest.fail(f"migrate failed:\n{migrate.stdout[-1500:]}\n{migrate.stderr[-1500:]}")
-        # A copy of the migrated, empty database: each test starts from it.
-        self.sql("postgres", "CREATE DATABASE training_template TEMPLATE training OWNER training")
+        return migrate.stdout + migrate.stderr
 
     def fresh_live_database(self) -> None:
         """An empty, migrated ``training`` database, owned by the plain role."""

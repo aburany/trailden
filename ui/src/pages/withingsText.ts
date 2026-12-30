@@ -15,7 +15,7 @@ export const ENDINGS: Record<string, { good: boolean; text: string }> = {
   no_weight: { good: false, text: 'Not connected: the permission for your measurements was left out.' },
   unreachable: { good: false, text: 'Not connected: Withings could not be reached. Try again in a few minutes.' },
   other_account: { good: false, text: 'Not connected: this is another Withings account than the one your stored weights came from. Delete those first, or sign in with the first account.' },
-  not_saved: { good: false, text: 'Not connected: the server could not save the login. Look at the status page.' },
+  not_saved: { good: false, text: 'Not connected: the server could not save the login. The status page may say why.' },
   failed: { good: false, text: 'Not connected: Withings answered something the app does not understand.' },
 }
 
@@ -38,7 +38,8 @@ export const RESULTS: Record<string, string> = {
   cut_off: 'The last fetch was cut off in the middle. What it had fetched is kept.',
   list_not_believed: 'Withings\' list suddenly lacks many of your weights, so nothing was deleted here. If you deleted them there yourself: disconnect, and choose to delete them.',
   stopped: 'The last fetch was interrupted: it goes on in a few minutes.',
-  login_lost: 'The login is no longer on the server. Connect Withings again.',
+  login_lost: 'The login is no longer on the server, or can’t be read any more. Connect Withings again.',
+  no_storage_key: 'The server has no encryption key, so nothing was fetched.',
   login_not_saved: 'The server could not save the renewed login: look at the free space on the status page.',
   internal_error: 'The last fetch failed in the app itself.',
   no_key: 'The server has no Withings client id and secret.',
@@ -57,6 +58,7 @@ export function resultText(result: string): string | null {
 
 export const REFUSED: Record<string, string> = {
   no_key: 'The server has no Withings client id and secret.',
+  no_storage_key: 'The server has no encryption key, so the login could not be stored.',
   no_return_address: 'This copy of the app has no address on the web that Withings could send you back to.',
   not_connected: 'Withings is no longer connected.',
   running: 'A fetch is running already.',
@@ -67,6 +69,22 @@ export const REFUSED: Record<string, string> = {
 
 export function many(count: number, one: string, more: string): string {
   return `${count} ${count === 1 ? one : more}`
+}
+
+/** He has to sign in again: the login is over, or nothing the app stored can be read (another key). Not while a fetch
+ * runs: after a new sign-in it is the fetch that writes the weights again. */
+export function mustReconnect(found: Withings): boolean {
+  return found.connected && (['login_lost', 'token_rejected', 'forbidden'].includes(found.result)
+    || (!found.running && found.unreadable > 0 && found.unreadable === found.scale_weights))
+}
+
+/** Weights of the scale that are stored and can't be read; null: none, or there is no key at all (that is said). */
+export function unreadableText(found: Withings): string | null {
+  if (!found.has_storage_key || found.unreadable === 0 || found.running) return null
+  const which = found.unreadable === found.scale_weights ? 'The weights of your scale' : `${many(found.unreadable, 'weight', 'weights')} of your scale`
+  const next = !found.connected || mustReconnect(found) ? 'Connect Withings again and they are fetched again.'
+    : `The next fetch brings ${found.unreadable === 1 ? 'it' : 'them'} back.`
+  return `${which} can’t be read any more: the server’s encryption key or the stored values have changed. ${next} What you typed in yourself is not affected.`
 }
 
 /** What the last fetch did, in one or two sentences. */
@@ -89,8 +107,8 @@ export function momentText(moment: string): string {
   return `${formatDay(moment.slice(0, 10))}, ${wallClock(moment)}`
 }
 
-// It fetches every six hours; a day later than that, Home and the page Status say it doesn't work (withings_state).
-const LATE_MS = 30 * 3_600_000
+// It fetches twice a day; a day later than that, Home and the page Status say it doesn't work (withings_state).
+const LATE_MS = 36 * 3_600_000
 
 /** The line under "Connected". */
 export function lastText(found: Withings, now = Date.now()): string {

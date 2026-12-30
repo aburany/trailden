@@ -19,6 +19,9 @@ DEFAULT_HOSTS = "trailden.wolfsden.zone,127.0.0.1,localhost"
 # Only used by settings_dev and by the check that production refuses it. Not a secret.
 THROWAWAY_SECRET_KEY = "dev-only-throwaway-key-never-use-in-production-0123456789"  # noqa: S105
 
+# The same for the encryption key: what the development settings seal made-up weights with.
+THROWAWAY_ENCRYPTION_KEY = "dev-only-throwaway-encryption-key-never-in-production-01"
+
 MIN_SECRET_KEY_CHARS = 32
 EMAIL_MAX_CHARS = 254
 
@@ -50,6 +53,15 @@ def secret_key(env: Mapping[str, str]) -> str:
         raise ImproperlyConfigured(
             f"TRAILDEN_SECRET_KEY must be a long random value ({MIN_SECRET_KEY_CHARS} characters or more)")
     return value
+
+
+def encryption_key(env: Mapping[str, str]) -> str | None:
+    """What seals the data from Withings (``training.sealing``). None: not set, or not fit to be one. Unlike a
+    missing secret key it stops nothing: the app then stores and reads nothing of Withings', and the status
+    page says that the key is missing."""
+    value = env.get("TRAILDEN_ENCRYPTION_KEY", "").strip()
+    fit = len(value) >= MIN_SECRET_KEY_CHARS and value.isascii() and value != THROWAWAY_ENCRYPTION_KEY
+    return value if fit else None
 
 
 def parse_hosts(raw: str) -> list[str]:

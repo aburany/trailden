@@ -11,13 +11,13 @@ from typing import Any
 
 import pytest
 from fake_withings import Answer
-from withings_world import START, World
+from withings_world import START, World, opened
 
 from trailden_connectors.withings import HIS, WithingsClient
 from trailden_connectors.withings_login import LoginFile
 from trailden_web.core.models import Athlete
 from trailden_web.training import weight, withings_state, withings_sync
-from trailden_web.training.models import BodyMeasurement
+from trailden_web.training.models import BodyMeasurement, ScaleWeight
 
 FAULTS = (Answer(number=601), Answer(number=503), Answer(number=401), Answer(number=522), Answer(status=500),
           Answer(status=429, retry_after="7200"), Answer(cut=True), Answer(status=302), Answer(number=99999),
@@ -119,9 +119,9 @@ def test_forty_bad_days_and_the_quiet_ones_after(world: World, athlete: Athlete,
     assert withings_state.state_of(athlete, world.now).result == "ok"
 
     rows = BodyMeasurement.objects.of(athlete)
-    ours = {row.source_id: (float(row.kilograms), row.measured_at) for row in rows.filter(source="withings")}
+    ours = {row.source_id: (float(opened(row)), row.measured_at) for row in ScaleWeight.objects.of(athlete)}
     assert ours == {number: (group.kilograms, group.at) for number, group in server.groups.items()
                     if group.origin in HIS and "measures" not in group.more}, ended
-    assert {row.day: float(row.kilograms) for row in rows.filter(source="typed")} == typed
+    assert {row.day: float(row.kilograms) for row in rows} == typed
     assert ended["killed"] > 5
     assert len(ended) > 5, ended

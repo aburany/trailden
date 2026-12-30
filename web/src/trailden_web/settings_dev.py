@@ -10,7 +10,13 @@ from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 
-from trailden_web.envconf import DEV_ORIGINS, THROWAWAY_SECRET_KEY, normalize_email, parse_dev_origins
+from trailden_web.envconf import (
+    DEV_ORIGINS,
+    THROWAWAY_ENCRYPTION_KEY,
+    THROWAWAY_SECRET_KEY,
+    normalize_email,
+    parse_dev_origins,
+)
 from trailden_web.settings_common import *  # noqa: F403 (the shared settings are meant to be re-exported)
 
 # The NAS keeps its configuration in this folder (ops/bootstrap.sh makes it). These settings switch DEBUG and
@@ -24,6 +30,7 @@ if os.path.lexists(NAS_CONFIG_DIR):
 
 DEBUG = True
 SECRET_KEY = THROWAWAY_SECRET_KEY
+TRAILDEN_ENCRYPTION_KEY: str | None = THROWAWAY_ENCRYPTION_KEY
 ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
 # The origins the origin check (origin.py) and Django's CSRF check trust for an unsafe request, from one
 # variable, TRAILDEN_DEV_ORIGINS (comma separated). The default: the development server on 8000 and on 8102

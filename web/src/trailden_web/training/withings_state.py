@@ -12,7 +12,10 @@ the permission back.
 
 **The return address** is this app's own, from the settings, never from the request.
 
-Nothing here logs a value; a failure is logged as its code.
+**Without the server's encryption key** nobody is sent to Withings, and an answer from there is not used: the
+login could not be stored (``sealing``).
+
+Nothing here logs a value, nor a number of Withings'; a failure is logged as our code for it.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+from typing import TypedDict
 
 from django.conf import settings
 from django.db import models, transaction
@@ -38,8 +42,15 @@ from trailden_connectors.form import FormTransport, post_form
 from trailden_connectors.withings import Tokens, WithingsClient, WithingsError, authorize_url
 from trailden_connectors.withings_login import LoginFile
 from trailden_web.core.models import Athlete
-from trailden_web.training.codes import WITHINGS_COUNTS, WITHINGS_RESULTS, WITHINGS_RUNNING, WeightSource
-from trailden_web.training.models import BodyMeasurement, WithingsLink
+from trailden_web.training import sealing, weight
+from trailden_web.training.codes import (
+    WITHINGS_COUNTS,
+    WITHINGS_RESULTS,
+    WITHINGS_RUNNING,
+    WeightSource,
+    withings_failure,
+)
+from trailden_web.training.models import BodyMeasurement, ScaleWeight, WithingsLink
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -59,6 +70,7 @@ class Refusal(StrEnum):
     """Why nothing was started."""
 
     NO_KEY = "no_key"  # the two secrets are not set
+    NO_STORAGE_KEY = "no_storage_key"  # the server has no encryption key, so nothing may be stored
     NO_ADDRESS = "no_return_address"  # this app has no https address of its own (development)
     NOT_CONNECTED = "not_connected"
     RUNNING = "running"
@@ -116,7 +128,7 @@ def has_key() -> bool:
 
 
 def login_file(athlete_id: int) -> LoginFile:
-    return LoginFile(Path(settings.TRAILDEN_STATE_DIR), athlete_id)
+    return LoginFile(Path(settings.TRAILDEN_STATE_DIR), athlete_id, sealing.sealer())
 
 
 def return_address() -> str | None:
@@ -143,6 +155,8 @@ def begin(athlete: Athlete, now: datetime) -> str:
     """Where to send him. A second press makes the first one's word worthless."""
     if not has_key():
         raise LinkRefused(Refusal.NO_KEY)
+    if sealing.sealer() is None:
+        raise LinkRefused(Refusal.NO_STORAGE_KEY)
     address = return_address()
     if address is None:
         raise LinkRefused(Refusal.NO_ADDRESS)
@@ -176,16 +190,19 @@ def finish(athlete: Athlete, answer: Mapping[str, str], now: datetime) -> Ending
     address = return_address()
     if address is None:
         return Ending.FAILED
+    if sealing.sealer() is None:
+        return Ending.NOT_SAVED
     try:
         login = make_client().exchange(code, address)
     except WithingsError as error:
-        LOGGER.warning("withings sign-in failed: %s", error.report())
+        LOGGER.warning("withings sign-in %s", withings_failure(error.code.value, error.stage))
         return _ENDINGS.get(error.code, Ending.FAILED)
     account, mark = _hash(f"withings {login.user_id}"), secrets.token_hex(16)
     try:
         with transaction.atomic():
             row = _row(athlete)
-            if row.account and row.account != account and _scale_rows(athlete).exists():
+            if row.account and row.account != account and (
+                    ScaleWeight.objects.of(athlete).exists() or _clear_rows(athlete).exists()):
                 return Ending.OTHER_ACCOUNT
             WithingsLink.objects.of(athlete).filter(pk=row.pk).update(
                 mark=mark, account=account, connected_at=now, changes_until=None, whole_at=None,
@@ -201,7 +218,8 @@ def finish(athlete: Athlete, answer: Mapping[str, str], now: datetime) -> Ending
     return Ending.CONNECTED
 
 
-def _scale_rows(athlete: Athlete) -> models.QuerySet[BodyMeasurement]:
+def _clear_rows(athlete: Athlete) -> models.QuerySet[BodyMeasurement]:
+    """What an older release stored, and nobody has sealed yet (``sealing``)."""
     return BodyMeasurement.objects.of(athlete).filter(source=WeightSource.WITHINGS.value)
 
 
@@ -213,7 +231,8 @@ def disconnect(athlete: Athlete, *, keep_weights: bool) -> Told:
         connected = bool(row.mark)
         login = login_file(athlete.pk).read(row.mark) if connected else None
         if not keep_weights:
-            _scale_rows(athlete).delete()
+            ScaleWeight.objects.of(athlete).delete()
+            _clear_rows(athlete).delete()
         # Another account may be connected next only when none of this one's weights are left.
         account = row.account if keep_weights else ""
         WithingsLink.objects.of(athlete).filter(pk=row.pk).update(
@@ -236,7 +255,8 @@ def _tell(login: Tokens | None) -> Told:
     try:
         make_client().revoke(login.user_id)
     except WithingsError as error:
-        LOGGER.warning("withings could not be told of the disconnect: %s", error.report())
+        LOGGER.warning("withings could not be told of the disconnect, %s",
+                       withings_failure(error.code.value, error.stage))
         return Told.NOT_TOLD
     return Told.TOLD
 
@@ -251,6 +271,15 @@ def forget_strays() -> None:
             if row is None or not row.mark:
                 login_file(athlete_id).forget()
                 LOGGER.info("a withings login without a connection was deleted")
+
+
+def seal_logins() -> None:
+    """The logins v0.7.0 left in the clear."""
+    if sealing.sealer() is None:
+        return
+    for athlete_id in LoginFile.athletes(Path(settings.TRAILDEN_STATE_DIR)):
+        if login_file(athlete_id).seal_clear():
+            LOGGER.info("a withings login stored in the clear was sealed")
 
 
 # --- fetching ----------------------------------------------------------------------------------------------
@@ -302,6 +331,14 @@ class LinkState:
     result: str = ""
     counts: dict[str, int] = field(default_factory=dict)
     scale_weights: int = 0  # how many are stored, for the question when he disconnects
+    unreadable: int = 0  # how many of them can't be opened
+    has_storage_key: bool = True  # the server's encryption key is there
+
+
+class _OfTheWeights(TypedDict):
+    scale_weights: int
+    unreadable: int
+    has_storage_key: bool
 
 
 def known_counts(stored: object) -> dict[str, int]:
@@ -334,11 +371,14 @@ def failing(athlete_id: int, now: datetime) -> bool:
 
 
 def state_of(athlete: Athlete, now: datetime) -> LinkState:
-    """Two queries."""
+    """Three queries."""
     row = WithingsLink.objects.of(athlete).first()
-    stored = _scale_rows(athlete).count()
+    stored, unreadable = weight.of_the_scale(athlete.pk)
+    weights: _OfTheWeights = {"scale_weights": stored + _clear_rows(athlete).count(),
+                              "unreadable": unreadable,
+                              "has_storage_key": sealing.sealer() is not None}
     if row is None or not row.mark:
-        return LinkState(has_key=has_key(), connected=False, scale_weights=stored)
+        return LinkState(has_key=has_key(), connected=False, **weights)
     last_run, last_ok = _past(row.last_run_at, now), _past(row.last_ok_at, now)
     waits = row.asked_at is not None and (last_run is None or last_run < row.asked_at) \
         and timedelta(0) <= now - row.asked_at < RUN_AT_MOST
@@ -347,7 +387,7 @@ def state_of(athlete: Athlete, now: datetime) -> LinkState:
         connected_at=row.connected_at, last_run_at=last_run, last_ok_at=last_ok,
         hold_until=row.hold_until,
         result=row.result if row.result in WITHINGS_RESULTS else "", counts=known_counts(row.counts),
-        scale_weights=stored)
+        **weights)
 
 
 @dataclass(frozen=True)
@@ -358,7 +398,6 @@ class LinkReading:
     connected: int
     last_run_at: datetime | None = None
     result: str = ""
-    counts: dict[str, int] = field(default_factory=dict)
     failing: bool = False
 
 
@@ -370,6 +409,4 @@ def status(now: datetime) -> LinkReading:
     # A fetch that goes on is on record as cut off until it ends.
     result = WITHINGS_RUNNING if is_running(row, now) else row.result
     return LinkReading(connected=len(rows), last_run_at=_past(row.last_run_at, now),
-                       result=result if result in WITHINGS_RESULTS else "",
-                       counts=known_counts(row.counts),
-                       failing=_fails(row, now))
+                       result=result if result in WITHINGS_RESULTS else "", failing=_fails(row, now))

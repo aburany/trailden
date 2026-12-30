@@ -3,8 +3,12 @@ expects? Run on the NAS as ``ops/manage.sh withings_check``, right after ``ops/s
 before connecting.
 
 It asks Withings for its own **demo account** (made-up data of Withings', nobody's here), reads that account's
-list of weighings twice, and prints counts and fixed words only: safe to paste. It stores nothing, writes no
-file, and needs no database.
+list of weighings twice, and prints counts and fixed words only. It stores nothing, writes no file, and needs
+no database.
+
+**What it prints is for him, not for a chat with an AI**: Withings' terms (11.2) keep all that comes from
+them out of one, and that is meant for the demo account's counts too. So a failure is one line of our own
+words and codes that begins with FAILED, the only line he may paste; Withings' own numbers are on another.
 
 What it settles that no made-up server can: whether our signature is right, whether the list has the shape the
 app reads, which numbers of origin and category come, and whether a list asked for without dates is the
@@ -39,6 +43,8 @@ HINTS = {
     ErrorCode.UNAVAILABLE: "Withings has a problem of its own. Try again later.",
     ErrorCode.RATE_LIMITED: "Withings says too many requests. Try again in an hour.",
 }
+PASTE = ("You may paste the line that begins with FAILED to Claude, and no other line: Withings doesn't "
+         "allow what it sends to be given to an AI.")
 FIELDS = ("grpid", "attrib", "date", "category", "measures")  # what the app reads of an entry
 
 
@@ -102,19 +108,20 @@ class Command(BaseCommand):
         except WithingsError as error:
             number = "none" if error.number is None else error.number
             raise CommandError(
-                f"FAILED at {STEPS.get(error.stage, 'an unknown step')}: {error.code.value} "
-                f"(Withings' number: {number}, HTTP status: {error.status or 'none'})\n"
-                f"{HINTS.get(error.code, 'Paste these lines to Claude.')}") from None
+                f"FAILED at {STEPS.get(error.stage, 'an unknown step')}: {error.code.value}\n"
+                f"{HINTS.get(error.code, PASTE)}\n"
+                f"For you only: Withings' number {number}, HTTP status {error.status or 'none'}.") from None
         except Exception as exc:  # noqa: BLE001 (any other failure is ours: only its class name is shown)
-            raise CommandError(f"FAILED: unexpected {type(exc).__name__}. Paste this to Claude.") from None
+            raise CommandError(f"FAILED: unexpected {type(exc).__name__}\n{PASTE}") from None
         more, fewer = len(undated.ids - whole.ids), len(whole.ids - undated.ids)
         say("asked without dates: " + ("the same entries" if not more and not fewer else
                                        f"{fewer} entries fewer, {more} more")
             + " (the app always asks with dates)")
         if not whole.counts["read"]:
-            raise CommandError("NOT PROVEN: the login works, but no weight could be read from the demo "
-                               "account's list. Paste these lines to Claude.")
+            raise CommandError(f"FAILED at the list: no weight could be read\n{PASTE}")
         say('OK. Next: in the app, Settings, "Connect Withings".')
+        say("(To an AI, say only that it ended with OK. Withings doesn't allow the lines above to be given "
+            "to one.)")
 
     def _print(self, found: _Everything) -> None:
         left_out = ", ".join(f"{name} {found.counts[name]}" for name in LEFT_OUT)

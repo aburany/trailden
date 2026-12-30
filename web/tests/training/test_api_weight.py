@@ -14,6 +14,7 @@ import pytest
 from api_helpers import ApiClient
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
+from withings_world import seal, seal_many
 
 from trailden_web.core.models import Athlete
 from trailden_web.training.days import set_home_zone
@@ -46,8 +47,7 @@ def remove(api: ApiClient, day: str, status: int = 200) -> Any:
 
 
 def weighed(athlete: Athlete, number: int, at: datetime, kilograms: str) -> None:
-    BodyMeasurement.objects.create(athlete=athlete, source="withings", source_id=number, measured_at=at,
-                                   kilograms=Decimal(kilograms))
+    seal(athlete, number, at, kilograms)
 
 
 def shown(found: Any) -> dict[str, float]:
@@ -56,7 +56,7 @@ def shown(found: Any) -> dict[str, float]:
 
 def test_no_weight_yet(api: ApiClient) -> None:
     assert page(api) == {"today": "2026-12-20", "days": [], "kilograms": [], "smoothed": [],
-                         "line_starts": [], "typed": [], "four_weeks": None, "a_year": None}
+                         "line_starts": [], "typed": [], "four_weeks": None, "a_year": None, "unreadable": 0}
 
 
 def test_a_weight_typed_in_corrected_and_removed(api: ApiClient) -> None:
@@ -143,21 +143,19 @@ def test_another_athletes_weights_are_never_shown_or_removed(api: ApiClient,
     assert BodyMeasurement.objects.of(other_athlete).get().kilograms == 55
 
 
-def test_the_page_asks_the_database_twice_however_long_the_history(api: ApiClient, owner: Athlete) -> None:
+def test_the_page_asks_three_times_however_long_the_history(api: ApiClient, owner: Athlete) -> None:
     def asked() -> int:
         with CaptureQueriesContext(connection) as queries:
             page(api)
         return len(queries)
 
     few = asked()
-    BodyMeasurement.objects.bulk_create(BodyMeasurement(
-        athlete=owner, source="withings", source_id=number, kilograms=Decimal(70),
-        measured_at=NOW - timedelta(days=number, hours=10)) for number in range(1, 1900))
+    seal_many(owner, NOW - timedelta(hours=10), 1899)
     with CaptureQueriesContext(connection) as queries:
         found = page(api)
     assert len(found["days"]) == 1899
     assert len(queries) == few
-    assert sum("training_" in one["sql"] for one in queries.captured_queries) == 2
+    assert sum("training_" in one["sql"] for one in queries.captured_queries) == 3
 
 
 # ------------------------------------------------------------------ the tables

@@ -20,6 +20,7 @@ import pytest
 from trailden_connectors import withings_login
 from trailden_connectors.errors import ConnectorError, ErrorCode
 from trailden_connectors.form import FormReply
+from trailden_connectors.sealing import NoKey, Sealer
 from trailden_connectors.withings import (
     BASE_URL,
     MEASURE_PATH,
@@ -356,19 +357,93 @@ def test_nothing_private_is_in_a_repr() -> None:
 # ------------------------------------------------------------------ the login's file
 
 
+SEALER = Sealer("a-made-up-key-that-is-long-enough-01")
+FILE = "withings-login-7.json"
+
+
+def clear_file(folder: Path) -> Path:
+    """As v0.7.0 wrote it (``withings_login.py`` at 97782d7)."""
+    path = folder / FILE
+    path.write_text(json.dumps({"mark": "m1", "access": TOKENS.access, "refresh": TOKENS.refresh,
+                                "expires_at": TOKENS.expires_at, "user_id": TOKENS.user_id}))
+    path.chmod(0o600)
+    return path
+
+
+def test_no_word_of_the_login_is_in_its_file(tmp_path: Path) -> None:
+    LoginFile(tmp_path, 7, SEALER).store("m1", TOKENS)
+    stored = (tmp_path / FILE).read_bytes()
+    assert not [word for word in (*SECRETS, TOKENS.access, TOKENS.refresh, TOKENS.user_id, "m1", "access")
+                if word.encode() in stored]
+
+
+def test_a_file_opens_for_its_athlete_and_key_only(tmp_path: Path) -> None:
+    LoginFile(tmp_path, 7, SEALER).store("m1", TOKENS)
+    stored = (tmp_path / FILE).read_bytes()
+    (tmp_path / "withings-login-8.json").write_bytes(stored)
+    assert LoginFile(tmp_path, 8, SEALER).read("m1") is None
+    other = Sealer("another-made-up-key-that-is-long-01")
+    assert LoginFile(tmp_path, 7, other).read("m1") is None
+    assert LoginFile(tmp_path, 7, None).read("m1") is None
+    (tmp_path / FILE).write_bytes(stored[:-1] + bytes([stored[-1] ^ 1]))
+    assert LoginFile(tmp_path, 7, SEALER).read("m1") is None
+
+
+def test_without_a_key_nothing_is_written_and_forgetting_works(tmp_path: Path) -> None:
+    file = LoginFile(tmp_path, 7, SEALER)
+    file.store("m1", TOKENS)
+    keyless = LoginFile(tmp_path, 7, None)
+    before = (tmp_path / FILE).read_bytes()
+    with pytest.raises(NoKey):
+        keyless.store("m2", TOKENS)
+    assert ((tmp_path / FILE).read_bytes(), keyless.seal_clear()) == (before, False)
+    keyless.forget()
+    assert not (tmp_path / FILE).exists()
+
+
+def test_a_login_in_the_clear_is_read_and_written_back_sealed_once(tmp_path: Path) -> None:
+    path = clear_file(tmp_path)
+    file = LoginFile(tmp_path, 7, SEALER)
+    assert file.read("m1") == TOKENS
+    assert LoginFile(tmp_path, 7, None).read("m1") is None
+    assert (LoginFile(tmp_path, 7, None).seal_clear(), path.read_bytes()[:1]) == (False, b"{")
+    assert file.seal_clear() is True
+    sealed = path.read_bytes()
+    assert (sealed[:1], TOKENS.access.encode() in sealed, file.read("m1")) == (b"\x01", False, TOKENS)
+    assert (file.seal_clear(), path.read_bytes()) == (False, sealed)
+    assert sorted(one.name for one in tmp_path.iterdir()) == [FILE, "withings-login-7.lock"]
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_login_in_the_clear_survives_a_disk_that_is_full(tmp_path: Path,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_file(tmp_path)
+    file = LoginFile(tmp_path, 7, SEALER)
+
+    def full(*_: object) -> None:
+        raise OSError(28, "no space")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(withings_login.os, "replace", full)
+        with pytest.raises(OSError, match="no space"):
+            file.seal_clear()
+    assert file.read("m1") == TOKENS
+    assert (file.seal_clear(), file.read("m1")) == (True, TOKENS)
+
+
 def test_the_login_file_is_his_own_and_comes_back_whole(tmp_path: Path) -> None:
-    file = LoginFile(tmp_path, 7)
+    file = LoginFile(tmp_path, 7, SEALER)
     assert file.read("m1") is None
     file.store("m1", TOKENS)
     assert file.read("m1") == TOKENS
     assert file.read("m2") is None
-    assert LoginFile(tmp_path, 8).read("m1") is None
+    assert LoginFile(tmp_path, 8, SEALER).read("m1") is None
     assert {stat.S_IMODE(path.stat().st_mode) for path in tmp_path.iterdir()} == {0o600}
     assert not [word for word in SECRETS if word in repr(file)]
 
 
 def test_a_renewal_never_overwrites_another_login(tmp_path: Path) -> None:
-    file = LoginFile(tmp_path, 7)
+    file = LoginFile(tmp_path, 7, SEALER)
     file.store("m1", TOKENS)
     newer = Tokens("A2", "R2", 5.0, "77001")
     file.store("m2", newer)  # he connected again while the worker renewed the first one
@@ -380,12 +455,12 @@ def test_a_renewal_never_overwrites_another_login(tmp_path: Path) -> None:
         file.replace("m2", TOKENS)
     assert [path.suffix for path in tmp_path.iterdir()] == [".lock"]
     file.forget()  # twice is fine
-    LoginFile(tmp_path / "missing", 7).forget()  # no folder, nothing to forget
+    LoginFile(tmp_path / "missing", 7, SEALER).forget()  # no folder, nothing to forget
 
 
 def test_a_try_out_changes_nothing_and_says_when_there_is_no_room(tmp_path: Path,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
-    file = LoginFile(tmp_path, 7)
+    file = LoginFile(tmp_path, 7, SEALER)
     file.store("m1", TOKENS)
     file.try_out("m1")
     assert file.read("m1") == TOKENS
@@ -414,7 +489,7 @@ def test_whose_files_are_there(tmp_path: Path) -> None:
 @pytest.mark.parametrize("step", ["fsync", "replace"])
 def test_a_write_that_fails_leaves_the_old_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                  step: str) -> None:
-    file = LoginFile(tmp_path, 7)
+    file = LoginFile(tmp_path, 7, SEALER)
     file.store("m1", TOKENS)
 
     def full(*_: object) -> None:
@@ -433,11 +508,12 @@ def test_a_write_that_fails_leaves_the_old_login(tmp_path: Path, monkeypatch: py
                                      b'{"mark":"m1","access":"a","refresh":"r","user_id":"u","expires_at":NaN}'])
 def test_a_broken_file_reads_as_no_login(tmp_path: Path, content: bytes) -> None:
     (tmp_path / "withings-login-7.json").write_bytes(content)
-    assert LoginFile(tmp_path, 7).read("m1") is None
+    assert LoginFile(tmp_path, 7, SEALER).seal_clear() is False  # nor is it written anew
+    assert LoginFile(tmp_path, 7, SEALER).read("m1") is None
 
 
 def test_a_folder_that_cannot_be_written_is_an_error_and_never_silent(tmp_path: Path) -> None:
-    file = LoginFile(tmp_path / "missing", 7)
+    file = LoginFile(tmp_path / "missing", 7, SEALER)
     with pytest.raises(FileNotFoundError):
         file.store("m1", TOKENS)
     assert os.listdir(tmp_path) == []

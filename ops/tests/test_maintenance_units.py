@@ -372,6 +372,19 @@ def test_an_update_brings_a_changed_unit_to_the_running_worker(box: Sandbox, tmp
     assert "Restart=always" in (box.root / "units" / "trailden-worker.service").read_text()
 
 
+def test_the_app_starts_again_with_an_encryption_key_made_now(box: Sandbox, tmp_path: Path) -> None:
+    """The app reads its secrets when it starts. The code may be the same: bootstrap.sh run by hand."""
+    deployed = {"TRAINING_DEPLOYED_FILE": str(tmp_path / "deployed-rev")}
+    assert run_step(box, "step_services", **deployed).returncode == 0
+    for name in APP_UNITS:
+        box.switch(f"active-{name}")
+    for restarts in (1, 0):  # the key is made once
+        box.clear_calls()
+        assert run_step(box, "step_encryption_key", **deployed).returncode == 0
+        assert run_step(box, "step_services", **deployed).returncode == 0
+        assert sum("systemctl restart" in call for call in box.calls()) == restarts
+
+
 def test_a_second_run_changes_nothing(box: Sandbox) -> None:
     run_step(box, "step_timers")
     for name in MAINTENANCE:

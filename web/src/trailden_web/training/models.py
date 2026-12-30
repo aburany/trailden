@@ -1035,11 +1035,12 @@ class GarminSyncItem(models.Model):
 
 
 class BodyMeasurement(models.Model):
-    """A weight (named in the plan), in kilograms to the gram. Weight only: no other body value is stored.
+    """A weight he typed in (``source`` "typed"), in kilograms to the gram: the ``day`` alone, at most one a
+    day; for its day it wins over the scale's.
 
-    From his scale: ``measured_at`` in UTC and Withings' id of it, so nothing doubles. **Its local day is not
-    stored**: it is worked out when it is read, in his home zone (``training.weight``), as a workout's is.
-    Typed in: the ``day`` alone, at most one a day; for its day it wins over the scale's."""
+    **The scale's own are in ``ScaleWeight``, sealed.** Up to v0.7.0 they were here, in the clear (``source``
+    "withings"), and that release still writes them here when it runs on this database: the shape stays
+    allowed for it. This one reads none of them, and seals what it finds (``sealing.move_clear``)."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     source = models.CharField(max_length=16, choices=choices(tuple(s.value for s in WeightSource)))
@@ -1070,6 +1071,34 @@ class BodyMeasurement(models.Model):
 
     def __str__(self) -> str:
         return f"BodyMeasurement {self.pk}"  # never the weight, nor its day
+
+
+class ScaleWeight(models.Model):
+    """A weight of his Withings scale, **encrypted** (``training.sealing``). ``sealed`` opens only as this
+    athlete's and this entry's, with the server's key.
+
+    In the clear, because rows are matched and put in order by them: ``source_id``, Withings' id of the entry,
+    so nothing doubles, and ``measured_at``, its moment in UTC. **Its local day is not stored**: it is worked
+    out when it is read, in his home zone (``training.weight``), as a workout's is."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    source_id = models.BigIntegerField()
+    measured_at = models.DateTimeField()
+    sealed = models.BinaryField()
+    # First not found in a complete list of Withings' then. Gone only when a later list lacks it too.
+    missing_since = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "source_id"], name="training_scale_one_per_source_id"),
+        ]
+
+    def __str__(self) -> str:
+        return f"ScaleWeight {self.pk}"
 
 
 class WithingsLink(models.Model):

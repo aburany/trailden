@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -47,11 +48,18 @@ from trailden_web.training import (
     home_cards,
     locks,
     processing,
+    sealing,
     store,
     thresholds,
 )
 from trailden_web.training.codes import HOME_CARD_WEIGHT, ConnectionKind, WeightSource
-from trailden_web.training.models import Activity, BodyMeasurement, ImportBatch, SourceConnection
+from trailden_web.training.models import (
+    Activity,
+    BodyMeasurement,
+    ImportBatch,
+    ScaleWeight,
+    SourceConnection,
+)
 
 DEFAULT_EMAIL = "made-up-athlete@example.invalid"
 ALLOWED_DOMAIN = "example.invalid"
@@ -147,10 +155,14 @@ class Command(BaseCommand):
         weights = madeup.plan_weights(int(options["seed"]), start, days)
         BodyMeasurement.objects.of(athlete).bulk_create([
             BodyMeasurement(athlete=athlete, source=WeightSource.TYPED.value, day=one.day,
-                            kilograms=str(one.kilograms)) if one.at is None else
-            BodyMeasurement(athlete=athlete, source=WeightSource.WITHINGS.value, source_id=number,
-                            measured_at=one.at, kilograms=str(one.kilograms))
-            for number, one in enumerate(weights, start=1)])
+                            kilograms=str(one.kilograms)) for one in weights if one.at is None])
+        with_ = sealing.sealer()
+        if with_ is None:
+            raise CommandError("There is no encryption key.")  # settings_dev has a made-up one
+        ScaleWeight.objects.of(athlete).bulk_create([
+            ScaleWeight(athlete=athlete, source_id=number, measured_at=one.at, sealed=sealing.seal_weight(
+                with_, athlete.pk, number, Decimal(str(one.kilograms))))
+            for number, one in enumerate(weights, start=1) if one.at is not None])
         # The real jobs, by a real worker that stops when the queue is empty.
         call_command("procrastinate", "worker", "--one-shot")
         marked = [boat.scenario.start for boat in boats if boat.variant == madeup.BOAT_MARKED]

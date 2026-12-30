@@ -7,6 +7,8 @@
 
 The scale's weights are stored by their moment in UTC; their day is worked out here, in his home zone
 (``trailden_engine.days.local_day``: a scale records no offset), so it follows the zone when he changes it.
+They are stored encrypted (``sealing``). One that can't be opened is left out and counted (``unreadable``):
+the pages say so, and the next good fetch writes it again. The ones typed in never depend on the key.
 
 ``keep`` and ``compare`` are the fetch's (``withings_sync``); each checks, under the connection's lock,
 that it is still the connection the fetch began with. A weight is a measured value: never logged.
@@ -22,14 +24,15 @@ from enum import StrEnum
 
 from django.db import transaction
 
+from trailden_connectors.sealing import CannotOpen, NoKey, Sealer
 from trailden_connectors.withings import GRAM, MAX_KG, MIN_KG, Weighing
 from trailden_engine import weight as engine
 from trailden_engine.days import local_day
 from trailden_web import clock
 from trailden_web.core.models import Athlete
-from trailden_web.training import days
+from trailden_web.training import days, sealing
 from trailden_web.training.codes import WeightSource
-from trailden_web.training.models import BodyMeasurement, WithingsLink
+from trailden_web.training.models import BodyMeasurement, ScaleWeight, WithingsLink
 
 FIRST_DAY = date(1970, 1, 1)
 
@@ -99,32 +102,48 @@ def _the_connection(athlete_id: int, mark: str) -> None:
 
 
 def keep(athlete_id: int, mark: str, weighings: Sequence[Weighing], not_his: Collection[int]) -> Kept:
-    """Store what a list says: new ones, corrected ones, and away with those Withings says are not his."""
+    """Store what a list says: new ones, corrected ones, and away with those Withings says are not his. One
+    that is stored but can't be opened counts as new: it is written again. ``NoKey``: nothing is stored."""
     listed = {one.number: one for one in weighings}
     now = clock.now()
+    with_ = sealing.sealer()
+    if with_ is None:
+        raise NoKey
     with transaction.atomic():
         _the_connection(athlete_id, mark)
-        held = {row.source_id: row for row in BodyMeasurement.objects.of(athlete_id).filter(
+        held = {row.source_id: row for row in ScaleWeight.objects.of(athlete_id).filter(
             source_id__in=list(listed))}
-        added = [BodyMeasurement(athlete_id=athlete_id, source=WeightSource.WITHINGS.value, source_id=number,
-                                 measured_at=one.at, kilograms=one.kilograms, created_at=now, updated_at=now)
-                 for number, one in listed.items() if number not in held]
-        changed = []
-        for number, row in held.items():
-            one = listed[number] if number is not None else None
-            if one is not None and (row.measured_at, row.kilograms) != (one.at, one.kilograms):
-                row.measured_at, row.kilograms, row.updated_at = one.at, one.kilograms, now
-                changed.append(row)
-        BodyMeasurement.objects.of(athlete_id).filter(source_id__in=list(held), missing_since__isnull=False
-                                                      ).update(missing_since=None)
-        BodyMeasurement.objects.of(athlete_id).bulk_create(added, batch_size=1000)
-        BodyMeasurement.objects.of(athlete_id).bulk_update(
-            changed, ["measured_at", "kilograms", "updated_at"], batch_size=1000)
+        written, new, changed = [], 0, 0
+        for number, one in listed.items():
+            row = held.get(number)
+            stored = None if row is None else _opened(with_, athlete_id, number, row.sealed)
+            if row is not None and (row.measured_at, stored) == (one.at, one.kilograms):
+                continue
+            new, changed = new + (stored is None), changed + (stored is not None)
+            written.append(ScaleWeight(
+                athlete_id=athlete_id, source_id=number, measured_at=one.at,
+                sealed=sealing.seal_weight(with_, athlete_id, number, one.kilograms),
+                created_at=now, updated_at=now))
+        ScaleWeight.objects.of(athlete_id).filter(source_id__in=list(held), missing_since__isnull=False
+                                                  ).update(missing_since=None)
+        ScaleWeight.objects.of(athlete_id).bulk_create(
+            written, batch_size=sealing.BATCH, update_conflicts=True, unique_fields=["athlete", "source_id"],
+            update_fields=["measured_at", "sealed", "updated_at"])
         removed = 0
         if not_his:
-            removed, _ = BodyMeasurement.objects.of(athlete_id).filter(
+            removed, _ = ScaleWeight.objects.of(athlete_id).filter(
                 source_id__in=set(not_his) - set(listed)).delete()
-    return Kept(len(added), len(changed), removed)
+    return Kept(new, changed, removed)
+
+
+def _opened(with_: Sealer | None, athlete_id: int, number: int, sealed: bytes | memoryview) -> Decimal | None:
+    """None: it can't be opened (another key, no key, changed or moved)."""
+    if with_ is None:
+        return None
+    try:
+        return sealing.open_weight(with_, athlete_id, number, bytes(sealed))
+    except CannotOpen:
+        return None
 
 
 @dataclass(frozen=True)
@@ -139,7 +158,7 @@ def compare(athlete_id: int, mark: str, listed: Collection[int], since: datetime
     now = clock.now()
     with transaction.atomic():
         _the_connection(athlete_id, mark)
-        rows = BodyMeasurement.objects.of(athlete_id).filter(source=WeightSource.WITHINGS.value)
+        rows = ScaleWeight.objects.of(athlete_id).all()
         if since is not None:
             rows = rows.filter(measured_at__gte=since)
         held = dict(rows.values_list("source_id", "missing_since"))
@@ -157,7 +176,16 @@ def compare(athlete_id: int, mark: str, listed: Collection[int], since: datetime
 
 def some_missing(athlete_id: int) -> bool:
     """Some weight waits for a second list to say that it is gone."""
-    return BodyMeasurement.objects.of(athlete_id).filter(missing_since__isnull=False).exists()
+    return ScaleWeight.objects.of(athlete_id).filter(missing_since__isnull=False).exists()
+
+
+def of_the_scale(athlete_id: int) -> tuple[int, int]:
+    """How many of the scale's weights are stored, and how many of those can't be opened (all of them,
+    without a key). One query."""
+    with_ = sealing.sealer()
+    rows = ScaleWeight.objects.of(athlete_id).values_list("source_id", "sealed")
+    opened = [_opened(with_, athlete_id, number, sealed) for number, sealed in rows]
+    return len(opened), opened.count(None)
 
 
 # --- read --------------------------------------------------------------------------------------------------
@@ -166,7 +194,8 @@ def some_missing(athlete_id: int) -> bool:
 @dataclass(frozen=True)
 class Weights:
     """One weight a day, oldest first; ``smoothed`` beside each. ``typed``: the days he typed in, all of
-    them. Empty lists: no weight yet."""
+    them. Empty lists: no weight yet. ``unreadable``: so many of the scale's can't be opened, and are in
+    nothing here."""
 
     today: date
     days: list[date]
@@ -176,30 +205,30 @@ class Weights:
     typed: list[date]
     four_weeks: tuple[date, float] | None  # since which day, and by how much the smoothed value changed
     a_year: tuple[date, float] | None
+    unreadable: int = 0
 
 
 def read(athlete: Athlete | int, *, home: tzinfo | None = None) -> Weights:
-    """Two queries: the home zone and the weights. ``home``: his home zone, when the caller has it already."""
+    """Three queries: the home zone, the ones typed in and the scale's. ``home``: his home zone, when
+    the caller has it already."""
     if home is None:
         home = days.home_zone_of(athlete)
-    chosen: dict[date, float] = {}
-    typed: list[date] = []
-    rows = BodyMeasurement.objects.of(athlete).order_by("measured_at", "source_id", "day").values_list(
-        "day", "measured_at", "kilograms")
-    for day, _, kilograms in rows:
-        if day is not None:
-            typed.append(day)
-            chosen[day] = float(kilograms)
-    said = set(typed)
-    for _, measured_at, kilograms in rows:
-        if measured_at is not None:
-            day = local_day(measured_at, None, home)
-            if day not in said:
-                chosen.setdefault(day, float(kilograms))
+    chosen = {day: float(kilograms) for day, kilograms in BodyMeasurement.objects.of(athlete).filter(
+        source=WeightSource.TYPED.value).values_list("day", "kilograms") if day is not None}
+    typed = sorted(chosen)
+    athlete_id = athlete if isinstance(athlete, int) else athlete.pk
+    with_, unread = sealing.sealer(), 0
+    for number, measured_at, sealed in ScaleWeight.objects.of(athlete).order_by(
+            "measured_at", "source_id").values_list("source_id", "measured_at", "sealed"):
+        opened = _opened(with_, athlete_id, number, sealed)
+        if opened is None:
+            unread += 1
+        else:
+            chosen.setdefault(local_day(measured_at, None, home), float(opened))
     ordered = sorted(chosen)
     values = [chosen[day] for day in ordered]
     smoothed = engine.smoothed(ordered, values)
     return Weights(today=clock.today_in(home), days=ordered, kilograms=values, smoothed=smoothed,
-                   line_starts=engine.line_starts(ordered), typed=sorted(typed),
+                   line_starts=engine.line_starts(ordered), typed=typed, unreadable=unread,
                    four_weeks=engine.change(ordered, smoothed, engine.FOUR_WEEKS),
                    a_year=engine.change(ordered, smoothed, engine.A_YEAR))

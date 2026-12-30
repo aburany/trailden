@@ -87,6 +87,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``weight-facts EMAIL`` (session 1.9): what the page "Weight" must show, as JSON: today, the last weight and its
   day, the days typed in, the days and the pieces of the line in all, and the two changes (made-up values).
   ``weight-gone EMAIL``: the weights typed in for today taken away (a step that failed may have left one).
+- ``scale-spoil EMAIL COUNT``: the first weights of the scale (0: all of them) can't be opened any more, as if their
+  stored bytes or the server's key had changed; the same call again puts them right.
 - ``home-cards EMAIL KEYS``: exactly these cards on Home, in this order (comma-separated; "-": none), and no word of his
   about any of them.
 - ``home-idle EMAIL SPORT``: the stored numbers of this sport's workouts of the last eight weeks say "other", as if he
@@ -157,6 +159,7 @@ from trailden_web.training.models import (
     ProgressDue,
     RawFile,
     RecordsRecomputeMark,
+    ScaleWeight,
     SourceConnection,
     ThresholdEntry,
     WithingsLink,
@@ -760,13 +763,22 @@ def withings(athlete: Athlete, state: str) -> None:
         row.started_at = now
     elif state == "overdue":  # its job fails before the fetch begins: "ok" is all the row knows
         row.last_run_at = row.last_ok_at = now - timedelta(days=2)
-        row.next_at = now - timedelta(days=2) + timedelta(hours=6)
+        row.next_at = now - timedelta(days=2) + timedelta(hours=12)
     elif state in ("waiting", "refused"):
         row.result = {"waiting": "rate_limited", "refused": "token_rejected"}[state]
         row.hold_until = row.next_at
         row.counts = {"withings_status": {"waiting": 601, "refused": 401}[state]}
         row.last_ok_at = row.failing_since = now - timedelta(days=2)
     row.save()
+
+
+def scale_spoil(athlete: Athlete, count: int) -> None:
+    """The last byte of the first weights of the scale (0: all): changed, and with a second call as it was."""
+    rows = list(ScaleWeight.objects.of(athlete).order_by("source_id"))
+    for row in rows[:count] if count else rows:
+        sealed = bytes(row.sealed)
+        row.sealed = sealed[:-1] + bytes([sealed[-1] ^ 1])
+        row.save(update_fields=["sealed"])
 
 
 def home_cards_as(athlete: Athlete, keys: list[str]) -> None:
@@ -851,6 +863,8 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(weight_facts(athlete)))
     elif mode == "weight-gone":
         weight.remove_typed(athlete, weight.read(athlete).today)
+    elif mode == "scale-spoil":
+        scale_spoil(athlete, int(rest[0]))
     elif mode == "home-cards":
         home_cards_as(athlete, [key for key in rest[0].split(",") if key != "-"])
     elif mode == "home-idle":

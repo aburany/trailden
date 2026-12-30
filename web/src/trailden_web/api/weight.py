@@ -47,6 +47,7 @@ class Weight(Schema):
     typed: list[date]  # the days he typed in
     four_weeks: WeightChange | None  # up to the last weight; None: no weight around four weeks before it
     a_year: WeightChange | None
+    unreadable: int  # so many of the scale's weights are stored but can't be read: Settings says what to do
 
 
 class WeightIn(Schema):
@@ -96,4 +97,5 @@ def _page(who: Athlete) -> Weight:
     found = weight.read(who)
     return Weight(today=found.today, days=found.days, kilograms=found.kilograms,
                   smoothed=[round(value, 3) for value in found.smoothed], line_starts=found.line_starts,
-                  typed=found.typed, four_weeks=change_of(found.four_weeks), a_year=change_of(found.a_year))
+                  typed=found.typed, four_weeks=change_of(found.four_weeks), a_year=change_of(found.a_year),
+                  unreadable=found.unreadable)

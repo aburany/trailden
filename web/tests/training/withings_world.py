@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -13,10 +14,41 @@ from pytest_django.fixtures import Settings
 from trailden_connectors.withings import WithingsClient
 from trailden_web import clock
 from trailden_web.core.models import Athlete
-from trailden_web.training import withings_state, withings_sync
-from trailden_web.training.models import WithingsLink
+from trailden_web.training import sealing, withings_state, withings_sync
+from trailden_web.training.models import ScaleWeight, WithingsLink
 
 START = datetime.fromisoformat("2026-12-20T08:00:00+00:00")
+
+
+def seal(athlete: Athlete, number: int, at: datetime, kilograms: str) -> ScaleWeight:
+    """A weight of the scale, stored as a fetch stores it."""
+    with_ = sealing.sealer()
+    assert with_ is not None
+    return ScaleWeight.objects.create(
+        athlete=athlete, source_id=number, measured_at=at,
+        sealed=sealing.seal_weight(with_, athlete.pk, number, Decimal(kilograms)))
+
+
+def seal_many(athlete: Athlete, last: datetime, count: int) -> None:
+    """One a day before ``last``, numbered from 1; 70 kg each."""
+    with_ = sealing.sealer()
+    assert with_ is not None
+    ScaleWeight.objects.bulk_create([ScaleWeight(
+        athlete=athlete, source_id=number, measured_at=last - timedelta(days=number),
+        sealed=sealing.seal_weight(with_, athlete.pk, number, Decimal(70)))
+        for number in range(1, count + 1)])
+
+
+def opened(row: ScaleWeight) -> Decimal:
+    with_ = sealing.sealer()
+    assert with_ is not None
+    return sealing.open_weight(with_, row.athlete_id, row.source_id, bytes(row.sealed))
+
+
+def stored(athlete: Athlete) -> dict[int, float]:
+    """The scale's weights, by Withings' id of each."""
+    return {row.source_id: float(opened(row))
+            for row in ScaleWeight.objects.of(athlete).order_by("source_id")}
 
 
 @pytest.fixture(scope="session")

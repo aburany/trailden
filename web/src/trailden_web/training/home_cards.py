@@ -27,7 +27,7 @@ workout is the list's, and the weight is ``weight.read``'s. A workout marked "No
 - **Quiet**: once he said something about a card (shown, hidden, "Not now"), nothing is suggested about it for
   ``QUIET_DAYS``. One rule, one row (``HomeSnooze``).
 - **Nothing that may be untrue**: no word about sports while files or numbers wait for the worker, or while
-  the Garmin sync fails; none about the weight while Withings fails.
+  the Garmin sync fails; none about the weight while Withings fails or some of its weights can't be opened.
 
 Five queries for all of it, whatever the history. Only ``set_card`` and ``not_now`` write. Nothing is logged.
 """
@@ -100,6 +100,7 @@ class Cards:
     cards: tuple[SportCard | WeightCard, ...]  # in the order he added them
     choices: tuple[tuple[str, bool], ...]  # every card he can have, or has: its key, and whether it is shown
     suggestion: Suggestion | None
+    unreadable_weights: int = 0  # so many of the scale's weights can't be opened (``weight.Weights``)
 
 
 # ------------------------------------------------------------------ what is suggested
@@ -170,8 +171,8 @@ def same_day_last_year(day: date) -> date:
 def read(athlete_id: int, *, now: datetime, home: tzinfo, recent: Sequence[Workout], sure_of_sports: bool,
          sure_of_weight: bool) -> Cards:
     """``recent``: the workouts from the Monday ``CARD_WEEKS - 1`` weeks before this week's on, up to its
-    Sunday (``activities_read.between``), "Not training" ones included. Five queries: his cards, what he said,
-    the newest workout of each sport, the workouts of the two years, his weights."""
+    Sunday (``activities_read.between``), "Not training" ones included. Six queries: his cards, what he said,
+    the newest workout of each sport, the workouts of the two years, his weights (two)."""
     today = now.astimezone(home).date()
     chosen = tuple(HomeCard.objects.of(athlete_id).order_by("id").values_list("key", flat=True))
     said = dict(HomeSnooze.objects.of(athlete_id).values_list("key", "at"))
@@ -200,7 +201,8 @@ def read(athlete_id: int, *, now: datetime, home: tzinfo, recent: Sequence[Worko
         suggestion=suggest(today=today, trained=[(w.sport, w.day) for w in counted], weighed=weights.days,
                            shown=[key for key in chosen if key in has_data],
                            quiet=quiet_keys(said, now), seen=seen, sure_of_sports=sure_of_sports,
-                           sure_of_weight=sure_of_weight))
+                           sure_of_weight=sure_of_weight and not weights.unreadable),
+        unreadable_weights=weights.unreadable)
 
 
 @dataclass(frozen=True)

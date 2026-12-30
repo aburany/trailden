@@ -2593,6 +2593,8 @@ export interface components {
             typed: string[];
             four_weeks: components["schemas"]["WeightChange"] | null;
             a_year: components["schemas"]["WeightChange"] | null;
+            /** Unreadable */
+            unreadable: number;
         };
         /** WeightIn */
         WeightIn: {
@@ -2609,6 +2611,8 @@ export interface components {
         Withings: {
             /** Has Key */
             has_key: boolean;
+            /** Has Storage Key */
+            has_storage_key: boolean;
             /** Connected */
             connected: boolean;
             /** Running */
@@ -2624,6 +2628,8 @@ export interface components {
             counts: components["schemas"]["WithingsCounts"];
             /** Scale Weights */
             scale_weights: number;
+            /** Unreadable */
+            unreadable: number;
         };
         /**
          * WithingsCounts
@@ -2662,6 +2668,8 @@ export interface components {
         WithingsDisconnected: {
             /** Has Key */
             has_key: boolean;
+            /** Has Storage Key */
+            has_storage_key: boolean;
             /** Connected */
             connected: boolean;
             /** Running */
@@ -2677,6 +2685,8 @@ export interface components {
             counts: components["schemas"]["WithingsCounts"];
             /** Scale Weights */
             scale_weights: number;
+            /** Unreadable */
+            unreadable: number;
             at_withings: components["schemas"]["Told"];
         };
         /** WithingsDisconnectIn */

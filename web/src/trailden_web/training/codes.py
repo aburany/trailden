@@ -102,13 +102,14 @@ WITHINGS_RUNNING = "running"  # in the status report only: a fetch is going on
 WITHINGS_STOPPED = "stopped"  # the worker was stopped in the middle: it goes on when it is back
 WITHINGS_LOGIN_LOST = "login_lost"  # the login's file is gone or unreadable: he connects again
 WITHINGS_LOGIN_NOT_SAVED = "login_not_saved"  # a new login could not be written to the disk
+WITHINGS_NO_STORAGE_KEY = "no_storage_key"  # the server's encryption key is missing: nothing was asked
 WITHINGS_CUT_OFF = "cut_off"  # the fetch never ended: the worker was killed in the middle
 WITHINGS_NOT_BELIEVED = "list_not_believed"  # most of the weights we have are missing from the list
 WITHINGS_INTERNAL = "internal_error"
 WITHINGS_RESULTS: tuple[str, ...] = (
     WITHINGS_NOTHING_YET, WITHINGS_OK, WITHINGS_RUNNING, WITHINGS_STOPPED, WITHINGS_LOGIN_LOST,
-    WITHINGS_LOGIN_NOT_SAVED, WITHINGS_CUT_OFF, WITHINGS_NOT_BELIEVED, WITHINGS_INTERNAL,
-    *(code.value for code in ConnectorCode))
+    WITHINGS_LOGIN_NOT_SAVED, WITHINGS_NO_STORAGE_KEY, WITHINGS_CUT_OFF, WITHINGS_NOT_BELIEVED,
+    WITHINGS_INTERNAL, *(code.value for code in ConnectorCode))
 
 
 # What a fetch counts (``WithingsLink.counts``): numbers only. The last one is no count: the status number in
@@ -116,6 +117,12 @@ WITHINGS_RESULTS: tuple[str, ...] = (
 # ``empty``: listed without a weight (what may be left of a deleted one): in the report only.
 WITHINGS_COUNTS: tuple[str, ...] = ("new", "changed", "removed", "doubtful", "others", "odd", "empty",
                                     "not_believed", "withings_status")
+
+
+def withings_failure(code: str, stage: str) -> str:
+    """What a log says of a failure at Withings: our code and our word for the step. Not the numbers in its
+    answer: nothing that comes from Withings is in anything he may paste."""
+    return f"FAILED: {code} at {stage}"
 
 
 def choices(values: tuple[str, ...]) -> list[tuple[str, str]]:

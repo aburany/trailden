@@ -12,7 +12,7 @@ import { Subheading } from '../catalyst/heading'
 import { Radio, RadioField, RadioGroup } from '../catalyst/radio'
 import { Text, TextLink } from '../catalyst/text'
 import { Problem, RefreshProblem, SaveProblem } from './Problem'
-import { ENDINGS, REFUSED, TOLD, endingOf, lastText, many, momentText, resultText } from './withingsText'
+import { ENDINGS, REFUSED, TOLD, endingOf, lastText, many, momentText, mustReconnect, resultText, unreadableText } from './withingsText'
 
 const NOTICE = 'mt-4 rounded-lg px-4 py-3 text-sm/6 ring-1'
 const PLAIN = `${NOTICE} bg-zinc-50 text-zinc-700 ring-zinc-950/5 dark:bg-white/5 dark:text-zinc-300 dark:ring-white/10`
@@ -80,7 +80,9 @@ export function WithingsSection() {
   const [told, setTold] = useState<string | null>(null)
   const found = query.data
   const trouble = found === undefined || !found.connected ? null : resultText(found.result)
-  const reconnect = found?.connected === true && ['login_lost', 'token_rejected', 'forbidden'].includes(found.result)
+  const reconnect = found !== undefined && mustReconnect(found)
+  const unread = found === undefined ? null : unreadableText(found)
+  const canSignIn = found !== undefined && found.has_key && found.has_storage_key && (!found.connected || reconnect)
   // How the sign-in ended: once it is known whether there is a connection. Connected, and the first fetch is over:
   // no longer news. After a disconnect, that is the news.
   const after = told !== null && found?.connected === false && Object.hasOwn(TOLD, told) ? TOLD[told] : null
@@ -97,7 +99,7 @@ export function WithingsSection() {
     <section id="withings" className="mt-12 max-w-md" data-withings={found === undefined ? 'loading' : found.connected ? 'connected' : 'off'}>
       <Subheading>Weight from Withings</Subheading>
       <Text className="mt-2">
-        The app fetches the weights of your Withings scale a few times a day, and nothing else: no heart rate, no body fat,
+        The app fetches the weights of your Withings scale twice a day, and nothing else: no heart rate, no body fat,
         no sleep. They are on the page <TextLink href="/weight">Weight</TextLink>.
       </Text>
       {after !== null && <p role="status" className={after.good ? PLAIN : AMBER} data-withings-told={told ?? ''}>{after.text}</p>}
@@ -113,7 +115,7 @@ export function WithingsSection() {
               {!reconnect && <strong className="font-medium text-zinc-950 dark:text-white">Connected. </strong>}{lastText(found)}
             </Text>
           )}
-          {trouble !== null && !found.running && (
+          {trouble !== null && !found.running && found.has_storage_key && (
             <p role="status" className={AMBER} data-withings-trouble={found.result}>
               {trouble}
               {found.counts.withings_status > 0 && ` (Withings' number for it: ${found.counts.withings_status}.)`}
@@ -125,7 +127,15 @@ export function WithingsSection() {
               Not set up on this server. You can still type your weights in yourself.
             </Text>
           )}
-          {found.has_key && (!found.connected || reconnect) && (
+          {!found.has_storage_key && (
+            <p role="status" className={AMBER} data-withings-no-storage-key="">
+              What comes from Withings is stored encrypted, and the server’s encryption key is missing. Until it is there, the
+              app fetches nothing and can’t show the weights of your scale. On the NAS, ops/bootstrap.sh makes one; then
+              connect Withings again. What you typed in yourself is not affected.
+            </p>
+          )}
+          {unread !== null && <p role="status" className={AMBER} data-withings-unreadable={found.unreadable}>{unread}</p>}
+          {canSignIn && (
             <Text className="mt-4" data-withings-asks="">
               Withings will ask you for two permissions: your measurements, which the weights are part of, and your
               activity, which sleep is part of. The app doesn’t read sleep yet: it asks now so that you won’t have to
@@ -133,8 +143,8 @@ export function WithingsSection() {
             </Text>
           )}
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            {found.has_key && (!found.connected || reconnect) && signIn}
-            {found.connected && !reconnect && (
+            {canSignIn && signIn}
+            {found.connected && !reconnect && found.has_storage_key && (
               <Button disabled={found.running || run.isPending} onClick={() => run.mutate({ kind: 'run' })} data-withings-run="">
                 {found.running ? 'Fetching…' : 'Fetch now'}
               </Button>

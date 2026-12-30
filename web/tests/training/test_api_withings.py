@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
@@ -27,7 +28,7 @@ from trailden_connectors.errors import ErrorCode
 from trailden_connectors.withings import WithingsClient, WithingsError
 from trailden_web.core.models import Athlete
 from trailden_web.training import jobs, withings_state, withings_sync
-from trailden_web.training.models import BodyMeasurement, WithingsLink
+from trailden_web.training.models import ScaleWeight, WithingsLink
 
 PRIVATE = (*MARKERS, "71.4", "71400", "71,4")
 CONTEXT = SimpleNamespace(should_abort=lambda: False)
@@ -222,12 +223,17 @@ def test_nothing_private_is_said_anywhere(api: ApiClient, world: World, client: 
     said.append("\n".join(f"{r.getMessage()} {r.exc_text} {r.args}" for r in caplog.records))
     for text in said:
         assert not [private for private in PRIVATE if private in text]
+    # What he may paste holds no number of Withings' either: neither its status numbers nor a count.
+    pasted = [one for one in said if one.startswith("Trailden")]
+    pasted += [r.getMessage() for r in caplog.records if r.name.startswith("trailden") and "withings" in
+               r.getMessage()]
+    assert not [text for text in pasted if re.search(r"\b(503|601|401|500)\b|new|status_", text)]
     report = parse_report(next(text for text in reversed(said) if text.startswith("Trailden")))
     assert report["withings"].endswith(" min ago (token_rejected)")
-    assert report["withings_last_fetch"] == "withings_status 503"
+    assert "withings_last_fetch" not in report
     assert "withings_failing" in report["problems"]
-    assert BodyMeasurement.objects.of(owner).count() == 1
-    assert "withings sign-in failed" in caplog.text
+    assert ScaleWeight.objects.of(owner).count() == 1
+    assert "withings sign-in FAILED: " in caplog.text
 
 
 def test_the_settings_part_asks_the_database_a_fixed_number_of_times(
@@ -235,4 +241,4 @@ def test_the_settings_part_asks_the_database_a_fixed_number_of_times(
     connect(api, world, client, signed_in)
     with CaptureQueriesContext(connection) as queries:
         body(api.get("withings"))
-    assert sum("training_" in one["sql"] for one in queries.captured_queries) == 3
+    assert sum("training_" in one["sql"] for one in queries.captured_queries) == 4

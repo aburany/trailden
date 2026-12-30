@@ -268,6 +268,20 @@ step_secret_key() {
     esac
 }
 
+# What Withings sends is stored encrypted with this one (web/README.md). Before "migrate", which encrypts what an older
+# release stored. A services step that follows must start the app again, so that it knows a key made now, also when this
+# run stops before it gets there: hence the forgotten "deployed" mark.
+step_encryption_key() {
+    local status=0
+    ensure_secret_key TRAILDEN_ENCRYPTION_KEY || status=$?
+    case $status in
+        0) ok "encryption key" ;;
+        10) rm -f "$DEPLOYED" || true; log "encryption key made"; ok "encryption key (new)" ;;
+        1) failed "encryption key" "TRAILDEN_ENCRYPTION_KEY in $SECRETS is shorter than 32 characters. Remove that line and run again."; return 1 ;;
+        *) failed "encryption key" "could not make or store one"; return 1 ;;
+    esac
+}
+
 step_app_config() {
     local status=0
     ensure_app_env || status=$?
@@ -587,7 +601,7 @@ step_secrets() {
 run_setup_steps() {
     local step
     local -a warned=()
-    for step in packages uv user state python database updates secret_key app_config release migrate services timers health recompute tunnel_package tunnel secrets; do
+    for step in packages uv user state python database updates secret_key encryption_key app_config release migrate services timers health recompute tunnel_package tunnel secrets; do
         if "step_$step"; then continue; fi
         case " ${OPTIONAL_STEPS[*]} " in
             *" $step "*)

@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import IO
 
@@ -311,10 +312,10 @@ def lib(snippet: str, conf: Path) -> subprocess.CompletedProcess[str]:
     return run_bash(f"source {OPS / 'lib.sh'}; {snippet}", conf)
 
 
-def stored_key(conf: Path) -> str:
+def stored_key(conf: Path, name: str = "TRAILDEN_SECRET_KEY") -> str:
     line = next(line for line in (conf / "secrets.env").read_text().splitlines()
-                if line.startswith("TRAILDEN_SECRET_KEY="))
-    return line.removeprefix("TRAILDEN_SECRET_KEY='").removesuffix("'")
+                if line.startswith(f"{name}="))
+    return line.removeprefix(f"{name}='").removesuffix("'")
 
 
 def test_a_missing_secret_key_is_made_and_never_shown(tmp_path: Path) -> None:
@@ -436,9 +437,9 @@ def test_install_if_changed(tmp_path: Path) -> None:
 
 # --- the steps themselves (the ones that need no root, systemd or database) ---------------------------
 
-def step(name: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def step(name: str, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
     return run_bash(f"source {OPS / 'bootstrap.sh'}; {name}", tmp_path, TRAINING_LOG=str(tmp_path / "log"),
-                    TRAINING_RELEASE_FILE=str(tmp_path / "release"), TRAINING_RESULT_DIR=str(tmp_path))
+                    TRAINING_RELEASE_FILE=str(tmp_path / "release"), TRAINING_RESULT_DIR=str(tmp_path), **env)
 
 
 def test_the_secret_key_step_prints_one_line_and_never_the_key(tmp_path: Path) -> None:
@@ -459,6 +460,36 @@ def test_the_secret_key_step_fails_by_name_on_a_short_key(tmp_path: Path) -> Non
     assert result.returncode == 1
     assert re.match(r"secret key:\s+FAILED: TRAILDEN_SECRET_KEY in .* is shorter than 32", result.stdout)
     assert "short-key-0123" not in result.stdout + result.stderr
+
+
+def test_the_encryption_key_step_makes_a_key_of_its_own_once_and_never_shows_it(tmp_path: Path) -> None:
+    (tmp_path / "deployed").write_text("a-commit\n")
+    run = partial(step, tmp_path=tmp_path, TRAINING_DEPLOYED_FILE=str(tmp_path / "deployed"))
+    run("step_secret_key")
+    first = run("step_encryption_key")
+    assert re.fullmatch(r"encryption key \(new\):\s+ok\n", first.stdout), first.stdout
+    key = stored_key(tmp_path, "TRAILDEN_ENCRYPTION_KEY")
+    assert re.fullmatch(r"[A-Za-z0-9_-]{64}", key)
+    assert key != stored_key(tmp_path)
+    assert not (tmp_path / "deployed").exists()  # so the services step starts the app again, with the key
+    (tmp_path / "deployed").write_text("a-commit\n")
+    before = (tmp_path / "secrets.env").read_bytes()
+    second = run("step_encryption_key")
+    assert re.fullmatch(r"encryption key:\s+ok\n", second.stdout), second.stdout
+    assert ((tmp_path / "secrets.env").read_bytes(), (tmp_path / "deployed").exists()) == (before, True)
+    assert key not in "".join((first.stdout, first.stderr, second.stdout, second.stderr,
+                               (tmp_path / "log").read_text()))
+
+
+def test_the_encryption_key_step_refuses_a_short_key_and_does_not_replace_it(tmp_path: Path) -> None:
+    text = "TRAILDEN_ENCRYPTION_KEY='short-key-0123'\n"
+    (tmp_path / "secrets.env").write_text(text)
+    result = step("step_encryption_key", tmp_path)
+    assert result.returncode == 1
+    assert re.match(r"encryption key:\s+FAILED: TRAILDEN_ENCRYPTION_KEY in .* is shorter than 32",
+                    result.stdout)
+    assert "short-key-0123" not in result.stdout + result.stderr
+    assert (tmp_path / "secrets.env").read_text() == text
 
 
 def test_the_app_config_step(tmp_path: Path) -> None:
@@ -484,11 +515,12 @@ def test_the_steps_run_in_this_order_and_the_garmin_key_stays_last() -> None:
     assert match is not None
     steps = match.group(1).split()
     assert steps == ["packages", "uv", "user", "state", "python", "database", "updates", "secret_key",
-                     "app_config", "release", "migrate", "services", "timers", "health", "recompute",
-                     "tunnel_package", "tunnel", "secrets"]
+                     "encryption_key", "app_config", "release", "migrate", "services", "timers", "health",
+                     "recompute", "tunnel_package", "tunnel", "secrets"]
     for name in steps:
         assert re.search(rf"^step_{name}\(\) \{{$", text, re.MULTILINE), name
     assert steps.index("database") < steps.index("secret_key") < steps.index("migrate")
+    assert steps.index("encryption_key") < steps.index("migrate")  # which encrypts with it
     assert steps.index("migrate") < steps.index("services") < steps.index("timers") < steps.index("health")
     # The recompute's jobs go to a migrated database and a worker that runs.
     assert steps.index("health") < steps.index("recompute")

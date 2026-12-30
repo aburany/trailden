@@ -19,8 +19,9 @@ from fake_withings import CLIENT_ID, CLIENT_SECRET, FakeWithings, running
 from trailden_connectors.withings import WithingsClient
 from trailden_web import clock
 from trailden_web.core.models import Athlete
+from trailden_web.envconf import THROWAWAY_ENCRYPTION_KEY
 from trailden_web.training import withings_state
-from trailden_web.training.models import BodyMeasurement, WithingsLink
+from trailden_web.training.models import ScaleWeight, WithingsLink
 
 # The NAS' own command. Only Withings' host is swapped for the made-up server.
 WORKER = """
@@ -57,6 +58,7 @@ def test_a_worker_that_is_stopped_ends_the_fetch_after_the_answer_it_waits_for(
     folder = tmp_path / "state"
     folder.mkdir(mode=0o700)
     monkeypatch.setattr(settings, "TRAILDEN_STATE_DIR", folder)
+    monkeypatch.setattr(settings, "TRAILDEN_ENCRYPTION_KEY", THROWAWAY_ENCRYPTION_KEY)  # as the worker's
     athlete = Athlete.objects.create(email="stop@example.invalid")
     for number in range(1, 41):
         server.weigh(number, server.now - timedelta(days=number), 70.0)
@@ -87,7 +89,7 @@ def test_a_worker_that_is_stopped_ends_the_fetch_after_the_answer_it_waits_for(
         assert link.result == "stopped"
         assert (link.started_at, link.failing_since, link.hold_until) == (None, None, None)
         assert 4 < took < 12, took  # five seconds until it is told, and the answer it waits for
-        assert 0 < BodyMeasurement.objects.of(athlete).count() < 40  # what it had is stored
+        assert 0 < ScaleWeight.objects.of(athlete).count() < 40  # what it had is stored
         assert link.next_at is not None
         assert link.next_at - clock.now() < timedelta(minutes=10)
     finally:

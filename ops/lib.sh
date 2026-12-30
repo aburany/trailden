@@ -183,14 +183,14 @@ secret_length() {
 # secrets module). It goes to stdout. Capture it in a shell variable: never put it on a command line.
 make_secret_key() { python3 -c 'import secrets; print(secrets.token_urlsafe(48))'; }
 
-# Make sure TRAILDEN_SECRET_KEY is in the secrets file. Prints nothing. Returns:
+# ensure_secret_key [NAME]: make sure NAME (without one: TRAILDEN_SECRET_KEY) is in the secrets file. Prints nothing. Returns:
 #   0 it was there and is long enough (nothing changed)    10 it was missing and is made now
 #   1 it is there but shorter than 32 characters (left alone: the app would refuse it)
 #   2 it could not be made or stored
 ensure_secret_key() {
-    local length value
-    if has_secret TRAILDEN_SECRET_KEY; then
-        length=$(secret_length TRAILDEN_SECRET_KEY) || return 1
+    local name=${1:-TRAILDEN_SECRET_KEY} length value
+    if has_secret "$name"; then
+        length=$(secret_length "$name") || return 1
         ((length >= 32)) || return 1
         return 0
     fi
@@ -199,7 +199,7 @@ ensure_secret_key() {
         unset value
         return 2
     fi
-    write_secret TRAILDEN_SECRET_KEY "$value" || {
+    write_secret "$name" "$value" || {
         unset value
         return 2
     }

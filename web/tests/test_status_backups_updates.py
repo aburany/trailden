@@ -54,6 +54,7 @@ def healthy(**changes: Any) -> Status:
         backups_kept=15,
         last_restore_test=Stamped(3 * 1440, "ok"),
         withings=WithingsReading(0),
+        encryption_key=True,
     )
     return replace(base, **changes)
 

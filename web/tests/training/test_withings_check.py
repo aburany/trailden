@@ -1,5 +1,6 @@
 """``ops/manage.sh withings_check``: Withings' demo account, asked before anything of his. What it prints is
-pasted into a chat, so it is held to counts and fixed words. No test here may touch a database."""
+held to counts and fixed words; only the line that begins with FAILED may go into a chat, and it holds nothing
+of Withings'. No test here may touch a database."""
 
 from __future__ import annotations
 
@@ -60,7 +61,9 @@ def test_a_good_check_says_what_we_need_to_know(world: World, checked: Any) -> N
         "entries by origin (attrib): 0: 4, 1: 1, 2: 1, 4: 1", "entries by category: 1: 6, other: 1",
         "entries without a field the app reads: none",
         "asked without dates: the same entries (the app always asks with dates)",
-        'OK. Next: in the app, Settings, "Connect Withings".']
+        'OK. Next: in the app, Settings, "Connect Withings".',
+        "(To an AI, say only that it ended with OK. Withings doesn't allow the lines above to be given "
+        "to one.)"]
     assert failed == ""
     dated = [form for form in world.server.lists() if "startdate" in form]
     assert (len(dated), len(world.server.lists())) == (3, 6)
@@ -72,29 +75,38 @@ def test_a_list_without_dates_that_goes_back_less_far_is_said(world: World, chec
     assert "asked without dates: 3 entries fewer, 0 more (the app always asks with dates)" in checked()[0]
 
 
-@pytest.mark.parametrize(("planned", "wanted", "hint", "lines"), [
-    ({"nonce": Answer(number=503)}, "FAILED at the first signed call: key_rejected (Withings' number: 503, "
-     "HTTP status: 200)", "ops/set-secret.sh withings", 1),
-    ({"token": Answer(number=293)}, "FAILED at the demo account's login: token_rejected (Withings' number: "
-     "293, HTTP status: 200)", "Paste these lines", 1),
-    ({"list": Answer(number=2554)}, "FAILED at the list: http_error (Withings' number: 2554, HTTP status: "
-     "200)", "Paste these lines", 3),
-    ({"list": Answer()}, "FAILED at the list: bad_response (Withings' number: none, HTTP status: none)",
-     "Paste these lines", 3),
-    ({"nonce": Answer(status=500)}, "FAILED at the first signed call: service_unavailable (Withings' number: "
-     "none, HTTP status: 500)", "Try again later", 1),
-    ({"nonce": Answer(cut=True)}, "FAILED at the first signed call: network_error (Withings' number: none, "
-     "HTTP status: none)", "can't be reached", 1),
+@pytest.mark.parametrize(("planned", "wanted", "hint", "numbers", "lines"), [
+    ({"nonce": Answer(number=503)}, "FAILED at the first signed call: key_rejected",
+     "ops/set-secret.sh withings", (503, 200), 1),
+    ({"token": Answer(number=293)}, "FAILED at the demo account's login: token_rejected", "You may paste",
+     (293, 200), 1),
+    ({"list": Answer(number=2554)}, "FAILED at the list: http_error", "You may paste", (2554, 200), 3),
+    ({"list": Answer()}, "FAILED at the list: bad_response", "You may paste", ("none", "none"), 3),
+    ({"nonce": Answer(status=500)}, "FAILED at the first signed call: service_unavailable", "Try again later",
+     ("none", 500), 1),
+    ({"nonce": Answer(cut=True)}, "FAILED at the first signed call: network_error", "can't be reached",
+     ("none", "none"), 1),
 ])
 def test_a_failure_says_where_and_what_to_do(world: World, checked: Any, planned: dict[str, Answer],
-                                             wanted: str, hint: str, lines: int) -> None:
+                                             wanted: str, hint: str, numbers: tuple[object, object],
+                                             lines: int) -> None:
     world.server.always = planned
     said, failed = checked()
-    assert (failed.splitlines()[0], hint in failed, len(said)) == (wanted, True, lines)
+    first, *hints, last = failed.splitlines()
+    assert (first, hint in " ".join(hints), len(said)) == (wanted, True, lines)
+    # Withings' own numbers: on a line of their own, which says that it is not for a chat.
+    assert last == f"For you only: Withings' number {numbers[0]}, HTTP status {numbers[1]}."
 
 
 def test_a_list_of_nothing_proves_nothing(checked: Any) -> None:
-    assert checked()[1].startswith("NOT PROVEN: the login works")
+    assert checked()[1].splitlines()[0] == "FAILED at the list: no weight could be read"
+
+
+def test_the_one_line_to_paste_is_named_and_no_other(world: World, checked: Any) -> None:
+    world.server.always = {"list": Answer(number=2554)}
+    said, failed = checked()
+    assert "Paste these" not in failed + "".join(said)
+    assert "the line that begins with FAILED to Claude, and no other line" in failed
 
 
 def test_without_the_secrets_nothing_is_asked(world: World, checked: Any,

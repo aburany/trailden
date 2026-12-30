@@ -1,16 +1,18 @@
 """Fetching his weights from Withings, in the worker.
 
-**When.** A look every five minutes (``due``): each connection is fetched every six hours, and soon after he
+**When.** A look every five minutes (``due``): each connection is fetched twice a day, and soon after he
 asked. Never two at once for an athlete (a database lock that a killed worker gives back). The same look
-deletes a login's file that belongs to no connection (a dump from before the sign-in was restored).
+deletes a login's file that belongs to no connection (a dump from before the sign-in was restored), and seals
+what an older release left in the clear.
 
 **What one fetch reads.** What was added or corrected since the last good one, with a day of overlap; then
 the whole list of the last 60 days, because a weighing he deleted is only seen by being missing from a
-complete list (and only believed when a second one lacks it too: ``weight.compare``). At first, once a
-week, while a weight waits for that second list, and when the 60 days lack more than is believable, the whole
-history instead: three of five gone is odd, three of four hundred is not. The history is asked for by its
-dates (``EVER``): what Withings sends without any is not written down. An empty list proves nothing: it moves
-no mark and removes nothing. An entry that can't be read is counted and left out, alone.
+complete list (and only believed when a second one lacks it too: ``weight.compare``). The whole history
+instead: at first, once a week, while a weight waits for that second list or can't be opened any more, and
+when the 60 days lack more than is believable (three of five gone is odd, three of four hundred is not). It
+is asked for by its dates (``EVER``): what Withings sends without any is not written down. An empty list
+proves nothing: it moves no mark and removes nothing. An entry that can't be read is counted and left out,
+alone.
 
 **The login.** Renewed when it is about to end, or once when Withings refuses it; the new one is on the disk
 before it is used (``withings_login``). A disk that can't take it is found out before Withings is asked: a new
@@ -26,7 +28,9 @@ after 10 minutes, then 1, 2, 4, 6 hours. What it had stored stays. A worker that
 failure: it hears of it 5 seconds later (``PROCRASTINATE_WORKER_DEFAULTS``) and ends after the request it
 is in.
 
-Logged: codes and counts.
+**Without the server's encryption key** (``sealing``) nothing could be stored, so nothing is asked for.
+
+Logged: our own words and codes. No number of Withings', and no count of his weights: he may paste a log.
 """
 
 from __future__ import annotations
@@ -44,21 +48,23 @@ from trailden_connectors.errors import ErrorCode
 from trailden_connectors.withings import RENEW_BEFORE_S, Page, Tokens, WithingsClient, WithingsError
 from trailden_connectors.withings_login import LoginGone
 from trailden_web import clock
-from trailden_web.training import locks, weight, withings_state
+from trailden_web.training import locks, sealing, weight, withings_state
 from trailden_web.training.codes import (
     WITHINGS_CUT_OFF,
     WITHINGS_INTERNAL,
     WITHINGS_LOGIN_LOST,
     WITHINGS_LOGIN_NOT_SAVED,
+    WITHINGS_NO_STORAGE_KEY,
     WITHINGS_NOT_BELIEVED,
     WITHINGS_OK,
     WITHINGS_STOPPED,
+    withings_failure,
 )
 from trailden_web.training.models import WithingsLink
 
 LOGGER = logging.getLogger("trailden_web.training")
 
-EVERY = timedelta(hours=6)
+EVERY = timedelta(hours=12)
 RESUME = timedelta(minutes=10)
 OVERLAP = timedelta(days=1)
 RECENT = timedelta(days=60)
@@ -70,7 +76,7 @@ REFUSED_WAITS = tuple(timedelta(hours=hours) for hours in (1, 2, 4, 8, 16, 24))
 OUTAGE_WAITS = tuple(timedelta(hours=hours) for hours in (1, 2, 4, 6))
 # Not his or our mistake: worth asking again soon.
 OUTAGES = frozenset({ErrorCode.NETWORK.value, ErrorCode.UNAVAILABLE.value, WITHINGS_LOGIN_NOT_SAVED,
-                     WITHINGS_INTERNAL})
+                     WITHINGS_NO_STORAGE_KEY, WITHINGS_INTERNAL})
 
 # A stop asked for while a request runs is seen after it.
 Stop = Callable[[], bool]
@@ -132,10 +138,11 @@ def run(athlete_id: int, stop: Stop) -> str | None:
             return WITHINGS_STOPPED
         except _Failed as failure:
             result = failure.code
+            LOGGER.warning("withings fetch %s", withings_failure(result, "the app"))
             _refused(link, now, result, counts, None)
         except WithingsError as error:
             result = error.code.value
-            LOGGER.warning("withings fetch failed: %s", error.report())
+            LOGGER.warning("withings fetch %s", withings_failure(result, error.stage))
             if error.number is not None:
                 counts.add(withings_status=error.number)
             _refused(link, now, result, counts, error.retry_after)
@@ -146,7 +153,7 @@ def run(athlete_id: int, stop: Stop) -> str | None:
             _write(link, started_at=None, next_at=now + EVERY, hold_until=None, refusals=0, outages=0,
                    last_ok_at=now, failing_since=None, result=result, counts=counts.values,
                    **done)
-        LOGGER.info("withings fetch: %s %s", result, sorted(counts.values.items()))
+            LOGGER.info("withings fetch: ok")
         return result
 
 
@@ -226,11 +233,15 @@ class _Session:
 
 def _fetch(link: WithingsLink, now: datetime, stop: Stop, counts: _Counts) -> dict[str, Any]:
     """Everything one fetch reads and stores. What to remember of it when it went well."""
+    if sealing.sealer() is None:
+        raise _Failed(WITHINGS_NO_STORAGE_KEY)
+    sealing.move_all_clear([link.athlete_id])
     session = _Session(link, withings_state.make_client(), stop)
     # A moment of the future was written by a wrong clock: as if there were none.
     changes = link.changes_until if link.changes_until is not None and link.changes_until <= now else None
     lately = link.whole_at is not None and timedelta(0) <= now - link.whole_at < WHOLE_EVERY
-    whole = changes is None or not lately or weight.some_missing(link.athlete_id)
+    whole = changes is None or not lately or weight.some_missing(link.athlete_id) \
+        or weight.of_the_scale(link.athlete_id)[1] > 0
     if changes is not None:
         for page in session.pages(changed_since=changes - OVERLAP):
             _keep(link, page, counts)

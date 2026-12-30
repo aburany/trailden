@@ -89,7 +89,8 @@ def planted(tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch)
                 "abort_requested) VALUES ('MARKER-queue', 'MARKER-task', %s, "
                 "'{\"note\": \"MARKER-args\"}', %s::procrastinate_job_status, false)",
                 [f"MARKER-lock-{status}", status])
-    return [*MARKERS, OWNER, str(tmp_path), settings.SECRET_KEY, settings.TRAILDEN_ACCESS_AUD]
+    return [*MARKERS, OWNER, str(tmp_path), settings.SECRET_KEY, settings.TRAILDEN_ENCRYPTION_KEY,
+            settings.TRAILDEN_ACCESS_AUD]
 
 
 def assert_clean(text: str, planted: list[str]) -> None:

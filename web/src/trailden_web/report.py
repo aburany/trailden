@@ -11,12 +11,11 @@ a name, a file name, a path, raw error text or any measured value from your trai
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from enum import StrEnum
 
-from trailden_web.training.codes import SYNC_COUNTS, WITHINGS_COUNTS, WITHINGS_RESULTS, SyncResult
+from trailden_web.training.codes import SYNC_COUNTS, WITHINGS_RESULTS, SyncResult
 
 # A worker that did nothing for this long is "stale". The heartbeat job runs once a minute.
 WORKER_STALE_MINUTES = 5
@@ -136,6 +135,8 @@ class Problem(StrEnum):
     # No good fetch of the weights for a day or more, while Withings is connected.
     WITHINGS_FAILING = "withings_failing"
     WITHINGS_UNREADABLE = "withings_unreadable"
+    # The server has no key to encrypt with: nothing of Withings' is fetched or read (``training.sealing``).
+    ENCRYPTION_KEY_MISSING = "encryption_key_missing"
     # The answers of the page "Progress" have been due for more than a day (``progress.FAILING_AFTER``).
     PROGRESS_FAILING = "progress_failing"
 
@@ -216,13 +217,13 @@ def safe_garmin(raw: object) -> GarminReading | str:
 
 @dataclass(frozen=True)
 class WithingsReading:
-    """The connection to Withings: how many there are, and one's last fetch. Counts and a code, never a
-    weight. (More than one: the one that has failed the longest.)"""
+    """The connection to Withings: how many there are, and one's last fetch: when, and our code for how it
+    ended. **No count of what it read**: the report is pasted into a chat, and nothing that comes from
+    Withings may be. (More than one: the one that has failed the longest.)"""
 
     connected: int
     minutes_ago: int | None = None
     result: str = ""
-    counts: Mapping[str, int] = field(default_factory=dict)
     failing: bool = False
 
 
@@ -301,6 +302,7 @@ class Status:
     # The Garmin sync that is on, or "off".
     garmin: GarminReading | str = OFF
     withings: WithingsReading | None = None  # None: not readable
+    encryption_key: bool = False  # there is one that is fit; never more about it
     progress: ProgressReading | None = ProgressReading(None)  # None: not readable
 
 
@@ -371,6 +373,8 @@ def problems(status: Status) -> tuple[Problem, ...]:
             found.append(Problem.WITHINGS_FAILING)
         if isinstance(status.progress, ProgressReading) and status.progress.failing is True:
             found.append(Problem.PROGRESS_FAILING)
+    if status.encryption_key is not True:
+        found.append(Problem.ENCRYPTION_KEY_MISSING)
     return tuple(found)
 
 
@@ -431,7 +435,7 @@ REPORT_KEYS = (
     "status", "version", "release", "time_utc", "database", "migrations_unapplied", "worker_last_seen",
     "jobs_queued", "jobs_failed", "data_free_gb", "login_configured", "tunnel", "update_available",
     "last_update", "last_check_age", "last_backup", "backups_kept", "last_restore_test",
-    "garmin_sync", "garmin_last_run", "withings", "withings_last_fetch",
+    "garmin_sync", "garmin_last_run", "withings", "encryption_key",
     "progress_answers", "problems",
 )
 REPORT_TITLE = "Trailden status report"
@@ -485,14 +489,6 @@ def _withings(reading: object) -> str:
     return f"{minutes} min ago ({reading.result if reading.result in WITHINGS_RESULTS else UNKNOWN})"
 
 
-def _withings_counts(reading: object) -> str:
-    """What the last fetch counted: "new 2, changed 0, ...", only what isn't 0; "none" or "unknown"."""
-    if not isinstance(reading, WithingsReading) or not isinstance(reading.counts, Mapping):
-        return UNKNOWN
-    counted = ((name, _count(reading.counts.get(name))) for name in WITHINGS_COUNTS)
-    return ", ".join(f"{name} {number}" for name, number in counted if number) or NONE
-
-
 def _progress(reading: object) -> str:
     """"up to date", "due for 3 h" or "unknown"."""
     if not isinstance(reading, ProgressReading):
@@ -537,7 +533,7 @@ def report_fields(status: Status) -> tuple[tuple[str, str], ...]:
                                    unit="d", with_outcome=True)),
         ("garmin_sync", garmin_sync), ("garmin_last_run", garmin_last_run),
         ("withings", _withings(status.withings if database else None)),
-        ("withings_last_fetch", _withings_counts(status.withings if database else None)),
+        ("encryption_key", "there" if status.encryption_key is True else "missing"),
         ("progress_answers", _progress(status.progress if database else None)),
         ("problems", ", ".join(p.value for p in found) if found else "none"),
     )
@@ -569,7 +565,7 @@ class Row:
 def page_rows(status: Status, home: tzinfo) -> tuple[Row, ...]:
     """The fields of the report he can use, with a label and a yes/no for each. The time is his own
     (``home``); the version is in the report only (the release says it better), and how many backups are kept
-    shows once that is a problem."""
+    and the encryption key show once they are a problem."""
     fields = {**dict(report_fields(status)),
               "time_here": status.now.astimezone(home).strftime("%a %-d %b %Y, %H:%M")}
     found = set(problems(status))
@@ -588,6 +584,7 @@ def page_rows(status: Status, home: tzinfo) -> tuple[Row, ...]:
         "last_restore_test": {Problem.RESTORE_TEST_FAILED, Problem.RESTORE_TEST_STALE},
         "garmin_sync": {Problem.GARMIN_SYNC_FAILING},
         "withings": {Problem.WITHINGS_FAILING, Problem.WITHINGS_UNREADABLE},
+        "encryption_key": {Problem.ENCRYPTION_KEY_MISSING},
         "progress_answers": {Problem.PROGRESS_FAILING},
     }
     labels = (
@@ -599,11 +596,12 @@ def page_rows(status: Status, home: tzinfo) -> tuple[Row, ...]:
         ("last_backup", "Last backup"), ("backups_kept", "Backups kept"),
         ("last_restore_test", "Last restore test"), ("garmin_sync", "Garmin sync"),
         ("garmin_last_run", "Garmin sync, last run"), ("withings", "Weights from Withings"),
-        ("withings_last_fetch", "What the last fetch of weights did"),
+        ("encryption_key", "Key for what Withings sends"),
         ("progress_answers", "Answers of the page Progress"),
     )
     rows = {key: Row(label, fields[key], not (bad.get(key, set()) & found)) for key, label in labels}
-    return tuple(row for key, row in rows.items() if key != "backups_kept" or not row.good)
+    only_when_wrong = {"backups_kept", "encryption_key"}
+    return tuple(row for key, row in rows.items() if key not in only_when_wrong or not row.good)
 
 
 # --- the "Updates" box on the status page ----------------------------------------------------------------

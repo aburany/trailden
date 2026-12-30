@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { Withings } from '../api/withings'
-import { ENDINGS, REFUSED, RESULTS, TOLD, UNCHANGED, countsText, endingOf, lastText, resultText } from './withingsText'
+import { ENDINGS, REFUSED, RESULTS, TOLD, UNCHANGED, countsText, endingOf, lastText, mustReconnect, resultText, unreadableText } from './withingsText'
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 
@@ -16,8 +16,8 @@ async function words(path: string, name: string): Promise<string[]> {
 const STATE = 'web/src/trailden_web/training/withings_state.py'
 const NONE = { new: 0, changed: 0, removed: 0, doubtful: 0, others: 0, odd: 0, not_believed: 0, withings_status: 0 }
 const FOUND: Withings = {
-  has_key: true, connected: true, running: false, last_run_at: '2026-12-20T09:00:00+01:00', last_ok_at: '2026-12-20T09:00:00+01:00',
-  hold_until: null, result: 'ok', counts: { ...NONE, new: 2 }, scale_weights: 2,
+  has_key: true, has_storage_key: true, connected: true, running: false, last_run_at: '2026-12-20T09:00:00+01:00', last_ok_at: '2026-12-20T09:00:00+01:00',
+  hold_until: null, result: 'ok', counts: { ...NONE, new: 2 }, scale_weights: 2, unreadable: 0,
 }
 
 describe('the words of the Withings part', () => {
@@ -43,8 +43,25 @@ describe('the words of the Withings part', () => {
     const others = codes.filter((code) => !(code in RESULTS))
     expect(others.filter((code) => !code.startsWith('download') && !['not_found', 'http_error', 'bad_token', 'bad_response', 'response_too_large'].includes(code))).toEqual([])
     for (const code of [...others, 'whatever']) expect(resultText(code)).toBe('Withings answered something the app does not understand.')
-    for (const own of ['stopped', 'cut_off', 'list_not_believed', 'login_lost', 'login_not_saved', 'internal_error']) expect(RESULTS).toHaveProperty(own)
+    for (const own of ['stopped', 'cut_off', 'list_not_believed', 'login_lost', 'login_not_saved', 'no_storage_key', 'internal_error']) expect(RESULTS).toHaveProperty(own)
     expect([resultText(''), resultText('ok')]).toEqual([null, null])
+  })
+
+  it('says what to do about weights that can’t be read', () => {
+    expect([unreadableText(FOUND), mustReconnect(FOUND)]).toEqual([null, false])
+    const one = { ...FOUND, unreadable: 1 }
+    expect(unreadableText(one)).toContain('1 weight of your scale can’t be read any more')
+    expect(unreadableText(one)).toContain('The next fetch brings it back.')
+    expect(mustReconnect(one)).toBe(false)
+    const all = { ...FOUND, unreadable: 2 }
+    expect(unreadableText(all)).toMatch(/^The weights of your scale can’t .* Connect Withings again and they are fetched again\. What you typed in/)
+    expect(mustReconnect(all)).toBe(true)
+    expect(unreadableText({ ...one, connected: false })).toContain('Connect Withings again')
+    // He has signed in again: the first fetch writes them.
+    expect([unreadableText({ ...all, running: true }), mustReconnect({ ...all, running: true })]).toEqual([null, false])
+    expect(mustReconnect({ ...FOUND, running: true, result: 'login_lost' })).toBe(true)
+    // No key at all has words of its own.
+    expect(unreadableText({ ...all, has_storage_key: false })).toBeNull()
   })
 
   it('says what a fetch did', () => {
@@ -63,9 +80,9 @@ describe('the words of the Withings part', () => {
     expect(lastText({ ...failed, last_ok_at: null })).toBe('Last tried Sun 20 Dec 2026, 09:00.')
     expect(lastText({ ...FOUND, running: true })).toBe('Fetching…')
     expect(lastText({ ...FOUND, last_run_at: null })).toBe('Not fetched yet.')
-    // It fetches every six hours: "ok" and nothing for more than a day and six hours is what Home calls "doesn't work".
+    // It fetches twice a day: "ok" and nothing for more than a day and a half is what Home calls "doesn't work".
     const at = Date.parse(FOUND.last_run_at ?? '')
-    expect(lastText(FOUND, at + 30 * 3_600_000)).not.toContain('should have')
-    expect(lastText(FOUND, at + 31 * 3_600_000)).toBe('Last fetched Sun 20 Dec 2026, 09:00. 2 new. It should have fetched again since then: the page Status says whether the worker runs.')
+    expect(lastText(FOUND, at + 36 * 3_600_000)).not.toContain('should have')
+    expect(lastText(FOUND, at + 37 * 3_600_000)).toBe('Last fetched Sun 20 Dec 2026, 09:00. 2 new. It should have fetched again since then: the page Status says whether the worker runs.')
   })
 })

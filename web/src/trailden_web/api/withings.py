@@ -6,8 +6,9 @@
 - ``POST withings/disconnect``: forget the login; ``keep_weights`` says what happens to the scale's weights.
   ``at_withings`` in its answer: whether Withings took the permission back.
 
-``409``, and nothing done: ``no_key``, ``no_return_address``, ``not_connected``, ``running``, ``waiting``,
-``too_soon``, ``login_file``. No answer holds a token, an id of Withings' or a weight.
+``409``, and nothing done: ``no_key``, ``no_storage_key``, ``no_return_address``, ``not_connected``,
+``running``, ``waiting``, ``too_soon``, ``login_file``. No answer holds a token, an id of Withings' or a
+weight.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ class Withings(Schema):
     fetched yet."""
 
     has_key: bool  # the client id and secret are set on the server
+    has_storage_key: bool  # and the key everything of Withings' is encrypted with
     connected: bool
     running: bool  # a fetch runs, or will in a moment
     last_run_at: datetime | None
@@ -55,6 +57,7 @@ class Withings(Schema):
     result: str
     counts: WithingsCounts
     scale_weights: int  # how many of the scale's weights are stored
+    unreadable: int  # how many of them can't be opened
 
 
 class WithingsDisconnected(Withings):
@@ -113,9 +116,10 @@ def _state(who: Athlete) -> Withings:
 
     held = found.hold_until is not None and found.hold_until > now
     return Withings(
-        has_key=found.has_key, connected=found.connected, running=found.running,
+        has_key=found.has_key, has_storage_key=found.has_storage_key, connected=found.connected,
+        running=found.running,
         last_run_at=there(found.last_run_at), last_ok_at=there(found.last_ok_at),
         hold_until=there(found.hold_until) if held else None,
         result=found.result,
         counts=WithingsCounts(**{name: found.counts.get(name, 0) for name in WithingsCounts.model_fields}),
-        scale_weights=found.scale_weights)
+        scale_weights=found.scale_weights, unreadable=found.unreadable)

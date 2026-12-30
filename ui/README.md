@@ -412,6 +412,8 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   taken out again; one that failed next to a connection that works only says that nothing changed. "Last fetched" is the last good one; a
   try that failed is beside it. After a disconnect it says whether Withings was told. A running fetch is asked after every few seconds,
   until it ends. A test reads the server's codes: each has its words.
+  **Weights that can't be read** (`unreadable`) and a server without its encryption key are said here with what to do, and on the weight page with a link here. All
+  of them unreadable means another key: "Connect again" (`mustReconnect`); only some: the next fetch writes them anew.
 - **The map: one shared module, `src/map/`** (the workout page's map and the heatmap; one MapLibre chunk both
   load, a Python test reads the build). `setup.ts` sets MapLibre's worker URL
   once (the module's first load) and holds the style (`liberty.json`, OpenFreeMap's Liberty copied here) and
@@ -857,7 +859,9 @@ The weight page and the Withings part of Settings (steps `weight`, `withings`; s
   isn't refused; its word stays in the address; or a word the page doesn't know is shown;
 - a running fetch isn't noticed when it ends; trouble isn't said, or not when the last good fetch was; an answer that came twice says "Not
   connected" next to a connection that works; disconnecting doesn't ask about the weights, takes them when they are to be kept, or doesn't
-  say that Withings wasn't told; Home doesn't name it when it fails.
+  say that Withings wasn't told; Home doesn't name it when it fails;
+- one weight or all of the scale's can't be opened (`scale-spoil`) and Weight, Settings or Home doesn't say so, or offers the wrong way out; or without an encryption
+  key on the server something is offered that can't work.
 
 The page "Progress" and Home's lines (step `progress`; screenshots `progress*`, `home-progress`): an athlete of its own with three made-up years
 (`made_up_athlete --progress-years 3`, about 50 s) on a server of its own. It fails when:

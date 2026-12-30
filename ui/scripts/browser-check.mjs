@@ -1683,7 +1683,54 @@ async function withingsSection(page, size, screens) {
     await page.locator('[data-note="withings"] a[href="/settings"]').waitFor()
   }
   await shot(page, screens, size, 'home-withings-note')
+  await unreadableWeights(page, size, screens, picture)
   fixture('withings', 'off')
+}
+
+/** Weights of the scale that are stored and can't be opened: said on Weight, on Home and in Settings, with what to do. */
+async function unreadableWeights(page, size, screens, picture) {
+  const said = page.locator('[data-withings-unreadable]')
+  const spoilt = async (count, wanted, button) => {
+    fixture('scale-spoil', String(count))
+    try {
+      fixture('withings', 'ok')
+      await go(page, '/settings')
+      await said.getByText(wanted).waitFor()
+      await seen(page, `[data-withings-${button}]`, `${button} with ${count} unreadable`)
+      await picture(`unreadable-${count === 0 ? 'all' : count}`)
+      await go(page, '/weight?range=all')
+      const number = Number(await page.locator('[data-weight-unreadable]').getAttribute('data-weight-unreadable'))
+      if (count === 0 ? number < 10 : number !== count) throw new Error(`the weight page says ${number} can't be read`)
+      await noSidewaysScroll(page, 'the weight page with unreadable weights')
+      await shot(page, screens, size, `weight-unreadable-${count === 0 ? 'all' : count}`)
+      await go(page, '/')
+      await page.locator('[data-note="withings"] a[href="/settings"]').waitFor()
+    } finally {
+      fixture('scale-spoil', String(count))
+    }
+  }
+  await spoilt(1, 'The next fetch brings it back.', 'run')
+  await spoilt(0, 'Connect Withings again and they are fetched again.', 'connect')
+  await go(page, '/weight')
+  await seen(page, '[data-last]', 'the weights, right again')
+  if ((await page.locator('[data-weight-unreadable]').count()) !== 0) throw new Error('unreadable weights were said without one')
+  // No key on the server at all: said, and nothing offered that can't work.
+  await page.route('**/api/v1/withings', async (route) => {
+    const answer = await route.fetch()
+    const found = await answer.json()
+    await route.fulfill({ response: answer, json: { ...found, has_storage_key: false, unreadable: found.scale_weights, result: 'no_storage_key' } })
+  })
+  try {
+    await go(page, '/settings')
+    await seen(page, '[data-withings-no-storage-key]', 'the missing encryption key')
+    if ((await page.locator('[data-withings-connect], [data-withings-run], [data-withings-unreadable], [data-withings-trouble]').count()) !== 0) {
+      throw new Error('without a key, something else is offered or said')
+    }
+    await noSidewaysScroll(page, 'the settings without an encryption key')
+    await picture('no-storage-key')
+  } finally {
+    await page.unroute('**/api/v1/withings')
+  }
 }
 
 function facts(mode) {

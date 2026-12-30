@@ -503,8 +503,9 @@ def test_a_log_that_cannot_be_written_is_replaced_by_nothing(box: Sandbox, tmp_p
 def run_steps(box: Sandbox, failing: list[str], **env: str) -> subprocess.CompletedProcess[str]:
     """run_setup_steps with every step a stand-in that only says its name; the named ones fail."""
     names = [
-        *("packages", "uv", "user", "state", "python", "database", "updates", "secret_key", "app_config"),
-        *("release", "migrate", "services", "timers", "health", "recompute", "tunnel_package", "tunnel"),
+        *("packages", "uv", "user", "state", "python", "database", "updates", "secret_key"),
+        *("encryption_key", "app_config", "release", "migrate", "services", "timers", "health", "recompute"),
+        *("tunnel_package", "tunnel"),
         "secrets",
     ]
     definitions = "; ".join(

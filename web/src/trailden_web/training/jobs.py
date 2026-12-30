@@ -241,16 +241,19 @@ def garmin_sync_now(context: JobContext, athlete_id: int) -> None:
 @app.periodic(cron="*/5 * * * *")
 @app.task(name=WITHINGS_LOOK_TASK, queueing_lock=WITHINGS_LOOK_TASK, pass_context=True)
 def withings_look(context: JobContext, timestamp: int) -> None:
-    """Every five minutes: fetch the weights of every connection that is due (``withings_sync``), and delete
-    a login's file that belongs to none."""
-    from trailden_web.training import withings_sync  # the client is loaded in the worker, when it is used
+    """Every five minutes: fetch the weights of every connection that is due (``withings_sync``). Before
+    that, delete a login's file that belongs to none, and seal what an older release left in the clear."""
+    from trailden_web.training import sealing, withings_sync  # the client is loaded when it is used
 
     failed = False
-    try:
-        withings_state.forget_strays()
-    except Exception as exc:  # noqa: BLE001 (class name only)
-        LOGGER.error("withings: a login without a connection stays: %s", type(exc).__name__)
-        failed = True
+    for tidy, trouble in ((withings_state.forget_strays, "a login without a connection stays"),
+                          (withings_state.seal_logins, "a login stays in the clear"),
+                          (sealing.move_all_clear, "weights stay in the clear")):
+        try:
+            tidy()
+        except Exception as exc:  # noqa: BLE001 (class name only)
+            LOGGER.error("withings: %s: %s", trouble, type(exc).__name__)
+            failed = True
     for athlete_id in withings_sync.due(clock.now()):
         if context.should_abort():
             return
