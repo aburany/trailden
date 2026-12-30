@@ -54,6 +54,7 @@ def weights_on(*days_ago: int) -> list[date]:
 
 NOTHING: list[date] = []
 SWIM, HIKE = "swim", "walk_hike"
+SIX = (1, 2, 3, 4, 5, 6)  # the full weeks before this one
 
 TABLE: dict[str, tuple[list[tuple[str, date]], list[date], tuple[str, ...], tuple[str, ...],
                        Suggestion | None]] = {
@@ -77,29 +78,29 @@ TABLE: dict[str, tuple[list[tuple[str, date]], list[date], tuple[str, ...], tupl
     "no card for other": (in_weeks("other", 0, 1, 2, 3, 4, 5), [], (), (), None),
     "one dated next week (a trip) is not in the six": (in_weeks(SWIM, -1, 0, 1), [], (), (), None),
     # To hide.
-    "no hike in the six weeks, and he swam": (in_weeks(SWIM, 1, 2, 3) + in_weeks(HIKE, 7), [], (SWIM, HIKE),
+    "no hike in the six weeks, and he swam": (in_weeks(SWIM, *SIX) + in_weeks(HIKE, 7), [], (SWIM, HIKE),
                                               (), Suggestion(HIKE, False, 0)),
-    "a hike in the sixth full week": (in_weeks(SWIM, 1, 2, 3) + in_weeks(HIKE, 6), [], (SWIM, HIKE), (),
-                                      None),
-    "a hike this week": (in_weeks(SWIM, 1, 2, 3) + in_weeks(HIKE, 0), [], (SWIM, HIKE), (), None),
+    "a hike in the sixth full week": (in_weeks(SWIM, *SIX) + in_weeks(HIKE, 6), [], (SWIM, HIKE), (), None),
+    "a hike this week": (in_weeks(SWIM, *SIX) + in_weeks(HIKE, 0), [], (SWIM, HIKE), (), None),
     "ill: nothing at all for months": ([], [], (SWIM, HIKE, "weight"), (), None),
-    "two weeks of something else are too few": (in_weeks(SWIM, 0, 1, 2), [], (SWIM, HIKE), (), None),
-    "something else is any sport": (in_weeks("other", 1, 3, 6), [], (HIKE,), (), Suggestion(HIKE, False, 0)),
-    "not now to hiding it": (in_weeks(SWIM, 1, 2, 3), [], (SWIM, HIKE), (HIKE,), None),
-    "to show comes before to hide": (in_weeks(SWIM, 1, 2, 3), [], (HIKE,), (), Suggestion(SWIM, True, 3)),
+    "a week off among them": (in_weeks(SWIM, 0, 1, 2, 3, 5, 6), [], (SWIM, HIKE), (), None),
+    "something else is any sport": (in_weeks("other", 1, 3, 6) + in_weeks(SWIM, 2, 4, 5), [], (SWIM, HIKE),
+                                    (), Suggestion(HIKE, False, 0)),
+    "not now to hiding it": (in_weeks(SWIM, *SIX), [], (SWIM, HIKE), (HIKE,), None),
+    "to show comes before to hide": (in_weeks(SWIM, *SIX), [], (HIKE,), (), Suggestion(SWIM, True, 5)),
     # The weight.
     "three days with a weight": ([], weights_on(0, 10, 30), (), (), Suggestion("weight", True, 3)),
     "two days are too few": ([], weights_on(0, 10), (), (), None),
     "one before the six weeks doesn't count": ([], weights_on(0, 10, 39), (), (), None),
     "a sport before the weight": (in_weeks(SWIM, 0, 1, 2), weights_on(0, 1, 2, 3, 4), (), (),
                                   Suggestion(SWIM, True, 3)),
-    "no weight, and he trained": (in_weeks(SWIM, 1, 2, 3), weights_on(60), (SWIM, "weight"), (),
+    "no weight, and he trained": (in_weeks(SWIM, *SIX), weights_on(60), (SWIM, "weight"), (),
                                   Suggestion("weight", False, 0)),
     "no weight, and he did nothing": (in_weeks(SWIM, 1), weights_on(60), (SWIM, "weight"), (), None),
-    "a weight in the sixth full week": (in_weeks(SWIM, 1, 2, 3), weights_on(45), (SWIM, "weight"), (), None),
-    "not now to hiding the weight": (in_weeks(SWIM, 1, 2, 3), weights_on(60), (SWIM, "weight"), ("weight",),
+    "a weight in the sixth full week": (in_weeks(SWIM, *SIX), weights_on(45), (SWIM, "weight"), (), None),
+    "not now to hiding the weight": (in_weeks(SWIM, *SIX), weights_on(60), (SWIM, "weight"), ("weight",),
                                      None),
-    "a sport to hide before the weight": (in_weeks(SWIM, 1, 2, 3), weights_on(60), (SWIM, "weight", HIKE), (),
+    "a sport to hide before the weight": (in_weeks(SWIM, *SIX), weights_on(60), (SWIM, "weight", HIKE), (),
                                           Suggestion(HIKE, False, 0)),
 }
 
@@ -132,9 +133,40 @@ def test_nothing_is_said_about_what_may_be_wrong() -> None:
 
     assert (asked(True, True), asked(False, True), asked(True, False), asked(False, False)) == (
         SWIM, "weight", SWIM, None)
-    gone = home_cards.suggest(today=TODAY, trained=in_weeks(SWIM, 1, 2, 3), weighed=[], shown=(SWIM, HIKE),
-                              quiet=(), sure_of_sports=False)
-    assert gone is None
+    for sure, wanted in ((True, Suggestion(HIKE, False, 0)), (False, None)):
+        assert wanted == home_cards.suggest(today=TODAY, trained=in_weeks(SWIM, *SIX), weighed=[],
+                                            shown=(SWIM, HIKE), quiet=(), sure_of_sports=sure)
+
+
+def test_a_break_of_everything_never_hides_a_card_nor_do_the_weeks_after_it() -> None:
+    """He swims and hikes, is ill, and comes back swimming: until he has swum in six full weeks, no word."""
+    for ill in range(1, 13):
+        for back in range(16):  # full weeks since he is back
+            both = range(back + ill + 1, back + ill + 9)
+            found = home_cards.suggest(
+                today=TODAY, trained=in_weeks(SWIM, *range(back + 1), *both) + in_weeks(HIKE, *both),
+                weighed=[], shown=(SWIM, HIKE), quiet=())
+            assert found == (Suggestion(HIKE, False, 0) if back >= 6 else None), (ill, back)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("which", ["marked", "next Monday"])
+def test_a_workout_on_the_page_is_never_said_to_be_none(athlete: Athlete, which: str) -> None:
+    """A hike of two weeks ago marked "Not training", or one already dated next Monday (a trip east): it is in
+    none of the weeks that count, but he sees it."""
+    swims = [((MONDAY - n * WEEK - FIRST).days + 1, "swim", 20.0, 1500.0, 1800, 0.0) for n in range(8)]
+    long_ago = ((MONDAY - 9 * WEEK - FIRST).days, HIKE, 20.0, 9000.0, 7200, 400.0)
+    plant_workouts(athlete, FIRST, [*swims, long_ago])
+    show(athlete, "swim", HIKE)
+    HomeSnooze.objects.of(athlete).update(at=NOW - timedelta(days=home_cards.QUIET_DAYS))
+    assert cards_of(athlete).suggestion == Suggestion(HIKE, False, 0)
+    day = MONDAY - 2 * WEEK if which == "marked" else MONDAY + WEEK
+    plant_workouts(athlete, FIRST, [((day - FIRST).days, HIKE, 20.0, 9000.0, 7200, 400.0)])
+    if which == "marked":
+        newest = Activity.objects.of(athlete).filter(family=HIKE).order_by("-start_time").first()
+        assert newest is not None
+        ActivityEdit.objects.create(athlete=athlete, activity=newest, not_training=True)
+    assert cards_of(athlete).suggestion is None
 
 
 def test_a_word_is_kept_for_ninety_days() -> None:

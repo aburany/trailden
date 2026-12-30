@@ -646,8 +646,8 @@ each part, to the digit, to the calendar's weeks, `GET fitness`, `GET records`, 
   the smoothed one changed since 4 and 12 weeks before it. "Not training" is in none of it.
 - **One suggestion at a time** (`home_cards.suggest`, a pure function; its test is a table). A week is Monday to Sunday.
   *Show* a sport: workouts in at least 3 of the last 6 weeks, this one included. *Hide* a sport: nothing this week and in the
-  6 full weeks before, **and** something else in at least 3 of those (an illness or a holiday hides nothing). *The
-  weight*: the same, with weights on at least 3 days; to hide it, he trained in 3 of those weeks. To show before to
+  6 full weeks before, **and** something else in every one of those (an illness or a holiday hides nothing). *The
+  weight*: the same, with weights on at least 3 days; to hide it, he trained in each of those weeks. To show before to
   hide, a sport before the weight, the most weeks first. Nothing about sports while something waits for the worker or
   the Garmin sync fails, nothing about the weight while Withings fails. **Whatever he says about a card** (on, off, "Not now") keeps
   the app quiet about it for 90 days (`HomeSnooze`).

@@ -143,8 +143,12 @@ export function HomeCards({ cards }: { cards: Cards }) {
     // The words are of the newest answer, as long as it still suggests the same.
     const still = suggestion?.key === offered.key && suggestion.show === offered.show
     if (pressed !== null && (save.isSuccess || !still)) {
+      // Changed again since, with the switches: the line would say the opposite, so it goes and its place stays.
+      const now = cards.choices.find((choice) => choice.key === pressed.key)?.shown ?? false
+      const holds = pressed.say === 'not-now' || now === (pressed.say === 'show')
       return (
-        <div className={PLACE} style={{ minHeight: pressed.height }} data-suggestion-answered={pressed.say}>
+        <div className={holds ? PLACE : `${PLACE} invisible`} style={{ minHeight: pressed.height }}
+          data-suggestion-answered={pressed.say} data-answer-holds={String(holds)}>
           <Text>{answeredText(pressed.key, pressed.say)}</Text>
         </div>
       )

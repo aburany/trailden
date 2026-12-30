@@ -17,7 +17,9 @@ workout is the list's, and the weight is ``weight.read``'s. A workout marked "No
 - *Show a sport*: workouts of it in at least ``SHOW_WEEKS`` of the last ``ROUTINE_WEEKS`` weeks (this one and
   the ones before), and it has no card.
 - *Hide a sport*: nothing of it this week, nor in the ``ROUTINE_WEEKS`` full weeks before, **and** something
-  else in at least ``BUSY_WEEKS`` of those: a holiday or an illness never suggests to hide anything.
+  else in every one of those: a holiday or an illness never suggests to hide anything, nor do the first weeks
+  after it. A workout marked "Not training" doesn't count for a card, but it is on the page: a sport that has
+  one in those weeks is not said to have none.
 - *The weight*: the same, with weights on at least ``SHOW_WEIGHTS`` days; and to hide it, he trained in those
   weeks (away from his scale he weighs nothing either).
 - One at a time: to show before to hide, a sport before the weight, the most weeks and then the most workouts
@@ -52,7 +54,7 @@ WEEK = timedelta(days=7)
 CARD_WEEKS = 12  # a sport card's bars, this week included
 ROUTINE_WEEKS = 6
 SHOW_WEEKS = 3  # of the last ROUTINE_WEEKS, with a workout of the sport
-BUSY_WEEKS = 3  # of the ROUTINE_WEEKS full weeks without the sport, with another workout
+BUSY_WEEKS = ROUTINE_WEEKS  # of the ROUTINE_WEEKS full weeks without the sport, with another workout: all
 SHOW_WEIGHTS = 3  # days with a weight in the last ROUTINE_WEEKS weeks
 QUIET_DAYS = 90
 
@@ -104,14 +106,15 @@ class Cards:
 
 
 def suggest(*, today: date, trained: Iterable[tuple[str, date]], weighed: Collection[date],
-            shown: Collection[str], quiet: Collection[str], sure_of_sports: bool = True,
-            sure_of_weight: bool = True) -> Suggestion | None:
+            shown: Collection[str], quiet: Collection[str], seen: Collection[str] = (),
+            sure_of_sports: bool = True, sure_of_weight: bool = True) -> Suggestion | None:
     """The one suggestion for ``today``, or None (the module's text says the rules).
 
     ``trained``: the family and the local day of every workout that counts, at least since the Monday
     ``ROUTINE_WEEKS`` weeks before this week's. ``weighed``: the days with a weight, as far back. ``shown``:
-    the keys of his cards. ``quiet``: the keys nothing may be said about now. ``sure_of_...``: False while
-    what is known of them may be wrong or not all there."""
+    the keys of his cards. ``quiet``: the keys nothing may be said about now. ``seen``: the sports he can see
+    a workout of in those weeks, whether it counts or not: none of them is said to have none. ``sure_of_...``:
+    False while what is known of them may be wrong or not all there."""
     this = week_start(today)
     since = this - ROUTINE_WEEKS * WEEK  # the full weeks from here, and this one, are looked at for "to hide"
     weeks: dict[str, set[date]] = {}
@@ -140,7 +143,7 @@ def suggest(*, today: date, trained: Iterable[tuple[str, date]], weighed: Collec
         return None
     # A sport with nothing in those weeks: whatever he did in the busy ones was something else.
     for key in sports:
-        if key in shown and (key not in last or last[key] < since):
+        if key in shown and key not in seen and (key not in last or last[key] < since):
             return Suggestion(key, False, 0)
     if HOME_CARD_WEIGHT in open_keys and HOME_CARD_WEIGHT in shown and all(day < since for day in weighed):
         return Suggestion(HOME_CARD_WEIGHT, False, 0)
@@ -187,13 +190,16 @@ def read(athlete_id: int, *, now: datetime, home: tzinfo, recent: Sequence[Worko
         else:
             cards.append(_sport_card(key, today, [w for w in counted if w.sport == key], years.get(key, []),
                                      latest[key]))
+    # Marked "Not training", or dated tomorrow (a trip east) and so after the weeks of ``recent``.
+    since = week_start(today) - ROUTINE_WEEKS * WEEK
+    seen = {w.sport for w in (*recent, *latest.values()) if w.day >= since}
     return Cards(
         cards=tuple(cards),
         # One he has stays in the list when its data is gone, so he can still take it away.
         choices=tuple((key, key in chosen) for key in HOME_CARD_KEYS if key in has_data or key in chosen),
         suggestion=suggest(today=today, trained=[(w.sport, w.day) for w in counted], weighed=weights.days,
                            shown=[key for key in chosen if key in has_data],
-                           quiet=quiet_keys(said, now), sure_of_sports=sure_of_sports,
+                           quiet=quiet_keys(said, now), seen=seen, sure_of_sports=sure_of_sports,
                            sure_of_weight=sure_of_weight))
 
 

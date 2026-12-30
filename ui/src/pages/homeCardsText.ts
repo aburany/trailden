@@ -44,7 +44,7 @@ export function suggestionText({ key, show, count, of_weeks: weeks }: HomeSugges
 /** What stands in the suggestion's place once he answered. */
 export function answeredText(key: HomeCardKey, say: 'show' | 'hide' | 'not-now'): string {
   if (say === 'not-now') return 'Not now. This isn’t asked again for 90 days.'
-  return say === 'hide' ? `${cardName(key)}: its card is hidden. “${CARDS_ON_HOME}” brings it back.` : 'Shown.'
+  return say === 'hide' ? `${cardName(key)}: its card is hidden. “${CARDS_ON_HOME}” brings it back.` : 'Its card comes when Home is refreshed.'
 }
 
 /** A sport's sum as its card counts it: "12.3 km", or its moving time. */
@@ -52,10 +52,9 @@ export function amount(card: Pick<HomeSportCard, 'measure'>, sums: { distance_m:
   return card.measure === 'distance' ? km(sums.distance_m, 1) : duration(sums.moving_s)
 }
 
-/** A day without its weekday and year: "30 Apr". */
-function shortDay(day: Day): string {
-  return formatDay(day).split(' ').slice(1, 3).join(' ')
-}
+/** A day without its weekday: "30 Apr 2026", and without its year where that stands beside it: "30 Apr". */
+const plainDay = (day: Day) => formatDay(day).split(' ').slice(1).join(' ')
+const dayOfYear = (day: Day) => plainDay(day).split(' ').slice(0, 2).join(' ')
 
 /** This year so far, next to last year up to the same day. */
 export function yearStats(card: HomeSportCard): Stat[] {
@@ -64,7 +63,7 @@ export function yearStats(card: HomeSportCard): Stat[] {
     note: year.workouts === 0 ? 'no workouts' : plural(year.workouts, 'workout'),
   })
   const { this_year: now, last_year: then } = card
-  return [cell('this-year', String(now.year), now), cell('last-year', `${then.year}, to ${shortDay(then.through)}`, then)]
+  return [cell('this-year', String(now.year), now), cell('last-year', `${then.year}, to ${dayOfYear(then.through)}`, then)]
 }
 
 /** A week's bar: how high (0 to 100, of the highest week), and what it says. A week with a workout is never without a
@@ -107,10 +106,10 @@ export function weightStats(card: HomeWeightCard): Stat[] {
     if (found === null) return { key, name, value: NONE, note: 'no weight then' }
     const size = Math.abs(found.kilograms).toFixed(1)
     const sign = size === '0.0' ? '' : found.kilograms > 0 ? '+' : '−'
-    return { key, name, value: `${sign}${size} kg`, note: `since ${shortDay(found.since)}` }
+    return { key, name, value: `${sign}${size} kg`, note: `since ${plainDay(found.since)}` }
   }
   return [
-    { key: 'last-weight', name: 'Last', value: kilograms(card.kilograms), note: shortDay(card.day) },
+    { key: 'last-weight', name: 'Last', value: kilograms(card.kilograms), note: plainDay(card.day) },
     change('four-weeks', '4 weeks', card.four_weeks),
     change('twelve-weeks', '12 weeks', card.twelve_weeks),
   ]
