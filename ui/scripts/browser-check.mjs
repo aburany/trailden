@@ -3978,7 +3978,7 @@ async function homeCards(page, size, screens) {
     if ((await page.locator('[data-card-gone], [data-suggestion="walk_hike"]').count()) !== 0) throw new Error('the hidden card left something behind')
     notes.push(`${size}: home's cards: "${words}"; not now, shown, hidden and switched on with nothing else moving`)
   } finally {
-    if (idle.length > 0) fixture('home-idle-over', idle.join())
+    if (idle.length > 0) fixture('home-idle-over', 'walk_hike', idle.join())
     fixture('home-cards', 'run,weight')
   }
 }

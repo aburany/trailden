@@ -89,8 +89,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   ``weight-gone EMAIL``: the weights typed in for today taken away (a step that failed may have left one).
 - ``home-cards EMAIL KEYS``: exactly these cards on Home, in this order (comma-separated; "-": none), and no word of his
   about any of them.
-- ``home-idle EMAIL SPORT``: this sport's workouts of the last eight weeks marked "Not training", as if he hadn't done
-  any (the rows alone: nothing is worked out again). Prints their ids; ``home-idle-over EMAIL IDS`` takes it back.
+- ``home-idle EMAIL SPORT``: the stored numbers of this sport's workouts of the last eight weeks say "other", as if he
+  hadn't done any (nothing is worked out again). Prints their ids; ``home-idle-over EMAIL SPORT IDS`` takes it back.
 - ``name EMAIL ID NAME``: his own name for a workout, as his edit form on another device would store it (an empty one
   takes it away): something the open pages show has changed, and nothing waits.
 - ``withings EMAIL STATE``: the connection to Withings as the Settings page may find it: ``off`` (never connected),
@@ -777,16 +777,15 @@ def home_cards_as(athlete: Athlete, keys: list[str]) -> None:
 
 
 def home_idle(athlete: Athlete, sport: str) -> list[int]:
-    recent = Activity.objects.of(athlete).filter(best_efforts__family=sport,
-                                                 start_time__gte=timezone.now() - timedelta(weeks=8))
-    ids = list(recent.exclude(edit__not_training=True).values_list("id", flat=True))
-    for pk in ids:
-        ActivityEdit.objects.update_or_create(athlete=athlete, activity_id=pk, defaults={"not_training": True})
+    ids = list(BestEffort.objects.of(athlete)
+               .filter(family=sport, activity__start_time__gte=timezone.now() - timedelta(weeks=8))
+               .values_list("activity_id", flat=True))
+    BestEffort.objects.of(athlete).filter(activity_id__in=ids).update(family="other")
     return ids
 
 
-def home_idle_over(athlete: Athlete, ids: list[int]) -> None:
-    ActivityEdit.objects.of(athlete).filter(activity_id__in=ids).update(not_training=False)
+def home_idle_over(athlete: Athlete, sport: str, ids: list[int]) -> None:
+    BestEffort.objects.of(athlete).filter(activity_id__in=ids).update(family=sport)
 
 
 def main(mode: str, email: str, *rest: str) -> None:
@@ -857,7 +856,7 @@ def main(mode: str, email: str, *rest: str) -> None:
     elif mode == "home-idle":
         print(json.dumps(home_idle(athlete, rest[0])))
     elif mode == "home-idle-over":
-        home_idle_over(athlete, [int(value) for value in rest[0].split(",")])
+        home_idle_over(athlete, rest[0], [int(value) for value in rest[1].split(",")])
     elif mode == "name":
         own_name(athlete, int(rest[0]), rest[1])
     elif mode == "withings":
