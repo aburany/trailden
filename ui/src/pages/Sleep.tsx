@@ -45,7 +45,8 @@ function Notices({ page }: { page: SleepData }) {
       )}
       {page.now.failing && (
         <p role="status" className={AMBER} data-sleep-failing="">
-          Your nights could not be fetched for more than a day. <Settings>The settings</Settings> say why.
+          {situation === 'here' ? 'Not everything about your nights could be fetched.' : 'Your nights could not be fetched for more than a day.'}{' '}
+          <Settings>The settings</Settings> say why.
         </p>
       )}
       {page.unreadable > 0 && (

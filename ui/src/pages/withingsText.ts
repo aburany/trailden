@@ -68,9 +68,10 @@ export function nightsRefused(found: Withings): boolean {
 export function nightsText(result: string): string | null {
   if (result === '') return null
   if (result === 'nights_not_believed') return RESULTS.nights_not_believed
-  const why = NOT_ALLOWED.includes(result) ? 'Withings didn’t allow it' : 'Withings answered something the app does not understand'
+  const why = NOT_ALLOWED.includes(result) ? 'Withings didn’t allow it'
+    : result === 'service_unavailable' || result === 'network_error' ? 'Withings didn’t answer' : 'Withings answered something the app does not understand'
   const then = NOT_ALLOWED.includes(result) ? ' If it stays so, connect Withings again.' : ''
-  return `Your weights came, your nights didn’t: ${why}. The next fetch tries again.${then}`
+  return `Your weights came, your nights didn’t: ${why}. The app tries again.${then}`
 }
 
 export const REFUSED: Record<string, string> = {

@@ -31,10 +31,11 @@ failure: it hears of it 5 seconds later (``PROCRASTINATE_WORKER_DEFAULTS``) and 
 is in.
 
 **One part doesn't stop the other.** What was read well is remembered (``done``) also when what comes after it
-fails; and weights that are not believed don't keep the nights away. When the nights alone are refused,
-answered in a way we can't read, or not believed, the fetch has gone well: the weights come at their times,
-the nights are tried again with them, and ``nights_result`` says what is wrong
-(``withings_state.nights_fail``).
+fails; and weights that are not believed don't keep the nights away. When the nights alone don't come
+(refused, no answer, one we can't read, or a list that isn't believed), the fetch has gone well: the weights
+came with the same login a moment before. They go on at their times, and ``nights_result`` says what is wrong
+(``withings_state.nights_fail``). The nights are tried again after ten minutes, then each time after as long
+as they have failed so far, and with every fetch of a slot. Only "too many requests" holds up everything.
 
 **Without the server's encryption key** (``sealing``) nothing could be stored, so nothing is asked for.
 
@@ -171,7 +172,8 @@ def run(athlete_id: int, stop: Stop) -> str | None:
             _refused(link, now, WITHINGS_INTERNAL, counts, None, done)
             raise  # the job logs its class name
         else:
-            following = done.get("next_at") or next_slot(now, days.home_zone_of(athlete_id))
+            slot = next_slot(now, days.home_zone_of(athlete_id))
+            following = min(slot, done.get("next_at", slot))
             _write(link, started_at=None, next_at=following, hold_until=None, refusals=0, outages=0,
                    last_ok_at=now, failing_since=None, result=result, counts=counts.values, **_kept(done))
             LOGGER.info("withings fetch: ok")
@@ -301,8 +303,8 @@ def _fetch(link: WithingsLink, now: datetime, stop: Stop, counts: _Counts, done:
     except withings_nights.NotBelieved:
         trouble = WITHINGS_NIGHTS_NOT_BELIEVED
     except WithingsError as error:
-        # What passes by itself, and "wait", is the whole connection's; so is what the login comes to.
-        if error.stage != NIGHTS or error.code.value in OUTAGES or error.code is ErrorCode.RATE_LIMITED:
+        # "Wait" is said to the whole connection, and what the login comes to concerns all of it.
+        if error.stage != NIGHTS or error.code is ErrorCode.RATE_LIMITED:
             raise
         trouble = error.code.value
         if error.number is not None:
@@ -311,6 +313,8 @@ def _fetch(link: WithingsLink, now: datetime, stop: Stop, counts: _Counts, done:
         LOGGER.warning("withings fetch %s", withings_failure(trouble, NIGHTS))
     failing = withings_state.since_connected(link, link.nights_failing_since, now) or now
     done.update(nights_result=trouble or None, nights_failing_since=failing if trouble else None)
+    if trouble and trouble != WITHINGS_NIGHTS_NOT_BELIEVED:
+        done["next_at"] = now + max(RESUME, now - failing)
     if not_believed is not None:
         raise not_believed
 

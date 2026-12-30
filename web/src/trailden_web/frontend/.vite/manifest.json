@@ -36,8 +36,8 @@
       "_jsx-runtime-DApVmHJR.js"
     ]
   },
-  "_editFields-CZR2rMZ8.js": {
-    "file": "assets/editFields-CZR2rMZ8.js",
+  "_editFields-Dd7tYQxt.js": {
+    "file": "assets/editFields-Dd7tYQxt.js",
     "name": "editFields",
     "imports": [
       "_freshness-C1JA610g.js",
@@ -168,7 +168,7 @@
     ]
   },
   "index.html": {
-    "file": "assets/index-CXqXwAil.js",
+    "file": "assets/index-VL0N3XG5.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -203,7 +203,7 @@
     "src": "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs"
   },
   "src/chart/FitnessChart.tsx": {
-    "file": "assets/FitnessChart-BfXr878g.js",
+    "file": "assets/FitnessChart-CcmZR19C.js",
     "name": "FitnessChart",
     "src": "src/chart/FitnessChart.tsx",
     "isDynamicEntry": true,
@@ -216,7 +216,7 @@
     ]
   },
   "src/chart/ProgressChart.tsx": {
-    "file": "assets/ProgressChart-CtCyrPrM.js",
+    "file": "assets/ProgressChart-BvaLJdEi.js",
     "name": "ProgressChart",
     "src": "src/chart/ProgressChart.tsx",
     "isDynamicEntry": true,
@@ -230,7 +230,7 @@
     ]
   },
   "src/chart/SleepChart.tsx": {
-    "file": "assets/SleepChart-D5yIHZr-.js",
+    "file": "assets/SleepChart-DAhtGs4b.js",
     "name": "SleepChart",
     "src": "src/chart/SleepChart.tsx",
     "isDynamicEntry": true,
@@ -243,7 +243,7 @@
     ]
   },
   "src/chart/WeightChart.tsx": {
-    "file": "assets/WeightChart-DHP9t350.js",
+    "file": "assets/WeightChart-unEjyW3W.js",
     "name": "WeightChart",
     "src": "src/chart/WeightChart.tsx",
     "isDynamicEntry": true,
@@ -256,14 +256,14 @@
     ]
   },
   "src/chart/WorkoutCharts.tsx": {
-    "file": "assets/WorkoutCharts-Jmk6aeWU.js",
+    "file": "assets/WorkoutCharts-DmxQV0Kt.js",
     "name": "WorkoutCharts",
     "src": "src/chart/WorkoutCharts.tsx",
     "isDynamicEntry": true,
     "imports": [
       "_rolldown-runtime-BWaJ3C7D.js",
       "_jsx-runtime-DApVmHJR.js",
-      "_editFields-CZR2rMZ8.js",
+      "_editFields-Dd7tYQxt.js",
       "_Problem-D3dlPTHS.js",
       "_units-BFmHy8qv.js",
       "_sport-Pa6AXuEv.js",
@@ -271,7 +271,7 @@
     ]
   },
   "src/map/HeatmapMap.tsx": {
-    "file": "assets/HeatmapMap-D_C3hbwg.js",
+    "file": "assets/HeatmapMap-tZ7UxPDG.js",
     "name": "HeatmapMap",
     "src": "src/map/HeatmapMap.tsx",
     "isDynamicEntry": true,
@@ -297,7 +297,7 @@
     ]
   },
   "src/pages/Calendar.tsx": {
-    "file": "assets/Calendar-Dx-W4Xli.js",
+    "file": "assets/Calendar-Bx3LSpxl.js",
     "name": "Calendar",
     "src": "src/pages/Calendar.tsx",
     "isDynamicEntry": true,
@@ -316,7 +316,7 @@
     ]
   },
   "src/pages/Fitness.tsx": {
-    "file": "assets/Fitness-COqKt5B9.js",
+    "file": "assets/Fitness-xPSTbYnG.js",
     "name": "Fitness",
     "src": "src/pages/Fitness.tsx",
     "isDynamicEntry": true,
@@ -341,7 +341,7 @@
     ]
   },
   "src/pages/Heatmap.tsx": {
-    "file": "assets/Heatmap-CDZozV6v.js",
+    "file": "assets/Heatmap-CTpYeeBs.js",
     "name": "Heatmap",
     "src": "src/pages/Heatmap.tsx",
     "isDynamicEntry": true,
@@ -363,7 +363,7 @@
     ]
   },
   "src/pages/Progress.tsx": {
-    "file": "assets/Progress-DPc4cgo-.js",
+    "file": "assets/Progress-BOUT2zUD.js",
     "name": "Progress",
     "src": "src/pages/Progress.tsx",
     "isDynamicEntry": true,
@@ -382,7 +382,7 @@
     ]
   },
   "src/pages/Records.tsx": {
-    "file": "assets/Records-_cVbN2bX.js",
+    "file": "assets/Records-BFqMhmc2.js",
     "name": "Records",
     "src": "src/pages/Records.tsx",
     "isDynamicEntry": true,
@@ -392,7 +392,7 @@
       "_jsx-runtime-DApVmHJR.js",
       "_Problem-D3dlPTHS.js",
       "_freshness-C1JA610g.js",
-      "_editFields-CZR2rMZ8.js",
+      "_editFields-Dd7tYQxt.js",
       "_button-group-DkIvrY44.js",
       "_fold-gXdNKtAZ.js",
       "_fieldset-yaeWeZE2.js",
@@ -403,7 +403,7 @@
     ]
   },
   "src/pages/Sleep.tsx": {
-    "file": "assets/Sleep-BN2dxjeW.js",
+    "file": "assets/Sleep-WhY7Q3qv.js",
     "name": "Sleep",
     "src": "src/pages/Sleep.tsx",
     "isDynamicEntry": true,
@@ -421,7 +421,7 @@
     ]
   },
   "src/pages/Thresholds.tsx": {
-    "file": "assets/Thresholds-D54qvBJA.js",
+    "file": "assets/Thresholds-DUV1Lfjg.js",
     "name": "Thresholds",
     "src": "src/pages/Thresholds.tsx",
     "isDynamicEntry": true,
@@ -438,7 +438,7 @@
     ]
   },
   "src/pages/Weight.tsx": {
-    "file": "assets/Weight-CKwD_afN.js",
+    "file": "assets/Weight-DJznjAKe.js",
     "name": "Weight",
     "src": "src/pages/Weight.tsx",
     "isDynamicEntry": true,
@@ -458,7 +458,7 @@
     ]
   },
   "src/pages/Workout.tsx": {
-    "file": "assets/Workout-CpUyMDLC.js",
+    "file": "assets/Workout-Djmmsack.js",
     "name": "Workout",
     "src": "src/pages/Workout.tsx",
     "isDynamicEntry": true,
@@ -468,7 +468,7 @@
       "_jsx-runtime-DApVmHJR.js",
       "_Problem-D3dlPTHS.js",
       "_freshness-C1JA610g.js",
-      "_editFields-CZR2rMZ8.js",
+      "_editFields-Dd7tYQxt.js",
       "_fold-gXdNKtAZ.js",
       "_fieldset-yaeWeZE2.js",
       "_units-BFmHy8qv.js",
@@ -482,7 +482,7 @@
     ]
   },
   "src/pages/Workouts.tsx": {
-    "file": "assets/Workouts-B7w166Te.js",
+    "file": "assets/Workouts-gATXCDQS.js",
     "name": "Workouts",
     "src": "src/pages/Workouts.tsx",
     "isDynamicEntry": true,

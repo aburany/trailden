@@ -75,8 +75,9 @@ describe('the words of the Withings part', () => {
 
   it('says when only the nights didn’t come', () => {
     expect(nightsText('')).toBeNull()
-    expect(nightsText('http_error')).toBe('Your weights came, your nights didn’t: Withings answered something the app does not understand. The next fetch tries again.')
-    expect(nightsText('forbidden')).toContain('didn’t allow it. The next fetch tries again. If it stays so, connect Withings again.')
+    expect(nightsText('http_error')).toBe('Your weights came, your nights didn’t: Withings answered something the app does not understand. The app tries again.')
+    expect(nightsText('service_unavailable')).toBe('Your weights came, your nights didn’t: Withings didn’t answer. The app tries again.')
+    expect(nightsText('forbidden')).toContain('didn’t allow it. The app tries again. If it stays so, connect Withings again.')
     expect(nightsText('nights_not_believed')).toContain('so none was deleted here')
     expect([nightsRefused(FOUND), nightsRefused({ ...FOUND, nights_result: 'token_rejected' }), nightsRefused({ ...FOUND, nights_result: 'http_error' })]).toEqual([false, true, false])
   })

@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 
 import pytest
-from fake_withings import FIRST_WEEK, INSIDE, LAST_WEEK, MARKERS, NO_LIMIT, REFUSES, Answer
+from fake_withings import FIRST_WEEK, INSIDE, LAST_WEEK, MARKERS, NO_LIMIT, REFUSES, TOO_LONG, Answer
 from withings_world import START, World, night, nights_of, seal, seal_nights, stored, withings_server, world
 
 from trailden_web.core.models import Athlete
@@ -311,11 +312,9 @@ def test_the_sleep_alone_refused_as_a_lost_login_is_refused_sleep(world: World, 
 
 
 @pytest.mark.parametrize(("answer", "code"), [
-    (Answer(number=601), "rate_limited"), (Answer(number=522), "service_unavailable"),
-    (Answer(status=500), "service_unavailable"), (Answer(cut=True), "network_error"),
-    (Answer(status=429, retry_after="7200"), "rate_limited"),
+    (Answer(number=601), "rate_limited"), (Answer(status=429, retry_after="7200"), "rate_limited"),
 ])
-def test_what_passes_is_a_failure_of_the_fetch_and_the_weights_are_remembered(
+def test_wait_is_said_to_the_whole_fetch_and_the_weights_are_remembered(
         world: World, athlete: Athlete, answer: Answer, code: str, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     world.server.weigh(1, WAKES, 71.4)
@@ -338,7 +337,8 @@ def test_what_passes_is_a_failure_of_the_fetch_and_the_weights_are_remembered(
 @pytest.mark.parametrize(("answer", "code"), [
     (Answer(number=9999), "http_error"), (Answer(body=b"BODYMARKER"), "bad_response"),
     (Answer(body=b'{"status":0,"body":{}}'), "bad_response"), (Answer(status=403), "forbidden"),
-    (Answer(number=293), "http_error"),
+    (Answer(number=293), "http_error"), (Answer(number=522), "service_unavailable"),
+    (Answer(status=500), "service_unavailable"), (Answer(cut=True), "network_error"),
 ])
 def test_when_only_the_nights_fail_the_weights_come_at_their_times(
         world: World, athlete: Athlete, answer: Answer, code: str, caplog: pytest.LogCaptureFixture) -> None:
@@ -346,8 +346,8 @@ def test_when_only_the_nights_fail_the_weights_come_at_their_times(
     fill(world, *range(1, 10))
     world.connect(athlete)
     world.server.always["nights"] = answer
-    slots = []
-    for n in range(4):
+    waits = []
+    for n in range(12):
         world.server.weigh(n + 1, world.now, 71.4)
         assert world.fetch(athlete) == "ok"
         link = world.link(athlete)
@@ -355,18 +355,116 @@ def test_when_only_the_nights_fail_the_weights_come_at_their_times(
         state = withings_state.state_of(athlete, world.now)
         assert (state.result, state.nights_result, state.sleep_refused) == ("ok", code, False)
         assert not withings_state.fails(link, world.now)
-        assert withings_state.nights_fail(link, world.now) is (n >= 2)  # for a day
+        assert withings_state.nights_fail(link, world.now) is (world.now - START >= DAY)
         reading = withings_state.status(world.now)
-        assert (reading.result, reading.failing) == (code, n >= 2)
+        assert (reading.result, reading.failing) == (code, world.now - START >= DAY)
         assert link.next_at is not None
-        slots.append(link.next_at)
-        world.pass_time(seconds=(link.next_at - world.now).total_seconds())
-    assert [(slot.hour, slot.minute) for slot in slots] == [(20, 0), (8, 0), (20, 0), (8, 0)]  # 21 and 9
+        waits.append(round((link.next_at - world.now).total_seconds() / 60))
+        world.now = world.server.now = link.next_at
+    # As long as it has failed so far, and never past a slot: 21 and 9 at home, 12 hours after the start.
+    assert waits == [10, 10, 20, 40, 80, 160, 320, 80, 720, 720, 720, 720]
     world.server.always.clear()
     assert world.fetch(athlete) == "ok"
     link = world.link(athlete)
     assert (len(held(athlete)), link.nights_result, link.nights_failing_since) == (9, None, None)
     assert not any(marker in caplog.text for marker in (*MARKERS, "71.4", "9999", "293"))
+
+
+def test_a_question_withings_cannot_answer_is_asked_in_weeks(world: World, athlete: Athlete) -> None:
+    """The whole history in one go takes it too long; every shorter question is answered."""
+    world.server.week_rule = TOO_LONG
+    fill(world, *range(100))
+    world.connect(athlete)
+    assert read_everything(world, athlete) > 1
+    assert (len(held(athlete)), withings_state.state_of(athlete, world.now).nights_result) == (100, "")
+    world.pass_time(hours=12)  # and the last 60 days, every time
+    fill(world, -1)
+    assert world.fetch(athlete) == "ok"
+    assert -1 in held(athlete)
+    assert withings_state.state_of(athlete, world.now).nights_result == ""
+
+
+@pytest.mark.parametrize("answer", [Answer(number=9999), Answer(number=522), Answer(number=601)])
+def test_a_long_history_goes_on_at_the_week_that_failed(world: World, athlete: Athlete, answer: Answer
+                                                        ) -> None:
+    world.server.week_rule, world.server.changes_reach = REFUSES, DAY
+    fill(world, *range(100))
+    world.connect(athlete)
+    world.server.plan["nights"] = [None] * 6 + [answer]  # the long one, all changes, four weeks
+    world.fetch(athlete)
+    link = world.link(athlete)
+    assert (link.nights_back_to, link.nights_until) == (date(2026, 12, 21) - 24 * DAY, world.now)
+    assert 0 < len(held(athlete)) < 100
+    assert link.next_at is not None
+    world.now = world.server.now = link.next_at
+    world.server.asked.clear()
+    assert world.fetch(athlete) == "ok"
+    assert windows(world)[0][1] == (date(2026, 12, 21) - 20 * DAY).isoformat()
+    assert len(held(athlete)) == 100
+    assert withings_state.state_of(athlete, world.now).nights_result == ""
+
+
+def test_what_the_nights_lacked_is_not_said_next_to_a_failure_of_everything(world: World, athlete: Athlete
+                                                                            ) -> None:
+    fill(world, *range(1, 10))
+    world.connect(athlete)
+    world.server.always["nights"] = Answer(number=9999)
+    world.fetch(athlete)
+    assert withings_state.state_of(athlete, world.now).nights_result == "http_error"
+    world.server.always["list"] = Answer(number=522)
+    world.pass_time(hours=1)
+    assert world.fetch(athlete) == "service_unavailable"
+    assert withings_state.state_of(athlete, world.now).nights_result == ""
+
+
+def test_the_open_page_asks_less_often_while_the_nights_fail(world: World, athlete: Athlete) -> None:
+    fill(world, *range(1, 10))
+    world.connect(athlete)
+    world.server.always["nights"] = Answer(number=9999)
+    world.fetch(athlete)
+    for hours, may in ((1, False), (1.9, False), (0.2, True)):
+        world.pass_time(hours=hours)
+        assert withings_state.may_look(world.link(athlete), world.now) is may
+
+
+@pytest.mark.parametrize("asks", [withings_state.look, withings_state.ask])
+def test_asking_does_not_hide_that_nothing_is_fetched_any_more(
+        world: World, athlete: Athlete, asks: Callable[[Athlete, datetime], None]) -> None:
+    """The job fails before its fetch begins. He opens the page every few hours, or presses "Fetch now"."""
+    fill(world, *range(1, 10))
+    world.connect(athlete)
+    read_everything(world, athlete)
+    due = world.link(athlete).next_at
+    assert due is not None
+    assert due > world.now + timedelta(hours=1)
+    asks(athlete, world.now + timedelta(hours=1))
+    asked = world.link(athlete)
+    assert asked.next_at == asked.asked_at == world.now + timedelta(hours=1)  # at once, not at the slot
+    for hours in range(4, 26, 3):
+        moment = world.now + timedelta(hours=hours)
+        asks(athlete, moment)
+        assert world.link(athlete).asked_at == moment
+        assert withings_state.nights_fail(world.link(athlete), moment) is (hours > 25)
+    later = world.now + timedelta(hours=26)
+    asks(athlete, later)
+    assert withings_state.nights_fail(world.link(athlete), later)
+
+
+def test_the_first_nights_of_a_mat_bring_the_whole_history(world: World, athlete: Athlete) -> None:
+    """Nothing was found for a while (its old nights are in no list of changes): then one night comes."""
+    world.server.week_rule, world.server.changes_reach = REFUSES, DAY
+    fill(world, *range(300, 320))
+    world.connect(athlete)
+    read_everything(world, athlete)
+    assert held(athlete) == []
+    world.pass_time(hours=12)
+    end = world.now - timedelta(hours=1)
+    world.server.sleep(1, end - timedelta(hours=8), end)
+    world.fetch(athlete)
+    while world.link(athlete).nights_whole_at is None:
+        world.pass_time(minutes=10)
+        assert world.fetch(athlete) == "ok"
+    assert len(held(athlete)) == 21
 
 
 def test_once_nights_have_come_a_refusal_is_a_failure_and_not_his_doing(world: World, athlete: Athlete

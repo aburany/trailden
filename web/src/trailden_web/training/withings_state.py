@@ -45,6 +45,7 @@ from trailden_web.core.models import Athlete
 from trailden_web.training import sealing, sleep, weight
 from trailden_web.training.codes import (
     WITHINGS_COUNTS,
+    WITHINGS_NOT_BELIEVED,
     WITHINGS_OK,
     WITHINGS_RESULTS,
     WITHINGS_RUNNING,
@@ -62,6 +63,7 @@ CLIENT_ID, CLIENT_SECRET = "WITHINGS_CLIENT_ID", "WITHINGS_CLIENT_SECRET"
 STATE_LIVES = timedelta(minutes=10)
 ASK_AGAIN = timedelta(minutes=5)
 LOOK_AGAIN = timedelta(minutes=30)
+LOOK_AGAIN_IN_TROUBLE = timedelta(hours=3)  # the nights alone fail
 RUN_AT_MOST = timedelta(minutes=5)
 GO_ON = timedelta(minutes=10)  # a fetch that ended before it was through
 FAILING_AFTER = timedelta(days=1)
@@ -337,11 +339,20 @@ def since_connected(row: WithingsLink, moment: datetime | None, now: datetime) -
 
 def may_look(row: WithingsLink, now: datetime) -> bool:
     """Whether the open page may have the worker fetch now, without him pressing anything: not while Withings
-    or a failure says to wait, and not within half an hour of the last time."""
+    or a failure says to wait, and not within half an hour of the last time; three hours while the nights
+    fail."""
     if is_coming(row, now) or (row.hold_until is not None and now < row.hold_until <= now + TOO_FAR):
         return False
-    return all(moment is None or not timedelta(0) <= now - moment < LOOK_AGAIN
+    trouble = since_connected(row, row.nights_failing_since, now) is not None
+    again = LOOK_AGAIN_IN_TROUBLE if trouble else LOOK_AGAIN
+    return all(moment is None or not timedelta(0) <= now - moment < again
                for moment in (row.asked_at, row.last_run_at))
+
+
+def _at_once(row: WithingsLink, now: datetime) -> datetime:
+    """The next fetch, when somebody asks for one. One that is overdue stays so: else asking would hide that
+    nothing is fetched any more (``fails``)."""
+    return now if row.next_at is None else min(row.next_at, now)
 
 
 def look(athlete: Athlete, now: datetime) -> None:
@@ -350,7 +361,7 @@ def look(athlete: Athlete, now: datetime) -> None:
         row = WithingsLink.objects.of(athlete).select_for_update().first()
         if row is None or not row.mark or not may_look(row, now):
             return
-        row.asked_at, row.next_at = now, now
+        row.asked_at, row.next_at = now, _at_once(row, now)
         row.save(update_fields=["asked_at", "next_at"])
         _queue(athlete.pk)
 
@@ -368,7 +379,7 @@ def ask(athlete: Athlete, now: datetime) -> None:
             raise LinkRefused(Refusal.WAITING)
         if row.asked_at is not None and timedelta(0) <= now - row.asked_at < ASK_AGAIN:
             raise LinkRefused(Refusal.TOO_SOON)
-        row.asked_at, row.next_at, row.hold_until = now, now, None
+        row.asked_at, row.next_at, row.hold_until = now, _at_once(row, now), None
         row.save(update_fields=["asked_at", "next_at", "hold_until"])
         _queue(athlete.pk)
 
@@ -428,7 +439,8 @@ def fails(row: WithingsLink, now: datetime) -> bool:
 def nights_trouble(row: WithingsLink, now: datetime) -> str:
     """The code of why the nights alone could not be fetched the last time; empty: they could, or nothing
     could."""
-    if since_connected(row, row.nights_failing_since, now) is None:
+    if (since_connected(row, row.nights_failing_since, now) is None
+            or row.result not in (WITHINGS_OK, WITHINGS_NOT_BELIEVED)):
         return ""
     return row.nights_result if row.nights_result in WITHINGS_RESULTS else ""
 

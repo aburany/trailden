@@ -42,6 +42,7 @@ KINDS = {NONCE_PATH: "nonce", TOKEN_PATH: "token", MEASURE_PATH: "list", SLEEP_P
 # What stands under one of the two dates of the nights' list, "a single call can span up to 7 days", read four
 # ways: it is not enforced, a longer question is refused, or its answer is cut to the first or last 7 days.
 NO_LIMIT, REFUSES, FIRST_WEEK, LAST_WEEK = "no limit", "refuses", "first week", "last week"
+TOO_LONG = "too long"  # a longer question brings it down
 INSIDE = "inside"  # refused as well; and only the nights that begin and end within the dates
 
 
@@ -285,6 +286,8 @@ class FakeWithings:
                      and (self.changes_reach is None or self.now - one.end < self.changes_reach)]
         else:
             first, last = (date.fromisoformat(form[name]) for name in ("startdateymd", "enddateymd"))
+            if (last - first).days > 7 and self.week_rule == TOO_LONG:
+                return 522
             if (last - first).days > 7 and self.week_rule in (REFUSES, INSIDE):
                 return 503
             if self.week_rule == FIRST_WEEK:

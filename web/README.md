@@ -2444,7 +2444,7 @@ not the night; an entry that can't be read is counted and left out alone; only a
 
 | Open | The app |
 |---|---|
-| "A single call can span up to 7 days" | asks for the whole span once; an answer is believed to be whole only when it holds nights more than a week apart. Else, and when it is refused, week by week, 60 weeks in one fetch at most (fewer when the answers are slow or the worker is stopped), the rest ten minutes later (`nights_back_to`). Each week shares a day with the next. The first time it reads back to 2014 whatever is missing on the way, unless one question for all changes says that there is no night at all: about 790 questions, once. Later it stops half a year past the oldest night |
+| "A single call can span up to 7 days" | asks for the whole span once; an answer is believed to be whole only when it holds nights more than a week apart. Else, and when it is refused or not answered in time, week by week, 60 weeks in one fetch at most (fewer when the answers are slow or the worker is stopped), the rest ten minutes later (`nights_back_to`). Each week shares a day with the next. The first time it reads back to 2014 whatever is missing on the way, unless one question for all changes says that there is no night at all: about 790 questions, once. Later it stops half a year past the oldest night |
 | Whether a deleted night is marked | reads it as deleted only by being missing from two complete lists, an hour or more apart, as with the weights (`weight.settle`) |
 | `completed: false` | waits up to 12 hours for the finished night, then takes it as it is |
 | `date` | isn't used: which day a night belongs to is ours |
@@ -2453,12 +2453,12 @@ not the night; an entry that can't be read is counted and left out alone; only a
 **What one fetch reads:** what changed since the last good one (a day of overlap), then the last 60 days. The whole history at first, every four weeks (a deleted night older than 60 days goes then), and when something is
 missing or can't be opened. Without a single night the history is looked for once a day, so a mat bought later is found. More than two nights and more than half missing: nothing is deleted
 (`nights_not_believed`). **He left the second permission out** (Withings itself says that the list isn't allowed, the weights come, and no list of nights was ever answered over this connection): no failure; said on Sleep and in Settings
-(`sleep_refused`), asked again after a week or with "Fetch now". **The nights alone fail** (refused later, an answer the app can't read, too many missing): the fetch has gone well, the weights go on at their
-times, and the nights are tried with every fetch. Settings says why (`nights_result`); after a day Sleep, Home and the status report say it too (`withings_state.nights_fail`). What passes by itself (no network,
-a problem of Withings', "wait") counts for the whole fetch.
+(`sleep_refused`), asked again after a week or with "Fetch now". **The nights alone fail** (refused later, no answer or one the app can't read, too many missing): the fetch has gone well, for the weights came with the
+same login a moment before. They go on at their times; the nights are tried again after ten minutes, then each time after as long as they have failed so far, and at 9 and 21. A long history goes on at the week
+that failed. Settings says why (`nights_result`); after a day Sleep, Home and the status report say it too (`withings_state.nights_fail`). Only "too many requests" holds up everything.
 
 **When.** At 9 and at 21 on his clock (`withings_sync.SLOTS`; it was every 12 hours since the last one), whatever was fetched just before. And when he opens Sleep or Home between 4 and 21 on his clock, last night isn't here, and he slept on
-the mat in the last 30 days (until 12 the page says that it may still come, then that none has come): the page sends `POST sleep/look`, and the server has the worker fetch, at most every 30 minutes (`withings_state.may_look`: from the last fetch or the last asking, whatever caused it), and
+the mat in the last 30 days (until 12 the page says that it may still come, then that none has come): the page sends `POST sleep/look`, and the server has the worker fetch, at most every 30 minutes (`withings_state.may_look`: from the last fetch or the last asking, whatever caused it; every 3 hours while the nights fail), and
 never while a failure or Withings says to wait. Nothing else polls.
 
 **The rules** (`trailden_engine.sleep`; our choices):
