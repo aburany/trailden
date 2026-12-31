@@ -1692,6 +1692,34 @@ async function nightView(page, size, screens) {
   } finally {
     fixture('night-whole', wanted.both)
   }
+  // Two rare nights, as the server would say them (its tests make them): recordings missing and two lying over each other;
+  // and the mask on for a nap only, far from the time in bed.
+  const rare = async (change, seenOf, name) => {
+    await page.route('**/api/v1/sleep/night?*', async (route) => {
+      const answer = await route.fetch()
+      await route.fulfill({ response: answer, json: change(await answer.json()) })
+    })
+    try {
+      await go(page, `/sleep?night=${wanted.both}`)
+      await shows(wanted.both, 'mat machine')
+      for (const one of seenOf) await seen(page, one, `${one} of a rare night`)
+      await readable()
+      await shot(page, screens, size, name)
+    } finally {
+      await page.unroute('**/api/v1/sleep/night?*')
+    }
+  }
+  await rare((found) => {
+    const [first, ...more] = found.line.mask
+    const over = { ...first, at_s: first.at_s + first.length_s - 1_800 }
+    return { ...found, line: { ...found.line, mask: [first, over, ...more].slice(0, 2) },
+      machine: { ...found.machine, whole: false, per_hour: null, put_on: null, read_s: 10_800, overlap: true, kinds: found.machine.kinds.map((one) => ({ ...one, per_hour: null })) } }
+  }, ['[data-overlap]', '[data-not-whole]'], 'night-rare')
+  if ((await count('[data-fact="put_on"]')) !== 0) throw new Error('it is said how often the mask was put on, though recordings are missing')
+  await rare((found) => ({ ...found, line: { ...found.line, mask: [] },
+    machine: { ...found.machine, apart: [{ start: found.line.start, end: found.line.start }], on_after_s: null, off_before_s: null,
+      events: found.machine.events.map((one) => ({ ...one, at_s: null })) } }), ['[data-apart]'], 'night-nap-only')
+  if ((await count('[data-line-row]')) !== 1 || (await count('[data-agree], [data-none-of], [data-mask-times]')) !== 0) throw new Error('a mask on the line of a night without it')
   for (const day of ['2001-02-03', '2026-02-30', 'x']) {
     await go(page, `/sleep?night=${day}`)
     await seen(page, '[data-empty="night"]', `that there is nothing for ${day}`)

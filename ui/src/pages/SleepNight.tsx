@@ -15,7 +15,7 @@ import { useTitle } from '../layout/titles'
 import { Problem, RefreshProblem } from './Problem'
 import { Facts, Large, MatNumbers, SMALL, STRONG, Settings } from './SleepParts'
 import {
-  KIND_NAMES, agreeText, apartText, eventText, hourLabels, machineFacts, maskTimes, missingText, noneOfText, notWholeText, rows, type Row,
+  KIND_NAMES, agreeText, apartText, eventText, hourLabels, machineFacts, maskTimes, missingText, noneOfText, notWholeText, overlapText, rows, type Row,
 } from './nightText'
 import { besideText, comparedText, hours, usuallyText } from './sleepText'
 
@@ -46,8 +46,9 @@ function LineRow({ row, line }: { row: Row; line: SleepLine }) {
 }
 
 function Line({ line, night }: { line: SleepLine; night: SleepMachineNight }) {
-  const none = noneOfText(night)
-  const apart = apartText(night)
+  const none = noneOfText(night, line)
+  const apart = apartText(night, line)
+  const overlap = overlapText(night)
   return (
     <section className="mt-8 max-w-5xl" aria-label="The night on a time line" data-night-line={line.length_s}>
       <div className="space-y-3">
@@ -61,6 +62,7 @@ function Line({ line, night }: { line: SleepLine; night: SleepMachineNight }) {
       </div>
       {none !== null && <Text className="mt-2" data-none-of="">{none}</Text>}
       {apart !== null && <Text className="mt-2" data-apart="">{apart}</Text>}
+      {overlap !== null && <Text className="mt-2 max-w-3xl" data-overlap="">{overlap}</Text>}
     </section>
   )
 }
@@ -72,7 +74,7 @@ function MachineNumbers({ line, night }: { line: SleepLine; night: SleepMachineN
     <>
       <Large value={hours(night.use_s)} compared={comparedText('length', night.use_s, usual.use_s)} usually={usuallyText('length', usual.use_s)}
         data-mask={night.use_s}>With the mask on</Large>
-      <Text data-mask-times={line.mask.length}>{maskTimes(line.mask)}</Text>
+      {line.mask.length > 0 && <Text data-mask-times={line.mask.length}>{maskTimes(line.mask)}</Text>}
       {notWhole !== null && <Text className="mt-4 max-w-xl" data-not-whole="">{notWhole}</Text>}
       <Facts facts={machineFacts(night)} half data-facts="machine" />
       {usual.use_s === null && <Text className="mt-4" data-no-usual="machine">What is usual for you shows here once there are 7 nights with the machine before one.</Text>}
@@ -115,9 +117,12 @@ function How({ found }: { found: SleepOneNight }) {
           <p>The machine’s day goes from noon to noon: a nap with the mask in the afternoon counts to the night after it.</p>
         </>
       )}
-      {mat?.day.night && <p>“Woke up in bed” leaves out the times you got up: those are “Got up”. The mat’s numbers are its own estimates too.</p>}
-      <p>“Usual” is the middle half of the last 28 nights before this one (at least 7, none older than 90 days), of the mat’s nights and of the
-        machine’s apart. The difference is counted from the middle one.</p>
+      {mat?.day.night && (
+        <p>“Woke up in bed” leaves out the times you got up: those are “Got up”. The mat’s numbers are its own estimates{machine !== null && ' too'}.</p>
+      )}
+      <p>“Usual” is the middle half of the last 28 nights before this one (at least 7, none older than 90 days)
+        {found.mat_since !== null && found.machine_until !== null && ', of the mat’s nights and of the machine’s apart'}. The difference is counted from the
+        middle one.</p>
     </HowItWorks>
   )
 }

@@ -10117,9 +10117,31 @@
             "title": "Whole",
             "type": "boolean"
           },
+          "read_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read S"
+          },
           "put_on": {
-            "title": "Put On",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Put On"
+          },
+          "overlap": {
+            "title": "Overlap",
+            "type": "boolean"
           },
           "machine_per_hour": {
             "anyOf": [
@@ -10205,7 +10227,9 @@
           "use_s",
           "per_hour",
           "whole",
+          "read_s",
           "put_on",
+          "overlap",
           "machine_per_hour",
           "leak_median",
           "leak_95",

@@ -6,15 +6,20 @@ time line (``api/sleep.py``, ``GET sleep/night``).
 
 **The line** counts seconds that really passed from its start, and its hours are read from the clock of the
 place he slept at (the mat's night says it, else his home zone): a clock change moves nothing. It holds the
-mat's night and the machine's main stretch: its longest use and every other with ``APART`` or less between
-them, and whatever else falls between the two ends. A use far from that, a nap in the afternoon before, is
+mat's night (without one: the machine's longest use), every use with ``APART`` or less to that or to the next
+one, and whatever else falls between the two ends. A use far from that, a nap in the afternoon before, is
 named and not drawn: the night would be too small to read. It counts in the machine's hours all the same.
 
 **An event runs from its start to its end.** The machine writes its end; ``resmed.event_start_s`` says when it
-began.
+began. It belongs to the use nearest to it: a recording counts in whole minutes, so an event of its last
+seconds lies just after it.
 
 **A night that isn't whole** has no events an hour of ours (``MachineNight.per_hour``), nor by kind. The
-machine's own number for it is given when the card has one.
+machine's own number for it is given when the card has one. When whole recordings are missing, its hours are
+the machine's own (``MachineNight.mask_s``), and nobody knows how often the mask was put on.
+
+**Recordings that overlap** (``Machine.overlap``): the mask can't have been on twice at once, so the machine's
+clock was set in between. The hours count each recording, as the machine does; the times of one are off.
 
 Nothing here says that a number is good or bad, or which of the two is right. Nothing is logged.
 """
@@ -73,6 +78,7 @@ class Machine:
     kinds: dict[EventKind, tuple[int, float | None]]  # how many, and how many an hour (None: not whole)
     events: list[Event]  # by start
     apart: list[tuple[datetime, datetime]]  # the uses that are not on the line
+    overlap: bool
     # Both have the night: how long after the start of the time in bed the mask went on, and how long before
     # its end it came off for the last time (below 0: before, after). Of the uses on the line.
     on_after_s: int | None
@@ -98,8 +104,8 @@ def _of_kind(kind: EventKind) -> Callable[[MachineNight], float | None]:
 
 # Every number of the machine's that is compared with the usual one.
 NUMBERS: Mapping[str, Callable[[MachineNight], float | None]] = {
-    "use_s": lambda row: row.use_s,
-    "put_on": lambda row: len(row.uses),
+    "use_s": lambda row: row.mask_s,
+    "put_on": lambda row: len(row.uses) if row.mask_s == row.use_s else None,
     "per_hour": lambda row: row.per_hour,
     "leak_median": lambda row: row.leak_median,
     "leak_95": lambda row: row.leak_95,
@@ -125,9 +131,11 @@ def read(athlete: Athlete, day: date) -> NightPage:
         MachineNight.objects.of(athlete).aggregate(last=Max("day"))["last"], found.unreadable)
 
 
-def main_stretch(uses: Sequence[tuple[datetime, datetime]]) -> tuple[datetime, datetime]:
-    """From when to when the longest use goes, with every other that has ``APART`` or less to it."""
-    first, last = max(uses, key=lambda use: use[1] - use[0])
+def main_stretch(uses: Sequence[tuple[datetime, datetime]], bed: tuple[datetime, datetime] | None
+                 ) -> tuple[datetime, datetime]:
+    """From when to when the time in bed goes (None: the longest use), with every use that has ``APART`` or
+    less to it."""
+    first, last = bed or max(uses, key=lambda use: use[1] - use[0])
     for start, end in sorted(uses, reverse=True):
         if start <= last and first - end <= APART:
             first = min(first, start)
@@ -145,10 +153,17 @@ def _together(row: MachineNight, night: engine.Sleep | None, rows: Sequence[Mach
             for start, length in row.uses]
     stays = [] if night is None else [(start.astimezone(UTC), end.astimezone(UTC))
                                       for start, end in night.stays]
-    first, last = main_stretch(uses)
-    first, last = min([first, *(start for start, _ in stays)]), max([last, *(end for _, end in stays)])
-    drawn = [(start, end) for start, end in uses if start < last and end > first]
-    first, last = min([first, *(start for start, _ in drawn)]), max([last, *(end for _, end in drawn)])
+    first, last = main_stretch(uses, (stays[0][0], max(end for _, end in stays)) if stays else None)
+    on_line = [start < last and end > first for start, end in uses]
+    drawn = [use for use, on in zip(uses, on_line, strict=True) if on]
+    happened = []  # each event: its kind, when it began, how long it was, whether its use is on the line
+    for kind in EventKind:
+        for ended, length in row.events.get(kind.value, ()):
+            start_s = event_start_s(ended, length)
+            happened.append((kind, began + timedelta(seconds=start_s), length,
+                             on_line[_nearest(row.uses, start_s, ended)]))
+    ends = [*drawn, *((when, when + timedelta(seconds=length)) for _, when, length, on in happened if on)]
+    first, last = min([first, *(one for one, _ in ends)]), max([last, *(other for _, other in ends)])
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
     start = first - (first - epoch) % STEP
     end = last + (epoch - last) % STEP
@@ -160,32 +175,46 @@ def _together(row: MachineNight, night: engine.Sleep | None, rows: Sequence[Mach
         return [Span(at(one), at(other) - at(one), one.astimezone(zone), other.astimezone(zone))
                 for one, other in of]
 
-    hours, moment = [], start
-    while moment <= end:
+    hours: list[tuple[int, str]] = []
+    moment = start
+    while moment <= end or not hours:  # a short nap alone: on to the next full hour
         clock = moment.astimezone(zone)
         if clock.minute == 0:
             hours.append((at(moment), f"{clock:%H:%M}"))
         moment += STEP
+    end = max(end, moment - STEP)
     asleep = None
     if night is not None and night.measured.to_sleep_s is not None:
         fell = stays[0][0] + timedelta(seconds=night.measured.to_sleep_s)
         asleep = at(fell), fell.astimezone(zone)
     line = Line(start.astimezone(zone), at(end), hours, spans(stays), asleep, spans(drawn))
-    events = []
-    for kind in EventKind:
-        for ended, length in row.events.get(kind.value, ()):
-            when = began + timedelta(seconds=event_start_s(ended, length))
-            on_it = any(one - timedelta(seconds=length + 1) <= when <= other for one, other in drawn)
-            events.append(Event(kind, when.astimezone(zone), length, max(0, at(when)) if on_it else None))
+    events = [Event(kind, when.astimezone(zone), length, at(when) if on else None)
+              for kind, when, length, on in happened]
     events.sort(key=lambda event: (event.start.timestamp(), event.kind))
     both = night is not None and bool(drawn)
     return line, Machine(
         row, engine.usual_numbers([(one.day, one) for one in rows], NUMBERS, row.day),
         {kind: (len(row.events.get(kind.value, ())), NUMBERS[kind.value](row)) for kind in EventKind},
-        events, [(one.astimezone(zone), other.astimezone(zone)) for one, other in uses
-                 if (one, other) not in drawn],
+        events, [(one.astimezone(zone), other.astimezone(zone))
+                 for (one, other), on in zip(uses, on_line, strict=True) if not on],
+        _overlap(uses),
         at(min(one for one, _ in drawn)) - at(stays[0][0]) if both else None,
         at(max(other for _, other in stays)) - at(max(other for _, other in drawn)) if both else None)
+
+
+def _nearest(uses: Sequence[Sequence[int]], start_s: int, ended_s: int) -> int:
+    """Which use an event belongs to."""
+    return min(range(len(uses)), key=lambda n: max(0, uses[n][0] - ended_s, start_s - sum(uses[n])))
+
+
+def _overlap(uses: Sequence[tuple[datetime, datetime]]) -> bool:
+    """More than a minute of two uses at once."""
+    until = uses[0][0]
+    for start, end in sorted(uses):
+        if until - start > timedelta(minutes=1):
+            return True
+        until = max(until, end)
+    return False
 
 
 def is_counted(kind: EventKind) -> bool:

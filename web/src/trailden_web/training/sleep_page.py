@@ -115,7 +115,8 @@ def read(athlete: Athlete, *, now: datetime) -> Page:
     chart = fitness_read.chart(athlete, first, today, [SCOPE_ALL], today=today)
     loads = dict(zip(chart.days, chart.lines[0].load, strict=True)) if chart.lines else {}
     axis = [first + timedelta(days=n) for n in range(CHART_DAYS)]
-    machine = {one.day: one for one in nights.in_short(athlete)}
+    # A nap with the mask this afternoon is the machine's night of tomorrow: it shows then.
+    machine = {one.day: one for one in nights.in_short(athlete) if one.day <= today}
     months: dict[date, int] = {}
     for day in sorted({one.day for one in found.days} | set(machine), reverse=True):
         months[day.replace(day=1)] = months.get(day.replace(day=1), 0) + 1
@@ -124,7 +125,7 @@ def read(athlete: Athlete, *, now: datetime) -> Page:
                 {} if latest is None else found.usual_before(latest.day), first,
                 [asleep.get(day) for day in axis], [loads.get(day) for day in axis], list(months.items()),
                 found.unreadable, Machine(
-                    max(machine), [None if one is None else one.use_s for one in on_axis],
+                    max(machine), [None if one is None else one.mask_s for one in on_axis],
                     [None if one is None else one.per_hour for one in on_axis]) if machine else None)
 
 
@@ -137,11 +138,12 @@ class MonthDay:
 
 
 def month(athlete: Athlete, first: date) -> list[MonthDay]:
-    """The month's days, newest first. Three queries."""
+    """The month's days up to today, newest first. Three queries."""
     last = (first + timedelta(days=31)).replace(day=1) - timedelta(days=1)
-    slept = {one.day: one for one in sleep.read(athlete, first=first, last=last).days}
-    machine = {row.day: Short(row.day, row.use_s, row.per_hour)
-               for row in nights.between(athlete, first, last)}
+    found = sleep.read(athlete, first=first, last=last)
+    slept = {one.day: one for one in found.days}
+    machine = {row.day: Short(row.day, row.mask_s, row.per_hour)
+               for row in nights.between(athlete, first, min(last, found.today))}
     return [MonthDay(slept.get(day, SleepDay(day, None, ())), machine.get(day))
             for day in sorted(slept.keys() | machine.keys(), reverse=True)]
 

@@ -52,6 +52,7 @@ SAMPLE_QUERY_VALUES = {
     "totals": {"period": "week"},
     "remove_weight": {"day": "2026-03-02"},  # nothing typed in for it: a 404 from the operation
     "sleep_month": {"month": "2026-03"},
+    "sleep_night": {"day": "2026-03-02"},
     "probe_finite": {"value_m": "1.5"},  # the probe API's (api_probe_urls.py)
     "probe_day": {"on": "2026-03-02"},
 }
@@ -159,7 +160,8 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "weight/typed", "delete"), (API + "withings", "get"),
                      (API + "withings/connect", "post"), (API + "withings/run", "post"),
                      (API + "withings/disconnect", "post"),
-                     (API + "sleep", "get"), (API + "sleep/month", "get"), (API + "sleep/look", "post")}
+                     (API + "sleep", "get"), (API + "sleep/month", "get"), (API + "sleep/night", "get"),
+                     (API + "sleep/look", "post")}
 
 
 def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> None:

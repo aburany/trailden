@@ -893,7 +893,7 @@ A night's own view, and the machine's part of the page (step `night`; screenshot
 
 - the machine's chart or its lines in the list are not the server's nights; a press on a night doesn't open it at its top; Back doesn't leave the list where it was, or the tab keeps the night's title;
 - the line has another number of bars than times the mask was on, or of rows than kinds of events; a bar is under 2 pixels or beside its line; two hours stand over each other or leave the window;
-- the mat's night alone draws a line, the machine's alone has a time in bed; a night that isn't whole shows events an hour of ours; a day with nothing, or an address that is no day, doesn't say so;
+- the mat's night alone draws a line, the machine's alone has a time in bed; a night that isn't whole shows events an hour of ours; two recordings at once, missing ones, or a nap in the mask with none at night are not said (`night-rare`, `night-nap-only`: the answer is changed on its way); a day with nothing, or an address that is no day, doesn't say so;
 - with the machine alone a mat is named, or with the mat alone a machine is.
 
 The page "Progress" and Home's lines (step `progress`; screenshots `progress*`, `home-progress`): an athlete of its own with three made-up years

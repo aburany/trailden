@@ -26,7 +26,7 @@ from django.utils import timezone
 from trailden_engine.readers.resmed import COUNTED_KINDS, CardNight, EventKind
 from trailden_web.core.models import Athlete
 from trailden_web.training import locks
-from trailden_web.training.models import MachineNight
+from trailden_web.training.models import MachineNight, mask_on_s
 
 VALUES = ("began_at", "use_s", "counted", "whole", "machine_use_min", "machine_per_hour", "leak_median",
           "leak_95", "uses", "events")
@@ -49,7 +49,7 @@ class Decision:
 @dataclass(frozen=True, repr=False)
 class Short:
     day: date
-    use_s: int
+    mask_s: int  # ``MachineNight.mask_s``
     per_hour: float | None  # None: the night isn't whole
 
 
@@ -134,9 +134,9 @@ def whole_between(athlete: Athlete, first: date, last: date) -> list[MachineNigh
 
 def in_short(athlete: Athlete) -> list[Short]:
     """Every night, by day, in a few numbers. One query."""
-    return [Short(day, use_s, counted * 3600 / use_s if whole else None)
-            for day, use_s, counted, whole in MachineNight.objects.of(athlete).order_by("day").values_list(
-                "day", "use_s", "counted", "whole")]
+    return [Short(day, mask_on_s(use_s, whole, own), counted * 3600 / use_s if whole else None)
+            for day, use_s, counted, whole, own in MachineNight.objects.of(athlete).order_by("day")
+            .values_list("day", "use_s", "counted", "whole", "machine_use_min")]
 
 
 def night_of(athlete: Athlete, day: date) -> MachineNight | None:

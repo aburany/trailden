@@ -176,9 +176,57 @@ def test_a_use_far_from_the_rest_is_on_the_line_when_he_was_in_bed(api: ApiClien
 
 
 def test_recordings_that_overlap_are_each_drawn(api: ApiClient, owner: Athlete) -> None:
-    store(machine(owner, TODAY, at("2026-12-19T22:00:00"), [[0, 3 * HOUR], [2 * HOUR, 4 * HOUR]]))
-    assert spans(view(api)["line"]["mask"]) == [(0, 3 * HOUR),
-                                         (2 * HOUR, 4 * HOUR)]
+    """And said: the machine's clock was set in between. The hours count both, as the machine's do."""
+    store(machine(owner, TODAY, at("2026-12-19T22:00:00"), [[0, 3 * HOUR], [2 * HOUR, 4 * HOUR]]),
+          machine(owner, TODAY - DAY, at("2026-12-18T22:00:00"), [[0, 3 * HOUR], [3 * HOUR - 50, HOUR]]))
+    found = view(api)
+    assert spans(found["line"]["mask"]) == [(0, 3 * HOUR), (2 * HOUR, 4 * HOUR)]
+    assert (found["machine"]["overlap"], found["machine"]["use_s"]) == (True, 7 * HOUR)
+    assert view(api, TODAY - DAY)["machine"]["overlap"] is False  # under a minute
+
+
+def test_an_event_just_after_the_mask_came_off_is_drawn(api: ApiClient, owner: Athlete) -> None:
+    """A recording counts in whole minutes, its events don't. The night's own is never the nap's."""
+    nap, evening = at("2026-12-19T13:00:00"), 9 * HOUR
+    end = evening + 7 * HOUR
+    store(machine(owner, TODAY, nap, [[0, 40 * MIN], [evening, 7 * HOUR]], events={
+        "central_apnea": [[end + 38, 15]], "apnea": [[40 * MIN + 30, 12]]}))
+    found = view(api)
+    assert [(one["kind"], one["at_s"]) for one in found["machine"]["events"]] == [
+        ("apnea", None), ("central_apnea", 7 * HOUR + 23)]
+    assert found["line"]["length_s"] == 7 * HOUR + 15 * MIN  # the event is on it
+
+
+def test_an_event_of_a_recording_that_is_lost_is_drawn_where_it_was(api: ApiClient, owner: Athlete) -> None:
+    store(machine(owner, TODAY, at("2026-12-19T22:00:00"), [[0, HOUR]], whole=False,
+                  events={"apnea": [[3 * HOUR, 20]]}))
+    found = view(api)
+    assert (found["machine"]["events"][0]["at_s"], found["line"]["length_s"]) == (3 * HOUR - 20, 3 * HOUR)
+
+
+def test_a_nap_with_the_mask_and_none_at_night(api: ApiClient, owner: Athlete) -> None:
+    """The line is the time in bed; the nap is named, and nothing is said of how far the two are apart."""
+    seal_nights(owner, night(1, at("2026-12-19T22:00:00"), at("2026-12-20T06:00:00")))
+    store(machine(owner, TODAY, at("2026-12-19T13:00:00"), [[0, 40 * MIN]], events={"apnea": [[600, 15]]}))
+    found = view(api)
+    assert (found["line"]["length_s"], found["line"]["mask"]) == (8 * HOUR, [])
+    of = found["machine"]
+    assert (len(of["apart"]), of["on_after_s"], of["off_before_s"], of["events"][0]["at_s"]) == (
+        1, None, None, None)
+
+
+def test_a_longer_nap_with_the_mask_than_the_night(api: ApiClient, owner: Athlete) -> None:
+    seal_nights(owner, night(1, at("2026-12-19T22:00:00"), at("2026-12-20T06:00:00")))
+    store(machine(owner, TODAY, at("2026-12-19T13:00:00"), [[0, 3 * HOUR], [9 * HOUR + 600, 2 * HOUR]]))
+    found = view(api)
+    assert (spans(found["line"]["mask"]), found["machine"]["on_after_s"]) == ([(600, 2 * HOUR)], 600)
+
+
+def test_a_short_nap_alone_has_an_hour_under_its_line(api: ApiClient, owner: Athlete) -> None:
+    store(machine(owner, TODAY, at("2026-12-19T13:20:00"), [[0, 20 * MIN]]))
+    line = view(api)["line"]
+    assert (line["start"], line["length_s"], line["hours"]) == (
+        "2026-12-19T14:15:00+01:00", 45 * MIN, [{"at_s": 45 * MIN, "clock": "15:00"}])
 
 
 # ------------------------------------------------------------------ one of the two, neither, not whole
@@ -199,10 +247,32 @@ def test_only_the_mat_only_the_machine_or_neither(api: ApiClient, owner: Athlete
     assert (nap["mat"]["day"]["night"], len(nap["mat"]["day"]["naps"]), nap["line"]) == (None, 1, None)
 
 
+def test_with_recordings_missing_the_hours_are_the_machines_own(api: ApiClient, owner: Athlete) -> None:
+    """Of 7 hours only 3 could be read: not "4 h less than usual", here and in every other place."""
+    store(*(ordinary(owner, n) for n in range(1, 9)))
+    store(machine(owner, TODAY, at("2026-12-19T22:00:00"), [[0, 3 * HOUR]], whole=False, machine_use_min=420))
+    of = view(api)["machine"]
+    assert (of["use_s"], of["read_s"], of["put_on"]) == (7 * HOUR, 3 * HOUR, None)
+    assert body(api.get("sleep"))["machine"]["mask_s"][-1] == 7 * HOUR
+    assert body(api.get("sleep/month", month="2026-12"))["days"][0]["machine"]["use_s"] == 7 * HOUR
+    store(ordinary(owner, -1))
+    MachineNight.objects.filter(day__lt=TODAY - DAY).delete()
+    store(*(machine(owner, TODAY - n * DAY, at("2026-12-01T22:00:00"), [[0, 3 * HOUR]], whole=False,
+                    machine_use_min=420) for n in range(2, 8)))
+    usual = view(api, TODAY + DAY)["machine"]["usual"]
+    assert (usual["use_s"]["low"], usual["put_on"]) == (7 * HOUR, None)
+    # Ten minutes are our whole minutes; a night that is whole is as it was read; no summary, no other time.
+    for whole, own, hours in ((False, 190, 3), (False, None, 3), (True, 420, 3)):
+        MachineNight.objects.filter(day=TODAY).update(whole=whole, machine_use_min=own)
+        of = view(api)["machine"]
+        assert (of["use_s"], of["read_s"], of["put_on"]) == (hours * HOUR, None, 1)
+
+
 def test_a_night_that_is_not_whole_has_no_events_an_hour_of_ours(api: ApiClient, owner: Athlete) -> None:
     store(*(ordinary(owner, n) for n in range(1, 9)))
     store(machine(owner, TODAY, at("2026-12-19T22:00:00"), [[0, 5 * HOUR]], whole=False,
-                  machine_per_hour=3.14, events={"hypopnea": [[600, 20]], "arousal": [[900, 5]]}))
+                  machine_per_hour=3.14, machine_use_min=305,
+                  events={"hypopnea": [[600, 20]], "arousal": [[900, 5]]}))
     of = view(api)["machine"]
     assert (of["whole"], of["per_hour"], of["machine_per_hour"]) == (False, None, 3.1)
     assert {one["per_hour"] for one in of["kinds"]} == {None}
@@ -224,7 +294,7 @@ def test_usual_is_of_the_machines_nights_before_it(api: ApiClient, owner: Athlet
     assert set(view(api)["machine"]["usual"].values()) == {None}
     assert set(view(api)["machine"]["usual"]) == USUALS
     store(machine(owner, TODAY - 7 * DAY, at("2026-12-12T22:00:00"), [[0, 9 * HOUR], [10 * HOUR, HOUR]],
-                  whole=False))
+                  whole=False, machine_use_min=600))
     usual = view(api)["machine"]["usual"]
     assert usual["use_s"] == {"low": 5.5 * HOUR, "middle": 6 * HOUR, "high": 7 * HOUR, "nights": 7}
     assert (usual["put_on"]["middle"], usual["leak_95"]["nights"]) == (1.0, 7)
@@ -265,9 +335,15 @@ def test_without_the_mat_the_machine_stands_alone(api: ApiClient, owner: Athlete
 
 
 def test_a_nap_with_the_machine_this_afternoon_is_a_night_of_tomorrow(api: ApiClient, owner: Athlete) -> None:
+    """Until then no list has it: a day that hasn't come would be the newest night."""
     store(machine(owner, TODAY + DAY, at("2026-12-20T07:00:00"), [[0, 30 * MIN]]))
-    found = body(api.get("sleep"))["machine"]
-    assert (found["latest"], set(found["mask_s"])) == ("2026-12-21", {None})
+    found = body(api.get("sleep"))
+    assert (found["machine"], found["months"]) == (None, [])
+    assert body(api.get("sleep/month", month="2026-12"))["days"] == []
+    store(ordinary(owner, 0))
+    found = body(api.get("sleep"))
+    assert (found["machine"]["latest"], found["months"]) == ("2026-12-20", [{"month": "2026-12", "days": 1}])
+    assert [one["day"] for one in body(api.get("sleep/month", month="2026-12"))["days"]] == ["2026-12-20"]
     assert view(api, TODAY + DAY)["machine"]["use_s"] == 30 * MIN
 
 

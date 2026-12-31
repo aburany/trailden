@@ -3,7 +3,7 @@ import type { SleepLine, SleepMachineNight, SleepOneNight } from '../api/sleep'
 import { isDay, wallClockSeconds } from '../format/units'
 import {
   agreeText, apartText, eventText, hourLabels, machineBarText, machineFacts, machineLine, machineMonthText, machineShown, maskTimes, missingText,
-  noneOfText, notWholeText, rows,
+  noneOfText, notWholeText, overlapText, rows,
 } from './nightText'
 
 const at = (clock: string) => `2026-12-${clock > '12' ? '19' : '20'}T${clock}:00+01:00`
@@ -15,7 +15,7 @@ const LINE: SleepLine = {
   mask: [span(1_290, 10_800, '23:21', '02:21'), span(12_690, 14_400, '02:31', '06:31')],
 }
 const NIGHT: SleepMachineNight = {
-  use_s: 25_200, per_hour: 2.1, whole: true, put_on: 2, machine_per_hour: 2.2, leak_median: 1.2, leak_95: 14.4, on_after_s: 690, off_before_s: 2_010, apart: [],
+  use_s: 25_200, per_hour: 2.1, whole: true, read_s: null, overlap: false, put_on: 2, machine_per_hour: 2.2, leak_median: 1.2, leak_95: 14.4, on_after_s: 690, off_before_s: 2_010, apart: [],
   kinds: [
     { kind: 'obstructive_apnea', counted: true, events: 1, per_hour: 0.1 }, { kind: 'central_apnea', counted: true, events: 0, per_hour: 0 },
     { kind: 'apnea', counted: true, events: 0, per_hour: 0 }, { kind: 'hypopnea', counted: true, events: 1, per_hour: 0.1 },
@@ -53,15 +53,30 @@ describe('the machine’s numbers of a night', () => {
     expect(machineFacts(NOT_WHOLE).map(({ key }) => key)).toEqual(['put_on', 'leak_median', 'leak_95'])
     expect(notWholeText(NOT_WHOLE)).toMatch(/^Not everything of this night could be read.* The machine’s own number is 2\.2 an hour\.$/)
     expect(notWholeText({ ...NOT_WHOLE, machine_per_hour: null })).not.toContain('own number')
+    expect(notWholeText({ ...NOT_WHOLE, read_s: 10_800 })).toMatch(
+      /own number is 2\.2 an hour\. So is the time with the mask on: the recordings that could be read have 3 h of it\.$/)
+    expect(notWholeText({ ...NOT_WHOLE, machine_per_hour: null, read_s: 10_800 })).toMatch(
+      /how many an hour\. The time with the mask on is the machine’s own: the recordings that could be read have 3 h of it\.$/)
+    expect(machineFacts({ ...NOT_WHOLE, read_s: 10_800, put_on: null }).map(({ key }) => key)).toEqual(['leak_median', 'leak_95'])
     expect(rows(LINE, NOT_WHOLE).map(({ says, usually }) => [says, usually]).slice(2)).toEqual([['1', null], ['1', null], ['1', null]])
-    expect(noneOfText(NOT_WHOLE)).toBeNull()
+    expect(noneOfText(NOT_WHOLE, LINE)).toBeNull()
   })
 
   it('say when the mask was on, and what is not on the line', () => {
     expect(maskTimes(LINE.mask)).toBe('23:21 to 02:21, 02:31 to 06:31')
-    expect(apartText(NIGHT)).toBeNull()
-    expect(apartText({ ...NIGHT, apart: [{ start: '2026-12-19T14:00:00+01:00', end: '2026-12-19T14:40:00+01:00' }] })).toBe(
+    expect(apartText(NIGHT, LINE)).toBeNull()
+    const nap = { ...NIGHT, apart: [{ start: '2026-12-19T14:00:00+01:00', end: '2026-12-19T14:40:00+01:00' }] }
+    expect(apartText(nap, LINE)).toBe(
       'The mask was also on from 14:00 to 14:40, too far away to be on the line. That counts in the machine’s numbers, with 1 event.')
+    const inBed = { ...LINE, mask: [] } // no mask at night: the line is the time in bed alone
+    expect(apartText(nap, inBed)).toMatch(/^The mask was on from 14:00 to 14:40, too far away/)
+    expect(rows(inBed, nap).map(({ key }) => key)).toEqual(['in_bed'])
+    expect(noneOfText(nap, inBed)).toBeNull()
+  })
+
+  it('say when two recordings lie over each other', () => {
+    expect(overlapText(NIGHT)).toBeNull()
+    expect(overlapText({ ...NIGHT, overlap: true })).toContain('the machine’s clock was probably set in between')
   })
 })
 
@@ -74,7 +89,7 @@ describe('the time line', () => {
     expect(found[0].bars.map(({ left, width, pale }) => [left, width, pale ?? false])).toEqual([[600 / 360, 1200 / 360, true], [5, 27_300 / 360, false]])
     expect(found[3].bars[0]).toMatchObject({ left: 5_269 / 360, width: 21 / 360, title: '00:27:49, 21 s' })
     expect(found[4].name).toBe('Arousal (not counted)')
-    expect(noneOfText(NIGHT)).toBe('None of: central apnea; apnea, kind not known.')
+    expect(noneOfText(NIGHT, LINE)).toBe('None of: central apnea; apnea, kind not known.')
   })
 
   it('stands without the mat, and without the moment he fell asleep', () => {
@@ -117,12 +132,13 @@ describe('the two together', () => {
     expect(missingText({ ...both, machine: null, machine_until: '2026-12-29' })).toBe('The machine has no recording of this night.')
     expect(missingText({ ...both, mat: null, mat_since: null })).toBeNull()
     expect(missingText({ ...both, mat: null, mat_since: '2027-01-01' })).toBeNull()
-    expect(missingText({ ...both, mat: null })).toBe('The mat has no night for this day.')
+    expect(missingText({ ...both, mat: null })).toBe('The mat has no night for this day yet.') // it may still be on its way
+    expect(missingText({ ...both, mat: null, today: '2026-12-21' })).toBe('The mat has no night for this day.')
     expect(missingText({ ...both, mat: null, unreadable: 2 })).toContain('can’t be read')
   })
 
   it('never calls a number good or bad', () => {
-    const all = JSON.stringify([rows(LINE, NIGHT), machineFacts(NIGHT), notWholeText(NOT_WHOLE), agreeText(NIGHT), noneOfText(NIGHT)])
+    const all = JSON.stringify([rows(LINE, NIGHT), machineFacts(NIGHT), notWholeText(NOT_WHOLE), agreeText(NIGHT), noneOfText(NIGHT, LINE)])
     expect(all).not.toMatch(/\b(good|bad|better|worse|poor|healthy|score|normal|wrong|too (little|much))\b/i)
   })
 })

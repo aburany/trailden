@@ -1134,6 +1134,13 @@ class MatNight(models.Model):
         return f"MatNight {self.pk}"
 
 
+def mask_on_s(use_s: int, whole: bool, machine_use_min: int | None) -> int:
+    """How long the mask was on in a night with the ResMed machine. When recordings of it could not be read
+    (it isn't whole, and they hold clearly less than the machine's own time), the machine's own time."""
+    own = (machine_use_min or 0) * 60
+    return own if not whole and own - use_s > MachineNight.RECORDINGS_MISSING_S else use_s
+
+
 class MachineNight(models.Model):
     """One night with his ResMed machine, read from a copy of its card (``importers.card``; what is read, and
     which day a night belongs to: ``trailden_engine.readers.resmed``). One row a night; ``nights`` reads them.
@@ -1144,7 +1151,7 @@ class MachineNight(models.Model):
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     day = models.DateField()  # the day he woke up: the morning the machine's day of noon to noon ends on
     began_at = models.DateTimeField()  # the first time the mask was on
-    use_s = models.PositiveIntegerField()  # how long it was on, all together
+    use_s = models.PositiveIntegerField()  # how long it was on, all together, by the recordings (``mask_s``)
     counted = models.PositiveSmallIntegerField()  # the apneas and hypopneas (no arousals)
     # Everything of the night on the card could be read. If not, there may have been more events than these.
     whole = models.BooleanField()
@@ -1162,6 +1169,9 @@ class MachineNight(models.Model):
 
     objects = ScopedQuerySet.as_manager()
 
+    # A recording counts in whole minutes, so ours are some minutes under the machine's anyway.
+    RECORDINGS_MISSING_S = 600
+
     class Meta:
         constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
             models.UniqueConstraint(fields=["athlete", "day"], name="training_night_one_a_day"),
@@ -1176,6 +1186,11 @@ class MachineNight(models.Model):
     def ended_at(self) -> datetime:
         """When the mask came off for the last time."""
         return self.began_at + timedelta(seconds=max(start + length for start, length in self.uses))
+
+    @property
+    def mask_s(self) -> int:
+        """How long the mask was on, for a page (``mask_on_s``)."""
+        return mask_on_s(self.use_s, self.whole, self.machine_use_min)
 
     @property
     def per_hour(self) -> float | None:

@@ -41,11 +41,13 @@ export function machineFacts(night: SleepMachineNight): Fact[] {
   ])
 }
 
-/** Why a night has no events an hour. */
+/** Why a night has no events an hour, and whose its hours are when recordings are missing. */
 export function notWholeText(night: SleepMachineNight): string | null {
   if (night.whole) return null
   const own = night.machine_per_hour === null ? '' : ` The machine’s own number is ${tenth(night.machine_per_hour)} an hour.`
-  return `Not everything of this night could be read from the card. There may have been more events than the ones shown, so the app doesn’t work out how many an hour.${own}`
+  const hours_ = night.read_s === null ? '' : ` So is the time with the mask on: the recordings that could be read have ${hours(night.read_s)} of it.`
+  return `Not everything of this night could be read from the card. There may have been more events than the ones shown, so the app doesn’t work out how many an hour.${own}${
+    night.machine_per_hour === null ? hours_.replace('So is the time with the mask on', 'The time with the mask on is the machine’s own') : hours_}`
 }
 
 /** "23:21 to 02:21, 02:31 to 06:31": each time the mask was on. */
@@ -55,11 +57,16 @@ export function maskTimes(spans: SleepLine['mask']): string {
 
 const fromToOf = ({ start, end }: { start: string; end: string }) => `${wallClock(start)} to ${wallClock(end)}`
 
+/** Two recordings at once: the machine's clock was set in between. */
+export function overlapText({ overlap }: SleepMachineNight): string | null {
+  return overlap ? 'Two recordings of this night lie over each other, which can’t be: the machine’s clock was probably set in between. The hours count both, but the times of one of them are off.' : null
+}
+
 /** The uses that are not on the line: a nap in the afternoon before. */
-export function apartText({ apart, events }: SleepMachineNight): string | null {
+export function apartText({ apart, events }: SleepMachineNight, { mask }: Pick<SleepLine, 'mask'>): string | null {
   if (apart.length === 0) return null
   const there_ = events.filter((one) => one.at_s === null).length
-  return `The mask was also on from ${apart.map(fromToOf).join(' and from ')}, too far away to be on the line. That counts in the machine’s numbers${
+  return `The mask was ${mask.length === 0 ? '' : 'also '}on from ${apart.map(fromToOf).join(' and from ')}, too far away to be on the line. That counts in the machine’s numbers${
     there_ === 0 ? '' : `, with ${plural(there_, 'event')}`}.`
 }
 
@@ -67,7 +74,7 @@ export type Bar = { left: number; width: number; key: string; title: string; pal
 export type Row = { key: string; name: string; says: string; usually: string | null; bars: Bar[] }
 
 /** The rows of the time line: the time in bed (paler until he fell asleep), the mask, and each kind of event there was. In
- * per cent of the line. */
+ * per cent of the line. Only the time in bed when the mask was on far from it. */
 export function rows(line: SleepLine, night: SleepMachineNight): Row[] {
   const share = (seconds: number) => (100 * seconds) / line.length_s
   const bar = (key: string, at_s: number, length_s: number, title: string, pale = false): Bar =>
@@ -89,6 +96,7 @@ export function rows(line: SleepLine, night: SleepMachineNight): Row[] {
       }),
     })
   }
+  if (line.mask.length === 0) return out
   const off = line.mask.reduce((latest, one) => one.at_s + one.length_s > latest.at_s + latest.length_s ? one : latest)
   out.push({
     key: 'mask', name: 'Mask on', says: `${fromToOf({ start: line.mask[0].start, end: off.end })}${line.mask.length > 1 ? `, ${line.mask.length} times` : ''}`,
@@ -114,10 +122,10 @@ export function eventText({ start, length_s }: SleepEvent): string {
   return `${wallClockSeconds(start)}, ${length_s} s`
 }
 
-/** The counted kinds there were none of. null: there was some of each, or the night isn't whole. */
-export function noneOfText({ kinds, whole }: SleepMachineNight): string | null {
+/** The counted kinds there were none of. null: there was some of each, the night isn't whole, or the line has no events. */
+export function noneOfText({ kinds, whole }: SleepMachineNight, { mask }: Pick<SleepLine, 'mask'>): string | null {
   const none = kinds.filter((one) => one.counted && one.events === 0).map(({ kind }) => KIND_NAMES[kind].toLowerCase())
-  if (!whole || none.length === 0) return null
+  if (!whole || mask.length === 0 || none.length === 0) return null
   return `None of: ${none.join('; ')}.`
 }
 
@@ -141,10 +149,10 @@ export function agreeText({ on_after_s, off_before_s }: SleepMachineNight): stri
 }
 
 /** Why one of the two is missing; null: neither is, or he has none of its nights to miss one of. */
-export function missingText({ day, mat, machine, mat_since, machine_until, unreadable }: SleepOneNight): string | null {
+export function missingText({ day, today, mat, machine, mat_since, machine_until, unreadable }: SleepOneNight): string | null {
   if (mat?.day.night == null) {
     if (unreadable > 0) return 'Some of the mat’s nights are stored but can’t be read. This may be one of them.'
-    return mat_since !== null && day >= mat_since ? 'The mat has no night for this day.' : null
+    return mat_since !== null && day >= mat_since ? `The mat has no night for this day${day >= today ? ' yet' : ''}.` : null
   }
   if (machine !== null || machine_until === null) return null
   return day > machine_until ? `The machine’s nights are here up to ${formatDay(machine_until)}. The next copy of its card brings the ones since.`

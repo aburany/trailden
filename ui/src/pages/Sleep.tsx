@@ -153,10 +153,10 @@ function How({ mat, machine }: { mat: boolean; machine: boolean }) {
   return (
     <HowItWorks className="mt-8">
       <p>A night belongs to the day you wake up on.{mat && ' The load under it is that day’s: the training that came after the night.'}</p>
+      <p>“Usual” is the middle half of your last 28 nights before this one (at least 7, none older than 90 days): a quarter of them lie below it, a
+        quarter above. The difference is counted from the middle one.</p>
       {mat && (
         <>
-          <p>“Usual” is the middle half of your last 28 nights before this one (at least 7, none older than 90 days): a quarter of them lie below
-            it, a quarter above. The difference is counted from the middle one.</p>
           <p>Two parts of a night with an hour or less between them are one night. Under three hours of sleep that end between 10:00 and
             midnight are a nap. A nap, and any other sleep of the day beside the night, is listed and not counted in the night.</p>
           <p>“Woke up in bed” leaves out the times you got up: those are “Got up”.</p>
@@ -165,7 +165,8 @@ function How({ mat, machine }: { mat: boolean; machine: boolean }) {
       )}
       {machine && (
         <p>The machine’s nights come from its card: hours with the mask on, and apneas and hypopneas in an hour of them, as the machine counts them.
-          A week’s events are over all its hours. A night that could not be read as a whole has its hours, and no events an hour.</p>
+          A week’s events are over all its hours. A night that could not be read as a whole has its hours, and no events an hour. The machine’s day goes
+          from noon to noon: a nap with the mask in the afternoon counts to the night after it, and shows with it.</p>
       )}
     </HowItWorks>
   )

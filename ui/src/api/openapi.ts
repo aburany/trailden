@@ -3200,8 +3200,12 @@ export interface components {
             per_hour: number | null;
             /** Whole */
             whole: boolean;
+            /** Read S */
+            read_s: number | null;
             /** Put On */
-            put_on: number;
+            put_on: number | null;
+            /** Overlap */
+            overlap: boolean;
             /** Machine Per Hour */
             machine_per_hour: number | null;
             /** Leak Median */

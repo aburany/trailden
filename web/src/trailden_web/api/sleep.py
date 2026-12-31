@@ -158,7 +158,7 @@ class Sleep(Schema):
 
 
 class SleepMachineShort(Schema):
-    use_s: int  # how long the mask was on
+    use_s: int  # how long the mask was on; the machine's own time when recordings of the night are missing
     per_hour: float | None  # null: not everything of the night could be read
 
 
@@ -236,7 +236,9 @@ class SleepMachineNight(SleepMachineShort):
     been more events than these."""
 
     whole: bool
-    put_on: int  # how many times the mask was put on
+    read_s: int | None  # recordings are missing: so much of ``use_s`` is in the others; null: none is missing
+    put_on: int | None  # how many times the mask was put on; null: recordings are missing
+    overlap: bool  # two recordings lie over each other: the times of one are off
     machine_per_hour: float | None  # the machine's own number
     leak_median: float | None  # litres a minute
     leak_95: float | None
@@ -284,7 +286,7 @@ def sleep_month(request: HttpRequest, month: Annotated[str, Query(pattern=MONTH_
         raise ApiError(422, MONTH_REFUSED, loc=("query", "month"))
     return SleepMonthDays(month=month, days=[SleepMonthDay(
         **_day(one.sleep).model_dump(), machine=None if one.machine is None else SleepMachineShort(
-            use_s=one.machine.use_s, per_hour=_rounded(one.machine.per_hour)))
+            use_s=one.machine.mask_s, per_hour=_rounded(one.machine.per_hour)))
         for one in sleep_page.month(who, date(year, number, 1))])
 
 
@@ -336,7 +338,9 @@ def _spans(of: list[night_page.Span]) -> list[SleepSpan]:
 def _machine(found: night_page.Machine) -> SleepMachineNight:
     row = found.row
     return SleepMachineNight(
-        use_s=row.use_s, per_hour=_rounded(row.per_hour), whole=row.whole, put_on=len(row.uses),
+        use_s=row.mask_s, per_hour=_rounded(row.per_hour), whole=row.whole,
+        read_s=None if row.mask_s == row.use_s else row.use_s,
+        put_on=len(row.uses) if row.mask_s == row.use_s else None, overlap=found.overlap,
         machine_per_hour=_rounded(row.machine_per_hour), leak_median=_rounded(row.leak_median),
         leak_95=_rounded(row.leak_95),
         kinds=[SleepEventKind(kind=kind, counted=night_page.is_counted(kind), events=count,
