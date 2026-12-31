@@ -22,6 +22,10 @@ after the file's start), so a clock change in the night adds no hour of use and 
 comes twice in autumn, a start is the first of the two moments, unless the use before it was still going on
 then.
 
+**The time the machine writes for an event is its end** (his card's dry run, 31 Dec 2026: read as starts, more
+than five times as many events overlapped). It is kept as it was written; ``event_start_s`` is the one place
+that says when an event began.
+
 **The card is untrusted.** Each file, day and number has a cap. A file that is odd is left out alone, a night
 without any usable recording too, and both are counted by a fixed code (``CardCode``, or ``EdfErrorCode``). A
 night of which something was left out says so: ``whole`` is False, and its events must not be taken for all of
@@ -119,6 +123,12 @@ class CardError(Exception):
         super().__init__(code.value)
 
 
+def event_start_s(at_s: int, length_s: int) -> int:
+    """When an event began: the machine writes the time it ended. Both in seconds after the night's
+    ``began_at``. The stored events (``MachineNight.events``) are read with it too."""
+    return at_s - length_s
+
+
 @dataclass(frozen=True, repr=False)
 class MaskUse:
     """The mask was on. In whole seconds after the night's ``began_at``."""
@@ -129,12 +139,15 @@ class MaskUse:
 
 @dataclass(frozen=True, repr=False)
 class NightEvent:
-    """``at_s``: the time the machine wrote, in whole seconds after ``began_at`` (whether an event starts or
-    ends then is for ``resmed_checks`` to find out)."""
+    """``at_s``: the time the machine wrote, in whole seconds after ``began_at``: the event's end."""
 
     kind: EventKind
     at_s: int
     length_s: int
+
+    @property
+    def start_s(self) -> int:
+        return event_start_s(self.at_s, self.length_s)
 
 
 @dataclass(frozen=True, repr=False)

@@ -71,6 +71,16 @@ export function parseDay(day: Day): { year: number; month: number; day: number }
   return { year, month, day: date }
 }
 
+/** Whether a text is a real date as the server takes it: "2026-12-29". */
+export function isDay(text: string | null | undefined): text is Day {
+  if (typeof text !== 'string') return false
+  try {
+    return parseDay(text).year >= 1900
+  } catch {
+    return false
+  }
+}
+
 /** Midnight UTC of a day, in milliseconds: the x value of a chart's time axis (treated as UTC there too). */
 export function dayToUtcMs(day: Day): number {
   const { year, month, day: date } = parseDay(day)
@@ -124,6 +134,13 @@ export function wallClock(localStart: string): string {
   const found = /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})/.exec(localStart)
   if (found === null) throw new Error('not a local start')
   return `${found[1]}:${found[2]}`
+}
+
+/** The same clock to the second: "23:15:42". */
+export function wallClockSeconds(local: string): string {
+  const found = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:(\d{2})/.exec(local)
+  if (found === null) throw new Error('not a local start')
+  return `${wallClock(local)}:${found[1]}`
 }
 
 /** The day of the month of a server day, for a calendar's cell: "2026-03-05" -> "5". */

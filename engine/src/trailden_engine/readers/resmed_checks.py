@@ -100,7 +100,8 @@ def check(nights: Sequence[CardNight]) -> CardChecks:
         starts, ends = _overlaps(night.events)
         as_start += starts
         as_end += ends
-    # Two events can't be going on at once. Read the wrong way round, some of them are.
+    # Two events can't be going on at once. Read the wrong way round, some of them are. (His card: its
+    # end, and ``resmed.event_start_s`` builds on that.)
     if as_start * 5 < as_end:
         out.event_time_is = "its start"
     elif as_end * 5 < as_start:

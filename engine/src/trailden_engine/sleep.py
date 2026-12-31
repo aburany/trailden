@@ -16,6 +16,9 @@ place he slept at (the caller attaches the zone), so a day and a time are what h
   day is counted in minutes from the midnight his day begins with (23:15 the evening before is -45), so it
   never jumps at midnight.
 
+The rule of "usual" holds for any numbers of a night (``usual_numbers``): the breathing machine's nights
+(``readers.resmed``) are compared with it too.
+
 Nothing here says that a number is good or bad.
 """
 
@@ -78,6 +81,7 @@ class Sleep:
     end: datetime
     measured: Measured
     parts: int = 1
+    stays: tuple[tuple[datetime, datetime], ...] = ()  # each time in bed it is made of, by start
 
     @property
     def day(self) -> date:
@@ -150,7 +154,7 @@ def joined(stays: Sequence[Stay]) -> list[Sleep]:
 
 def _one(parts: Sequence[Stay]) -> Sleep:
     if len(parts) == 1:
-        return Sleep(parts[0].start, parts[0].end, parts[0].measured)
+        return Sleep(parts[0].start, parts[0].end, parts[0].measured, stays=((parts[0].start, parts[0].end),))
     all_of = [part.measured for part in parts]
     between = sum(max(0, int(seconds_between(earlier.end, later.start)))
                   for earlier, later in pairwise(parts))
@@ -165,7 +169,8 @@ def _one(parts: Sequence[Stay]) -> Sleep:
         got_up=None if got_up is None else got_up + len(parts) - 1, to_sleep_s=all_of[0].to_sleep_s,
         heart_rate=_average(all_of, lambda m: m.heart_rate), lowest_heart_rate=min(lowest, default=None),
         breathing=_average(all_of, lambda m: m.breathing), snoring_s=_sum([m.snoring_s for m in all_of]),
-        hrv_start=all_of[0].hrv_start, hrv_end=all_of[-1].hrv_end), len(parts))
+        hrv_start=all_of[0].hrv_start, hrv_end=all_of[-1].hrv_end), len(parts),
+        tuple((part.start, part.end) for part in parts))
 
 
 def _sum(values: Sequence[int | None]) -> int | None:
@@ -230,10 +235,16 @@ NUMBERS: Mapping[str, Callable[[Sleep], float | None]] = {
 def usual(nights: Sequence[Sleep], day: date) -> dict[str, Usual]:
     """What was usual before the night of ``day``, for each of ``NUMBERS`` that has enough nights.
     ``nights``: one a day, oldest first; later ones may be among them."""
+    return usual_numbers([(night.day, night) for night in nights], NUMBERS, day)
+
+
+def usual_numbers[N](nights: Sequence[tuple[date, N]], numbers: Mapping[str, Callable[[N], float | None]],
+                     day: date) -> dict[str, Usual]:
+    """The same for nights of any source: (the day it belongs to, the night), and how to read each number."""
     since = day - timedelta(days=USUAL_WITHIN_DAYS)
-    before = [night for night in nights if since <= night.day < day]
+    before = [night for when, night in nights if since <= when < day]
     out = {}
-    for name, number in NUMBERS.items():
+    for name, number in numbers.items():
         found: list[float] = []
         for night in reversed(before):
             value = number(night)

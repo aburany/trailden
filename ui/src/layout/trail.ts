@@ -6,7 +6,7 @@
 //   bookmark) has none. `backTo` says where a page's back link leads.
 // - **The scroll.** Each entry's position is kept while the app is open. Back (or forward) puts the page where it was, as
 //   soon as it is tall enough again: its numbers may come a moment later. Another page starts at its top, and so does
-//   another page of the list; a choice on the same page (a year, a sport, a range) moves nothing.
+//   another page of the list or another night of Sleep; a choice on the same page (a year, a sport, a range) moves nothing.
 //
 // `follow` is called by the router for every step, before the page is drawn (App.tsx); the frame calls `land` once it is.
 import { PAGES } from './nav'
@@ -18,6 +18,7 @@ export type Place = { key: string; pathname: string; search: string; hash: strin
 export type Landing = { at: number } | { part: string } | null
 
 const LIST = '/workouts'
+const NIGHT = 'night' // a night of Sleep has the page's address, with this in it: a page of its own to him
 const HIS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] // he moves the page himself: no more waiting
 const WAIT_MS = 5_000 // a page that isn't tall enough by then stays where it got to
 
@@ -32,7 +33,8 @@ export function landingOf(step: Step, before: Place | null, now: Place, kept: nu
   if (before === null || step === 'REPLACE') return null
   if (step === 'POP') return { at: kept ?? 0 }
   if (now.hash !== '') return { part: now.hash.slice(1) }
-  return now.pathname !== before.pathname || now.pathname === LIST ? { at: 0 } : null
+  const night = ({ search }: Place) => new URLSearchParams(search).get(NIGHT)
+  return now.pathname !== before.pathname || now.pathname === LIST || night(now) !== night(before) ? { at: 0 } : null
 }
 
 /** The first place, as the app starts. */

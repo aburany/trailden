@@ -174,7 +174,7 @@ RespRate.Max:bpm TidVol.50:L TidVol.95:L TidVol.Max:L AHI HI AI OAI CAI UAI RIN 
 @dataclass(frozen=True)
 class MadeEvent:
     text: str
-    at_s: float  # after the recording's start, as time really passes
+    at_s: float  # its end, as the machine writes it: after the recording's start, as time really passes
     length_s: float
 
 
@@ -398,7 +398,7 @@ def _made_use(rng: random.Random, start: datetime, minutes: int, per_hour: float
         [text] = rng.choices(("Obstructive apnea", "Central apnea", "Apnea", "Hypopnea", "Arousal"),
                              (30, 10, 8, 40, 12))
         length = round(rng.uniform(10, 40))
-        events.append(MadeEvent(text, round(at), length))
+        events.append(MadeEvent(text, round(at) + length, length))
         at += length + 5 + rng.expovariate(per_hour / 3600)
     return MadeUse(start, minutes, tuple(events), rng.randrange(1, 9), int(rng.random() < 0.1))
 

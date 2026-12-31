@@ -401,7 +401,7 @@ Later:
 
 ## Weight and sleep from Withings
 
-Only if you want the scale's weights and the nights of the sleep mat by themselves: the page "Weight" also works with weights you type in. The page "Sleep" has nothing else to show.
+Only if you want the scale's weights and the nights of the sleep mat by themselves: the page "Weight" also works with weights you type in. The page "Sleep" shows them, and the nights of a ResMed card.
 
 **Who can:** it is free for Withings accounts made before 13 October 2026. A newer account needs their paid Withings+. Their terms of that date
 are kept in the vault.
@@ -904,8 +904,9 @@ above what a card holds.
 ## The nights of the ResMed card
 
 This reads the nights into the app: when the mask was on, each event with its time, and the machine's own numbers for hours,
-events per hour and leak. Nothing else on the card is kept: no flow, no pressure, no setting, no serial number. **No page
-shows them yet**; the page comes in a later release.
+events per hour and leak. Nothing else on the card is kept: no flow, no pressure, no setting, no serial number. The page
+"Sleep" shows them: a line under each night of the list, a chart, and a night's own view (press a night), with the sleep mat's
+night on the same time line when you have one.
 
 In the container, as root, from `/opt/training/app`, with `card.zip` in the inbox (steps 1 to 6 above):
 
@@ -927,8 +928,10 @@ files is known from other people's programs, not from ResMed, so the dry run che
 It holds counts of nights and files and fixed words. It never says how long you slept, how often you took the mask off, how many
 events you had, an average, a date or a serial number. The sizes in the unpacking's lines are rounded up for the same reason.
 
-**One thing the dry run can't see:** whether the machine's clock is right. Compare it with your watch once. If it is an hour off,
-the hours of use and the events are right all the same, only the times of the night are an hour off.
+**One thing the dry run can't see:** whether the machine's clock is right. After the import, open a
+few nights on "Sleep". With a sleep mat you see it at once: the mask's bars lie inside the time in bed, or an hour beside it.
+Without one, look whether the mask went on when you usually go to bed. If the clock is an hour off, the hours of use and the
+events are right all the same, only the times of the night are an hour off.
 
 **The real import** makes a backup of the database first, then stores all nights together or, on any failure, none. The
 unpacked files are removed at the end.

@@ -597,7 +597,9 @@ the card: not the settings, not the serial number. Of `STR.edf` it looks at elev
 
 What we took from other programs' descriptions and can't know yet is not trusted: `readers/resmed_checks.py` compares, night
 by night, what we worked out with what the machine says of itself, and gives only how many nights fit. It also finds out
-whether an event's time is its start or its end: two events can't overlap, so it counts which reading makes them.
+whether an event's time is its start or its end: two events can't overlap, so it counts which reading makes them. **It is its
+end** (his card, 31 Dec 2026). It is kept as the machine wrote it; `resmed.event_start_s` takes the length off, and nothing
+else does.
 Bounds: 5,000 nights, 1,000 files and 5,000 events a night, 26 hours a recording. `CardNight` and its parts don't show their
 content in their `repr`.
 

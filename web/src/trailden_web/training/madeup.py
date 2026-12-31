@@ -657,8 +657,43 @@ def plan_nights(seed: int, start: date, days: int) -> list[Night]:
 
 
 def plan_machine_nights(seed: int, start: date, days: int) -> list[MadeNight]:
-    """His nights with the machine over the span: the evenings of its days, the last one's too."""
-    return cards.plan_nights(seed, start, days)
+    """His nights with the machine, one that ends on each day of the span. Where he slept on the mat too
+    (``plan_nights``), the mask goes on up to 25 minutes after he lies down, and comes off up to 20 before he
+    gets up: the two fit, never to the minute."""
+    rng = random.Random(f"machine-{seed}")  # noqa: S311 (made-up data, not a secret)
+    home = ZoneInfo("Europe/Budapest")
+    in_bed: dict[date, tuple[datetime, datetime]] = {}
+    for night in plan_nights(seed, start, days):
+        begins, ends = (moment.astimezone(home).replace(tzinfo=None) for moment in (night.start, night.end))
+        if begins.hour >= 12 and ends.date() == begins.date():
+            continue  # a nap
+        first = in_bed.get(ends.date(), (begins, ends))[0]
+        in_bed[ends.date()] = (first, ends)
+    out = []
+    for made in cards.plan_nights(seed, start - timedelta(days=1), days):
+        bed = in_bed.get(made.evening + timedelta(days=1))
+        naps = tuple(use for use in made.uses if use.start.hour < 18 and use.start.date() == made.evening)
+        uses = made.uses[len(naps):]
+        if bed is not None and uses:
+            on = bed[0] + timedelta(minutes=rng.randrange(2, 25), seconds=rng.randrange(60))
+            uses = _fitted(uses, on, bed[1] - timedelta(minutes=rng.randrange(1, 20)))
+        out.append(replace(made, uses=(*naps, *uses)))
+    return out
+
+
+def _fitted(uses: tuple[cards.MadeUse, ...], on: datetime, off: datetime) -> tuple[cards.MadeUse, ...]:
+    """The same uses, begun at ``on`` and cut or drawn out to end at ``off``."""
+    moved = on - uses[0].start
+    out = []
+    for n, use in enumerate(uses):
+        begins = use.start + moved
+        left = int((off - begins).total_seconds() // 60)
+        if left < 1:
+            break
+        minutes = left if n == len(uses) - 1 else min(use.minutes, left)
+        out.append(replace(use, start=begins, minutes=minutes,
+                           events=tuple(one for one in use.events if one.at_s < minutes * 60)))
+    return tuple(out)
 
 
 # --- years for the page "Progress" --------------------------------------------------------------------------

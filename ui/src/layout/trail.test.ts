@@ -35,6 +35,12 @@ describe('where a step leaves the page', () => {
     expect(landingOf('PUSH', at('/'), at('/records', '', '#check'), undefined)).toEqual({ part: 'check' })
   })
 
+  it('is the top of a night of Sleep, and where the list was on the way back', () => {
+    expect(landingOf('PUSH', at('/sleep', '?month=2026-11'), at('/sleep', '?night=2026-11-04'), undefined)).toEqual({ at: 0 })
+    expect(landingOf('POP', at('/sleep', '?night=2026-11-04'), at('/sleep', '?month=2026-11'), 1200)).toEqual({ at: 1200 })
+    expect(landingOf('PUSH', at('/sleep'), at('/sleep', '?range=year'), undefined)).toBeNull()
+  })
+
   it('is nowhere else for a choice on the same page', () => {
     expect(landingOf('PUSH', at('/fitness'), at('/fitness', '?range=year'), undefined)).toBeNull()
     expect(landingOf('REPLACE', at('/settings', '?withings=late'), at('/settings'), 300)).toBeNull()

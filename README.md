@@ -3,9 +3,9 @@
 Trailden is my own training app, a Strava alternative. It's personal for now and may become a product later.
 
 - All my workouts in one place: the Strava and Garmin history, new Garmin workouts arriving by themselves,
-  weight and the nights of my sleep mat from Withings.
+  weight and the nights of my sleep mat from Withings, and the nights of my ResMed machine from its card.
 - Load on one scale for all sports, fitness, fatigue and form, records, and a dashboard that follows my routine.
-- Later: the nights of my ResMed machine and a recovery number each morning.
+- Later: a recovery number each morning.
 
 The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.md`.
 
@@ -42,7 +42,7 @@ The plan is in my Obsidian vault: `Personal/Training App/Training App — Plan.m
   makes a report of what is in it without any personal value, to paste into the chat before the importers are written
   (`engine/README.md`, "Archives and the inventory"; `ops/README.md`, "Describing an export"). It also describes the SD
   card of a ResMed breathing machine, as one ZIP (`ops/README.md`, "Describing the ResMed card"): the first step of the
-  sleep import. The second, the import of the card's nights (`ops/import.sh card`), is built too; no page shows them yet.
+  sleep import. The second, the import of the card's nights (`ops/import.sh card`), is built too, and the page "Sleep" shows them.
 - Step 5a (engine only) is built: training load per sport on one scale (one hour at threshold = 100 points), the
   thresholds found from my own data with a history, and the cleaning and curves they need. Which method counts
   for the points of one sport is an open question, kept as an input (`engine/README.md`, "Load and thresholds").

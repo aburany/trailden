@@ -15,6 +15,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
@@ -24,6 +25,7 @@ from django.db import connection
 from pytest_django.fixtures import Settings
 from training_helpers import fresh_records, scratch, stored_records
 
+from trailden_connectors.withings import Night
 from trailden_engine.display import route_of
 from trailden_engine.geo import EARTH_RADIUS_M, haversine_steps
 from trailden_engine.load import prepare_activity
@@ -705,3 +707,25 @@ def test_the_years_for_the_progress_page_hold_the_one_true_change() -> None:
 def test_the_command_refuses_too_many_years(allowed: None, years: str) -> None:
     with pytest.raises(CommandError, match="--progress-years"):
         call_command("made_up_athlete", "--progress-years", years)
+
+
+def test_the_mask_goes_on_and_comes_off_near_the_time_in_bed() -> None:
+    """The two sources of a made-up night fit: a page that shows both on one line looks like a night."""
+    start, home = date(2026, 1, 1), ZoneInfo("Europe/Budapest")
+    slept: dict[date, list[Night]] = {}
+    for one in madeup.plan_nights(1, start, 365):
+        slept.setdefault(one.end.astimezone(home).date(), []).append(one)
+    both = several = 0
+    for made in madeup.plan_machine_nights(1, start, 365):
+        day = made.evening + timedelta(days=1)
+        assert start <= day < start + timedelta(days=365)
+        uses = [use for use in made.uses if use.start.hour >= 18 or use.start.date() == day]
+        if day not in slept or not uses:
+            continue
+        both, several = both + 1, several + (len(uses) > 1)
+        bed = slept[day][0].start.astimezone(home).replace(tzinfo=None)
+        assert timedelta(0) < uses[0].start - bed < timedelta(minutes=30)
+        for use in uses:
+            assert all(event.at_s <= use.minutes * 60 for event in use.events)
+    assert both > 200
+    assert several > both / 2

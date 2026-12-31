@@ -36,7 +36,8 @@ export const SLEEP_COLOURS = {
   rem: '#a855f7', // purple-500
   awake: '#a1a1aa', // zinc-400
   asleep: '#0d9488', // teal-600: the whole night, in the chart of the nights: none of the stages
-  load: '#71717a', // zinc-500: the day's training load under it
+  load: '#71717a', // zinc-500: the day's training load, or the machine's events an hour, under it
+  mask: '#6366f1', // indigo-500: the mask of the ResMed machine was on
   words: '#71717a', // zinc-500
   grid: 'rgba(113, 113, 122, 0.25)',
 } as const

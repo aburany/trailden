@@ -405,6 +405,12 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   (`chart/colours.ts`); names and lengths stand beside them. Every situation without last night has its sentence (`situationText`). The words are in `sleepText.ts` (pure, tested).
   **Last night isn't here yet:** the server says so (`now.look`); then Sleep, and Home too, sends `POST sleep/look` once (`useLook` in `api/sleep.ts`) and asks its own question again every 5 seconds until the fetch is over. When the
   call doesn't get through nothing is said, and it is sent again with the next answer (he comes back to the tab). The page never decides when to ask Withings: the server does.
+  **With the ResMed machine's nights** there is a second chart (the same component: hours with the mask on, events an hour under them; a week's events are over all its hours), and a line of its own under each night in the
+  list. With the machine alone its last night stands on top and nothing speaks of a mat; with the mat alone nothing speaks of a machine.
+- **A night's own view** (`/sleep?night=2026-12-29`, `src/pages/SleepNight.tsx`; words in `nightText.ts`, what it shares with the page above in `SleepParts.tsx`): one time line, then the mat's numbers and the machine's, side by side on
+  a wide screen. The line is HTML: a row for the time in bed (paler until he fell asleep), one for the mask, one for each kind of event there was, over the same hours. A mark is as long as the event and never under 2 pixels.
+  Events are all one colour. Seconds and hours come from the server (`line`); nothing here works out a time. A phone names at most six hours. To him it is a page of its own: a step to it lands at the top
+  (`layout/trail.ts`), Back leaves the list where it was, and the tab has its own title.
 - **The progress page** (batch 6; `src/pages/Progress.tsx`, `/progress`): per sport, his most trained one first, one sentence, the level over
   time with its range (`chart/ProgressChart.tsx`), what the numbers can't see (always shown, never folded), and the comparisons with a year, three
   and five years ago, each with its range and, folded, what it rests on, with links to workouts. **The sentences are the server's**; `progressText.ts`
@@ -879,8 +885,16 @@ put back by the fixture (`night-away`, `night-back`). It fails when:
 - the range or the month doesn't go into the address, or anything is wider than the phone;
 - with no night for today, with Withings not connected or without the permission, or with nothing come for a day, the page doesn't say that;
 - the open page (Sleep, and Home) asks for last night more than once, says something or reloads when that call fails, doesn't ask again when he comes back, or doesn't show the night by itself once it is there;
-- a night that can't be opened isn't said, or all of them gone reads as "no nights"; the first nights are compared with a usual that isn't there;
+- a night that can't be opened isn't said, or all of them gone reads as "no nights" (the machine's nights still show); the first nights are compared with a usual that isn't there;
 - its card isn't suggested, or doesn't come when he says so.
+
+A night's own view, and the machine's part of the page (step `night`; screenshots `night*`, `sleep-list`, `sleep-machine*`). The days are the reader's (`night-facts`); the fixture marks a night as not whole
+(`night-whole`) and gives all nights of the mat or of the machine to another athlete and back (`mat-aside`, `machine-aside`, `nights-back`). It fails when:
+
+- the machine's chart or its lines in the list are not the server's nights; a press on a night doesn't open it at its top; Back doesn't leave the list where it was, or the tab keeps the night's title;
+- the line has another number of bars than times the mask was on, or of rows than kinds of events; a bar is under 2 pixels or beside its line; two hours stand over each other or leave the window;
+- the mat's night alone draws a line, the machine's alone has a time in bed; a night that isn't whole shows events an hour of ours; a day with nothing, or an address that is no day, doesn't say so;
+- with the machine alone a mat is named, or with the mat alone a machine is.
 
 The page "Progress" and Home's lines (step `progress`; screenshots `progress*`, `home-progress`): an athlete of its own with three made-up years
 (`made_up_athlete --progress-years 3`, about 50 s) on a server of its own. It fails when:

@@ -24,6 +24,7 @@ from trailden_engine.readers.resmed import (
     CardNight,
     CardReading,
     EventKind,
+    event_start_s,
     find_card,
     read_card,
 )
@@ -141,7 +142,7 @@ def test_a_year_of_nights_and_what_the_machine_says_of_them(tmp_path: Path) -> N
         assert (fit.near, fit.nearly, fit.further, fit.not_compared) == (len(full), 0, 0, 0)
     assert checks.mask_on.further == checks.mask_on.nearly == 0
     assert checks.event_files.further == checks.event_files.nearly == 0
-    assert checks.event_time_is == "its start"
+    assert checks.event_time_is == "its end"
     assert (checks.without_a_summary_day, checks.not_whole, checks.outside_noon_to_noon,
             checks.overlapping_uses, checks.events_outside_the_uses) == (0, 0, 0, 0, 0)
     assert checks.several_uses == sum(len(truth(night)[0]) > 1 for night in full)
@@ -451,6 +452,14 @@ def test_the_checks_see_numbers_that_do_not_fit(tmp_path: Path) -> None:
     checks = checked(tmp_path / "5", replace(NIGHT, summary={"RIN": 3.0, "CAI": 0.4}))
     assert [kind for kind, one in checks.by_kind.items() if one.further] == [EventKind.AROUSAL]
     assert [kind for kind, one in checks.by_kind.items() if one.nearly] == [EventKind.CENTRAL_APNEA]
+
+
+def test_an_event_began_its_length_before_the_time_the_machine_wrote(tmp_path: Path) -> None:
+    """On the card the hypopnea of 21 seconds stands at 4,000 seconds: that is when it was over."""
+    night = only(read(tmp_path, NIGHT))
+    assert [(event.kind.value, event.start_s, event.at_s) for event in night.events][:3] == [
+        ("obstructive_apnea", 586, 600), ("hypopnea", 3979, 4000), ("arousal", 4091, 4100)]
+    assert event_start_s(4000, 21) == 3979
 
 
 def test_the_checks_tell_a_time_that_is_an_events_end(tmp_path: Path) -> None:

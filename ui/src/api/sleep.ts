@@ -1,5 +1,5 @@
 // The page "Sleep": `GET /api/v1/sleep` (last night with what is usual, a year of nights and loads, the months), the
-// nights of a month, and `POST sleep/look`: a page opened in the morning, with last night not here yet, asks for it. The
+// nights of a month, one night from the mat and the ResMed machine together, and `POST sleep/look`: a page opened in the morning, with last night not here yet, asks for it. The
 // server says when (`now.look`) and decides whether anything is fetched; Home does the same with its own answer. While
 // a fetch runs the page asks again every few seconds, so the night comes in by itself. Typed from the contract
 // (openapi.ts).
@@ -16,6 +16,11 @@ export type SleepNight = components['schemas']['SleepNight']
 export type SleepBeside = components['schemas']['SleepBeside']
 export type SleepUsual = components['schemas']['SleepUsual']
 export type SleepUsuals = components['schemas']['SleepUsuals']
+export type SleepOneNight = components['schemas']['SleepOneNight']
+export type SleepMachineNight = components['schemas']['SleepMachineNight']
+export type SleepMachineShort = components['schemas']['SleepMachineShort']
+export type SleepLine = components['schemas']['SleepLine']
+export type SleepEvent = components['schemas']['SleepEvent']
 export type SleepMonthDays = components['schemas']['SleepMonthDays']
 
 export const SLEEP = 'sleep'
@@ -43,6 +48,16 @@ export const sleepMonthQuery = (month: string) => ({
 
 export function useSleepMonth(month: string | null) {
   return useQuery({ ...sleepMonthQuery(month ?? ''), enabled: month !== null, placeholderData: keepPreviousData })
+}
+
+export const sleepNightQuery = (day: string) => ({
+  queryKey: [SLEEP, 'night', day],
+  queryFn: ask<SleepOneNight>(`/api/v1/sleep/night?${new URLSearchParams({ day })}`),
+})
+
+/** One night. Another day's is never shown in its place while it loads. */
+export function useSleepNight(day: string) {
+  return useQuery(sleepNightQuery(day))
 }
 
 export function lookForLastNight(): Promise<SleepNow> {

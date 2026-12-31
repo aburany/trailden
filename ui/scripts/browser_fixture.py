@@ -91,6 +91,9 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   as if their stored bytes or the server's key had changed; the same call again puts them right. ``night-spoil EMAIL``:
   the same with the oldest night.
 - ``sleep-facts EMAIL``: what the page "Sleep" must show, as JSON: the last night, the bars of the chart, the months.
+  ``night-facts EMAIL``: a day of each kind for a night's own view (both, the mat alone, the machine alone), as JSON.
+  ``night-whole EMAIL DAY``: the machine's night of this day is not whole; the same call again: it is. ``mat-aside
+  EMAIL``, ``machine-aside EMAIL``: all nights of the one given to another athlete; ``nights-back EMAIL``: back.
   ``night-away EMAIL``: the last night taken out (printed as it is stored), ``night-back EMAIL ROWS``: and put back.
 - ``home-cards EMAIL KEYS``: exactly these cards on Home, in this order (comma-separated; "-": none), and no word of his
   about any of them.
@@ -135,6 +138,7 @@ from trailden_web.training import (
     progress,
     records,
     records_read,
+    sleep,
     sleep_page,
     store,
     thresholds,
@@ -160,6 +164,7 @@ from trailden_web.training.models import (
     HomeCard,
     HomeSnooze,
     LoadRecomputeMark,
+    MachineNight,
     MatNight,
     MetricSnapshot,
     ProgressAnswers,
@@ -796,7 +801,44 @@ def sleep_facts(athlete: Athlete) -> dict[str, object]:
             "bars": {str(days): sum(one is not None for one in found.asleep_s[-days:]) for days in (30, 90)},
             "loads": sum(one is not None for one in found.load[-30:]),
             "months": [f"{month:%Y-%m}" for month, _ in found.months], "listed": len(newest),
-            "naps": sum(len(one.naps) for one in newest), "nights": MatNight.objects.of(athlete).count()}
+            "naps": sum(len(one.sleep.naps) for one in newest), "nights": MatNight.objects.of(athlete).count()}
+
+
+def night_facts(athlete: Athlete) -> dict[str, object]:
+    """Days for a night's own view, the newest of each kind, and what must stand on the first."""
+    slept = {one.day for one in sleep.read(athlete).days if one.night is not None}
+    rows = {row.day: row for row in MachineNight.objects.of(athlete).filter(whole=True)}
+    both = max(day for day, row in rows.items() if day in slept and 2 <= len(row.uses) <= 4
+               and len({kind for kind, spans in row.events.items() if spans}) >= 2)
+    row = rows[both]
+    several = max((len(one.uses), day) for day, one in rows.items() if day in slept)[1]
+    return {"both": both.isoformat(), "uses": len(row.uses), "use_s": row.use_s, "several": several.isoformat(),
+            "events": sum(len(spans) for spans in row.events.values()),
+            "kinds": sum(bool(spans) for spans in row.events.values()),
+            "mat": max(slept - set(rows)).isoformat(), "machine": max(set(rows) - slept).isoformat(),
+            "latest": max(rows).isoformat(), "both_listed": len(sleep_page.month(athlete, both.replace(day=1))),
+            "machine_listed": sum(one.machine is not None
+                                  for one in sleep_page.month(athlete, both.replace(day=1))),
+            "machine_30": sum(one is not None for one in _machine_page(athlete).mask_s[-30:])}
+
+
+def _machine_page(athlete: Athlete) -> sleep_page.Machine:
+    found = sleep_page.read(athlete, now=timezone.now()).machine
+    assert found is not None
+    return found
+
+
+def night_whole(athlete: Athlete, day: str) -> None:
+    row = MachineNight.objects.of(athlete).get(day=day)
+    row.whole = not row.whole
+    row.save(update_fields=["whole"])
+
+
+def aside(model: type[MatNight | MachineNight], athlete: Athlete, *, back: bool = False) -> None:
+    """The nights given to another athlete (who has none), or taken back."""
+    other, _ = Athlete.objects.get_or_create(email="aside@example.invalid")
+    whose, to = (other, athlete) if back else (athlete, other)
+    model.objects.of(whose).update(athlete=to)
 
 
 def night_away(athlete: Athlete) -> list[list[object]]:
@@ -920,6 +962,17 @@ def main(mode: str, email: str, *rest: str) -> None:
         scale_spoil(athlete, int(rest[0]))
     elif mode == "sleep-facts":
         print(json.dumps(sleep_facts(athlete)))
+    elif mode == "night-facts":
+        print(json.dumps(night_facts(athlete)))
+    elif mode == "night-whole":
+        night_whole(athlete, rest[0])
+    elif mode == "mat-aside":
+        aside(MatNight, athlete)
+    elif mode == "machine-aside":
+        aside(MachineNight, athlete)
+    elif mode == "nights-back":
+        aside(MatNight, athlete, back=True)
+        aside(MachineNight, athlete, back=True)
     elif mode == "night-away":
         print(json.dumps(night_away(athlete)))
     elif mode == "night-back":

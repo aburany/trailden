@@ -1,15 +1,18 @@
 """The page "Sleep": last night against what is usual for him, a year of nights with each day's training load,
-and the nights of a month (``training/sleep_page.py``, ``training/sleep.py``; what a night, a nap and "usual"
-are: ``trailden_engine/sleep.py``).
+the nights of a month, and one night from the mat and the ResMed machine together (``training/sleep_page.py``,
+``training/night_page.py``, ``training/sleep.py``; what a night, a nap and "usual" are:
+``trailden_engine/sleep.py``).
 
 - ``GET sleep``: the page. It says in ``now`` whether last night is here, and whether the page should ask for
   it.
-- ``GET sleep/month?month=``: the nights and naps of a month.
+- ``GET sleep/month?month=``: the nights and naps of a month, and in short the machine's nights.
+- ``GET sleep/night?day=``: one night, the mat's part and the machine's. A day with neither is an answer too.
 - ``POST sleep/look``: the open page asks for last night. The server decides whether anything is fetched
   (from his morning to the evening's fetch, at most every 30 minutes), and answers how it stands; the page
   then asks ``GET sleep`` again until the fetch is over.
 
-A month is in the query, never in the path: a refused call's path is logged. ``422``: ``month_refused``.
+A month or a day is in the query, never in the path: a refused call's path is logged. ``422``:
+``month_refused``, ``night_refused``.
 """
 
 from __future__ import annotations
@@ -21,10 +24,11 @@ from django.http import HttpRequest
 from ninja import Query, Router, Schema
 
 from trailden_engine import sleep as engine
+from trailden_engine.readers.resmed import EventKind
 from trailden_web import clock
 from trailden_web.api.core import ApiError, athlete
 from trailden_web.api.schemas import responses
-from trailden_web.training import sleep_page
+from trailden_web.training import night_page, sleep_page
 from trailden_web.training.activities_read import YEARS
 from trailden_web.training.sleep_page import Situation
 
@@ -32,6 +36,8 @@ router = Router(tags=["sleep"])
 
 MONTH_REFUSED = "month_refused"
 MONTH_PATTERN = r"^[0-9]{4}-[0-9]{2}$"
+NIGHT_REFUSED = "night_refused"
+DAY_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 
 
 class SleepNow(Schema):
@@ -127,7 +133,16 @@ class SleepLast(Schema):
 
 class SleepMonth(Schema):
     month: str  # "2026-12"
-    days: int  # with a night or a nap
+    days: int  # with a night, a nap or a night with the machine
+
+
+class SleepMachine(Schema):
+    """His nights with the ResMed machine, a day an entry as in the page's other lists."""
+
+    latest: date  # the last one there is
+    mask_s: list[int | None]  # how long the mask was on; null: no night with it
+    # Apneas and hypopneas in an hour with the mask on; null: no night, or not everything of it could be read.
+    per_hour: list[float | None]
 
 
 class Sleep(Schema):
@@ -137,13 +152,115 @@ class Sleep(Schema):
     first: date  # the day of the first entry of the two lists; one entry a day, up to today
     asleep_s: list[int | None]  # null: no night
     load: list[float | None]  # the training load of that day, every sport, as the page Fitness has it
-    months: list[SleepMonth]  # those with a night or a nap, newest first
+    months: list[SleepMonth]  # those with a night, a nap or a night with the machine, newest first
+    machine: SleepMachine | None  # null: there is no night with it
     unreadable: int  # so many nights are stored but can't be read: Settings says what to do
+
+
+class SleepMachineShort(Schema):
+    use_s: int  # how long the mask was on
+    per_hour: float | None  # null: not everything of the night could be read
+
+
+class SleepMonthDay(SleepDay):
+    machine: SleepMachineShort | None  # null: no night with it
 
 
 class SleepMonthDays(Schema):
     month: str
-    days: list[SleepDay]  # newest first
+    days: list[SleepMonthDay]  # newest first
+
+
+class SleepSpan(Schema):
+    """Where on the line, in seconds after its start, and when."""
+
+    at_s: int
+    length_s: int
+    start: datetime
+    end: datetime
+
+
+class SleepHour(Schema):
+    at_s: int
+    clock: str  # "23:00"
+
+
+class SleepLine(Schema):
+    """One time line for the mat and the machine, in seconds that really passed since ``start``."""
+
+    start: datetime
+    length_s: int
+    hours: list[SleepHour]  # every full hour on the clock of the place he slept at
+    in_bed: list[SleepSpan]  # the mat's; empty: it has no night
+    asleep_at_s: int | None  # where he fell asleep, as the mat says; null: it doesn't
+    asleep_at: datetime | None  # and when
+    mask: list[SleepSpan]
+
+
+class SleepEvent(Schema):
+    kind: EventKind
+    start: datetime
+    length_s: int
+    at_s: int | None  # where it begins on the line; null: with a use that isn't on it
+
+
+class SleepEventKind(Schema):
+    kind: EventKind
+    counted: bool  # in the events an hour
+    events: int
+    per_hour: float | None  # null: the night isn't whole
+
+
+class SleepApart(Schema):
+    start: datetime
+    end: datetime
+
+
+class SleepMachineUsuals(Schema):
+    """What was usual of the machine's nights before this one; the kinds: events an hour. null: too few."""
+
+    use_s: SleepUsual | None
+    put_on: SleepUsual | None
+    per_hour: SleepUsual | None
+    leak_median: SleepUsual | None
+    leak_95: SleepUsual | None
+    obstructive_apnea: SleepUsual | None
+    central_apnea: SleepUsual | None
+    apnea: SleepUsual | None
+    hypopnea: SleepUsual | None
+    arousal: SleepUsual | None
+
+
+class SleepMachineNight(SleepMachineShort):
+    """null: not on the card. ``whole`` false: not everything of the night could be read, so there may have
+    been more events than these."""
+
+    whole: bool
+    put_on: int  # how many times the mask was put on
+    machine_per_hour: float | None  # the machine's own number
+    leak_median: float | None  # litres a minute
+    leak_95: float | None
+    kinds: list[SleepEventKind]  # every kind there is
+    events: list[SleepEvent]  # by start
+    apart: list[SleepApart]  # when the mask was on far from the night: counted, and not on the line
+    # Both have the night: the mask went on so long after the start of the time in bed, and came off so long
+    # before its end (below 0: before it, after it).
+    on_after_s: int | None
+    off_before_s: int | None
+    usual: SleepMachineUsuals
+
+
+class SleepOneNight(Schema):
+    """``mat`` null: it has nothing for that day (its night may be null too: only a nap)."""
+
+    day: date
+    today: date
+    mat: SleepLast | None
+    machine: SleepMachineNight | None
+    line: SleepLine | None  # null: the machine doesn't have the night
+    mat_since: date | None  # since when there are nights of the mat, about; null: there are none
+    machine_until: date | None  # the last night there is of the machine; null: there is none
+    unreadable: int  # so many of the mat's nights up to this one can't be read
 
 
 @router.get("/sleep", operation_id="sleep", response=responses(Sleep))
@@ -153,7 +270,10 @@ def sleep_(request: HttpRequest) -> Sleep:
         today=found.today, now=now_of(found.now),
         last=None if found.latest is None else last_of(found.latest, found.usual), first=found.first,
         asleep_s=found.asleep_s, load=found.load, unreadable=found.unreadable,
-        months=[SleepMonth(month=f"{month:%Y-%m}", days=count) for month, count in found.months])
+        months=[SleepMonth(month=f"{month:%Y-%m}", days=count) for month, count in found.months],
+        machine=None if found.machine is None else SleepMachine(
+            latest=found.machine.latest, mask_s=found.machine.mask_s,
+            per_hour=[_rounded(one) for one in found.machine.per_hour]))
 
 
 @router.get("/sleep/month", operation_id="sleep_month", response=responses(SleepMonthDays, 422))
@@ -162,8 +282,32 @@ def sleep_month(request: HttpRequest, month: Annotated[str, Query(pattern=MONTH_
     year, number = int(month[:4]), int(month[5:])
     if not (YEARS[0] <= year <= YEARS[1] and 1 <= number <= 12):
         raise ApiError(422, MONTH_REFUSED, loc=("query", "month"))
-    return SleepMonthDays(month=month, days=[_day(one) for one in sleep_page.month(who, date(year, number,
-    1))])
+    return SleepMonthDays(month=month, days=[SleepMonthDay(
+        **_day(one.sleep).model_dump(), machine=None if one.machine is None else SleepMachineShort(
+            use_s=one.machine.use_s, per_hour=_rounded(one.machine.per_hour)))
+        for one in sleep_page.month(who, date(year, number, 1))])
+
+
+@router.get("/sleep/night", operation_id="sleep_night", response=responses(SleepOneNight, 422))
+def sleep_night(request: HttpRequest, day: Annotated[str, Query(pattern=DAY_PATTERN)]) -> SleepOneNight:
+    who = athlete(request)
+    try:
+        when = date.fromisoformat(day)
+    except ValueError:
+        when = date.min
+    if not YEARS[0] <= when.year <= YEARS[1]:
+        raise ApiError(422, NIGHT_REFUSED, loc=("query", "day"))
+    found = night_page.read(who, when)
+    line = found.line
+    return SleepOneNight(
+        day=found.day, today=found.today, mat=None if found.mat is None else last_of(found.mat, found.usual),
+        machine=None if found.machine is None else _machine(found.machine),
+        line=None if line is None else SleepLine(
+            start=line.start, length_s=line.length_s, in_bed=_spans(line.in_bed), mask=_spans(line.mask),
+            asleep_at_s=None if line.asleep is None else line.asleep[0],
+            asleep_at=None if line.asleep is None else line.asleep[1],
+            hours=[SleepHour(at_s=at_s, clock=clock_) for at_s, clock_ in line.hours]),
+        mat_since=found.mat_since, machine_until=found.machine_until, unreadable=found.unreadable)
 
 
 @router.post("/sleep/look", operation_id="look_for_sleep", response=responses(SleepNow))
@@ -176,10 +320,33 @@ def now_of(found: sleep_page.Now) -> SleepNow:
 
 
 def last_of(day: engine.SleepDay, usual: dict[str, engine.Usual]) -> SleepLast:
-    return SleepLast(day=_day(day), usual=SleepUsuals(**{
-        name: None if one is None else SleepUsual(low=round(one.low, 1), middle=round(one.middle, 1),
-                                                  high=round(one.high, 1), nights=one.nights)
-        for name, one in ((name, usual.get(name)) for name in SleepUsuals.model_fields)}))
+    return SleepLast(day=_day(day), usual=SleepUsuals(**_usuals(SleepUsuals, usual)))
+
+
+def _usuals(into: type[Schema], usual: dict[str, engine.Usual]) -> dict[str, SleepUsual | None]:
+    return {name: None if one is None else SleepUsual(low=round(one.low, 1), middle=round(one.middle, 1),
+                                                      high=round(one.high, 1), nights=one.nights)
+            for name, one in ((name, usual.get(name)) for name in into.model_fields)}
+
+
+def _spans(of: list[night_page.Span]) -> list[SleepSpan]:
+    return [SleepSpan(at_s=one.at_s, length_s=one.length_s, start=one.start, end=one.end) for one in of]
+
+
+def _machine(found: night_page.Machine) -> SleepMachineNight:
+    row = found.row
+    return SleepMachineNight(
+        use_s=row.use_s, per_hour=_rounded(row.per_hour), whole=row.whole, put_on=len(row.uses),
+        machine_per_hour=_rounded(row.machine_per_hour), leak_median=_rounded(row.leak_median),
+        leak_95=_rounded(row.leak_95),
+        kinds=[SleepEventKind(kind=kind, counted=night_page.is_counted(kind), events=count,
+                              per_hour=_rounded(per_hour))
+               for kind, (count, per_hour) in found.kinds.items()],
+        events=[SleepEvent(kind=one.kind, start=one.start, length_s=one.length_s, at_s=one.at_s)
+                for one in found.events],
+        apart=[SleepApart(start=start, end=end) for start, end in found.apart],
+        on_after_s=found.on_after_s, off_before_s=found.off_before_s,
+        usual=SleepMachineUsuals(**_usuals(SleepMachineUsuals, found.usual)))
 
 
 def _day(found: engine.SleepDay) -> SleepDay:

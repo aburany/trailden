@@ -46,6 +46,13 @@ class Decision:
     not_on_the_card: int = 0
 
 
+@dataclass(frozen=True, repr=False)
+class Short:
+    day: date
+    use_s: int
+    per_hour: float | None  # None: the night isn't whole
+
+
 def row_of(athlete: Athlete, night: CardNight) -> MachineNight:
     machine = night.machine
     events: dict[str, list[list[int]]] = {}
@@ -118,6 +125,18 @@ def between(athlete: Athlete, first: date, last: date) -> list[MachineNight]:
     has how many count): asking a row for them would ask the database again."""
     return list(MachineNight.objects.of(athlete).filter(day__gte=first, day__lte=last).defer("events")
                 .order_by("day"))
+
+
+def whole_between(athlete: Athlete, first: date, last: date) -> list[MachineNight]:
+    """The same with their events, for what is usual by kind: for some months, not for years."""
+    return list(MachineNight.objects.of(athlete).filter(day__gte=first, day__lte=last).order_by("day"))
+
+
+def in_short(athlete: Athlete) -> list[Short]:
+    """Every night, by day, in a few numbers. One query."""
+    return [Short(day, use_s, counted * 3600 / use_s if whole else None)
+            for day, use_s, counted, whole in MachineNight.objects.of(athlete).order_by("day").values_list(
+                "day", "use_s", "counted", "whole")]
 
 
 def night_of(athlete: Athlete, day: date) -> MachineNight | None:

@@ -5,6 +5,9 @@ decides what a night is and what is usual).
 of the day he woke up on, so the training that came after the night. Never good or bad, and no word of what
 one does to the other.
 
+**The machine's nights** (``nights``) stand beside the mat's in the months and have two lists of their own.
+"Last night" is the mat's alone: he copies the card every month or two. A night's own view: ``night_page``.
+
 **Last night isn't here yet** (``Now.look``): from 4 on his clock until the evening's fetch, when he has slept
 on the mat within the last 30 days. The open page then asks once (``look``), and the worker fetches
 (``withings_state.look``: at most every 30 minutes). Until 12 the page says that it may still come. Reading a
@@ -21,8 +24,9 @@ from enum import StrEnum
 from trailden_engine.fitness import SCOPE_ALL
 from trailden_engine.sleep import USUAL_WITHIN_DAYS, SleepDay, Usual
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, fitness_read, sleep, withings_state, withings_sync
+from trailden_web.training import days, fitness_read, nights, sleep, withings_state, withings_sync
 from trailden_web.training.models import WithingsLink
+from trailden_web.training.nights import Short
 
 MORNING = (time(4), time(12))
 ASKS_UNTIL = withings_sync.SLOTS[-1]
@@ -75,6 +79,15 @@ def now_of(link: WithingsLink | None, nights: Sequence[SleepDay], *, home: tzinf
 
 
 @dataclass(frozen=True)
+class Machine:
+    """His nights with the ResMed machine, on the days of the page's lists."""
+
+    latest: date  # the last night on the card
+    mask_s: list[int | None]  # None: no night with it
+    per_hour: list[float | None]  # None: the same, or the night isn't whole
+
+
+@dataclass(frozen=True)
 class Page:
     today: date
     now: Now
@@ -83,12 +96,15 @@ class Page:
     first: date  # the first day of the two lists
     asleep_s: list[int | None]  # each of the last ``CHART_DAYS`` days; None: no night
     load: list[float | None]  # None: before his first workout, or not worked out yet
-    months: list[tuple[date, int]]  # its first day, and how many days with a sleep; newest first
+    # Its first day, and how many days have a sleep or a night with the machine; newest first.
+    months: list[tuple[date, int]]
     unreadable: int
+    machine: Machine | None  # None: he has no night with it
 
 
 def read(athlete: Athlete, *, now: datetime) -> Page:
-    """The home zone, the connection, every night, and the queries of ``fitness_read.chart``."""
+    """The home zone, the connection, every night of the mat and of the machine, and the queries of
+    ``fitness_read.chart``."""
     home = days.home_zone_of(athlete)
     link = WithingsLink.objects.of(athlete).first()
     found = sleep.read(athlete, home=home)
@@ -99,20 +115,35 @@ def read(athlete: Athlete, *, now: datetime) -> Page:
     chart = fitness_read.chart(athlete, first, today, [SCOPE_ALL], today=today)
     loads = dict(zip(chart.days, chart.lines[0].load, strict=True)) if chart.lines else {}
     axis = [first + timedelta(days=n) for n in range(CHART_DAYS)]
+    machine = {one.day: one for one in nights.in_short(athlete)}
     months: dict[date, int] = {}
-    for one in reversed(found.days):
-        month = one.day.replace(day=1)
-        months[month] = months.get(month, 0) + 1
+    for day in sorted({one.day for one in found.days} | set(machine), reverse=True):
+        months[day.replace(day=1)] = months.get(day.replace(day=1), 0) + 1
+    on_axis = [machine.get(day) for day in axis]
     return Page(today, now_of(link, found.days, home=home, now=now), latest,
                 {} if latest is None else found.usual_before(latest.day), first,
                 [asleep.get(day) for day in axis], [loads.get(day) for day in axis], list(months.items()),
-                found.unreadable)
+                found.unreadable, Machine(
+                    max(machine), [None if one is None else one.use_s for one in on_axis],
+                    [None if one is None else one.per_hour for one in on_axis]) if machine else None)
 
 
-def month(athlete: Athlete, first: date) -> list[SleepDay]:
-    """The month's days with a sleep, newest first. Two queries."""
+@dataclass(frozen=True)
+class MonthDay:
+    """A day with a sleep, with a night of the machine, or with both."""
+
+    sleep: SleepDay
+    machine: Short | None
+
+
+def month(athlete: Athlete, first: date) -> list[MonthDay]:
+    """The month's days, newest first. Three queries."""
     last = (first + timedelta(days=31)).replace(day=1) - timedelta(days=1)
-    return sleep.read(athlete, first=first, last=last).days[::-1]
+    slept = {one.day: one for one in sleep.read(athlete, first=first, last=last).days}
+    machine = {row.day: Short(row.day, row.use_s, row.per_hour)
+               for row in nights.between(athlete, first, last)}
+    return [MonthDay(slept.get(day, SleepDay(day, None, ())), machine.get(day))
+            for day in sorted(slept.keys() | machine.keys(), reverse=True)]
 
 
 def look(athlete: Athlete, *, now: datetime) -> Now:
@@ -121,9 +152,9 @@ def look(athlete: Athlete, *, now: datetime) -> Now:
     since = now.astimezone(home).date() - LATELY - timedelta(days=1)
 
     def found() -> Now:
-        return now_of(WithingsLink.objects.of(athlete).first(), nights, home=home, now=now)
+        return now_of(WithingsLink.objects.of(athlete).first(), slept, home=home, now=now)
 
-    nights = sleep.read(athlete, home=home, first=since).days
+    slept = sleep.read(athlete, home=home, first=since).days
     before = found()
     if not before.look:
         return before

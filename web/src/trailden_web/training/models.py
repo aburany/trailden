@@ -1156,7 +1156,7 @@ class MachineNight(models.Model):
     # In whole seconds that really passed after ``began_at``: [[start, length], ...], by start.
     uses = models.JSONField()
     # {kind: [[the time the machine wrote, length], ...]}, ``EventKind``'s words; a kind that didn't happen is
-    # left out.
+    # left out. That time is the event's end (``resmed.event_start_s``).
     events = models.JSONField()
     updated_at = models.DateTimeField(default=timezone.now)
 

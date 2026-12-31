@@ -126,6 +126,9 @@
 // The sleep page (session 2.8): the last night, its stages, the chart and the months as the reader has them; each state without
 // last night; the open page (and Home) asking for it once, quiet when that call fails, and the night coming in by itself; a
 // night that can't be opened, and all of them; the first nights; its card and the suggestion of it.
+// A night's own view: from the list and back to where it was; the mat's night and the machine's on one line, each time the
+// mask was on a bar, an event wide enough to see, no two hours over each other; the mat alone, the machine alone, a night
+// that isn't whole, a day with neither and an address that is no day; and the page of someone who has only one of them.
 //
 //   npm run check:browser -- [--screens DIR] [--days N] [--keep] [--real-tiles] [--only STEP,STEP]
 //
@@ -1595,14 +1598,145 @@ async function weightPage(page, size, screens) {
   }
 }
 
+const SLEEP_CHART = '[data-of="mat"][data-chart="ready"]'
+const MACHINE_CHART = '[data-of="machine"][data-chart="ready"]'
+
+/** A night's own view, and the machine's part of the page "Sleep". */
+async function nightView(page, size, screens) {
+  const wanted = facts('night-facts')
+  const view = page.locator('[data-night-view]')
+  const count = (selector) => page.locator(selector).count()
+  const shows = async (day, has) => {
+    await seen(page, `[data-night-view="${day}"]`, `the night to ${day}`)
+    if ((await view.getAttribute('data-has')) !== has) throw new Error(`the night to ${day} has "${await view.getAttribute('data-has')}", not "${has}"`)
+    if ((await count('[data-night-line]')) !== (has.includes('machine') ? 1 : 0)) throw new Error(`the line of the night to ${day}`)
+    await noSidewaysScroll(page, `the night to ${day}`)
+  }
+  /** Every bar can be seen and lies on its line, and no hour is written over another. */
+  const readable = async () => {
+    const found = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('[data-line-row]')].map((row) => {
+        const line = row.querySelector('[role="img"]').getBoundingClientRect()
+        const bars = [...row.querySelectorAll('[data-bar]')].map((bar) => bar.getBoundingClientRect())
+        return { row: row.dataset.lineRow, bars: bars.length, narrow: bars.filter((bar) => bar.width < 1.9).length,
+          outside: bars.filter((bar) => bar.left < line.left - 1 || bar.right > line.right + 3).length }
+      })
+      const hours = [...document.querySelectorAll('[data-hour]')].map((one) => one.getBoundingClientRect()).filter((one) => one.width > 0)
+      return { rows, hours: hours.length, over: hours.filter((one, i) => i > 0 && one.left < hours[i - 1].right + 4).length,
+        out: hours.filter((one) => one.left < 0 || one.right > window.innerWidth).length }
+    })
+    if (found.rows.some((row) => row.narrow + row.outside > 0) || found.hours < 3 || found.over + found.out > 0) throw new Error(`the time line: ${JSON.stringify(found)}`)
+    return Object.fromEntries(found.rows.map(({ row, bars }) => [row, bars]))
+  }
+  fixture('withings', 'ok')
+  // From the list, which says the machine's numbers under the mat's, to a night and back to where it was.
+  await go(page, `/sleep?month=${wanted.both.slice(0, 7)}`)
+  await seen(page, `[data-month="${wanted.both.slice(0, 7)}"]`, 'the month of the night')
+  await seen(page, MACHINE_CHART, 'the machine\'s chart')
+  if (Number(await page.locator(MACHINE_CHART).getAttribute('data-bars')) !== wanted.machine_30) throw new Error('the machine\'s chart has other nights')
+  if ((await count('[data-machine-line]')) !== wanted.machine_listed) throw new Error('not every night of the machine is in the list')
+  await page.locator('[data-of="machine"]').scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'sleep-machine-chart')
+  const row = page.locator(`[data-night="${wanted.both}"]`)
+  await row.scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'sleep-list')
+  const [before, address] = [await page.evaluate(() => window.scrollY), page.url()]
+  await row.getByRole('link').click()
+  await shows(wanted.both, 'mat machine')
+  if ((await page.evaluate(() => window.scrollY)) !== 0) throw new Error('the night did not open at its top')
+  if (!(await page.title()).startsWith('Night to ')) throw new Error(`the tab says "${await page.title()}"`)
+  const bars = await readable()
+  if (bars.mask !== wanted.uses || Object.keys(bars).length !== 2 + wanted.kinds) throw new Error(`the line has ${JSON.stringify(bars)}`)
+  if (Number(await page.locator('[data-mask]').getAttribute('data-mask')) !== wanted.use_s) throw new Error('the mask was on for another time')
+  await shot(page, screens, size, 'night')
+  await page.locator('[data-events] summary').click()
+  if ((await count('[data-events] li')) !== wanted.events) throw new Error('not every event is listed')
+  await page.locator('[data-how] summary').click()
+  await page.locator('[data-agree]').getByText('This night the mask went on').waitFor()
+  await noSidewaysScroll(page, 'the night, unfolded')
+  await shot(page, screens, size, 'night-unfolded')
+  await page.goBack()
+  await seen(page, `[data-month="${wanted.both.slice(0, 7)}"]`, 'the list again')
+  await page.waitForFunction((at) => Math.abs(window.scrollY - at) <= 2, before)
+  if (page.url() !== address || (await page.title()) !== 'Sleep - Trailden') throw new Error(`back at ${page.url()}, "${await page.title()}"`)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await go(page, `/sleep?night=${wanted.several}`)
+  await shows(wanted.several, 'mat machine')
+  await readable()
+  await shot(page, screens, size, 'night-dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await go(page, `/sleep?night=${wanted.several}`)
+  await shows(wanted.several, 'mat machine')
+  await shot(page, screens, size, 'night-several')
+  // One of the two alone, and a night that isn't whole.
+  await go(page, `/sleep?night=${wanted.mat}`)
+  await shows(wanted.mat, 'mat')
+  await page.locator('[data-missing]').getByText('The machine').waitFor()
+  await shot(page, screens, size, 'night-mat')
+  await go(page, `/sleep?night=${wanted.machine}`)
+  await shows(wanted.machine, 'machine')
+  await readable()
+  if ((await count('[data-line-row="in_bed"], [data-agree]')) !== 0) throw new Error('a time in bed without the mat')
+  await shot(page, screens, size, 'night-machine')
+  await page.locator('[data-back-link]').click()
+  await seen(page, `[data-month="${wanted.machine.slice(0, 7)}"]`, 'the night\'s month, from a night opened directly')
+  await page.locator(`[data-night="${wanted.machine}"]`).getByText('Only the machine').waitFor()
+  fixture('night-whole', wanted.both)
+  try {
+    await go(page, `/sleep?night=${wanted.both}`)
+    await shows(wanted.both, 'mat machine')
+    await page.locator('[data-not-whole]').getByText('may have been more events').waitFor()
+    if ((await count('[data-fact="per_hour"]')) !== 0) throw new Error('events an hour of a night that is not whole')
+    if ((await view.innerText()).replace(/own number is [0-9.]+ an hour/, '').includes(' an hour (')) throw new Error('a kind has events an hour')
+    await shot(page, screens, size, 'night-not-whole')
+  } finally {
+    fixture('night-whole', wanted.both)
+  }
+  for (const day of ['2001-02-03', '2026-02-30', 'x']) {
+    await go(page, `/sleep?night=${day}`)
+    await seen(page, '[data-empty="night"]', `that there is nothing for ${day}`)
+  }
+  await shot(page, screens, size, 'night-none')
+  // Someone who has only the machine: its last night, its chart and its list, and not a word of a mat.
+  fixture('mat-aside')
+  fixture('withings', 'off')
+  try {
+    await go(page, '/sleep')
+    await seen(page, `[data-machines-last="${wanted.latest}"]`, 'the last night of the card')
+    await shows(wanted.latest, 'machine')
+    await seen(page, MACHINE_CHART, 'the machine\'s chart alone')
+    if ((await count('[data-empty], [data-sleep-says], [data-of="mat"]')) !== 0) throw new Error('something is said of a mat he does not have')
+    if (/\bmat\b|Withings|Only the machine/.test(await page.locator('[data-sleep-page]').innerText())) throw new Error('a mat is named')
+    await shot(page, screens, size, 'sleep-machine-only')
+  } finally {
+    fixture('nights-back')
+  }
+  // And only the mat: nothing of a machine.
+  fixture('machine-aside')
+  fixture('withings', 'ok')
+  try {
+    await go(page, '/sleep')
+    await seen(page, SLEEP_CHART, 'the mat\'s chart alone')
+    if ((await count('[data-of="machine"], [data-machine-line], [data-see-both]')) !== 0) throw new Error('something of a machine he does not have')
+    await go(page, `/sleep?night=${wanted.both}`)
+    await shows(wanted.both, 'mat')
+    if ((await count('[data-missing]')) !== 0) throw new Error('a machine he does not have is missed')
+    await shot(page, screens, size, 'night-mat-only')
+  } finally {
+    fixture('nights-back')
+    fixture('withings', 'off')
+  }
+  notes.push(`${size}: a night: ${wanted.uses} times with the mask on and ${wanted.events} events on one line with the time in bed; the mat alone, the machine alone, one not whole, none`)
+}
+
 /** The page "Sleep" and its card on Home. "Waiting" depends on the clock (his morning), so the server's word about last
  * night is replaced for it; everything else is the server's own answer. */
 async function sleepPage(page, size, screens) {
   const wanted = facts('sleep-facts')
   const night = page.locator('[data-last-night]')
   const drawn = async (what) => {
-    await seen(page, '[data-chart="ready"]', `the sleep chart, ${what}`)
-    const chart = page.locator('[data-chart="ready"]')
+    await seen(page, SLEEP_CHART, `the sleep chart, ${what}`)
+    const chart = page.locator(SLEEP_CHART)
     return [Number(await chart.getAttribute('data-bars')), Number(await chart.getAttribute('data-loads'))]
   }
   const shows = async (day) => {
@@ -1634,15 +1768,15 @@ async function sleepPage(page, size, screens) {
   await noSidewaysScroll(page, 'the sleep page, unfolded')
   await shot(page, screens, size, 'sleep-unfolded')
   // The bar under the pointer says its numbers (drawn in the canvas: read by eye).
-  const box = await page.locator('[data-chart="ready"]').boundingBox()
-  await page.locator('[data-chart="ready"]').hover({ position: { x: box.width * 0.6, y: box.height * 0.3 } })
+  const box = await page.locator(SLEEP_CHART).boundingBox()
+  await page.locator(SLEEP_CHART).hover({ position: { x: box.width * 0.6, y: box.height * 0.3 } })
   await shotHere(page, screens, size, 'sleep-tooltip')
   await page.locator('[data-more-numbers] summary').click()
   await page.locator('[data-how] summary').click()
   for (const range of ['90', 'year']) {
     await page.locator(`[data-ranges] [data-choice="${range}"]`).click()
     await seen(page, `[data-sleep-page="${range}"]`, range)
-    await page.waitForFunction((n) => Number(document.querySelector('[data-chart="ready"]')?.dataset.bars ?? n) !== n, range === '90' ? month[0] : wanted.bars['90'])
+    await page.waitForFunction((n) => Number(document.querySelector('[data-of="mat"][data-chart="ready"]')?.dataset.bars ?? n) !== n, range === '90' ? month[0] : wanted.bars['90'])
     const got = await drawn(range)
     if (range === '90' ? got[0] !== wanted.bars['90'] : got[0] < 10 || got[0] > 52) throw new Error(`the chart of ${range} drew ${got}`)
     await shot(page, screens, size, `sleep-${range}`)
@@ -1712,7 +1846,7 @@ async function sleepPage(page, size, screens) {
   try {
     await go(page, '/sleep')
     await seen(page, `[data-sleep-unreadable="${wanted.nights}"]`, 'that no night can be read')
-    if ((await page.locator('[data-empty], [data-last-night], [data-chart]').count()) !== 0) throw new Error('something else is said of nights that can\'t be read')
+    if ((await page.locator('[data-empty="sleep"], [data-last-night], [data-of="mat"]').count()) !== 0) throw new Error('something else is said of nights that can\'t be read')
     await shot(page, screens, size, 'sleep-unreadable-all')
   } finally {
     fixture('scale-spoil', '0')
@@ -3461,6 +3595,17 @@ async function heatmapPlain(page, size, screens, drawnFor) {
 /** A click (on the phone a tap) on a pixel of a drawn line, the reddest one on the map (a line few workouts pass, over the
  * plain stand-in tiles): the workout page it opens. The pixel is used, never printed. */
 async function openALine(page, size) {
+  const { best, box, scale } = await reddest(page)
+  if (best.x < 0) throw new Error('no pixel of a line was found on the heatmap')
+  const at = { x: box.x + best.x / scale, y: box.y + best.y / scale }
+  if (size === 'phone') await page.touchscreen.tap(at.x, at.y)
+  else await page.mouse.click(at.x, at.y)
+  await page.waitForURL(/\/workouts\/\d+$/, { timeout: 20_000 })
+  return Number(new URL(page.url()).pathname.split('/').at(-1))
+}
+
+/** The pixel of the heatmap that is most likely a line's; ``best.x`` below 0: none is in view. */
+async function reddest(page) {
   const map = page.locator('[data-heatmap-page] [data-map="ready"]')
   const image = pngPixels(await map.screenshot())
   const box = await map.boundingBox()
@@ -3474,12 +3619,7 @@ async function openALine(page, size) {
       if (red > best.red) best = { red, x, y }
     }
   }
-  if (best.x < 0) throw new Error('no pixel of a line was found on the heatmap')
-  const at = { x: box.x + best.x / scale, y: box.y + best.y / scale }
-  if (size === 'phone') await page.touchscreen.tap(at.x, at.y)
-  else await page.mouse.click(at.x, at.y)
-  await page.waitForURL(/\/workouts\/\d+$/, { timeout: 20_000 })
-  return Number(new URL(page.url()).pathname.split('/').at(-1))
+  return { best, box, scale }
 }
 
 /** Step 7c, phase C: the heatmap with the made-up athlete. The first view (the year of the last workout, where most
@@ -3873,6 +4013,25 @@ async function heatmapDetail(page, size, screens) {
     notes.push(`${size}: at street level (zoom ${state.zoom}), panned: ${state['detail-drawn'] === '' ? 0 : state['detail-drawn'].split(',').length} `
       + 'workouts drawn in detail, none of them with a light line drawn too')
     await noPositionKept(page, 'at street level')
+    // The made-up year ends today, so the middle of the map lies elsewhere every day, and at street level there may be no
+    // line in view: on in a square that grows (right, down, left, left, up, up, ...) until there is one.
+    const way = []
+    for (let side = 0; way.length < 40; side += 1) {
+      for (let i = 0; i <= Math.floor(side / 2); i += 1) way.push(['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'][side % 4])
+    }
+    let moves = 0
+    while ((await reddest(page)).best.x < 0) {
+      if (moves === way.length) throw new Error(`at street level no line came into view, ${moves} moves around the middle`)
+      await canvas.focus()
+      for (let i = 0; i < 3; i += 1) {
+        await page.keyboard.press(way[moves])
+        await page.waitForTimeout(350)
+      }
+      moves += 1
+      state = await heatmapUntil(page, (found) => found.map === 'ready' && found.detail === 'ready', 30_000, 'the detailed lines at street level, further on')
+    }
+    notes.push(`${size}: at street level a line was in view after ${moves} moves`)
+    if (lightUnderDetail(state) > 0) throw new Error(`at street level further on, ${lightUnderDetail(state)} workouts drawn in detail have a light line drawn too`)
     await shot(page, screens, size, 'heatmap-detail-street')
     const opened = await openALine(page, size)
     await seen(page, `[data-workout-page="${opened}"]`, 'the page of a detailed line\'s workout')
@@ -4562,7 +4721,7 @@ async function walk(browser, base, size, screens) {
   await step('comes back', () => comesBack(page, size, screens))
   await step('workout pages', () => workoutPages(page, size, screens))
   await step('workout edit', () => editForm(page, size, screens))
-  await step('workout edit, a poll that fails', () => pollThatFails(page, size, screens))
+  await step('workout edit with a poll that fails', () => pollThatFails(page, size, screens))
   await step('empty fields', () => emptyFields(page, size, screens))
   await step('workout cadence', () => runCadence(page))
   await step('workout without a distance', () => noDistance(page, size, screens))
@@ -4711,6 +4870,7 @@ async function walk(browser, base, size, screens) {
   await step('threshold answers', () => thresholdAnswers(page, size, screens))
   await step('weight', () => weightPage(page, size, screens))
   await step('sleep', () => sleepPage(page, size, screens))
+  await step('night', () => nightView(page, size, screens))
   await step('withings', () => withingsSection(page, size, screens))
   for (const name of PLACEHOLDERS) {
     await step(name, async () => {
@@ -5183,10 +5343,8 @@ async function main() {
       await pageFileGone(browser, base, chunk, { forGood: false }, screens)
       await pageFileGone(browser, base, chunk, { forGood: true }, screens)
     }
-    if (ONLY !== null) {
-      notes.push(`only these steps ran: ${ONLY.join(', ')}`)
-      return
-    }
+    if (ONLY !== null) notes.push(`only these steps ran: ${ONLY.join(', ')}`)
+    if (ONLY !== null && !ONLY.includes('no workouts')) return
     const empty = await startServer(env, EMPTY_ATHLETE)
     await noWorkouts(browser, empty.base, screens)
     notes.push(`the app policy (headers.py) checked on ${[...policySeen].map(([key, n]) => `${key} x${n}`).join(', ')}`)
@@ -5225,5 +5383,5 @@ if (crashed) {
   console.log(`\nno failure in the steps run (${ONLY.join(', ')}); the whole check was not run`)
   process.exitCode = 3
 } else {
-  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; home\'s cards shown, hidden and put off with nothing else moving; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; a workout marked "Not training" and taken back: counted nowhere, said beside the numbers, then as it was; an open page showing a name typed elsewhere with no page load, also behind an open form, back from a workout to where he was, the list by sport and by name, offline said with the menu there and the page coming by itself, the other pages\' files loaded ahead; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
+  console.log('\npassed: no policy violation, no console error, no failed request, no other host; the shell and the map worker under the exact app policy; a page file gone once reloaded the page exactly once, gone for good showed our error screen; home with the numbers of the calendar, the Fitness page, the list and the records page, with no chart library, its suggestions asked beside it; home\'s cards shown, hidden and put off with nothing else moving; the list, the calendar and the freshness notices as step 7a asks, a name with markup shown as text, no cell or row broken; the workout page as step 7b asks: its map, the car drive dimmed, no map without a route, a missing route said so and not asked again, a pending route that appeared by itself, its charts (a canvas tooltip, the pointer marked on the route\'s line at two places, a zoom that asked the server for its window), the edit form (a refusal under its field, a name with markup saved and read back as text, updating and then done with the freshness answers held until the worker had run, a failed poll with the dialog open: no reload, the text kept); the form chart as step 7c asks: the classic number with no usual line, the run\'s usual level drawn, the days still building up said, a day explained by a click and a tap with links to its workouts, a zoom with no call, pending and outdated said; the records page as step 7c asks: all sports and one, a year and the weeks in the address, best three with links, one followed to its workout, pending and outdated said; the swim records fix: a pool swim worked out from its lengths with both clocks in the records and on its page, its distance, its moving time and pace with the rests left out, "from lengths" (not cut off) and its pace line drawn; part 2: an old-style pool swim holding the 100 m on the list to check with both reasons, two mixed pairs compared like with like (far ahead of the race clock; ahead of the swim time only, not listed), left out (the next holder took the 100 m, not listed), put back, fine (off the list, still the record), "It\'s fine" taken back and the switch on its page; the heatmap as step 7c asks: the year\'s outdoor lines drawn where most are, never the indoor ride or a cut stretch, a sport and a year from the pickers, a line opening its workout, each place in the colour of how many workouts pass there (also turned, zoomed in and after a lost graphics context; plain lines when the graphics card can\'t count), pending asked again as a poll and drawn by itself, missing not asked again, no position in the address, the browser or a call; heatmap round 2: the north arrow on both maps, turned with the map and turning it back to north, "All years" from the picker, and zoomed in the detailed lines drawn in place of the light ones, asked again when panned (a stale call cancelled), the light lines when zoomed out, a detailed line opening its workout, no position in the address, the browser or any request\'s URL; the page fixes: the empty name and rating said in the edit form, a run\'s cadence in steps, no distance axis on a ride of 0 m, the list by year with its first and last page, the calendar\'s choices, the totals paged back to the first workout, a left-out run listed with its sport, and every page kept (an open edit form with its text) when a refresh fails; the thresholds page: suggestions with reasons and warnings, one accepted, one put off, values typed in, refused, removed, the load worked out again, the swims\' too; the resting heart rate his watch saved suggested with its days and whose load it changes, not while files are still read for it; every answer to a press in view and focused where the press was; a workout marked "Not training" and taken back: counted nowhere, said beside the numbers, then as it was; an open page showing a name typed elsewhere with no page load, also behind an open form, back from a workout to where he was, the list by sport and by name, offline said with the menu there and the page coming by itself, the other pages\' files loaded ahead; a night\'s own view from the list and back, with the mat and the machine on one line, either alone, and one that is not whole; the weight page: the last one, the changes and the chart as stored, one typed in, refused, corrected and removed; the Withings part of the settings in each state, to its sign-in page and back, a forged answer refused; and every form\'s text kept, with no reload, when its save doesn\'t get through')
 }

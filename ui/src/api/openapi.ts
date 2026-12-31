@@ -801,6 +801,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sleep/night": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sleep Night */
+        get: operations["sleep_night"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sleep/look": {
         parameters: {
             query?: never;
@@ -3048,8 +3065,24 @@ export interface components {
             load: (number | null)[];
             /** Months */
             months: components["schemas"]["SleepMonth"][];
+            machine: components["schemas"]["SleepMachine"] | null;
             /** Unreadable */
             unreadable: number;
+        };
+        /**
+         * SleepMachine
+         * @description His nights with the ResMed machine, a day an entry as in the page's other lists.
+         */
+        SleepMachine: {
+            /**
+             * Latest
+             * Format: date
+             */
+            latest: string;
+            /** Mask S */
+            mask_s: (number | null)[];
+            /** Per Hour */
+            per_hour: (number | null)[];
         };
         /** SleepMonth */
         SleepMonth: {
@@ -3058,12 +3091,195 @@ export interface components {
             /** Days */
             days: number;
         };
+        /** SleepMachineShort */
+        SleepMachineShort: {
+            /** Use S */
+            use_s: number;
+            /** Per Hour */
+            per_hour: number | null;
+        };
+        /** SleepMonthDay */
+        SleepMonthDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            night: components["schemas"]["SleepNight"] | null;
+            /** Naps */
+            naps: components["schemas"]["SleepBeside"][];
+            machine: components["schemas"]["SleepMachineShort"] | null;
+        };
         /** SleepMonthDays */
         SleepMonthDays: {
             /** Month */
             month: string;
             /** Days */
-            days: components["schemas"]["SleepDay"][];
+            days: components["schemas"]["SleepMonthDay"][];
+        };
+        /**
+         * EventKind
+         * @enum {string}
+         */
+        EventKind: "obstructive_apnea" | "central_apnea" | "apnea" | "hypopnea" | "arousal";
+        /** SleepApart */
+        SleepApart: {
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+        };
+        /** SleepEvent */
+        SleepEvent: {
+            kind: components["schemas"]["EventKind"];
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Length S */
+            length_s: number;
+            /** At S */
+            at_s: number | null;
+        };
+        /** SleepEventKind */
+        SleepEventKind: {
+            kind: components["schemas"]["EventKind"];
+            /** Counted */
+            counted: boolean;
+            /** Events */
+            events: number;
+            /** Per Hour */
+            per_hour: number | null;
+        };
+        /** SleepHour */
+        SleepHour: {
+            /** At S */
+            at_s: number;
+            /** Clock */
+            clock: string;
+        };
+        /**
+         * SleepLine
+         * @description One time line for the mat and the machine, in seconds that really passed since ``start``.
+         */
+        SleepLine: {
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Length S */
+            length_s: number;
+            /** Hours */
+            hours: components["schemas"]["SleepHour"][];
+            /** In Bed */
+            in_bed: components["schemas"]["SleepSpan"][];
+            /** Asleep At S */
+            asleep_at_s: number | null;
+            /** Asleep At */
+            asleep_at: string | null;
+            /** Mask */
+            mask: components["schemas"]["SleepSpan"][];
+        };
+        /**
+         * SleepMachineNight
+         * @description null: not on the card. ``whole`` false: not everything of the night could be read, so there may have
+         *     been more events than these.
+         */
+        SleepMachineNight: {
+            /** Use S */
+            use_s: number;
+            /** Per Hour */
+            per_hour: number | null;
+            /** Whole */
+            whole: boolean;
+            /** Put On */
+            put_on: number;
+            /** Machine Per Hour */
+            machine_per_hour: number | null;
+            /** Leak Median */
+            leak_median: number | null;
+            /** Leak 95 */
+            leak_95: number | null;
+            /** Kinds */
+            kinds: components["schemas"]["SleepEventKind"][];
+            /** Events */
+            events: components["schemas"]["SleepEvent"][];
+            /** Apart */
+            apart: components["schemas"]["SleepApart"][];
+            /** On After S */
+            on_after_s: number | null;
+            /** Off Before S */
+            off_before_s: number | null;
+            usual: components["schemas"]["SleepMachineUsuals"];
+        };
+        /**
+         * SleepMachineUsuals
+         * @description What was usual of the machine's nights before this one; the kinds: events an hour. null: too few.
+         */
+        SleepMachineUsuals: {
+            use_s: components["schemas"]["SleepUsual"] | null;
+            put_on: components["schemas"]["SleepUsual"] | null;
+            per_hour: components["schemas"]["SleepUsual"] | null;
+            leak_median: components["schemas"]["SleepUsual"] | null;
+            leak_95: components["schemas"]["SleepUsual"] | null;
+            obstructive_apnea: components["schemas"]["SleepUsual"] | null;
+            central_apnea: components["schemas"]["SleepUsual"] | null;
+            apnea: components["schemas"]["SleepUsual"] | null;
+            hypopnea: components["schemas"]["SleepUsual"] | null;
+            arousal: components["schemas"]["SleepUsual"] | null;
+        };
+        /**
+         * SleepOneNight
+         * @description ``mat`` null: it has nothing for that day (its night may be null too: only a nap).
+         */
+        SleepOneNight: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            mat: components["schemas"]["SleepLast"] | null;
+            machine: components["schemas"]["SleepMachineNight"] | null;
+            line: components["schemas"]["SleepLine"] | null;
+            /** Mat Since */
+            mat_since: string | null;
+            /** Machine Until */
+            machine_until: string | null;
+            /** Unreadable */
+            unreadable: number;
+        };
+        /**
+         * SleepSpan
+         * @description Where on the line, in seconds after its start, and when.
+         */
+        SleepSpan: {
+            /** At S */
+            at_s: number;
+            /** Length S */
+            length_s: number;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
         };
     };
     responses: never;
@@ -5233,6 +5449,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SleepMonthDays"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    sleep_night: {
+        parameters: {
+            query: {
+                day: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SleepOneNight"];
                 };
             };
             /** @description Forbidden */

@@ -63,7 +63,6 @@ from trailden_web.training.models import (
 
 NOT_SEEN = {
     MetricSnapshot: "the daily fitness rows: their job shows as pending, and its end asks again",
-    MachineNight: "on no page yet: the page that shows the nights must move it to ``seen``",
     LoadRecomputeMark: "says pending", FitnessRecomputeMark: "says pending",
     RecordsRecomputeMark: "says pending",
     GarminSync: "changes with every sync; the settings ask for it themselves",
@@ -91,6 +90,7 @@ def seen(athlete_id: int) -> tuple[QuerySet[Any], ...]:
         BodyMeasurement.objects.of(athlete_id),
         ScaleWeight.objects.of(athlete_id),
         MatNight.objects.of(athlete_id),
+        MachineNight.objects.of(athlete_id),
         AthleteProfile.objects.of(athlete_id),
         RawFile.objects.of(athlete_id),
         ProgressAnswers.objects.of(athlete_id),

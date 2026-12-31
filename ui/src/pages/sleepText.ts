@@ -1,6 +1,7 @@
 // The words and numbers of the page "Sleep" and of its card on Home, and what the chart draws: pure, so a test reads them.
 // More and less, later and earlier; never good or bad, no score and no medical word.
 import type { Sleep, SleepBeside, SleepLast, SleepMonthDays, SleepNight, SleepNow, SleepUsual, SleepUsuals } from '../api/sleep'
+import { SLEEP_COLOURS } from '../chart/colours'
 import { NONE, addDays, daysFromTo, dayToUtcMs, formatDay, wallClock, type Day } from '../format/units'
 import { plural } from './homeText'
 
@@ -39,22 +40,22 @@ function clockOf(minutes: number): string {
   return `${String(Math.floor(of / 60)).padStart(2, '0')}:${String(of % 60).padStart(2, '0')}`
 }
 
-type Kind = 'length' | 'clock' | 'count'
-const STEP: Record<Kind, number> = { length: 60, clock: 1, count: 1 } // what is shown is whole minutes and whole numbers
+type Kind = 'length' | 'clock' | 'count' | 'tenth'
+const STEP: Record<Kind, number> = { length: 60, clock: 1, count: 1, tenth: 0.1 } // what is shown is whole minutes, whole numbers, or tenths
 
 function shownAs(kind: Kind, value: number): string {
-  return kind === 'length' ? hours(value) : kind === 'clock' ? clockOf(value) : String(Math.round(value))
+  return kind === 'length' ? hours(value) : kind === 'clock' ? clockOf(value) : kind === 'tenth' ? value.toFixed(1) : String(Math.round(value))
 }
 
 /** A night's number next to the usual one: "as usual" inside the usual range, else how far it is from the middle one.
  * Compared as the numbers are shown. null: nothing is usual yet, or it wasn't measured. */
 export function comparedText(kind: Kind, value: number | null, usual: SleepUsual | null): string | null {
   if (value === null || usual === null) return null
-  const [now, low, middle, high] = [value, usual.low, usual.middle, usual.high].map((one) => Math.round(one / STEP[kind]))
+  const [now, low, middle, high] = [value, usual.low, usual.middle, usual.high].map((one) => Math.round(Number((one / STEP[kind]).toFixed(6))))
   if (now === middle || (now >= low && now <= high)) return 'as usual'
   const size = Math.abs(now - middle)
   const words = kind === 'clock' ? ['later', 'earlier'] : ['more', 'less']
-  return `${kind === 'count' ? size : hours(size * 60)} ${words[now > middle ? 0 : 1]} than usual`
+  return `${kind === 'count' ? size : kind === 'tenth' ? (size / 10).toFixed(1) : hours(size * 60)} ${words[now > middle ? 0 : 1]} than usual`
 }
 
 /** "usually 22:50 to 23:40", or one number where both ends show the same. No line breaks inside "1 h 26 min". */
@@ -66,18 +67,18 @@ export function usuallyText(kind: Kind, usual: SleepUsual | null): string | null
 
 export type Fact = { key: string; name: string; value: string; compared: string | null; usually: string | null }
 
-function fact(key: keyof SleepUsuals, name: string, kind: Kind, value: number | null, usual: SleepUsuals, unit = ''): Fact | null {
+export function fact(key: string, name: string, kind: Kind, value: number | null, usual: SleepUsual | null, unit = ''): Fact | null {
   if (value === null) return null
-  return { key, name, value: shownAs(kind, value) + unit, compared: comparedText(kind, value, usual[key]), usually: usuallyText(kind, usual[key]) }
+  return { key, name, value: shownAs(kind, value) + unit, compared: comparedText(kind, value, usual), usually: usuallyText(kind, usual) }
 }
 
-const there = (facts: (Fact | null)[]) => facts.filter((one) => one !== null)
+export const there = (facts: (Fact | null)[]) => facts.filter((one) => one !== null)
 
 /** When it began and ended. The night is there: its caller looked. */
 export function times({ day, usual }: SleepLast, night: SleepNight): { began: Fact; ended: Fact } {
   return {
-    began: fact('start', 'Began', 'clock', minutesOf(night.start, day.day), usual) as Fact,
-    ended: fact('end', 'Ended', 'clock', minutesOf(night.end, day.day), usual) as Fact,
+    began: fact('start', 'Began', 'clock', minutesOf(night.start, day.day), usual.start) as Fact,
+    ended: fact('end', 'Ended', 'clock', minutesOf(night.end, day.day), usual.end) as Fact,
   }
 }
 
@@ -86,20 +87,20 @@ export function mainFacts(last: SleepLast, night: SleepNight): Fact[] {
   const { began, ended } = times(last, night)
   return there([
     began, ended,
-    fact('wake_ups', 'Woke up in bed', 'count', night.wake_ups, last.usual, night.wake_ups === 1 ? ' time' : ' times'),
-    fact('got_up', 'Got up', 'count', night.got_up, last.usual, night.got_up === 1 ? ' time' : ' times'),
-    fact('heart_rate', 'Heart rate', 'count', night.heart_rate, last.usual, ' bpm'),
-    fact('breathing', 'Breathing', 'count', night.breathing, last.usual, ' a minute'),
+    fact('wake_ups', 'Woke up in bed', 'count', night.wake_ups, last.usual.wake_ups, night.wake_ups === 1 ? ' time' : ' times'),
+    fact('got_up', 'Got up', 'count', night.got_up, last.usual.got_up, night.got_up === 1 ? ' time' : ' times'),
+    fact('heart_rate', 'Heart rate', 'count', night.heart_rate, last.usual.heart_rate, ' bpm'),
+    fact('breathing', 'Breathing', 'count', night.breathing, last.usual.breathing, ' a minute'),
   ])
 }
 
 export function moreFacts({ usual }: SleepLast, night: SleepNight): Fact[] {
   return there([
-    fact('to_sleep_s', 'Time to fall asleep', 'length', night.to_sleep_s, usual),
-    fact('lowest_heart_rate', 'Lowest heart rate', 'count', night.lowest_heart_rate, usual, ' bpm'),
-    fact('snoring_s', 'Snoring', 'length', night.snoring_s, usual),
-    fact('hrv_start', 'Heart rate variability, start of the night', 'count', night.hrv_start, usual, ' ms'),
-    fact('hrv_end', 'Heart rate variability, end of the night', 'count', night.hrv_end, usual, ' ms'),
+    fact('to_sleep_s', 'Time to fall asleep', 'length', night.to_sleep_s, usual.to_sleep_s),
+    fact('lowest_heart_rate', 'Lowest heart rate', 'count', night.lowest_heart_rate, usual.lowest_heart_rate, ' bpm'),
+    fact('snoring_s', 'Snoring', 'length', night.snoring_s, usual.snoring_s),
+    fact('hrv_start', 'Heart rate variability, start of the night', 'count', night.hrv_start, usual.hrv_start, ' ms'),
+    fact('hrv_end', 'Heart rate variability, end of the night', 'count', night.hrv_end, usual.hrv_end, ' ms'),
   ])
 }
 
@@ -114,7 +115,7 @@ export function stages({ usual }: SleepLast, night: SleepNight): Stage[] {
   ] as const
   const whole = all.reduce((sum, { key }) => sum + (night[key] ?? 0), 0)
   return all.flatMap(({ stage, name, key }) => {
-    const said = fact(key, name, 'length', night[key], usual)
+    const said = fact(key, name, 'length', night[key], usual[key])
     return said === null || whole === 0 ? [] : [{ ...said, stage, share: (100 * (night[key] ?? 0)) / whole }]
   })
 }
@@ -186,27 +187,58 @@ export type Shown = { weekly: boolean; days: Day[]; asleep: (number | null)[]; l
 
 const WEEKS = 52
 
-export function shown(page: Pick<Sleep, 'today' | 'first' | 'asleep_s' | 'load'>, range: RangeKey): Shown {
+/** The bars of a range: the day each begins with, and the places in the page's lists (a day an entry) that it holds. */
+export function eachRange(page: Pick<Sleep, 'today' | 'first'>, count: number, range: RangeKey): { weekly: boolean; days: Day[]; of: number[][] } {
   const length = RANGES.find((found) => found.key === range)?.days ?? null
-  const all = page.asleep_s.map((_, i) => addDays(page.first, i))
   if (length !== null) {
-    const asleep = page.asleep_s.slice(-length)
-    return { weekly: false, days: all.slice(-length), asleep, load: page.load.slice(-length), nights: asleep.map((one) => one === null ? 0 : 1) }
+    const of = Array.from({ length: Math.min(length, count) }, (_, i) => [Math.max(count - length, 0) + i])
+    return { weekly: false, days: of.map(([i]) => addDays(page.first, i)), of }
   }
   const sinceMonday = (dayToUtcMs(page.today) / 86_400_000 + 3) % 7 // day 0, 1 Jan 1970, was a Thursday
   const monday = addDays(page.today, -sinceMonday - 7 * (WEEKS - 1))
   const start = daysFromTo(page.first, monday) - 1
-  const weeks = Array.from({ length: WEEKS }, (_, i) => {
-    const of = (list: (number | null)[]) => list.slice(start + 7 * i, start + 7 * i + 7).filter((one) => one !== null)
-    return { day: addDays(monday, 7 * i), nights: of(page.asleep_s), loads: of(page.load) }
-  })
-  const sum = (list: number[]) => list.reduce((all_, one) => all_ + one, 0)
+  const weeks = Array.from({ length: WEEKS }, (_, week) => week)
   return {
-    weekly: true, days: weeks.map((week) => week.day), nights: weeks.map((week) => week.nights.length),
-    asleep: weeks.map(({ nights }) => nights.length === 0 ? null : sum(nights) / nights.length),
-    load: weeks.map(({ loads }) => loads.length === 0 ? null : sum(loads)),
+    weekly: true, days: weeks.map((week) => addDays(monday, 7 * week)),
+    of: weeks.map((week) => Array.from({ length: 7 }, (_, i) => start + 7 * week + i).filter((i) => i < count)),
   }
 }
+
+export const sum = (list: number[]) => list.reduce((all, one) => all + one, 0)
+
+export function shown(page: Pick<Sleep, 'today' | 'first' | 'asleep_s' | 'load'>, range: RangeKey): Shown {
+  const { weekly, days, of } = eachRange(page, page.asleep_s.length, range)
+  const there_ = (list: (number | null)[]) => of.map((places) => places.map((i) => list[i]).filter((one) => one !== null))
+  const [nights, loads] = [there_(page.asleep_s), there_(page.load)]
+  return {
+    weekly, days, nights: nights.map((week) => week.length),
+    asleep: nights.map((week) => week.length === 0 ? null : sum(week) / week.length),
+    load: loads.map((week) => week.length === 0 ? null : sum(week)),
+  }
+}
+
+/** What a chart of the nights draws: two rows of bars on the same days, an axis each. */
+export type Plots = {
+  of: 'mat' | 'machine'
+  days: Day[]
+  top: Plot
+  bottom: Plot
+  label: string // for a screen reader
+  says: (i: number) => string // of one bar
+}
+export type Plot = { name: string; colour: string; bars: (number | null)[] }
+
+export function sleepPlots(data: Shown): Plots {
+  return {
+    of: 'mat', days: data.days, says: (i) => barText(data, i),
+    top: { name: data.weekly ? 'Hours asleep a night, average of the week' : 'Hours asleep', colour: SLEEP_COLOURS.asleep, bars: data.asleep.map(inHours) },
+    bottom: { name: data.weekly ? 'Training load of the week' : 'Training load of the day', colour: SLEEP_COLOURS.load, bars: data.load },
+    label: data.weekly ? 'Your sleep, week by week, with the training load of each week under it'
+      : 'Your sleep, night by night, with the training load of each day under it',
+  }
+}
+
+export const inHours = (seconds: number | null) => seconds === null ? null : seconds / 3600
 
 /** What the chart says of one bar. */
 export function barText(data: Shown, i: number): string {

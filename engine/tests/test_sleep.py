@@ -99,6 +99,7 @@ def test_of_two_at_the_same_time_one_counts() -> None:
     # Some minutes over each other are two parts of one night.
     [night] = sleep.joined([stay("12-28T23:00", "12-29T03:00"), stay("12-29T02:55", "12-29T07:00")])
     assert (night.parts, night.end) == (2, at("12-29T07:00"))
+    assert night.stays == ((at("12-28T23:00"), at("12-29T03:00")), (at("12-29T02:55"), at("12-29T07:00")))
 
 
 def test_the_clock_is_where_he_slept_and_the_clock_change_is_no_hour_lost() -> None:
@@ -137,6 +138,13 @@ def test_usual_needs_seven_nights_that_have_the_number_and_none_too_old() -> Non
     old = [night_of(day - timedelta(days=84 + n), 25_000) for n in range(7, 0, -1)]
     assert sleep.usual(old, day) == {}  # one of them is 91 days before it
     assert sleep.usual(old[1:] + some[:1], day)["asleep_s"].nights == 7
+
+
+def test_the_same_rule_for_the_numbers_of_another_source() -> None:
+    day = date(2026, 12, 29)
+    before = [(day - timedelta(days=n), (1000.0 * n, None if n > 6 else 2.0)) for n in range(9, 0, -1)]
+    found = sleep.usual_numbers(before, {"use": lambda one: one[0], "leak": lambda one: one[1]}, day)
+    assert found == {"use": sleep.Usual(3000, 5000, 7000, 9)}  # six nights with a leak are too few
 
 
 def test_a_bedtime_never_jumps_at_midnight() -> None:

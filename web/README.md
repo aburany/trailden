@@ -1048,7 +1048,7 @@ code to check) (named in the plan).
 | `RecordsRecomputeMark` | one per athlete: its records must be worked out again (our choice, as `FitnessRecomputeMark`) |
 | `HomeCard` | a card he has on Home: one row per athlete and key (`codes.HOME_CARD_KEYS`, held by a check constraint: a new key needs a migration), in the order of their ids. Goes with the athlete in the database itself, so the release before migration 0020 can still delete him |
 | `HomeSnooze` | when he last said something about a card (shown, hidden, "Not now"): one row per athlete and key. The same |
-| `MachineNight` | one night with his ResMed machine, one row per athlete and day: use, events, the machine's own numbers. On no page yet. See "Nights with the ResMed machine" |
+| `MachineNight` | one night with his ResMed machine, one row per athlete and day: use, events, the machine's own numbers. On the page "Sleep". See "Nights with the ResMed machine" |
 
 The database checks what it can (our choice): one raw file per sha256 per athlete; one load and one curves
 row per activity; a failed raw file has a known code, and only a failed one has a code; a sha256 is 64
@@ -2480,8 +2480,9 @@ that were kept for a connection that is over or is another account's are deleted
 
 | Call | What |
 |---|---|
-| `GET sleep` | is last night here (`now`: `here`, `waiting`, `none`, `never`, `first`, `refused`, `not_connected`; `look`: the page should ask), the last night with what is usual, 365 days of hours asleep and training load, the months. 11 queries |
-| `GET sleep/month?month=` | its nights and naps, newest first. 422 `month_refused`. 3 queries |
+| `GET sleep` | is last night here (`now`: `here`, `waiting`, `none`, `never`, `first`, `refused`, `not_connected`; `look`: the page should ask), the last night with what is usual, 365 days of hours asleep and training load, the months; `machine`: the same days' hours with the mask on and events an hour (null: no night with it). 12 queries |
+| `GET sleep/month?month=` | its nights and naps, and in short the machine's nights, newest first. 422 `month_refused`. 4 queries |
+| `GET sleep/night?day=` | one night, the mat's part and the machine's ("Nights with the ResMed machine", below). A day with neither is a 200 too. 422 `night_refused`. 6 queries |
 | `POST sleep/look` | asks for last night, if it is time; answers `now` |
 
 Five years of nights (1,840 times in bed, dev box): `GET sleep` 47 ms, a month 8 ms; Home as before within 10 ms. **A night is a measured value**: never in a log, a report or an error, and nothing of it goes to an AI model.
@@ -2565,17 +2566,33 @@ have streams files with five columns, which it refuses to read; its own `recompu
 `trailden-web import_card FOLDER (--dry-run | --import-for-real) [--number N] [--athlete-id N]` reads an unpacked card (on the
 NAS: `ops/import.sh card N ...`, `ops/README.md`, "The nights of the ResMed card"). The engine reads the card
 (`engine/README.md`, "The nights of a card"); `importers/card.py` makes the report, `nights.py` stores the nights and reads them.
-**No page and no answer of the API holds them yet.** A page that does must move `MachineNight` in `changes_read` to `seen`.
+The page "Sleep" shows them, beside the mat's or alone.
 
 **A row** (`MachineNight`): the day he woke up; when the mask went on first (UTC); how long it was on (seconds); how many apneas
 and hypopneas; whether the night is whole; the machine's own minutes of use, events per hour and leak (median and 95 %, in
 litres a minute), each empty when it isn't on the card; and two JSON columns, in seconds that really passed since the start: the uses
-(`[[start, length], ...]`) and the events by kind (`{"hypopnea": [[at, length], ...]}`). `per_hour` is worked out, and None for a
+(`[[start, length], ...]`) and the events by kind (`{"hypopnea": [[at, length], ...]}`; `at` is the event's **end**, as the machine writes it:
+`resmed.event_start_s` says when it began). `per_hour` is worked out, and None for a
 night that isn't whole. One table and no table of events: nobody asks for an event without its night, and a year of nights is
 340 rows and about 0.4 MB.
 
 - `nights.between(athlete, first, last)`: a span in one query, without the events (a year: 5 ms).
+- `nights.whole_between(athlete, first, last)`: the same with the events, for what is usual by kind (90 days).
+- `nights.in_short(athlete)`: every night in a few numbers, one query.
 - `nights.night_of(athlete, day)`: one night, whole, in one query.
+
+**One night's own view** (`GET sleep/night`, `training/night_page.py`): the mat's part as "last night" has it, the machine's numbers, each
+with what was usual of the machine's own nights (`engine.sleep.usual_numbers`: the mat's rule), and one time line for both.
+
+- **The line** counts seconds that really passed, from a quarter of an hour at or before the first moment. Its hours come with it, read from the clock of the place he slept at, so
+  the browser does no time arithmetic and a night of nine clock hours in October is drawn right.
+- It holds the mat's night and the machine's **main stretch**: the longest use and every other with three hours or less between them, and any use that falls in between. A use far
+  from it (a nap the afternoon before) is in `apart`: named, counted, not drawn.
+- **An event** goes from its start to its end. In `apart` its `at_s` is null.
+- **Not whole:** `per_hour` is null, by kind too, and such a night isn't in what is usual of them. `machine_per_hour` is the machine's own number.
+- **`on_after_s`, `off_before_s`**: how far the two are from each other. No word on which is right. **Nobody knows whether the machine's clock is right**: this is where he sees it.
+
+Five years of nights with 60 events each (dev box): the night 20 ms, `GET sleep` under 0.1 s. Tests: `test_api_night.py`.
 
 **A card only adds** (`nights.decide`). A stored night is replaced when the card knows at least as much of it in every way and
 more in one: use, each kind of event, being whole, the machine's numbers; and when it isn't whole and the card's is, about as long. The same: not a byte is written. Less, or more of one thing and
@@ -2599,7 +2616,7 @@ its thresholds (not suggestions), builds a year of workouts with the engine's `t
 them through the real store path, then runs the real jobs (a worker that stops when the queue is empty). Home shows
 three cards, running, the weight and the sleep. Its nights on the mat (`madeup.plan_nights`) are irregular, with some missing, naps, nights in two parts, and none in the first tenth of the span or on a
 summer holiday.
-It has nights with a breathing machine too, written as a card and imported.
+It has nights with a breathing machine too, written as a card and imported; where there is a night on the mat, the mask goes on and comes off within half an hour of it.
 Deterministic from `--seed` (default 1); `--start` (default 2025-12-01, a Monday) and `--days` (default 365).
 The weekly pattern: Monday rest; intervals on Tuesday (FIT); an indoor ride with power on Wednesday (FIT, no
 GPS); hills (GPX) or an easy run (FIT) on Thursday; a pool swim (FIT) every other Friday; a long ride with

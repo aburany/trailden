@@ -431,7 +431,7 @@ def test_five_years_of_nights_in_the_same_queries_and_well_under_a_second(api: A
     assert [len(queries(api, *asked)) for asked in (("sleep",), ("home",))] == few
     mine = [sql for sql in queries(api, "sleep") if "training_matnight" in sql]
     assert len(mine) == 1
-    assert sum("training_" in sql for sql in queries(api, "sleep/month", month="2026-12")) == 2
+    assert sum("training_" in sql for sql in queries(api, "sleep/month", month="2026-12")) == 3
     began = time.perf_counter()
     found = body(api.get("sleep"))
     assert time.perf_counter() - began < 1.5  # about 0.2 s on the development box

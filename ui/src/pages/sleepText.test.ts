@@ -92,7 +92,7 @@ describe('the list', () => {
     expect([0, 1, 3].map((got_up) => nightLine({ ...NIGHT, wake_ups: 0, got_up, heart_rate: null }))).toEqual(['no wake-ups', 'no wake-ups, got up once', 'no wake-ups, got up 3 times'])
     const nap = { start: '2026-12-20T14:05:00+01:00', end: '2026-12-20T14:50:00+01:00', asleep_s: 2_400, nap: true }
     expect([besideText(nap), besideText({ ...nap, nap: false })]).toEqual(['Nap 14:05 to 14:50, 40 min asleep', 'Also slept 14:05 to 14:50, 40 min asleep'])
-    expect(monthText({ days: [LAST.day, { day: '2026-12-19', night: null, naps: [] }] })).toBe('1 night, 7 h 12 min asleep on average')
+    expect(monthText({ days: [{ ...LAST.day, machine: null }, { day: '2026-12-19', night: null, naps: [], machine: null }] })).toBe('1 night, 7 h 12 min asleep on average')
     expect(monthText({ days: [] })).toBeNull()
   })
 })
