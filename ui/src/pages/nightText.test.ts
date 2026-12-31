@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SleepLine, SleepMachineNight, SleepOneNight } from '../api/sleep'
 import { isDay, wallClockSeconds } from '../format/units'
 import {
-  agreeText, apartText, eventText, hourLabels, machineBarText, machineFacts, machineLine, machineMonthText, machineShown, maskTimes, missingText,
+  agreeText, apartText, beforeText, eventText, hourLabels, machineBarText, machineFacts, machineLine, machineMonthText, machineShown, maskTimes, missingText,
   noneOfText, notWholeText, overlapText, rows,
 } from './nightText'
 
@@ -15,7 +15,7 @@ const LINE: SleepLine = {
   mask: [span(1_290, 10_800, '23:21', '02:21'), span(12_690, 14_400, '02:31', '06:31')],
 }
 const NIGHT: SleepMachineNight = {
-  use_s: 25_200, per_hour: 2.1, whole: true, read_s: null, overlap: false, put_on: 2, machine_per_hour: 2.2, leak_median: 1.2, leak_95: 14.4, on_after_s: 690, off_before_s: 2_010, apart: [],
+  use_s: 25_200, per_hour: 2.1, whole: true, read_s: null, overlap: false, before_the_night: false, put_on: 2, machine_per_hour: 2.2, leak_median: 1.2, leak_95: 14.4, on_after_s: 690, off_before_s: 2_010, apart: [],
   kinds: [
     { kind: 'obstructive_apnea', counted: true, events: 1, per_hour: 0.1 }, { kind: 'central_apnea', counted: true, events: 0, per_hour: 0 },
     { kind: 'apnea', counted: true, events: 0, per_hour: 0 }, { kind: 'hypopnea', counted: true, events: 1, per_hour: 0.1 },
@@ -64,14 +64,22 @@ describe('the machine’s numbers of a night', () => {
 
   it('say when the mask was on, and what is not on the line', () => {
     expect(maskTimes(LINE.mask)).toBe('23:21 to 02:21, 02:31 to 06:31')
-    expect(apartText(NIGHT, LINE)).toBeNull()
+    expect(apartText({ ...NIGHT, events: [] }, LINE)).toBeNull()
+    expect(apartText(NIGHT, LINE)).toBe('1 event was too far away to be on the line.') // its recording is lost
+    expect(apartText({ ...NIGHT, events: [...NIGHT.events, NIGHT.events[2]] }, LINE)).toBe('2 events were too far away to be on the line.')
     const nap = { ...NIGHT, apart: [{ start: '2026-12-19T14:00:00+01:00', end: '2026-12-19T14:40:00+01:00' }] }
     expect(apartText(nap, LINE)).toBe(
       'The mask was also on from 14:00 to 14:40, too far away to be on the line. That counts in the machine’s numbers, with 1 event.')
     const inBed = { ...LINE, mask: [] } // no mask at night: the line is the time in bed alone
     expect(apartText(nap, inBed)).toMatch(/^The mask was on from 14:00 to 14:40, too far away/)
-    expect(rows(inBed, nap).map(({ key }) => key)).toEqual(['in_bed'])
+    expect(rows(inBed, { ...nap, events: nap.events.map((one) => ({ ...one, at_s: null })) }).map(({ key }) => key)).toEqual(['in_bed'])
+    expect(rows(inBed, nap).map(({ key }) => key)).toEqual(['in_bed', 'obstructive_apnea', 'hypopnea', 'arousal']) // the night's recordings are lost
     expect(noneOfText(nap, inBed)).toBeNull()
+  })
+
+  it('say when the card ends before the night', () => {
+    expect(beforeText(NIGHT)).toBeNull()
+    expect(beforeText({ ...NIGHT, before_the_night: true })).toContain('The next copy brings the rest.')
   })
 
   it('say when two recordings lie over each other', () => {

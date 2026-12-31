@@ -204,6 +204,45 @@ def test_an_event_of_a_recording_that_is_lost_is_drawn_where_it_was(api: ApiClie
     assert (found["machine"]["events"][0]["at_s"], found["line"]["length_s"]) == (3 * HOUR - 20, 3 * HOUR)
 
 
+def test_an_event_far_from_the_line_does_not_widen_it(api: ApiClient, owner: Athlete) -> None:
+    """The nap's recording is lost, its event file isn't."""
+    seal_nights(owner, night(1, at("2026-12-19T22:00:00"), at("2026-12-20T06:00:00")))
+    store(machine(owner, TODAY, at("2026-12-19T22:00:00"), [[0, 8 * HOUR]], whole=False,
+                  events={"apnea": [[-9 * HOUR, 15], [600, 15]]}))
+    found = view(api)
+    assert (found["line"]["length_s"], [one["at_s"] for one in found["machine"]["events"]]) == (
+        8 * HOUR, [None, 585])
+
+
+def test_the_nights_events_are_not_the_naps_when_the_night_is_lost(api: ApiClient, owner: Athlete) -> None:
+    seal_nights(owner, night(1, at("2026-12-19T22:00:00"), at("2026-12-20T06:00:00")))
+    store(machine(owner, TODAY, at("2026-12-19T13:00:00"), [[0, 40 * MIN]], whole=False, machine_use_min=460,
+                  events={"apnea": [[600, 15], [11 * HOUR, 15]]}))
+    found = view(api)
+    assert (found["line"]["mask"], [one["at_s"] for one in found["machine"]["events"]]) == (
+        [], [None, 2 * HOUR - 15])
+    MatNight.objects.all().delete()  # the line is the nap's: the night's event is too far from it
+    assert [one["at_s"] is None for one in view(api)["machine"]["events"]] == [False, True]
+
+
+def test_nothing_is_said_of_when_the_mask_came_off_with_recordings_missing(api: ApiClient, owner: Athlete
+                                                                           ) -> None:
+    seal_nights(owner, night(1, at("2026-12-19T22:00:00"), at("2026-12-20T06:00:00")))
+    store(machine(owner, TODAY, at("2026-12-19T22:05:00"), [[0, 3 * HOUR]], whole=False, machine_use_min=460))
+    of = view(api)["machine"]
+    assert (of["on_after_s"], of["off_before_s"]) == (None, None)
+
+
+def test_a_card_copied_between_the_nap_and_the_night(api: ApiClient, owner: Athlete) -> None:
+    """Its last night is the nap alone; it says so until the next copy, or until a later night is there."""
+    store(machine(owner, TODAY, at("2026-12-19T13:00:00"), [[0, 40 * MIN]]), ordinary(owner, 1))
+    assert view(api)["machine"]["before_the_night"] is True
+    assert view(api, TODAY - DAY)["machine"]["before_the_night"] is False
+    store(ordinary(owner, -1))
+    assert view(api)["machine"]["before_the_night"] is False  # he slept without the mask
+    assert view(api, TODAY + DAY)["machine"]["before_the_night"] is False
+
+
 def test_a_nap_with_the_mask_and_none_at_night(api: ApiClient, owner: Athlete) -> None:
     """The line is the time in bed; the nap is named, and nothing is said of how far the two are apart."""
     seal_nights(owner, night(1, at("2026-12-19T22:00:00"), at("2026-12-20T06:00:00")))

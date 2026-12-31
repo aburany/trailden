@@ -2587,14 +2587,14 @@ with what was usual of the machine's own nights (`engine.sleep.usual_numbers`: t
 - **The line** counts seconds that really passed, from a quarter of an hour at or before the first moment. Its hours come with it, read from the clock of the place he slept at, so
   the browser does no time arithmetic and a night of nine clock hours in October is drawn right.
 - It holds the mat's night (without one: the machine's longest use), every use with three hours or less to that or to the next one, and any use that falls in between. A use far from that is in `apart`: named, counted, not
-  drawn. So with a nap in the mask and none at night the line is the time in bed alone, `mask` is empty and nothing says how far the two are apart. An event belongs to the use nearest to it (a recording counts in whole
-  minutes, so one of its last seconds lies just after it); `at_s` is null only for an event of a use in `apart`. A line has a full hour on it, however short the nap.
+  drawn. So with a nap in the mask and none at night the line is the time in bed alone, `mask` is empty and nothing says how far the two are apart. An event between the line's ends is on it; any other belongs to the use nearest to it (a recording counts in whole
+  minutes, so one of its last seconds lies just after it). `at_s` is null for an event of a use in `apart`, and for one over three hours from the line (its recording is lost). A line has a full hour on it, however short the nap.
 - **An event** goes from its start to its end. In `apart` its `at_s` is null.
 - **Not whole:** `per_hour` is null, by kind too, and such a night isn't in what is usual of them. `machine_per_hour` is the machine's own number.
 - **Recordings missing** (not whole, and ours hold over ten minutes less than the machine's own time): `use_s` is the machine's own here, in the list, the chart and what is usual (`MachineNight.mask_s`); `read_s` says how
-  much of it was read, `put_on` is null.
+  much of it was read; `put_on`, `on_after_s` and `off_before_s` are null.
 - **`overlap`**: two recordings lie over each other by more than a minute, so the machine's clock was set in between. The hours count both, as the machine does; the page says that the times of one are off.
-- **A nap with the mask this afternoon** is the machine's night of tomorrow (its day goes from noon to noon): the page and the months have it from tomorrow on.
+- **A nap with the mask this afternoon** is the machine's night of tomorrow (its day goes from noon to noon): the page and the months have it from tomorrow on. When the card was copied before that night, the nap is all of it: `before_the_night`, said on its page.
 - **`on_after_s`, `off_before_s`**: how far the two are from each other. No word on which is right. **Nobody knows whether the machine's clock is right**: this is where he sees it.
 
 Five years of nights with 60 events each (dev box): the night 20 ms, `GET sleep` under 0.1 s. Tests: `test_api_night.py`.

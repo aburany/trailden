@@ -468,7 +468,13 @@ async function watch(context, base, where, { ahead = false } = {}) {
 }
 
 async function violations(page) {
-  const found = [...(await page.evaluate(() => globalThis.__cspViolations ?? []))]
+  const own = () => page.evaluate(() => globalThis.__cspViolations ?? [])
+  const found = [...(await own().catch(async (error) => {
+    // On a slow machine a step's last page may still be coming: that one is asked, once.
+    if (!String(error).includes('Execution context was destroyed')) throw error
+    await page.waitForLoadState('load')
+    return own()
+  }))]
   for (const worker of page.workers()) {
     try {
       found.push(...(await worker.evaluate(() => globalThis.__cspViolations ?? [])).map((v) => `worker: ${v}`))

@@ -3206,6 +3206,8 @@ export interface components {
             put_on: number | null;
             /** Overlap */
             overlap: boolean;
+            /** Before The Night */
+            before_the_night: boolean;
             /** Machine Per Hour */
             machine_per_hour: number | null;
             /** Leak Median */

@@ -239,14 +239,16 @@ class SleepMachineNight(SleepMachineShort):
     read_s: int | None  # recordings are missing: so much of ``use_s`` is in the others; null: none is missing
     put_on: int | None  # how many times the mask was put on; null: recordings are missing
     overlap: bool  # two recordings lie over each other: the times of one are off
+    # The card's last night, and all of it is from the afternoon before: the card was probably copied then.
+    before_the_night: bool
     machine_per_hour: float | None  # the machine's own number
     leak_median: float | None  # litres a minute
     leak_95: float | None
     kinds: list[SleepEventKind]  # every kind there is
     events: list[SleepEvent]  # by start
     apart: list[SleepApart]  # when the mask was on far from the night: counted, and not on the line
-    # Both have the night: the mask went on so long after the start of the time in bed, and came off so long
-    # before its end (below 0: before it, after it).
+    # Both have the night, and no recording is missing: the mask went on so long after the start of the time
+    # in bed, and came off so long before its end (below 0: before it, after it).
     on_after_s: int | None
     off_before_s: int | None
     usual: SleepMachineUsuals
@@ -341,6 +343,7 @@ def _machine(found: night_page.Machine) -> SleepMachineNight:
         use_s=row.mask_s, per_hour=_rounded(row.per_hour), whole=row.whole,
         read_s=None if row.mask_s == row.use_s else row.use_s,
         put_on=len(row.uses) if row.mask_s == row.use_s else None, overlap=found.overlap,
+        before_the_night=found.before_the_night,
         machine_per_hour=_rounded(row.machine_per_hour), leak_median=_rounded(row.leak_median),
         leak_95=_rounded(row.leak_95),
         kinds=[SleepEventKind(kind=kind, counted=night_page.is_counted(kind), events=count,

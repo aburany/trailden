@@ -15,7 +15,7 @@ import { useTitle } from '../layout/titles'
 import { Problem, RefreshProblem } from './Problem'
 import { Facts, Large, MatNumbers, SMALL, STRONG, Settings } from './SleepParts'
 import {
-  KIND_NAMES, agreeText, apartText, eventText, hourLabels, machineFacts, maskTimes, missingText, noneOfText, notWholeText, overlapText, rows, type Row,
+  KIND_NAMES, agreeText, apartText, beforeText, eventText, hourLabels, machineFacts, maskTimes, missingText, noneOfText, notWholeText, overlapText, rows, type Row,
 } from './nightText'
 import { besideText, comparedText, hours, usuallyText } from './sleepText'
 
@@ -49,6 +49,7 @@ function Line({ line, night }: { line: SleepLine; night: SleepMachineNight }) {
   const none = noneOfText(night, line)
   const apart = apartText(night, line)
   const overlap = overlapText(night)
+  const before = beforeText(night)
   return (
     <section className="mt-8 max-w-5xl" aria-label="The night on a time line" data-night-line={line.length_s}>
       <div className="space-y-3">
@@ -62,6 +63,7 @@ function Line({ line, night }: { line: SleepLine; night: SleepMachineNight }) {
       </div>
       {none !== null && <Text className="mt-2" data-none-of="">{none}</Text>}
       {apart !== null && <Text className="mt-2" data-apart="">{apart}</Text>}
+      {before !== null && <Text className="mt-2 max-w-3xl" data-before="">{before}</Text>}
       {overlap !== null && <Text className="mt-2 max-w-3xl" data-overlap="">{overlap}</Text>}
     </section>
   )

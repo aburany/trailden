@@ -10143,6 +10143,10 @@
             "title": "Overlap",
             "type": "boolean"
           },
+          "before_the_night": {
+            "title": "Before The Night",
+            "type": "boolean"
+          },
           "machine_per_hour": {
             "anyOf": [
               {
@@ -10230,6 +10234,7 @@
           "read_s",
           "put_on",
           "overlap",
+          "before_the_night",
           "machine_per_hour",
           "leak_median",
           "leak_95",

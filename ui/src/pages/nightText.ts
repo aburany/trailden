@@ -62,10 +62,15 @@ export function overlapText({ overlap }: SleepMachineNight): string | null {
   return overlap ? 'Two recordings of this night lie over each other, which can’t be: the machine’s clock was probably set in between. The hours count both, but the times of one of them are off.' : null
 }
 
-/** The uses that are not on the line: a nap in the afternoon before. */
+/** The card ends with a nap, before the night it counts to. */
+export function beforeText({ before_the_night }: SleepMachineNight): string | null {
+  return before_the_night ? 'This is the last there is on the card, and it is from the afternoon before: the card was probably copied before this night. The next copy brings the rest.' : null
+}
+
+/** What is not on the line: a nap in the afternoon before, with its events, or events alone when their recording is lost. */
 export function apartText({ apart, events }: SleepMachineNight, { mask }: Pick<SleepLine, 'mask'>): string | null {
-  if (apart.length === 0) return null
   const there_ = events.filter((one) => one.at_s === null).length
+  if (apart.length === 0) return there_ === 0 ? null : `${plural(there_, 'event')} ${there_ === 1 ? 'was' : 'were'} too far away to be on the line.`
   return `The mask was ${mask.length === 0 ? '' : 'also '}on from ${apart.map(fromToOf).join(' and from ')}, too far away to be on the line. That counts in the machine’s numbers${
     there_ === 0 ? '' : `, with ${plural(there_, 'event')}`}.`
 }
@@ -74,7 +79,7 @@ export type Bar = { left: number; width: number; key: string; title: string; pal
 export type Row = { key: string; name: string; says: string; usually: string | null; bars: Bar[] }
 
 /** The rows of the time line: the time in bed (paler until he fell asleep), the mask, and each kind of event there was. In
- * per cent of the line. Only the time in bed when the mask was on far from it. */
+ * per cent of the line. Only the time in bed when the mask was on, and every event, far from it. */
 export function rows(line: SleepLine, night: SleepMachineNight): Row[] {
   const share = (seconds: number) => (100 * seconds) / line.length_s
   const bar = (key: string, at_s: number, length_s: number, title: string, pale = false): Bar =>
@@ -96,12 +101,13 @@ export function rows(line: SleepLine, night: SleepMachineNight): Row[] {
       }),
     })
   }
-  if (line.mask.length === 0) return out
-  const off = line.mask.reduce((latest, one) => one.at_s + one.length_s > latest.at_s + latest.length_s ? one : latest)
-  out.push({
-    key: 'mask', name: 'Mask on', says: `${fromToOf({ start: line.mask[0].start, end: off.end })}${line.mask.length > 1 ? `, ${line.mask.length} times` : ''}`,
-    usually: null, bars: line.mask.map((one, i) => bar(`mask-${i}`, one.at_s, one.length_s, fromToOf(one))),
-  })
+  if (line.mask.length > 0) {
+    const off = line.mask.reduce((latest, one) => one.at_s + one.length_s > latest.at_s + latest.length_s ? one : latest)
+    out.push({
+      key: 'mask', name: 'Mask on', says: `${fromToOf({ start: line.mask[0].start, end: off.end })}${line.mask.length > 1 ? `, ${line.mask.length} times` : ''}`,
+      usually: null, bars: line.mask.map((one, i) => bar(`mask-${i}`, one.at_s, one.length_s, fromToOf(one))),
+    })
+  } else if (night.events.every((one) => one.at_s === null)) return out
   for (const { kind, events, per_hour, counted } of night.kinds) {
     if (events === 0) continue
     const usual = night.usual[kind]

@@ -11,12 +11,14 @@ one, and whatever else falls between the two ends. A use far from that, a nap in
 named and not drawn: the night would be too small to read. It counts in the machine's hours all the same.
 
 **An event runs from its start to its end.** The machine writes its end; ``resmed.event_start_s`` says when it
-began. It belongs to the use nearest to it: a recording counts in whole minutes, so an event of its last
-seconds lies just after it.
+began. One between the line's ends is on it. Any other belongs to the use nearest to it: a recording counts in
+whole minutes, so an event of its last seconds lies just after it. With a use that isn't on the line, or far
+from the line because its own recording is lost, it is counted and not drawn.
 
 **A night that isn't whole** has no events an hour of ours (``MachineNight.per_hour``), nor by kind. The
 machine's own number for it is given when the card has one. When whole recordings are missing, its hours are
-the machine's own (``MachineNight.mask_s``), and nobody knows how often the mask was put on.
+the machine's own (``MachineNight.mask_s``), and nobody knows how often the mask was put on, or when it came
+off for the last time.
 
 **Recordings that overlap** (``Machine.overlap``): the mask can't have been on twice at once, so the machine's
 clock was set in between. The hours count each recording, as the machine does; the times of one are off.
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from django.db.models import Max, Min
 
@@ -40,6 +42,7 @@ from trailden_web.training import days, nights, sleep
 from trailden_web.training.models import MachineNight, MatNight
 
 APART = timedelta(hours=3)
+EVENING = time(18)  # a card whose last use ended before it was probably copied before that night
 STEP = timedelta(minutes=15)  # the line begins and ends on one; every zone's full hours are on them
 
 
@@ -79,6 +82,7 @@ class Machine:
     events: list[Event]  # by start
     apart: list[tuple[datetime, datetime]]  # the uses that are not on the line
     overlap: bool
+    before_the_night: bool  # the card's last night, and all of it is from the afternoon before
     # Both have the night: how long after the start of the time in bed the mask went on, and how long before
     # its end it came off for the last time (below 0: before, after). Of the uses on the line.
     on_after_s: int | None
@@ -122,13 +126,13 @@ def read(athlete: Athlete, day: date) -> NightPage:
     mat = found.days[-1] if found.days and found.days[-1].day == day else None
     rows = nights.whole_between(athlete, since, day)
     row = rows[-1] if rows and rows[-1].day == day else None
+    until = MachineNight.objects.of(athlete).aggregate(last=Max("day"))["last"]
     line, machine = None, None
     if row is not None:
-        line, machine = _together(row, None if mat is None else mat.night, rows, home)
+        line, machine = _together(row, None if mat is None else mat.night, rows, home, until)
     return NightPage(
         day, found.today, mat, {} if mat is None or mat.night is None else found.usual_before(day), machine,
-        line, MatNight.objects.of(athlete).aggregate(first=Min("ended_on"))["first"],
-        MachineNight.objects.of(athlete).aggregate(last=Max("day"))["last"], found.unreadable)
+        line, MatNight.objects.of(athlete).aggregate(first=Min("ended_on"))["first"], until, found.unreadable)
 
 
 def main_stretch(uses: Sequence[tuple[datetime, datetime]], bed: tuple[datetime, datetime] | None
@@ -145,8 +149,8 @@ def main_stretch(uses: Sequence[tuple[datetime, datetime]], bed: tuple[datetime,
     return first, last
 
 
-def _together(row: MachineNight, night: engine.Sleep | None, rows: Sequence[MachineNight], home: tzinfo
-              ) -> tuple[Line, Machine]:
+def _together(row: MachineNight, night: engine.Sleep | None, rows: Sequence[MachineNight], home: tzinfo,
+              until: date | None) -> tuple[Line, Machine]:
     zone = home if night is None or night.start.tzinfo is None else night.start.tzinfo
     began = row.began_at.astimezone(UTC)
     uses = [(began + timedelta(seconds=start), began + timedelta(seconds=start + length))
@@ -160,8 +164,10 @@ def _together(row: MachineNight, night: engine.Sleep | None, rows: Sequence[Mach
     for kind in EventKind:
         for ended, length in row.events.get(kind.value, ()):
             start_s = event_start_s(ended, length)
-            happened.append((kind, began + timedelta(seconds=start_s), length,
-                             on_line[_nearest(row.uses, start_s, ended)]))
+            when, over = began + timedelta(seconds=start_s), began + timedelta(seconds=ended)
+            on = (first <= over and when <= last) or (
+                on_line[_nearest(row.uses, start_s, ended)] and max(first - over, when - last) <= APART)
+            happened.append((kind, when, length, on))
     ends = [*drawn, *((when, when + timedelta(seconds=length)) for _, when, length, on in happened if on)]
     first, last = min([first, *(one for one, _ in ends)]), max([last, *(other for _, other in ends)])
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
@@ -191,13 +197,14 @@ def _together(row: MachineNight, night: engine.Sleep | None, rows: Sequence[Mach
     events = [Event(kind, when.astimezone(zone), length, at(when) if on else None)
               for kind, when, length, on in happened]
     events.sort(key=lambda event: (event.start.timestamp(), event.kind))
-    both = night is not None and bool(drawn)
+    both = night is not None and bool(drawn) and row.mask_s == row.use_s
+    evening = datetime.combine(row.day - timedelta(days=1), EVENING, home)
     return line, Machine(
         row, engine.usual_numbers([(one.day, one) for one in rows], NUMBERS, row.day),
         {kind: (len(row.events.get(kind.value, ())), NUMBERS[kind.value](row)) for kind in EventKind},
         events, [(one.astimezone(zone), other.astimezone(zone))
                  for (one, other), on in zip(uses, on_line, strict=True) if not on],
-        _overlap(uses),
+        _overlap(uses), row.day == until and max(over for _, over in uses) < evening,
         at(min(one for one, _ in drawn)) - at(stays[0][0]) if both else None,
         at(max(other for _, other in stays)) - at(max(other for _, other in drawn)) if both else None)
 
