@@ -1717,7 +1717,8 @@ async function nightView(page, size, screens) {
   }
   await rare((found) => {
     const [first, ...more] = found.line.mask
-    const over = { ...first, at_s: first.at_s + first.length_s - 1_800 }
+    const at_s = first.at_s + first.length_s - 1_800
+    const over = { ...first, at_s, length_s: Math.min(first.length_s, found.line.length_s - at_s) }
     return { ...found, line: { ...found.line, mask: [first, over, ...more].slice(0, 2) },
       machine: { ...found.machine, whole: false, per_hour: null, put_on: null, read_s: 10_800, overlap: true, kinds: found.machine.kinds.map((one) => ({ ...one, per_hour: null })) } }
   }, ['[data-overlap]', '[data-not-whole]'], 'night-rare')
