@@ -2,8 +2,8 @@
 // round 2), one sport or all, on a map (map/HeatmapMap.tsx, MapLibre's chunk) where a place's colour says how many
 // workouts pass there (heatmap round 3), with a legend.
 // The address says the year (`all` for every year) and the sport (`/heatmap?year=2026&sport=run`) and nothing else:
-// never a place, never a view of the map. Without a year, the last workout's (the default stays one year: Ákos
-// decides whether "All years" becomes it). The map starts where most of the lines are, and says how many are far
+// never a place, never a view of the map. Without a year, that of the last workout with a line (the default stays one
+// year: Ákos decides whether "All years" becomes it). The map starts where most of the lines are, and says how many are far
 // from there (a trip: a zoom out away); when no place holds most of them, it starts with all of them and says so.
 // Only outdoor workouts' training lines are drawn: never a car drive or a lift cut out of a workout, never an indoor
 // workout. The page says when some lines are still being worked out (pending: it asks again by itself every half
@@ -11,7 +11,7 @@
 import { MapIcon } from '@heroicons/react/20/solid'
 import { Suspense } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { ALL_YEARS, heatmapHref, useHeatmap, viewOf, yearsOf, type Heatmap as HeatmapAnswer } from '../api/heatmap'
+import { ALL_YEARS, heatmapHref, startYear, useHeatmap, viewOf, yearsOf, type Heatmap as HeatmapAnswer } from '../api/heatmap'
 import { useMe } from '../api/me'
 import { EmptyState } from '../blocks/empty-state'
 import { HowItWorks } from '../blocks/fold'
@@ -67,7 +67,7 @@ export default function Heatmap() {
   const view = viewOf(params)
   const me = useMe()
   const last = me.data?.last_workout_day ?? null
-  const year = view.year ?? (last === null ? null : Number(last.slice(0, 4)))
+  const year = view.year ?? startYear(me.data?.last_line_day ?? null, last)
   const heatmap = useHeatmap(year)
   if (me.isError && me.data === undefined) return <><Heading>Heatmap</Heading><div className="mt-8"><Problem error={me.error} retry={() => void me.refetch()} /></div></>
   if (me.data?.first_workout_day === null) {

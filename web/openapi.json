@@ -3129,6 +3129,18 @@
             ],
             "title": "Last Workout Day"
           },
+          "last_line_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Line Day"
+          },
           "counts": {
             "$ref": "#/components/schemas/Counts"
           },
@@ -3154,6 +3166,7 @@
           "today",
           "first_workout_day",
           "last_workout_day",
+          "last_line_day",
           "counts",
           "release",
           "csrf_token"

@@ -3674,7 +3674,7 @@ async function heatmapPage(page, size, screens) {
   const of = (y, sport = null) => Object.entries(facts.years[y] ?? {})
     .filter(([, found]) => sport === null || found === sport).map(([id]) => Number(id))
   // The years each part of the step needs, from the facts (a span across New Year moves them apart): the page's
-  // default (the newest workout's), the car drive's, the run's (pending and missing), and one with lines for the
+  // default (that of the newest workout with a line), the car drive's, the run's (pending and missing), and one with lines for the
   // sport and the click (the default, else the car drive's).
   const year = String(facts.last_year)
   const yearOf = (id) => lineYears.find((y) => of(y).includes(id))
@@ -3713,6 +3713,9 @@ async function heatmapPage(page, size, screens) {
     await Promise.all(policyChecks.splice(0))
     if (!(workerChecks() > workersBefore)) throw new Error('the heatmap\'s map worker was not seen: its policy was not checked')
     await noPositionKept(page, 'the first view')
+    await heatmapNewYear(page, size, screens, year, first.lines)
+    await go(page, '/heatmap')
+    await heatmapDrawn(page, `${year}:all`, 'the heatmap after the made-up New Year')
     await northArrow(page, '[data-heatmap-page]', size, 'the heatmap')
     await noSidewaysScroll(page, 'the heatmap')
     notes.push(`${size}: the heatmap of ${year} drew ${first.drawn.size} of its ${first.lines} workouts in the first view `
@@ -3807,6 +3810,29 @@ async function heatmapPage(page, size, screens) {
     notes.push(`${size}: ${calls.length} calls for the heatmap, each asking for a year (or none: every year) and nothing else`)
   } finally {
     page.off('request', asked)
+  }
+}
+
+/** After New Year with only an indoor workout so far (1 Jan 2027: the page opened on an empty map): the page still opens
+ * on the last year with a line, and the new year is in the list. */
+async function heatmapNewYear(page, size, screens, year, lines) {
+  const next = Number(year) + 1
+  const isMe = (url) => url.pathname === '/api/v1/me'
+  const later = async (route) => {
+    const answer = await route.fetch()
+    const body = await answer.json()
+    return route.fulfill({ response: answer, json: { ...body, last_workout_day: `${next}-01-02` } })
+  }
+  await page.route(isMe, later)
+  try {
+    await go(page, '/heatmap')
+    const found = await heatmapDrawn(page, `${year}:all`, 'the heatmap after New Year, before the first outdoor workout')
+    if (found.lines !== lines) throw new Error(`after New Year the map was given ${found.lines} workouts, not ${lines}`)
+    const choices = await page.locator('select[name="year"] option').evaluateAll((all) => all.map((one) => one.value))
+    if (!choices.includes(String(next))) throw new Error('the new year is not in the list of years')
+    await shot(page, screens, size, 'heatmap-new-year')
+  } finally {
+    await page.unroute(isMe, later)
   }
 }
 

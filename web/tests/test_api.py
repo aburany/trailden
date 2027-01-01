@@ -518,7 +518,8 @@ def test_me_without_workouts(api: ApiClient, owner: Athlete,
     assert len(token) == 64
     assert body == {
         "email": OWNER, "home_zone": "Europe/Budapest", "today": "2026-04-01", "first_workout_day": None,
-        "last_workout_day": None, "counts": {"workouts": 0, "files_waiting": 0, "files_failed": 0},
+        "last_workout_day": None, "last_line_day": None,
+        "counts": {"workouts": 0, "files_waiting": 0, "files_failed": 0},
         "release": None,
     }
 

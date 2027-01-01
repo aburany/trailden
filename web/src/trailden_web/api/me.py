@@ -1,10 +1,11 @@
 """``GET me`` and ``PUT me/home-zone``: who is signed in, and the one setting so far.
 
 ``me`` is what a page asks first (design review, S4): the email, the home zone and the server's today in it,
-the first and the last workout's day (the empty state and the default range of every page), counts, the
-release, and the CSRF token (the cookie is HttpOnly, so a script can't read it there). Setting the home zone
-is the first unsafe call: it goes through ``days.set_home_zone``, which marks what a zone change moves. It
-waits a few seconds at most for the athlete's lock (a long recompute may hold it): ``409 busy``.
+the first and the last workout's day (the empty state and the default range of every page), the day of the
+last one with a line on the heatmap (the year that page opens on), counts, the release, and the CSRF token
+(the cookie is HttpOnly, so a script can't read it there). Setting the home zone is the first unsafe call: it
+goes through ``days.set_home_zone``, which marks what a zone change moves. It waits a few seconds at most for
+the athlete's lock (a long recompute may hold it): ``409 busy``.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from trailden_web.api.core import ApiError, athlete
 from trailden_web.api.schemas import Counts, HomeZone, HomeZoneIn, Me, responses
 from trailden_web.report import UNKNOWN
 from trailden_web.status import read_release
-from trailden_web.training import activities_read, days, locks, processing
+from trailden_web.training import activities_read, days, display_read, locks, processing
 from trailden_web.training.zones import ZoneRefused
 
 ZONE_REFUSED = "zone_refused"
@@ -36,7 +37,7 @@ def me(request: HttpRequest) -> Me:
     release = read_release(settings.TRAILDEN_RELEASE_FILE)
     return Me(
         email=who.email, home_zone=home.key, today=clock.today_in(home), first_workout_day=found.first_day,
-        last_workout_day=found.last_day,
+        last_workout_day=found.last_day, last_line_day=display_read.last_line_day(who),
         counts=Counts(workouts=found.workouts, files_waiting=found.files_waiting,
                       files_failed=found.files_failed),
         release=None if release == UNKNOWN else release,

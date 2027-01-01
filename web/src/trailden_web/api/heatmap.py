@@ -63,7 +63,7 @@ YEAR_MIN, YEAR_MAX = HEATMAP_YEAR_MIN, HEATMAP_YEAR_MAX  # as the calendar's (ap
 # 400 outdoor workouts like them is about 37 000; the busiest of ten made-up years holds 8 900 (web README,
 # "The heatmap").
 POINTS_MAX = 200_000
-WORLD = (-90.0, -180.0, 90.0, 180.0)
+WORLD = display_read.WORLD_BOX
 DECIMALS = 5  # of a degree, sent: about 1.1 m of latitude, well under the line's 25 m
 
 # The detailed lines (heatmap round 2: ``POST heatmap/detail``). The page asks from zoom 13 on, where its

@@ -559,10 +559,11 @@ def heatmap_facts(athlete: Athlete, start: date, span: int, car: int, virtual: i
                if planned.day in away]
     trip = list(Activity.objects.of(athlete).filter(start_time__in=on_trip).values_list("pk", flat=True))
     # The newest workout from a file (one entered by hand has no best efforts of its own to take away).
-    newest = next(w for w in activities_read.page(athlete, 0, 50).items if w.has_file)
+    newest = display_read.last_line_day(athlete)
+    assert newest is not None
     return {"virtual_line": virtual_row.indoor and virtual_row.overview is not None,
             "car_cut": "cut" in kinds, "car_route_segments": kinds.count("route"), "trip": trip,
-            "last_year": newest.day.year, "years": _heatmap_years(athlete)}
+            "last_year": newest.year, "years": _heatmap_years(athlete)}
 
 
 def heatmap_lastyear(athlete: Athlete) -> dict[str, object]:

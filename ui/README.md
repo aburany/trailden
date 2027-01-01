@@ -294,7 +294,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   from two pickers; **the address holds the year and the sport and nothing else** (`/heatmap?year=2026&sport=run`;
   no map hash, no view, no box: `api/heatmap.ts`, `viewOf`, tested), nothing goes into browser storage, and the
   page asks the server for a year only (`GET /api/v1/heatmap?year=`: the whole world, never a box; the sport is a
-  filter of the year's lines in the page). Without a year in the address, the last workout's (from `me`). **The
+  filter of the year's lines in the page). Without a year in the address, that of the last workout with a line (`last_line_day` of `me`: after New Year the last workout is often an indoor one). **The
   first view** (`map/heatmap.ts`, `firstView`, pure, tested; our choice) fits the lines whose middle is within
   300 km of the median of all the lines' middles, when those are most of them: where most workouts are, so a
   trip abroad doesn't shrink home to a dot; the page says how many are far from there ("zoom out to see them").
@@ -320,7 +320,7 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   wider: the height is what limits the lines. A workout's map takes 42 % of the window's height, 24rem at least, so the
   charts whose pointer it follows stay in sight.
   **Heatmap round 2:** the year picker's first choice is **"All years"** (`?year=all`; the server is asked for no
-  year; the default stays the last workout's year). Both maps have a **north arrow** under the zoom buttons
+  year; the default stays one year). Both maps have a **north arrow** under the zoom buttons
   (MapLibre's compass): it turns with the map (rotation is on, as before: right-drag, two fingers, Shift and the
   arrow keys), and a click on it turns the map back to north (a tilt stays). **Zoomed in, the detailed lines:** from
   zoom 13 on (`map/heatmap.ts`, `DETAIL_ZOOM`: the light line was made for zoom 12, where its 25 m are two pixels),
@@ -679,7 +679,7 @@ workouts, whether the virtual ride has a stored line and the car drive a cut str
 each part takes its year from them (the default's, the car drive's, the run's), so a span across New Year moves
 them apart without breaking the step. It fails when:
 
-- the first view (the last workout's year) isn't drawn, the map wasn't given all of the year's lines, or what
+- the first view (the year of the last workout with a line, also when a later year has only an indoor workout) isn't drawn, the map wasn't given all of the year's lines, or what
   the map says is in view isn't exactly the year's workouts away from the trip (the trip's counted as away on the
   page, the view said to be where most of them are); the indoor virtual ride is drawn, or the car drive has more or fewer segments drawn than its training
   ones (its cut one drawn); the map's worker was not seen under the app policy;

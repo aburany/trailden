@@ -73,6 +73,13 @@ export function yearsOf(first: string | null, last: string | null): number[] {
   return years
 }
 
+/** The year the page opens on when its address names none: that of the last workout with a line on the map (after New
+ * Year the last workout is often an indoor one, and the map was empty), else the last workout's. */
+export function startYear(lastLine: string | null, last: string | null): number | null {
+  const day = lastLine ?? last
+  return day === null ? null : Number(day.slice(0, 4))
+}
+
 /** The call for a year, or for every year: no year at all. */
 export function heatmapCall(year: HeatmapYear): string {
   return year === ALL_YEARS ? '/api/v1/heatmap' : `/api/v1/heatmap?${new URLSearchParams({ year: String(year) })}`

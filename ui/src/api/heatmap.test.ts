@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { BIG, POLL_STALLED_MS } from './freshness'
 import {
   ALL_YEARS, HEATMAP_ALL_POLL_MS, HEATMAP_POLL_MS, detailBody, detailIsFor, heatmapCall, heatmapHref, heatmapPollInterval, heatmapQuery,
-  viewOf, yearsOf,
+  startYear, viewOf, yearsOf,
   type Heatmap, type HeatmapDetail,
 } from './heatmap'
 
@@ -46,6 +46,13 @@ describe('the heatmap\'s address', () => {
     expect(yearsOf('2024-05-01', '2026-03-02')).toEqual([2026, 2025, 2024])
     expect(yearsOf('2026-01-01', '2026-12-31')).toEqual([2026])
     expect(yearsOf(null, null)).toEqual([])
+  })
+
+  it('opens on the year of the last line, not of the last workout', () => {
+    expect(startYear('2026-12-28', '2027-01-02')).toBe(2026)
+    expect(startYear('2027-01-05', '2027-01-06')).toBe(2027)
+    expect(startYear(null, '2027-01-02')).toBe(2027)
+    expect(startYear(null, null)).toBe(null)
   })
 })
 

@@ -59,6 +59,7 @@ class Me(Schema):
     today: date  # today in the home zone: the server says what today is, never the browser
     first_workout_day: date | None  # the local day of the first workout; None: no workouts yet
     last_workout_day: date | None
+    last_line_day: date | None  # of the last workout with a line on the heatmap, which opens on its year
     counts: Counts
     release: str | None  # "vN.N.N", or None when the release file can't be read
     csrf_token: str  # send it as X-CSRFToken on every call that is not GET (the cookie is HttpOnly)

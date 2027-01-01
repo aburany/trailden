@@ -287,3 +287,41 @@ def test_the_endpoint_is_in_the_contract_with_a_year_and_a_sport_only() -> None:
     assert sorted(parameters) == ["sport", "year"]  # no box: a position never goes into a URL
     assert parameters["year"]["required"] is False  # none: every year
     assert parameters["sport"]["required"] is False
+
+
+# --- the year the page opens on ----------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_me_says_the_day_of_the_last_workout_with_a_line(api: ApiClient, owner: Athlete,
+                                                         season: dict[str, int]) -> None:
+    assert body(api.get("me"))["last_line_day"] == "2026-03-05"
+
+
+@pytest.mark.django_db
+def test_an_indoor_workout_or_a_cut_line_of_a_new_year_is_not_it(api: ApiClient, owner: Athlete,
+                                                                 other_athlete: Athlete) -> None:
+    planted(owner, datetime(2026, 12, 28, 7, tzinfo=UTC), SEA)
+    # More of them than one batch: the search goes on until it finds a line.
+    for day in range(1, display_read.LAST_LINE_BATCH + 3):
+        planted(owner, datetime(2027, 1, day, 7, tzinfo=UTC), SEA, family="ride", indoor=True)
+        planted(owner, datetime(2027, 1, day, 9, tzinfo=UTC), SEA, kinds=(KIND_CUT,))
+    planted(other_athlete, datetime(2027, 1, 20, 7, tzinfo=UTC), SEA)
+    found = body(api.get("me"))
+    assert found["last_line_day"] == "2026-12-28"
+    assert found["last_workout_day"] > "2027-01-01"
+    planted(owner, datetime(2027, 1, 9, 7, tzinfo=UTC), SEA)
+    assert body(api.get("me"))["last_line_day"] == "2027-01-09"
+
+
+@pytest.mark.django_db
+def test_the_day_is_the_local_one(api: ApiClient, owner: Athlete) -> None:
+    planted(owner, datetime(2027, 1, 1, 0, 30, tzinfo=UTC), SEA, offset=-300)  # still New Year's Eve there
+    assert body(api.get("me"))["last_line_day"] == "2026-12-31"
+
+
+@pytest.mark.django_db
+def test_without_a_line_there_is_no_day(api: ApiClient, owner: Athlete) -> None:
+    planted(owner, datetime(2027, 1, 1, 7, tzinfo=UTC), SEA, indoor=True)
+    found = body(api.get("me"))
+    assert (found["last_line_day"], found["last_workout_day"]) == (None, "2027-01-01")

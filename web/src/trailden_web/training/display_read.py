@@ -334,6 +334,26 @@ def heatmap(athlete: Athlete | int, box: Sequence[float], *, sport: str | None =
     return Heatmap(tuple(lines), pending, outdated, missing)
 
 
+WORLD_BOX: Box = (-90.0, -180.0, 90.0, 180.0)
+LAST_LINE_BATCH = 5  # a line is read whole, and the newest row nearly always has a training segment
+
+
+def last_line_day(athlete: Athlete | int) -> date | None:
+    """The local day of the newest workout ``heatmap`` draws a line of (None: there is none): the page opens
+    on its year. Not the last workout's: after New Year that is often an indoor one, and the map was empty."""
+    athlete_id = _athlete_id(athlete)
+    rows = (_outdoor_lines(athlete_id, WORLD_BOX, None, None, None)
+            .order_by("-activity__start_time", "-activity_id")
+            .values_list("overview", "activity__start_time", "activity__utc_offset_min"))
+    at = 0
+    while found := list(rows[at:at + LAST_LINE_BATCH]):
+        for overview, start, offset in found:
+            if _segments(overview):
+                return local_day(start, offset, days.home_zone_of(athlete_id))
+        at += LAST_LINE_BATCH
+    return None
+
+
 def _starts_between(field: str, first: date | None, last: date | None) -> dict[str, datetime]:
     """The filter on a start instant (``field``) that keeps every workout whose local day may be from
     ``first`` to ``last`` (either may be None): their UTC days with ``MARGIN`` to spare; the local day decides

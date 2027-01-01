@@ -866,6 +866,8 @@ export interface components {
             first_workout_day: string | null;
             /** Last Workout Day */
             last_workout_day: string | null;
+            /** Last Line Day */
+            last_line_day: string | null;
             counts: components["schemas"]["Counts"];
             /** Release */
             release: string | null;
