@@ -32,6 +32,7 @@ import {
 import { SidebarLayout } from '../catalyst/sidebar-layout'
 import { FreshnessNotice } from './FreshnessNotice'
 import { PAGES } from './nav'
+import { TEST_SITE, TestSiteNotice } from './TestSite'
 import { titleOf } from './titles'
 import { land } from './trail'
 
@@ -55,6 +56,8 @@ const ICONS: Record<string, typeof HomeIcon> = {
 const FILL = 'has-[[data-fill-window]]:flex has-[[data-fill-window]]:flex-col '
   + 'sm:has-[[data-fill-window]]:min-h-[calc(100svh-7rem)] lg:has-[[data-fill-window]]:min-h-[calc(100svh-6rem)]'
 
+const NAME = TEST_SITE ? 'Trailden test site' : 'Trailden'
+
 function isCurrent(path: string, current: string): boolean {
   return path === '/' ? current === '/' : current === path || current.startsWith(`${path}/`)
 }
@@ -76,7 +79,7 @@ export function Frame() {
   const sidebar = (
     <Sidebar>
       <SidebarHeader>
-        <SidebarLabel className="px-2 text-base font-semibold text-zinc-950 dark:text-white">Trailden</SidebarLabel>
+        <SidebarLabel className="px-2 text-base font-semibold text-zinc-950 dark:text-white">{NAME}</SidebarLabel>
       </SidebarHeader>
       <SidebarBody>
         <SidebarSection>
@@ -106,13 +109,14 @@ export function Frame() {
     <Navbar>
       <NavbarSpacer />
       <NavbarSection>
-        <span className="text-sm font-semibold text-zinc-950 dark:text-white">Trailden</span>
+        <span className="text-sm font-semibold text-zinc-950 dark:text-white">{NAME}</span>
       </NavbarSection>
     </Navbar>
   )
   return (
     <SidebarLayout navbar={navbar} sidebar={sidebar}>
       <div className={FILL}>
+        <TestSiteNotice />
         <FreshnessNotice />
         <Suspense fallback={<p className="text-sm text-zinc-500">Loading…</p>}>
           <Outlet />

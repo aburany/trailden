@@ -25,7 +25,7 @@ from django.views.csrf import csrf_failure as django_csrf_failure
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from trailden_web import serving, statefiles
+from trailden_web import serving, statefiles, testsite
 from trailden_web.access import athlete_of
 from trailden_web.api.core import CSRF_FAILED, NOT_FOUND, error_response
 from trailden_web.headers import use_app_policy
@@ -100,10 +100,11 @@ def app_shell(request: HttpRequest, rest: str = "") -> HttpResponseBase:
         return HttpResponseNotAllowed(["GET"])
     shell = serving.read_shell()
     if shell is None:
-        response = render(request, "home.html", {"email": athlete_of(request).email})
+        response = render(request, "home.html", {"email": athlete_of(request).email,
+                                                 "test_site": testsite.is_test_site()})
         add_never_cache_headers(response)
         return response
-    response = HttpResponse(shell, content_type="text/html; charset=utf-8")
+    response = HttpResponse(testsite.marked(shell), content_type="text/html; charset=utf-8")
     response["Cache-Control"] = "no-cache"
     return use_app_policy(response)
 
@@ -127,6 +128,7 @@ def status(request: HttpRequest) -> HttpResponse:
         "report": build_report(current),
         "all_ok": not problems(current),
         "card": update_card(current),
+        "test_site": testsite.is_test_site(),
         "requested": asked if asked in REQUESTED else "",  # only one of the two words is ever shown
     })
 

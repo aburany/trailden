@@ -982,6 +982,10 @@ TRAILDEN_DEV_LOGIN_EMAIL=dev@example.invalid DJANGO_SETTINGS_MODULE=trailden_web
     .venv/bin/trailden-web runserver 127.0.0.1:8102
 ```
 
+With `TRAILDEN_TEST_SITE=1` besides, every page says that it is a test site with made-up data, and the status
+page offers no updates (`testsite.py`; only `settings_dev` reads it). Use it for a copy someone looks at next to
+the real one: on 1 Jan 2027 the two were mixed up.
+
 Then open http://127.0.0.1:8102/ . Without `DJANGO_SETTINGS_MODULE`, `trailden-web` uses the production
 settings, which need `TRAILDEN_SECRET_KEY` (this is how the NAS runs `migrate`).
 

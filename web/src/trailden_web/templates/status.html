@@ -19,6 +19,7 @@
   </style>
 </head>
 <body>
+  {% if test_site %}<p class="note"><strong>Test site: everything here is made up.</strong></p>{% endif %}
   <p><a href="{% url 'home' %}">Home</a></p>
   <h1>Trailden status</h1>
   <p>{% if all_ok %}Everything looks fine.{% else %}Something needs a look: see the lines marked "check".{% endif %}</p>
@@ -35,6 +36,9 @@
     </tbody>
   </table>
   <h2>Updates</h2>
+  {% if test_site %}
+  <p class="note">There is nothing to update here: this is the test site. Your own Trailden has its own status page, at its own address.</p>
+  {% else %}
   <table>
     <tbody>
       <tr><td>Running release</td><td>{{ card.running }}</td></tr>
@@ -51,6 +55,7 @@
   {% endif %}
   {% if card.update_to %}
   <form method="post" action="{% url 'update_run' %}">{% csrf_token %}<input type="hidden" name="tag" value="{{ card.update_to }}"><button type="submit">Update to {{ card.update_to }}</button></form>
+  {% endif %}
   {% endif %}
   <details>
     <summary>Report for pasting</summary>

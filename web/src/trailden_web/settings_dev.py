@@ -47,6 +47,10 @@ _REPO = BASE_DIR.parents[2]  # noqa: F405 (BASE_DIR comes from settings_common)
 TRAILDEN_DATA_DIR = Path(os.environ.get("TRAILDEN_DATA_DIR") or _REPO / "data" / "dev")
 TRAILDEN_MADE_UP_DATA_ALLOWED = True
 
+# TRAILDEN_TEST_SITE=1: this copy is a test site, and every page says so (testsite.py). Only read here: the
+# real copy can't be labelled by a variable.
+TRAILDEN_TEST_SITE = os.environ.get("TRAILDEN_TEST_SITE", "").strip() == "1"
+
 _dev_login = os.environ.get("TRAILDEN_DEV_LOGIN_EMAIL", "").strip()
 TRAILDEN_DEV_LOGIN_EMAIL = normalize_email(_dev_login) if _dev_login else None
 if _dev_login and TRAILDEN_DEV_LOGIN_EMAIL is None:

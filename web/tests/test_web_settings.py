@@ -19,8 +19,8 @@ import importlib, json, sys
 m = importlib.import_module(sys.argv[1])
 names = ["DEBUG", "ALLOWED_HOSTS", "CSRF_TRUSTED_ORIGINS", "CSRF_COOKIE_SECURE", "SESSION_COOKIE_SECURE",
          "SECURE_SSL_REDIRECT", "SECURE_PROXY_SSL_HEADER", "TRAILDEN_ACCESS_TEAM_DOMAIN",
-         "TRAILDEN_ACCESS_AUD", "TRAILDEN_ALLOWED_EMAILS", "TRAILDEN_DEV_LOGIN_EMAIL", "MIDDLEWARE",
-         "TRAILDEN_UPDATE_PRESS_GAP_SECONDS"]
+         "TRAILDEN_ACCESS_AUD", "TRAILDEN_ALLOWED_EMAILS", "TRAILDEN_DEV_LOGIN_EMAIL", "TRAILDEN_TEST_SITE",
+         "MIDDLEWARE", "TRAILDEN_UPDATE_PRESS_GAP_SECONDS"]
 out = {n: getattr(m, n, "<undefined>") for n in names}
 out["DATABASE"] = {k: v for k, v in m.DATABASES["default"].items() if k != "OPTIONS"}
 out["DATA_DIR"] = str(m.TRAILDEN_DATA_DIR)
