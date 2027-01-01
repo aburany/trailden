@@ -2167,9 +2167,17 @@ async function workoutYears(page, size, screens) {
     const listed = (await attributes(page, '[data-workout]', 'data-workout')).map(Number).sort((a, b) => a - b)
     if (listed.join() !== [...moved.moved].sort((a, b) => a - b).join()) throw new Error(`the year lists ${listed}`)
     await shot(page, screens, size, 'workouts-year')
-    const other = offered.find((value) => value !== '' && value !== String(moved.year))
-    await year.selectOption(other)
-    await seen(page, `[data-workouts-year="${other}"] [data-workout]`, 'the other year\'s workouts')
+    // Another year with a second page: in January the newest one has a few workouts only.
+    let other = null
+    for (const value of offered.filter((one) => one !== '' && one !== String(moved.year))) {
+      await year.selectOption(value)
+      await seen(page, `[data-workouts-year="${value}"] [data-workout]`, 'another year\'s workouts')
+      if ((await page.getByRole('link', { name: 'Next page' }).count()) > 0) {
+        other = value
+        break
+      }
+    }
+    if (other === null) throw new Error('no other year has a second page')
     const next = await page.getByRole('link', { name: 'Next page' }).getAttribute('href')
     if (next !== `/workouts?year=${other}&page=2`) throw new Error(`a year's "next" links to ${next}`)
     await year.selectOption('')
@@ -2702,8 +2710,8 @@ const USUAL_RGB = [245, 158, 11]
 // Where the form plot is inside the chart (src/chart/FitnessChart.tsx: TOP_PX, the upper plot, GAP_PX, the lower
 // plot; the plots' left and right margins), at each size (the chart is "wide" from 640 px).
 const FORM_PLOT = {
-  desktop: { left: 52, right: 16, top: 32 + 170 + 52, height: 140 },
-  phone: { left: 52, right: 16, top: 32 + 130 + 52, height: 110 },
+  desktop: { left: 52, right: 22, top: 32 + 170 + 52, height: 140 },
+  phone: { left: 52, right: 22, top: 32 + 130 + 52, height: 110 },
 }
 
 /** The form chart, once drawn for `scope`. */

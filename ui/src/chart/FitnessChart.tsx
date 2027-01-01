@@ -28,7 +28,9 @@ import { dayAt, isWeekly, modelSettledFrom, pairs, pointsOf, splitSettled, type 
 import { BASE, newChart, tooltip, type ChartOption } from './setup'
 
 const LEFT_PX = 52
-const RIGHT_PX = 16
+// Half of a year's bold label ("2027", at the axis's end around New Year) fits in it. With less, ECharts makes the lower
+// plot alone narrower to fit it: the two no longer stand under each other, and a tap on the last day did nothing.
+const RIGHT_PX = 22
 const TOP_PX = 32
 const GAP_PX = 52
 const SLIDER_PX = 56
