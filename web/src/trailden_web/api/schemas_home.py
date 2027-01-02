@@ -17,7 +17,7 @@ from trailden_web.api.schemas import (
     StreakDays,
     Workout,
 )
-from trailden_web.api.sleep import SleepLast, SleepNow
+from trailden_web.api.sleep import SleepLatest, SleepNow
 from trailden_web.api.weight import WeightChange
 
 
@@ -155,7 +155,7 @@ class HomeCard(Schema):
     key: HomeCardKey
     sport: HomeSportCard | None
     weight: HomeWeightCard | None
-    sleep: SleepLast | None  # the last night there is, as on the page Sleep
+    sleep: SleepLatest | None  # the last night there is, as on the page Sleep
 
 
 class HomeCardChoice(Schema):

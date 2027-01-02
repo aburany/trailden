@@ -398,11 +398,14 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   and its day, the change over four weeks and a year ("0.4 kg less, smoothed", since which day), and the chart (`chart/WeightChart.tsx`): a dot a
   day and the server's smoothed line, broken where the server says it begins again; the axis goes up to today, and shows 4 kg at least. No goal, no advice, no colour for more or less. A form to
   type one in (a comma works), to correct and to remove it. The words, the ranges and the cut are in `weightText.ts` (pure, tested).
-- **The sleep page** (session 2.8; `src/pages/Sleep.tsx`, `/sleep?range=90|year&month=2026-11`; 30 days and the newest month when the address says nothing): last night (hours asleep, from when to when, naps),
+- **The sleep page** (session 2.8; `src/pages/Sleep.tsx`, `/sleep?range=90|year&month=2026-11`; 30 days and the newest month when the address says nothing): last night (a line on what was unusual, hours asleep, from when to when, naps),
   its stages as one bar of HTML with each stage's name, length and usual range under it, and the other numbers, each with "as usual" or how much more, less, later or earlier than usual. Then the chart
   (`chart/SleepChart.tsx`): two plots with an axis each, never two axes on one, the hours asleep and under them the training load of the same day; over a year a bar is a week (the nights' average, the loads added up), because
   365 bars are no bars on a phone. Then the nights of a month, "Earlier" and "Later". No score, no goal, no word or colour for good or bad. The three stages' colours are checked to be told apart by a colour-blind eye
   (`chart/colours.ts`); names and lengths stand beside them. Every situation without last night has its sentence (`situationText`). The words are in `sleepText.ts` (pure, tested).
+  **The line on what was unusual** (`SleepRemark.tsx`, words in `remarkText`): under the heading of the night shown, here and on its card on Home, and nowhere else. The server decides everything in it (`remark`); the page only has the
+  words: "Unusual for you: slept 1 h 20 min less, heart rate 6 higher. Two hard days before it.", "Nothing unusual for you.", or how many nights there are to compare with. It names what was there, and never that one came from the other.
+  On Home's card, which night it is stands under the numbers when it is last night, else above the line: it would read as if it were about last night.
   **Last night isn't here yet:** the server says so (`now.look`); then Sleep, and Home too, sends `POST sleep/look` once (`useLook` in `api/sleep.ts`) and asks its own question again every 5 seconds until the fetch is over. When the
   call doesn't get through nothing is said, and it is sent again with the next answer (he comes back to the tab). The page never decides when to ask Withings: the server does.
   **With the ResMed machine's nights** there is a second chart (the same component: hours with the mask on, events an hour under them; a week's events are over all its hours), and a line of its own under each night in the
@@ -886,7 +889,10 @@ put back by the fixture (`night-away`, `night-back`). It fails when:
 - with no night for today, with Withings not connected or without the permission, or with nothing come for a day, the page doesn't say that;
 - the open page (Sleep, and Home) asks for last night more than once, says something or reloads when that call fails, doesn't ask again when he comes back, or doesn't show the night by itself once it is there;
 - a night that can't be opened isn't said, or all of them gone reads as "no nights" (the machine's nights still show); the first nights are compared with a usual that isn't there;
-- its card isn't suggested, or doesn't come when he says so.
+- its card isn't suggested, or doesn't come when he says so;
+- the line on what was unusual (`night-as`, `nights-few`; screenshots `sleep-line-*`, `home-line-*`) isn't the server's, differs between Sleep and Home or from the differences beside the numbers, or stands on a night's own view: for a
+  night 80 minutes shorter with 6 beats more after hard days, for one right in the middle, and for one with too few nights before it; or Home's card, while last night isn't here, doesn't say
+  which night it shows above the line.
 
 A night's own view, and the machine's part of the page (step `night`; screenshots `night*`, `sleep-list`, `sleep-machine*`). The days are the reader's (`night-facts`); the fixture marks a night as not whole
 (`night-whole`) and gives all nights of the mat or of the machine to another athlete and back (`mat-aside`, `machine-aside`, `nights-back`). It fails when:

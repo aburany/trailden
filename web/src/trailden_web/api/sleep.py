@@ -1,7 +1,7 @@
 """The page "Sleep": last night against what is usual for him, a year of nights with each day's training load,
 the nights of a month, and one night from the mat and the ResMed machine together (``training/sleep_page.py``,
 ``training/night_page.py``, ``training/sleep.py``; what a night, a nap and "usual" are:
-``trailden_engine/sleep.py``).
+``trailden_engine/sleep.py``; what is unusual: ``trailden_engine/unusual.py``).
 
 - ``GET sleep``: the page. It says in ``now`` whether last night is here, and whether the page should ask for
   it.
@@ -25,6 +25,7 @@ from ninja import Query, Router, Schema
 
 from trailden_engine import sleep as engine
 from trailden_engine.readers.resmed import EventKind
+from trailden_engine.unusual import AT_LEAST, Sign
 from trailden_web import clock
 from trailden_web.api.core import ApiError, athlete
 from trailden_web.api.schemas import responses
@@ -131,6 +132,29 @@ class SleepLast(Schema):
     usual: SleepUsuals
 
 
+class SleepFar(Schema):
+    """A number of the night that was unusual for him. ``by``: how far from the middle one of ``usual`` (below
+    0: less), as both are shown: whole minutes in seconds, whole beats or breaths a minute."""
+
+    sign: Sign
+    by: int
+
+
+class SleepRemark(Schema):
+    """What was unusual in a night, compared with the nights that make ``usual``."""
+
+    nights: int  # there are to compare with
+    nights_needed: int
+    far: list[SleepFar] | None  # null: too few nights; empty: nothing was unusual
+    # Of the two days before the day he woke up on, how many were among his hardest. 0 too when nothing was
+    # unusual, or while loads are still being worked out.
+    hard_days: int
+
+
+class SleepLatest(SleepLast):
+    remark: SleepRemark | None  # null: the night has no number to compare
+
+
 class SleepMonth(Schema):
     month: str  # "2026-12"
     days: int  # with a night, a nap or a night with the machine
@@ -148,7 +172,7 @@ class SleepMachine(Schema):
 class Sleep(Schema):
     today: date  # in his home zone
     now: SleepNow
-    last: SleepLast | None  # null: no night yet
+    last: SleepLatest | None  # null: no night yet
     first: date  # the day of the first entry of the two lists; one entry a day, up to today
     asleep_s: list[int | None]  # null: no night
     load: list[float | None]  # the training load of that day, every sport, as the page Fitness has it
@@ -272,7 +296,8 @@ def sleep_(request: HttpRequest) -> Sleep:
     found = sleep_page.read(athlete(request), now=clock.now())
     return Sleep(
         today=found.today, now=now_of(found.now),
-        last=None if found.latest is None else last_of(found.latest, found.usual), first=found.first,
+        last=None if found.latest is None else latest_of(found.latest, found.usual, found.remark),
+        first=found.first,
         asleep_s=found.asleep_s, load=found.load, unreadable=found.unreadable,
         months=[SleepMonth(month=f"{month:%Y-%m}", days=count) for month, count in found.months],
         machine=None if found.machine is None else SleepMachine(
@@ -325,6 +350,17 @@ def now_of(found: sleep_page.Now) -> SleepNow:
 
 def last_of(day: engine.SleepDay, usual: dict[str, engine.Usual]) -> SleepLast:
     return SleepLast(day=_day(day), usual=SleepUsuals(**_usuals(SleepUsuals, usual)))
+
+
+def latest_of(day: engine.SleepDay, usual: dict[str, engine.Usual], remark: sleep_page.Remark | None
+              ) -> SleepLatest:
+    return SleepLatest(**last_of(day, usual).model_dump(), remark=None if remark is None else _remark(remark))
+
+
+def _remark(found: sleep_page.Remark) -> SleepRemark:
+    far = found.unusual.far
+    return SleepRemark(nights=found.unusual.nights, nights_needed=AT_LEAST, hard_days=found.hard_days,
+                       far=None if far is None else [SleepFar(sign=one.sign, by=one.by) for one in far])
 
 
 def _usuals(into: type[Schema], usual: dict[str, engine.Usual]) -> dict[str, SleepUsual | None]:

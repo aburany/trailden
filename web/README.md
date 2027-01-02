@@ -645,7 +645,7 @@ each part, to the digit, to the calendar's weeks, `GET fitness`, `GET records`, 
   A sport's: the last 12 weeks (`calendar_read.week_totals` of the same workouts), this year so far and last year up to the
   same day (the page Records' rows and days), and its newest workout. It counts distance, or moving time when fewer
   than half of its workouts of the two years have a distance. The weight's: `weight.read`'s last weight, and how much
-  the smoothed one changed since 4 and 12 weeks before it. The sleep's: the last night there is, with what is usual, as on the page Sleep. "Not training" is in none of it.
+  the smoothed one changed since 4 and 12 weeks before it. The sleep's: the last night there is, with what is usual and the line on what was unusual, as on the page Sleep. "Not training" is in none of it.
 - **One suggestion at a time** (`home_cards.suggest`, a pure function; its test is a table). A week is Monday to Sunday.
   *Show* a sport: workouts in at least 3 of the last 6 weeks, this one included. *Hide* a sport: nothing this week and in the
   6 full weeks before, **and** something else in every one of those (an illness or a holiday hides nothing). *The
@@ -656,7 +656,7 @@ each part, to the digit, to the calendar's weeks, `GET fitness`, `GET records`, 
 
 Measured on five made-up years (1,699 workouts, 1,072 weights, the dev box, one process): 88 ms and 10.7 KB for the whole
 answer, 16.5 KB with four cards (before the cards: 66 ms, 10.4 KB); the cards' own part is about 20 ms. The threshold
-suggestions 222 ms. 35 queries with the login's at the most, whatever the history (a test pins it; 28 before the cards), and two
+suggestions 222 ms. 36 queries with the login's at the most, whatever the history (a test pins it; 28 before the cards; one is for the line on his last night), and two
 more when workouts are left out of the records.
 
 **The form chart** (step 7c, `api/fitness.py`; tests in `tests/training/test_api_fitness.py`, on planted
@@ -2473,6 +2473,17 @@ never while a failure or Withings says to wait. Nothing else polls.
 - **usual**: of the last 28 nights before it that have the number, none older than 90 days, at least 7: the middle half, from a quarter to three quarters. The page says "as usual" inside it, else how far from the middle one,
   as more, less, later or earlier. Nothing says good or bad.
 
+**The line on what was unusual** (`trailden_engine.unusual`, whose text has the rule and why; `sleep_page.remark_of`): about the night shown on top of the page and on Home's card, not in the list nor on a
+night's own view.
+
+- **Three signs:** time asleep, heart rate, breathing. Compared with the same nights as "usual", at least 20 that have the number. So the difference it names is the one that stands beside the number.
+- **Unusual:** beyond the edge that 5 in 100 of these nights pass on either side, and at least 30 minutes, 3 beats or 1 breath a minute from the middle one. Never a number the page shows inside its usual range.
+- On made-up nights, time asleep and heart rate each come up on 8 to 10 mornings in 100 (11 when the nights hang together strongly), breathing on about 7, and on 3 to 5 when it comes in whole numbers. Any of the three: on about 1 in 4, or
+  1 in 5 in whole numbers. So most mornings it says "Nothing unusual for you."
+- **Hard days:** of the two days before the day he woke up on, those whose load (the page Fitness' own, every sport, `fitness_read.loads`) is in the top quarter of his training days of the 90 days before, with at least 10 such days. Only
+  named when something was unusual; not while loads wait for the worker or an update. The line says what was there, not that one came from the other, and it is no medical reading.
+- It is worked out as the page is read. Nothing of it is stored, logged, in `status` or in a command.
+
 **The store.** `MatNight` (migration 0024), one row a time in bed as Withings lists it, naps and parts too: everything measured, both moments and the zone are sealed, each value as long as the next. In the clear: Withings'
 id of it, the date (UTC) it ended on, `missing_since`. Nights, days, naps and "usual" are worked out when it is read, so a rule can change without a new fetch. Another source (session 2.9) becomes `Stay`s like these.
 `WithingsLink` has seven more columns, all of which may be empty: `nights_until`, `nights_whole_at`, `nights_back_to`, `nights_refused_at`, `nights_account`, `nights_result`, `nights_failing_since`.
@@ -2484,14 +2495,14 @@ that were kept for a connection that is over or is another account's are deleted
 
 | Call | What |
 |---|---|
-| `GET sleep` | is last night here (`now`: `here`, `waiting`, `none`, `never`, `first`, `refused`, `not_connected`; `look`: the page should ask), the last night with what is usual, 365 days of hours asleep and training load, the months; `machine`: the same days' hours with the mask on and events an hour (null: no night with it). 12 queries |
+| `GET sleep` | is last night here (`now`: `here`, `waiting`, `none`, `never`, `first`, `refused`, `not_connected`; `look`: the page should ask), the last night with what is usual and what was unusual (`remark`: `far` null with fewer than `nights_needed` nights, empty when nothing was), 365 days of hours asleep and training load, the months; `machine`: the same days' hours with the mask on and events an hour (null: no night with it). 13 queries, one of them for `remark` |
 | `GET sleep/month?month=` | its nights and naps, and in short the machine's nights, newest first. 422 `month_refused`. 4 queries |
 | `GET sleep/night?day=` | one night, the mat's part and the machine's ("Nights with the ResMed machine", below). A day with neither is a 200 too. 422 `night_refused`. 6 queries |
 | `POST sleep/look` | asks for last night, if it is time; answers `now` |
 
-Five years of nights (1,840 times in bed, dev box): `GET sleep` 47 ms, a month 8 ms; Home as before within 10 ms. **A night is a measured value**: never in a log, a report or an error, and nothing of it goes to an AI model.
+Five years of nights (1,840 times in bed, dev box): `GET sleep` 47 ms, a month 8 ms; Home as before within 10 ms. The line on what was unusual is one query more on each, about 3 ms. **A night is a measured value**: never in a log, a report or an error, and nothing of it goes to an AI model.
 
-**Tests:** `engine/tests/test_sleep.py`, `connectors/tests/test_withings_sleep.py`, and in `tests/training/` `test_withings_nights.py` (both readings of the 7 days, pages, corrections, deletions, refusals, a fetch cut off, the
+**Tests:** `engine/tests/test_sleep.py` and `test_unusual.py`, `connectors/tests/test_withings_sleep.py`, and in `tests/training/` `test_withings_nights.py` (both readings of the 7 days, pages, corrections, deletions, refusals, a fetch cut off, the
 clock changes, what v0.7.2 leaves) and `test_api_sleep.py` (every situation, queries, planted values in logs, errors and a dump, the migration both ways). The made-up Withings has a mat too (`fake_withings.py`, `Bed`).
 
 ### Progress: "am I getting better?" (batch 6)

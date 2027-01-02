@@ -95,6 +95,10 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
   ``night-whole EMAIL DAY``: the machine's night of this day is not whole; the same call again: it is. ``mat-aside
   EMAIL``, ``machine-aside EMAIL``: all nights of the one given to another athlete; ``nights-back EMAIL``: back.
   ``night-away EMAIL``: the last night taken out (printed as it is stored), ``night-back EMAIL ROWS``: and put back.
+  ``night-as EMAIL odd|ordinary``: the last night with other numbers, either 80 minutes shorter than usual with a heart
+  rate 6 higher, after two days with the highest loads of all, or right in the middle (prints the rows and the loads as
+  they were; ``night-as-before EMAIL PRINTED`` puts both back). ``nights-few EMAIL COUNT``: all but the last night and
+  this many before it given to another athlete (``nights-back``).
 - ``home-cards EMAIL KEYS``: exactly these cards on Home, in this order (comma-separated; "-": none), and no word of his
   about any of them.
 - ``home-idle EMAIL SPORT``: the stored numbers of this sport's workouts of the last eight weeks say "other", as if he
@@ -115,13 +119,16 @@ import gzip
 import json
 import sys
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
 
 from django.core.management import call_command
 from django.db import connection, transaction
 from django.db.models import Count
 from django.utils import timezone
 
+from trailden_connectors.withings import Night
 from trailden_engine.testing.synth import Leg, Scenario, pool_lengths, to_fit, to_gpx, to_tcx
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
 from trailden_web.training import (
@@ -138,6 +145,7 @@ from trailden_web.training import (
     progress,
     records,
     records_read,
+    sealing,
     sleep,
     sleep_page,
     store,
@@ -802,7 +810,14 @@ def sleep_facts(athlete: Athlete) -> dict[str, object]:
             "bars": {str(days): sum(one is not None for one in found.asleep_s[-days:]) for days in (30, 90)},
             "loads": sum(one is not None for one in found.load[-30:]),
             "months": [f"{month:%Y-%m}" for month, _ in found.months], "listed": len(newest),
-            "naps": sum(len(one.sleep.naps) for one in newest), "nights": MatNight.objects.of(athlete).count()}
+            "naps": sum(len(one.sleep.naps) for one in newest), "nights": MatNight.objects.of(athlete).count(),
+            "remark": _remark_facts(found.remark)}
+
+
+def _remark_facts(found: sleep_page.Remark | None) -> dict[str, object] | None:
+    return None if found is None else {
+        "nights": found.unusual.nights, "hard_days": found.hard_days,
+        "far": None if found.unusual.far is None else [one.sign.value for one in found.unusual.far]}
 
 
 def night_facts(athlete: Athlete) -> dict[str, object]:
@@ -856,6 +871,49 @@ def night_away(athlete: Athlete) -> list[list[object]]:
 def night_back(athlete: Athlete, rows: list[list[str]]) -> None:
     for number, ended_on, sealed in rows:
         MatNight.objects.create(athlete=athlete, source_id=number, ended_on=ended_on, sealed=bytes.fromhex(sealed))
+
+
+def night_as(athlete: Athlete, how: str) -> dict[str, object]:
+    """See the module's text. The last night becomes one time in bed, as long as it was."""
+    found = sleep_page.read(athlete, now=timezone.now())
+    assert found.latest is not None
+    assert found.latest.night is not None
+    night, usual, day = found.latest.night, found.usual, found.latest.day
+    rows = night_away(athlete)
+    odd = how == "odd"
+    asleep = round(usual["asleep_s"].middle) - (4800 if odd else 0)
+    measured = replace(
+        night.measured, asleep_s=asleep, in_bed_s=asleep + 1500, awake_s=1500, deep_s=asleep // 5, rem_s=asleep // 5,
+        light_s=asleep - 2 * (asleep // 5), heart_rate=round(usual["heart_rate"].middle + (6 if odd else 0), 1),
+        breathing=round(usual["breathing"].middle, 1))
+    with_ = sealing.sealer()
+    assert with_ is not None
+    number = int(str(rows[0][0]))
+    MatNight.objects.create(
+        athlete=athlete, source_id=number, ended_on=night.end.astimezone(UTC).date(),
+        sealed=sealing.seal_night(with_, athlete.pk, Night(
+            number, (night.end - timedelta(seconds=asleep + 1500)).astimezone(UTC), night.end.astimezone(UTC),
+            "Europe/Budapest", 0, measured)))
+    loads = MetricSnapshot.objects.of(athlete).filter(scope="all", key="load")
+    before = list(loads.filter(date__in=[day - timedelta(days=n) for n in (1, 2)]).values_list("pk", "value"))
+    if odd:
+        most = max(loads.values_list("value", flat=True))
+        for n, (pk, _) in enumerate(before, 1):
+            loads.filter(pk=pk).update(value=most + n)
+    return {"rows": rows, "loads": before, "number": number}
+
+
+def night_as_before(athlete: Athlete, printed: dict[str, Any]) -> None:
+    MatNight.objects.of(athlete).filter(source_id=printed["number"]).delete()
+    night_back(athlete, printed["rows"])
+    for pk, value in printed["loads"]:
+        MetricSnapshot.objects.of(athlete).filter(pk=pk).update(value=value)
+
+
+def nights_few(athlete: Athlete, count: int) -> None:
+    other, _ = Athlete.objects.get_or_create(email="aside@example.invalid")
+    nights = sleep.read(athlete).with_a_night
+    MatNight.objects.of(athlete).filter(ended_on__lt=nights[-1 - count].day - timedelta(days=1)).update(athlete=other)
 
 
 def night_spoil(athlete: Athlete) -> None:
@@ -978,6 +1036,12 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(night_away(athlete)))
     elif mode == "night-back":
         night_back(athlete, json.loads(rest[0]))
+    elif mode == "night-as":
+        print(json.dumps(night_as(athlete, rest[0])))
+    elif mode == "night-as-before":
+        night_as_before(athlete, json.loads(rest[0]))
+    elif mode == "nights-few":
+        nights_few(athlete, int(rest[0]))
     elif mode == "night-spoil":
         night_spoil(athlete)
     elif mode == "home-cards":

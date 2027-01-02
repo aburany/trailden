@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { SleepLast, SleepNight, SleepNow, SleepUsuals } from '../api/sleep'
+import type { SleepLast, SleepNight, SleepNow, SleepRemark, SleepUsuals } from '../api/sleep'
 import { sleepCardText, sleepStats, suggestionText } from './homeCardsText'
 import {
-  barText, besideText, comparedText, hours, mainFacts, minutesOf, monthOf, monthText, monthsByYear, moreFacts, nightLine, noUsualText, rangeKey, shown,
+  barText, besideText, comparedText, hours, mainFacts, minutesOf, monthOf, monthText, monthsByYear, moreFacts, nightLine, noUsualText, rangeKey, remarkText, shown,
   situationText, stages, usuallyText,
 } from './sleepText'
 
@@ -71,8 +71,27 @@ describe('the words of the page "Sleep"', () => {
     expect([noUsualText(NO_USUAL) === null, noUsualText(LAST.usual)]).toEqual([false, null])
   })
 
+  it('names what was unusual, and the hard days before it', () => {
+    const said = (far: SleepRemark['far'], hard_days = 0, nights = 28) => remarkText({ nights, nights_needed: 20, far, hard_days }).replaceAll('\u00a0', ' ')
+    expect(said([{ sign: 'asleep_s', by: -4800 }, { sign: 'heart_rate', by: 6 }], 2)).toBe('Unusual for you: slept 1 h 20 min less, heart rate 6 higher. Two hard days before it.')
+    expect(said([{ sign: 'asleep_s', by: 5400 }], 1)).toBe('Unusual for you: slept 1 h 30 min more. A hard day before it.')
+    expect(said([{ sign: 'heart_rate', by: -4 }, { sign: 'breathing', by: -1 }])).toBe('Unusual for you: heart rate 4 lower, breathing 1 a minute slower.')
+    expect(said([{ sign: 'breathing', by: 2 }])).toBe('Unusual for you: breathing 2 a minute faster.')
+    expect(said([])).toBe('Nothing unusual for you.')
+    expect(said(null, 0, 12)).toBe('There are 12 nights to compare this one with. From 20 on, this line says what was unusual for you.')
+    expect([0, 1].map((nights) => said(null, 0, nights).split('.')[0])).toEqual(['There are no nights to compare this one with', 'There is 1 night to compare this one with'])
+  })
+
+  it('names the difference that stands beside the number', () => {
+    // The server's rule gives `by` as both are shown; the page compares the same two numbers.
+    const usual = of(24_000, 25_210, 26_000)
+    expect(comparedText('length', 20_390, usual)).toBe('1 h 20 min less than usual')
+    expect(remarkText({ nights: 28, nights_needed: 20, hard_days: 0, far: [{ sign: 'asleep_s', by: -4800 }] })).toContain('1\u00a0h\u00a020\u00a0min less')
+  })
+
   it('never calls a number good or bad', () => {
-    const all = JSON.stringify([mainFacts(LAST, NIGHT), stages(LAST, NIGHT), sleepStats(LAST), situationText({ ...NOW, situation: 'waiting' }, true)])
+    const remarks = [-1, 1].map((way) => remarkText({ nights: 28, nights_needed: 20, hard_days: 2, far: (['asleep_s', 'heart_rate', 'breathing'] as const).map((sign) => ({ sign, by: way * 1800 })) }))
+    const all = JSON.stringify([remarks, mainFacts(LAST, NIGHT), stages(LAST, NIGHT), sleepStats(LAST), situationText({ ...NOW, situation: 'waiting' }, true)])
     expect(all).not.toMatch(/\b(good|bad|better|worse|poor|healthy|score|too (little|much))\b/i)
   })
 })

@@ -106,7 +106,9 @@ def test_the_mat_and_the_machine_on_one_line(api: ApiClient, owner: Athlete) -> 
         ("obstructive_apnea", True, 0, 0.0), ("central_apnea", True, 0, 0.0), ("apnea", True, 0, 0.0),
         ("hypopnea", True, 2, 0.3), ("arousal", False, 1, 0.1)]
     assert (of["on_after_s"], of["off_before_s"]) == (11 * MIN + 30, 33 * MIN + 30)
-    assert found["mat"] == body(api.get("sleep"))["last"]  # the mat's part is the page's
+    last = body(api.get("sleep"))["last"]
+    assert last.pop("remark")["nights"] == 0
+    assert found["mat"] == last  # the mat's part is the page's, without its line on what was unusual
     assert (found["mat_since"], found["machine_until"]) == ("2026-12-20", "2026-12-20")
     assert found["unreadable"] == 0
 

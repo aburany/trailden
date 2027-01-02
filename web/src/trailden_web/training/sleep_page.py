@@ -1,9 +1,13 @@
 """What the page "Sleep" and its card on Home show (``sleep`` reads the nights; ``trailden_engine.sleep``
-decides what a night is and what is usual).
+decides what a night is and what is usual, ``trailden_engine.unusual`` what is unusual).
 
 **The day's load beside a night** is the page Fitness' own (``fitness_read.chart``, every sport): the points
 of the day he woke up on, so the training that came after the night. Never good or bad, and no word of what
 one does to the other.
+
+**The line about the night shown** (``Remark``): what was unusual in it, and how many hard days there were
+before it, by the same load of each day. No word of the training while its numbers wait for the worker or for
+an update. Nothing of it is stored, logged or in any report: it is worked out when the page is read.
 
 **The machine's nights** (``nights``) stand beside the mat's in the months and have two lists of their own.
 "Last night" is the mat's alone: he copies the card every month or two. A night's own view: ``night_page``.
@@ -23,6 +27,7 @@ from enum import StrEnum
 
 from trailden_engine.fitness import SCOPE_ALL
 from trailden_engine.sleep import USUAL_WITHIN_DAYS, SleepDay, Usual
+from trailden_engine.unusual import TRAINING_WITHIN_DAYS, Unusual, hard_days, unusual
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, fitness_read, nights, sleep, withings_state, withings_sync
 from trailden_web.training.models import WithingsLink
@@ -78,6 +83,24 @@ def now_of(link: WithingsLink | None, nights: Sequence[SleepDay], *, home: tzinf
                look=withings_state.may_look(link, now), failing=failing)
 
 
+@dataclass(frozen=True, repr=False)
+class Remark:
+    unusual: Unusual
+    hard_days: int  # before the night; 0 too when nothing was unusual, or while the loads aren't all there
+
+
+def remark_of(athlete: Athlete | int, found: sleep.Nights, latest: SleepDay, *, loads_known: bool
+              ) -> Remark | None:
+    """One query, whatever the answer. None: the night has nothing to compare."""
+    assert latest.night is not None
+    loads = fitness_read.loads(athlete, latest.day - timedelta(days=TRAINING_WITHIN_DAYS),
+                               latest.day - timedelta(days=1))
+    said = unusual(found.with_a_night, latest.night)
+    if said is None:
+        return None
+    return Remark(said, hard_days(loads, latest.day) if said.far and loads_known else 0)
+
+
 @dataclass(frozen=True)
 class Machine:
     """His nights with the ResMed machine, on the days of the page's lists."""
@@ -93,6 +116,7 @@ class Page:
     now: Now
     latest: SleepDay | None  # the last day with a night
     usual: dict[str, Usual]  # before that night: ``trailden_engine.sleep.NUMBERS``
+    remark: Remark | None  # about that night
     first: date  # the first day of the two lists
     asleep_s: list[int | None]  # each of the last ``CHART_DAYS`` days; None: no night
     load: list[float | None]  # None: before his first workout, or not worked out yet
@@ -104,7 +128,7 @@ class Page:
 
 def read(athlete: Athlete, *, now: datetime) -> Page:
     """The home zone, the connection, every night of the mat and of the machine, and the queries of
-    ``fitness_read.chart``."""
+    ``fitness_read.chart``; and, with a night, the one of ``remark_of``."""
     home = days.home_zone_of(athlete)
     link = WithingsLink.objects.of(athlete).first()
     found = sleep.read(athlete, home=home)
@@ -121,12 +145,17 @@ def read(athlete: Athlete, *, now: datetime) -> Page:
     for day in sorted({one.day for one in found.days} | set(machine), reverse=True):
         months[day.replace(day=1)] = months.get(day.replace(day=1), 0) + 1
     on_axis = [machine.get(day) for day in axis]
+    remark = None if latest is None else remark_of(athlete, found, latest, loads_known=_known(chart))
     return Page(today, now_of(link, found.days, home=home, now=now), latest,
-                {} if latest is None else found.usual_before(latest.day), first,
+                {} if latest is None else found.usual_before(latest.day), remark, first,
                 [asleep.get(day) for day in axis], [loads.get(day) for day in axis], list(months.items()),
                 found.unreadable, Machine(
                     max(machine), [None if one is None else one.mask_s for one in on_axis],
                     [None if one is None else one.per_hour for one in on_axis]) if machine else None)
+
+
+def _known(chart: fitness_read.FitnessChart) -> bool:
+    return not chart.pending and not chart.outdated
 
 
 @dataclass(frozen=True)
@@ -166,10 +195,11 @@ def look(athlete: Athlete, *, now: datetime) -> Now:
 
 @dataclass(frozen=True)
 class Card:
-    """Last night, or the last one there is, and what was usual before it."""
+    """Last night, or the last one there is, what was usual before it, and the line about it."""
 
     night: SleepDay
     usual: dict[str, Usual]
+    remark: Remark | None
 
 
 @dataclass(frozen=True)
@@ -180,11 +210,15 @@ class ForHome:
     unreadable: int
 
 
-def for_home(athlete_id: int, link: WithingsLink | None, *, home: tzinfo, now: datetime) -> ForHome:
-    """One query."""
+def for_home(athlete_id: int, link: WithingsLink | None, *, home: tzinfo, now: datetime,
+             chart: fitness_read.FitnessChart) -> ForHome:
+    """``chart``: any chart of his fitness, for whether its numbers are up to date. One query, and with a
+    night the one of ``remark_of``."""
     since = now.astimezone(home).date() - timedelta(days=CARD_DAYS)
     found = sleep.read(athlete_id, home=home, first=since - timedelta(days=USUAL_WITHIN_DAYS))
     latest = next((one for one in reversed(found.days) if one.night is not None and one.day >= since), None)
     return ForHome(now_of(link, found.days, home=home, now=now),
-                   None if latest is None else Card(latest, found.usual_before(latest.day)),
+                   None if latest is None else Card(
+                       latest, found.usual_before(latest.day),
+                       remark_of(athlete_id, found, latest, loads_known=_known(chart))),
                    [one.day for one in found.days if one.night is not None], found.unreadable)

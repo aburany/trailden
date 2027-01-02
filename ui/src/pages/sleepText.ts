@@ -1,6 +1,6 @@
 // The words and numbers of the page "Sleep" and of its card on Home, and what the chart draws: pure, so a test reads them.
 // More and less, later and earlier; never good or bad, no score and no medical word.
-import type { Sleep, SleepBeside, SleepLast, SleepMonthDays, SleepNight, SleepNow, SleepUsual, SleepUsuals } from '../api/sleep'
+import type { Sleep, SleepBeside, SleepLast, SleepMonthDays, SleepNight, SleepNow, SleepRemark, SleepUsual, SleepUsuals } from '../api/sleep'
 import { SLEEP_COLOURS } from '../chart/colours'
 import { NONE, addDays, daysFromTo, dayToUtcMs, formatDay, wallClock, type Day } from '../format/units'
 import { plural } from './homeText'
@@ -128,6 +128,24 @@ export function nightName(day: Day, today: Day): string {
 /** Why there is nothing to compare with yet. */
 export function noUsualText(usual: SleepUsuals): string | null {
   return usual.asleep_s !== null ? null : 'What is usual for you shows here once there are 7 nights before one.'
+}
+
+// ---- the line about the night shown: what was unusual in it
+
+function farText({ sign, by }: NonNullable<SleepRemark['far']>[number]): string {
+  const size = Math.abs(by)
+  if (sign === 'asleep_s') return `slept ${hours(size).replaceAll(' ', '\u00a0')} ${by > 0 ? 'more' : 'less'}`
+  return sign === 'heart_rate' ? `heart rate ${size} ${by > 0 ? 'higher' : 'lower'}` : `breathing ${size} a minute ${by > 0 ? 'faster' : 'slower'}`
+}
+
+/** "Unusual for you: slept 1 h 20 min less, heart rate 6 higher. Two hard days before it." The differences are those
+ * `comparedText` names. What was there, never that one caused the other. */
+export function remarkText({ nights, nights_needed: needed, far, hard_days: hard }: SleepRemark): string {
+  if (far === null) {
+    return `There ${nights === 0 ? 'are no nights' : nights === 1 ? 'is 1 night' : `are ${nights} nights`} to compare this one with. From ${needed} on, this line says what was unusual for you.`
+  }
+  if (far.length === 0) return 'Nothing unusual for you.'
+  return `Unusual for you: ${far.map(farText).join(', ')}.${hard === 0 ? '' : hard === 1 ? ' A hard day before it.' : ' Two hard days before it.'}`
 }
 
 /** What the page says about last night when it isn't here; null: it is. `any`: the page shows a night all the same. */

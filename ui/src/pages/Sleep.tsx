@@ -1,12 +1,12 @@
 // The page "Sleep": last night (how long, from when to when, its stages as one bar, wake-ups, heart rate, breathing) next to
-// what is usual for him, a chart of the nights with each day's training load under them (the address says how far back),
+// what is usual for him, with a line on what was unusual, a chart of the nights with each day's training load under them (the address says how far back),
 // one of the nights with the ResMed machine when there are any, and the nights of a month, each a link to its own view
 // (`?night=`, SleepNight.tsx). Last night not here yet in his morning: the page asks for it, once as it opens. More and
 // less, later and earlier, never good or bad: no score, no goal, no advice and no colour that judges.
 import { MoonIcon } from '@heroicons/react/20/solid'
 import { Suspense, useMemo } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { useLook, useSleep, useSleepMonth, type Sleep as SleepData, type SleepLast, type SleepNight } from '../api/sleep'
+import { useLook, useSleep, useSleepMonth, type Sleep as SleepData, type SleepLatest, type SleepNight } from '../api/sleep'
 import { ButtonGroup } from '../blocks/button-group'
 import { EmptyState } from '../blocks/empty-state'
 import { HowItWorks } from '../blocks/fold'
@@ -21,6 +21,7 @@ import { lazyPage } from '../lazyPage'
 import { Problem, RefreshProblem } from './Problem'
 import { NightAsked, SleepNightPage } from './SleepNight'
 import { AMBER, MatNumbers, PLAIN, SMALL, STRONG, Settings } from './SleepParts'
+import { Remark } from './SleepRemark'
 import { eventsText, machineLine, machineMonthText, machinePlots, machineShown } from './nightText'
 import {
   RANGES, besideText, fromTo, hours, monthOf, monthText, monthsByYear, nightLine, nightName, rangeKey, shown, situationText, sleepPlots, type Plots,
@@ -60,12 +61,13 @@ function Notices({ page }: { page: SleepData }) {
   )
 }
 
-function LastNight({ page, last, night }: { page: SleepData; last: SleepLast; night: SleepNight }) {
+function LastNight({ page, last, night }: { page: SleepData; last: SleepLatest; night: SleepNight }) {
   const { day } = last
   const place = daysFromTo(page.first, day.day) - 1
   return (
     <section className="mt-8" aria-labelledby="last-night" data-last-night={day.day}>
       <Subheading id="last-night">{nightName(day.day, page.today)}</Subheading>
+      <Remark remark={last.remark} className="mt-2" />
       <MatNumbers last={last} night={night} from={day.day !== page.today} />
       {page.machine?.mask_s[place] != null && (
         <Text className="mt-4"><TextLink href={nightHref(day.day)} data-see-both="">See this night with the machine’s</TextLink></Text>
@@ -170,6 +172,10 @@ function How({ mat, machine }: { mat: boolean; machine: boolean }) {
         quarter above. The difference is counted from the middle one.</p>
       {mat && (
         <>
+          <p>The line on top looks at how long you slept, your heart rate and your breathing: “unusual” is as far off as about 1 in 10 of the same nights
+            (at least 20 of them), and by at least 30 minutes, 3 beats or 1 breath a minute. A hard day is one of the two days before with a training load
+            in the highest quarter of your training days of the last 90 days. The line says what was there, not that one came from the other, and it is
+            not a medical reading.</p>
           <p>Two parts of a night with an hour or less between them are one night. Under three hours of sleep that end between 10:00 and
             midnight are a nap. A nap, and any other sleep of the day beside the night, is listed and not counted in the night.</p>
           <p>“Woke up in bed” leaves out the times you got up: those are “Got up”.</p>

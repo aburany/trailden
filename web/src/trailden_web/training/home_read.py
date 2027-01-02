@@ -31,7 +31,8 @@ of the Calendar, Fitness, Records and Progress pages. Tests hold Home's numbers 
   The week and each day say how many of theirs that is (``not_training``).
 - **The cards** he chose, and one suggestion about them: ``home_cards`` (its text says the rules).
 
-A fixed, small number of queries whatever the history (a test pins it). Nothing here writes, and nothing is
+A fixed, small number of queries whatever the history (a test pins it; one more with a night on the mat in the
+last 90 days). Nothing here writes, and nothing is
 logged.
 """
 
@@ -179,7 +180,7 @@ def home(athlete: Athlete | int, *, now: datetime) -> Home:
     connected = link if link is not None and link.mark else None
     withings_failing = connected is not None and withings_state.fails(connected, now)
     nights_failing = connected is not None and withings_state.nights_fail(connected, now)
-    slept = sleep_page.for_home(athlete_id, link, home=zone, now=now)
+    slept = sleep_page.for_home(athlete_id, link, home=zone, now=now, chart=chart)
     cards = home_cards.read(athlete_id, now=now, home=zone, recent=recent,
                             sure_of_sports=not (pending or sync_failing),
                             sure_of_weight=not withings_failing, sure_of_sleep=not nights_failing,

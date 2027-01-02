@@ -12,6 +12,8 @@
   several scopes in one call, and only the flags a chart needs (from which day each line is settled, and why
   a day has no form). ``series`` stays the reader of the day a user clicks: it carries every row's
   explanation, which costs about 15 times as much (design review, M5b).
+- ``loads(athlete, first, last)``: the days with training and the load of each, every sport together: the
+  chart's own numbers, without the rest of it.
 - **A sport's usual level of form** (step 7c; ``chart`` gives it per day, ``explain_day`` for one day with
   what it is made from): Ákos' rule C, ``slow`` (``trailden_engine.fitness.usual``): the form the sport would
   have if its fatigue were counted as slowly as its fitness. It is worked out from the stored rows of the
@@ -443,6 +445,14 @@ def chart(athlete: Athlete | int, first: date, last: date, scopes: Iterable[str]
     fitness). Neither the extra scopes nor the day before are shown."""
     chart_, _ = _chart(_athlete_id(athlete), first, last, scopes, today)
     return chart_
+
+
+def loads(athlete: Athlete | int, first: date, last: date) -> dict[date, float]:
+    """The load of each local day with training from ``first`` to ``last``, every sport together, as
+    ``chart`` has it. One query. Whether the rows are up to date is the chart's to say."""
+    return dict(MetricSnapshot.objects.of(_athlete_id(athlete)).filter(
+        scope=SCOPE_ALL, key=KEY_LOAD, date__gte=first, date__lte=last, value__gt=0)
+        .values_list("date", "value"))
 
 
 def _chart(athlete_id: int, first: date, last: date, scopes: Iterable[str] | None,

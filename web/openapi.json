@@ -7663,7 +7663,7 @@
           "sleep": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/SleepLast"
+                "$ref": "#/components/schemas/SleepLatest"
               },
               {
                 "type": "null"
@@ -8309,6 +8309,16 @@
         "title": "HomeWeightCard",
         "type": "object"
       },
+      "Sign": {
+        "description": "Named as in ``sleep.NUMBERS``.",
+        "enum": [
+          "asleep_s",
+          "heart_rate",
+          "breathing"
+        ],
+        "title": "Sign",
+        "type": "string"
+      },
       "Situation": {
         "description": "What the page says about last night: a sentence each.",
         "enum": [
@@ -8387,21 +8397,49 @@
         "title": "SleepDay",
         "type": "object"
       },
-      "SleepLast": {
-        "description": "The last night there is, with what was usual before it.",
+      "SleepFar": {
+        "description": "A number of the night that was unusual for him. ``by``: how far from the middle one of ``usual`` (below\n0: less), as both are shown: whole minutes in seconds, whole beats or breaths a minute.",
+        "properties": {
+          "sign": {
+            "$ref": "#/components/schemas/Sign"
+          },
+          "by": {
+            "title": "By",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sign",
+          "by"
+        ],
+        "title": "SleepFar",
+        "type": "object"
+      },
+      "SleepLatest": {
         "properties": {
           "day": {
             "$ref": "#/components/schemas/SleepDay"
           },
           "usual": {
             "$ref": "#/components/schemas/SleepUsuals"
+          },
+          "remark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SleepRemark"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "day",
-          "usual"
+          "usual",
+          "remark"
         ],
-        "title": "SleepLast",
+        "title": "SleepLatest",
         "type": "object"
       },
       "SleepNight": {
@@ -8629,6 +8667,45 @@
           "failing"
         ],
         "title": "SleepNow",
+        "type": "object"
+      },
+      "SleepRemark": {
+        "description": "What was unusual in a night, compared with the nights that make ``usual``.",
+        "properties": {
+          "nights": {
+            "title": "Nights",
+            "type": "integer"
+          },
+          "nights_needed": {
+            "title": "Nights Needed",
+            "type": "integer"
+          },
+          "far": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SleepFar"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Far"
+          },
+          "hard_days": {
+            "title": "Hard Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "nights",
+          "nights_needed",
+          "far",
+          "hard_days"
+        ],
+        "title": "SleepRemark",
         "type": "object"
       },
       "SleepUsual": {
@@ -9692,7 +9769,7 @@
           "last": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/SleepLast"
+                "$ref": "#/components/schemas/SleepLatest"
               },
               {
                 "type": "null"
@@ -10037,6 +10114,23 @@
           "clock"
         ],
         "title": "SleepHour",
+        "type": "object"
+      },
+      "SleepLast": {
+        "description": "The last night there is, with what was usual before it.",
+        "properties": {
+          "day": {
+            "$ref": "#/components/schemas/SleepDay"
+          },
+          "usual": {
+            "$ref": "#/components/schemas/SleepUsuals"
+          }
+        },
+        "required": [
+          "day",
+          "usual"
+        ],
+        "title": "SleepLast",
         "type": "object"
       },
       "SleepLine": {

@@ -2391,7 +2391,7 @@ export interface components {
             key: components["schemas"]["HomeCardKey"];
             sport: components["schemas"]["HomeSportCard"] | null;
             weight: components["schemas"]["HomeWeightCard"] | null;
-            sleep: components["schemas"]["SleepLast"] | null;
+            sleep: components["schemas"]["SleepLatest"] | null;
         };
         /**
          * HomeCardChoice
@@ -2628,6 +2628,12 @@ export interface components {
             twelve_weeks: components["schemas"]["WeightChange"] | null;
         };
         /**
+         * Sign
+         * @description Named as in ``sleep.NUMBERS``.
+         * @enum {string}
+         */
+        Sign: "asleep_s" | "heart_rate" | "breathing";
+        /**
          * Situation
          * @description What the page says about last night: a sentence each.
          * @enum {string}
@@ -2666,12 +2672,20 @@ export interface components {
             naps: components["schemas"]["SleepBeside"][];
         };
         /**
-         * SleepLast
-         * @description The last night there is, with what was usual before it.
+         * SleepFar
+         * @description A number of the night that was unusual for him. ``by``: how far from the middle one of ``usual`` (below
+         *     0: less), as both are shown: whole minutes in seconds, whole beats or breaths a minute.
          */
-        SleepLast: {
+        SleepFar: {
+            sign: components["schemas"]["Sign"];
+            /** By */
+            by: number;
+        };
+        /** SleepLatest */
+        SleepLatest: {
             day: components["schemas"]["SleepDay"];
             usual: components["schemas"]["SleepUsuals"];
+            remark: components["schemas"]["SleepRemark"] | null;
         };
         /**
          * SleepNight
@@ -2735,6 +2749,20 @@ export interface components {
             look: boolean;
             /** Failing */
             failing: boolean;
+        };
+        /**
+         * SleepRemark
+         * @description What was unusual in a night, compared with the nights that make ``usual``.
+         */
+        SleepRemark: {
+            /** Nights */
+            nights: number;
+            /** Nights Needed */
+            nights_needed: number;
+            /** Far */
+            far: components["schemas"]["SleepFar"][] | null;
+            /** Hard Days */
+            hard_days: number;
         };
         /**
          * SleepUsual
@@ -3055,7 +3083,7 @@ export interface components {
              */
             today: string;
             now: components["schemas"]["SleepNow"];
-            last: components["schemas"]["SleepLast"] | null;
+            last: components["schemas"]["SleepLatest"] | null;
             /**
              * First
              * Format: date
@@ -3166,6 +3194,14 @@ export interface components {
             at_s: number;
             /** Clock */
             clock: string;
+        };
+        /**
+         * SleepLast
+         * @description The last night there is, with what was usual before it.
+         */
+        SleepLast: {
+            day: components["schemas"]["SleepDay"];
+            usual: components["schemas"]["SleepUsuals"];
         };
         /**
          * SleepLine

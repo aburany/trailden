@@ -12,7 +12,8 @@ marked "Not training" is in none.
   the same day; the newest workout. It counts distance, or moving time for a sport whose workouts mostly have
   no distance (``measure``).
 - **The weight's card**: the last weight, and the smoothed change since 4 and 12 weeks before it.
-- **The sleep's card**: last night, or the last one there is, and what was usual before it.
+- **The sleep's card**: last night, or the last one there is, what was usual before it, and the page's line
+  about what was unusual.
 
 **What is suggested** (``suggest``: no database, no clock). A week is Monday to Sunday.
 

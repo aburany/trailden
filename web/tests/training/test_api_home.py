@@ -23,6 +23,7 @@ from django.test.utils import CaptureQueriesContext
 from test_training_records_check import lengths_swim, old_swim, stored
 from test_training_records_page import D0, NOW, season
 from training_helpers import T0, days, plant_workouts
+from withings_world import night, seal_nights
 
 from trailden_web.api.core import UNKNOWN_VALUE
 from trailden_web.api.schemas import Sport
@@ -332,9 +333,10 @@ def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted
                                          clock_at: Callable[[datetime], None],
                                          monkeypatch: pytest.MonkeyPatch) -> None:
     """The most there can be: rest days to continue, records with one before them, swims with two clocks, a
-    records mark."""
+    records mark, a night."""
     stored(owner, old_swim(NOW - timedelta(days=20), 1.2, 600), lengths_swim(NOW - timedelta(days=10)))
     RecordsRecomputeMark.objects.get_or_create(athlete=owner)
+    seal_nights(owner, night(1, NOW - timedelta(hours=10), NOW - timedelta(hours=2)))
     for key in ("run", "ride", "strength", "weight"):
         home_cards.set_card(owner, key, True, now=NOW)
     # As when every file has been read for the page Progress: its words are asked for too.
@@ -349,8 +351,8 @@ def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted
 
 # One more pair when he left workouts out of the records (their days and the home zone). The cards ask seven:
 # which he has, what he said, the newest workout of each sport, two years of workouts, his weights (two), the
-# nights.
-QUERIES = 35
+# nights. With a night one more: the loads of the days before it, for the line on what was unusual.
+QUERIES = 36
 
 
 def test_the_endpoint_is_in_the_contract() -> None:

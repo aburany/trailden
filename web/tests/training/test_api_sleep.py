@@ -30,12 +30,29 @@ from withings_world import START, World, night, nights_of, seal_nights, withings
 from trailden_connectors.sealing import CannotOpen
 from trailden_connectors.withings import Night
 from trailden_web.core.models import Athlete
-from trailden_web.training import fitness, home_cards, locks, sealing, sleep, withings_state
+from trailden_web.training import (
+    fitness,
+    home_cards,
+    home_read,
+    locks,
+    sealing,
+    sleep_page,
+    withings_state,
+)
 from trailden_web.training.days import set_home_zone
-from trailden_web.training.models import HomeCard, HomeSnooze, MatNight, WithingsLink
+from trailden_web.training.models import (
+    Activity,
+    FitnessRecomputeMark,
+    HomeCard,
+    HomeSnooze,
+    MatNight,
+    MetricSnapshot,
+    WithingsLink,
+)
 
 __all__ = ["withings_server", "world"]
 pytestmark = pytest.mark.django_db
+LOGGER = logging.getLogger("trailden_web.training")
 TODAY = date(2026, 12, 20)
 DAY = timedelta(days=1)
 HOUR = 3600
@@ -251,6 +268,114 @@ def test_a_look_is_nobodys_but_his(api: ApiClient, owner: Athlete, other_athlete
     assert WithingsLink.objects.of(other_athlete).values().get() == before
 
 
+# ------------------------------------------------------------------ what was unusual
+
+ORDINARY = {"heart_rate": 50.0, "breathing": 14.0}
+
+
+def ordinary(nights: int, after: int = 1) -> list[Night]:
+    """Nights of 6:40 to 7:20 asleep, one a day, the newest ``after`` days ago."""
+    return [bed(after + n, asleep_h=6 + 2 / 3 + n % 9 / 12, **ORDINARY) for n in range(nights)]
+
+
+def trained(owner: Athlete, *hard: int) -> None:
+    """A ride of 30 to 40 points every third day for 80 days, and one of 150 each of ``hard`` days ago."""
+    easy = [(n, "ride", 30.0 + n % 7, 30_000.0, 3600, 200.0) for n in range(0, 81, 3)]
+    plant_workouts(owner, TODAY - 84 * DAY, [*easy, *((84 - n, "ride", 150.0, 90_000.0, 9000, 900.0)
+                                                      for n in hard)], now=START)
+    worked_out(owner)
+
+
+def worked_out(owner: Athlete) -> None:
+    with transaction.atomic():
+        locks.lock_athlete(owner.pk)
+        fitness.recompute_from(owner.pk, None)
+
+
+def remark(api: ApiClient) -> Any:
+    return body(api.get("sleep"))["last"]["remark"]
+
+
+def test_an_unusual_night_names_what_and_the_hard_days_before_it(api: ApiClient, owner: Athlete) -> None:
+    seal_nights(owner, *ordinary(30), bed(0, asleep_h=5.5, heart_rate=56.2, breathing=14.3))
+    wanted = {"nights": 28, "nights_needed": 20, "hard_days": 0,
+              "far": [{"sign": "asleep_s", "by": -90 * 60}, {"sign": "heart_rate", "by": 6}]}
+    assert remark(api) == wanted
+    trained(owner, 1, 2)
+    assert remark(api) == wanted | {"hard_days": 2}
+    found = body(api.get("sleep"))
+    assert found["last"]["usual"]["asleep_s"]["middle"] == 7 * HOUR  # the same middle one
+    assert found["load"][-3:-1] == [150.0, 150.0]
+    # One night's own view and the month say nothing of it.
+    assert "remark" not in json.dumps(body(api.get("sleep/night", day="2026-12-20")))
+    assert "remark" not in json.dumps(body(api.get("sleep/month", month="2026-12")))
+
+
+def test_an_ordinary_night_has_no_word_of_the_training(api: ApiClient, owner: Athlete) -> None:
+    seal_nights(owner, *ordinary(30), bed(0, asleep_h=7, **ORDINARY))
+    trained(owner, 1, 2)
+    assert remark(api) == {"nights": 28, "nights_needed": 20, "far": [], "hard_days": 0}
+
+
+def test_with_too_few_nights_it_says_how_many_there_are(api: ApiClient, owner: Athlete) -> None:
+    seal_nights(owner, bed(0, asleep_h=3))
+    trained(owner, 1)
+    assert remark(api) == {"nights": 0, "nights_needed": 20, "far": None, "hard_days": 0}
+    seal_nights(owner, *ordinary(12))
+    assert (remark(api)["nights"], remark(api)["far"]) == (12, None)
+
+
+def test_an_older_night_is_compared_as_it_was_then(api: ApiClient, owner: Athlete) -> None:
+    """The last night there is, 85 days ago: with the nights and the training before it."""
+    seal_nights(owner, *ordinary(30, after=86), bed(85, asleep_h=5, **ORDINARY))
+    home_cards.set_card(owner, "sleep", True, now=START)
+    plant_workouts(owner, TODAY - 170 * DAY, [(n, "ride", 30.0 + n % 7, 30_000.0, 3600, 200.0)
+                                              for n in range(0, 80, 3)], now=START)
+    trained(owner, 86)
+    found = remark(api)
+    assert (found["far"], found["hard_days"]) == ([{"sign": "asleep_s", "by": -2 * HOUR}], 1)
+    [card] = body(api.get("home"))["cards"]["cards"]
+    assert card["sleep"]["remark"] == found
+
+
+def test_hard_days_are_what_the_page_fitness_has(api: ApiClient, owner: Athlete) -> None:
+    """Every sport together, without a workout marked "Not training"; no word while a number waits. On Home's
+    card too."""
+    def hard() -> int:
+        found = remark(api)
+        [card] = body(api.get("home"))["cards"]["cards"]
+        assert card["sleep"]["remark"] == found
+        assert len(found["far"]) == 1  # the night itself stays named
+        return int(found["hard_days"])
+
+    home_cards.set_card(owner, "sleep", True, now=START)
+    seal_nights(owner, *ordinary(30), bed(0, asleep_h=5, **ORDINARY))
+    trained(owner, 1)
+    # Three ordinary workouts in a day are a hard day too.
+    plant_workouts(owner, TODAY - 2 * DAY, [(0, sport, 32.0, 9000.0, 3000, 90.0)
+                                            for sport in ("run", "swim", "ride")], now=START)
+    worked_out(owner)
+    assert hard() == 2
+    [marked] = Activity.objects.of(owner).filter(start_time__date=TODAY - DAY)
+    body(api.call("put", f"workouts/{marked.pk}/not-training", {"not_training": True}))
+    assert FitnessRecomputeMark.objects.of(owner).exists()
+    assert hard() == 0  # the numbers are being worked out
+    worked_out(owner)
+    FitnessRecomputeMark.objects.of(owner).delete()
+    assert hard() == 1
+    MetricSnapshot.objects.of(owner).filter(date=TODAY - 50 * DAY).update(model_version="of-an-older-engine")
+    assert hard() == 0  # worked out by an older rule
+
+
+def test_it_is_of_his_own_nights_and_his_own_training(api: ApiClient, owner: Athlete,
+                                                      other_athlete: Athlete) -> None:
+    seal_nights(owner, *ordinary(30), bed(0, asleep_h=5, **ORDINARY))
+    trained(other_athlete, 1, 2)
+    seal_nights(other_athlete, *(bed(n, number=5000 + n, asleep_h=5, **ORDINARY) for n in range(40)))
+    assert remark(api) == {"nights": 28, "nights_needed": 20, "hard_days": 0,
+                           "far": [{"sign": "asleep_s", "by": -2 * HOUR}]}
+
+
 # ------------------------------------------------------------------ the card
 
 
@@ -370,12 +495,13 @@ def no_jobs_left(transactional_db: None) -> Iterator[None]:
 def test_no_number_of_a_night_is_in_a_dump_a_log_or_a_report(world: World, athlete: Athlete, client: Client,
                                                              caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
-    for n in range(12):
+    for n in range(25):
         end = START - timedelta(hours=2) - n * DAY
-        world.server.sleep(4_455_000 + n, end - timedelta(hours=8), end, data=PLANTED, zone=ZONE)
+        world.server.sleep(4_455_000 + n, end - timedelta(hours=8), end,
+                           data=PLANTED if n else {**PLANTED, "total_sleep_time": 12417}, zone=ZONE)
     world.connect(athlete)
     assert world.fetch(athlete) == "ok"
-    kept = nights_of(athlete)[4_455_000]
+    kept = nights_of(athlete)[4_455_001]
     assert (kept.measured.asleep_s, kept.measured.heart_rate, kept.zone) == (23457, 57.3, ZONE)
     where = connection.settings_dict
     dump = subprocess.run(["/usr/lib/postgresql/16/bin/pg_dump", "-h", str(where["HOST"]), "-U",
@@ -397,11 +523,19 @@ def test_no_number_of_a_night_is_in_a_dump_a_log_or_a_report(world: World, athle
     world.pass_time(hours=12)
     assert world.fetch(athlete) == "ok"
     assert withings_state.state_of(athlete, world.now).nights_result == "bad_response"
-    sleep.read(athlete)
+    # What was unusual is worked out as the page is read: 6 h 31 min asleep, and 3 h 27 min.
+    said = sleep_page.read(athlete, now=world.now).remark
+    assert said is not None
+    assert said.unusual.far is not None
+    assert [(one.sign.value, one.by) for one in said.unusual.far] == [("asleep_s", -11_040)]
+    assert home_read.home(athlete, now=world.now).cards
+    LOGGER.warning("made up: %r %r %s", said, said.unusual, said.unusual.far)
+    assert "made up:" in caplog.text
     out = StringIO()
     call_command("status_report", stdout=out)
     for text in (caplog.text, out.getvalue()):
-        for private in (*MARKERS, "23457", "23458", "57.3", "187.6", "7919", "4455", ZONE):
+        for private in (*MARKERS, "23457", "23458", "12417", "11040", "asleep_s", "hard_days", "57.3",
+                        "187.6", "7919", "4455", ZONE):
             assert private not in text
 
 
@@ -427,8 +561,12 @@ def test_five_years_of_nights_in_the_same_queries_and_well_under_a_second(api: A
     home_cards.set_card(owner, "sleep", True, now=START)
     api.token()
     few = [len(queries(api, *asked)) for asked in (("sleep",), ("home",))]
+    # The line about the night costs one query: the loads of the 90 days before it.
+    assert [sum(" > 0" in sql and "training_metricsnapshot" in sql for sql in queries(api, *asked))
+            for asked in (("sleep",), ("home",))] == [1, 1]
     seal_nights(owner, *(bed(n, asleep_h=5 + n % 9 / 2, heart_rate=50.0 + n % 7) for n in range(3, 1826)))
     assert [len(queries(api, *asked)) for asked in (("sleep",), ("home",))] == few
+    assert body(api.get("sleep"))["last"]["remark"]["far"] is not None
     mine = [sql for sql in queries(api, "sleep") if "training_matnight" in sql]
     assert len(mine) == 1
     assert sum("training_" in sql for sql in queries(api, "sleep/month", month="2026-12")) == 3

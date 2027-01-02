@@ -8,7 +8,7 @@
 import { AdjustmentsHorizontalIcon } from '@heroicons/react/16/solid'
 import { useRef, useState, type ReactNode } from 'react'
 import { useSayOfCard, type CardSaid, type HomeCard, type HomeCardKey, type HomeCards as Cards, type HomeSportCard, type HomeSuggestion, type HomeWeightCard } from '../api/home'
-import type { SleepLast, SleepNow } from '../api/sleep'
+import type { SleepLatest, SleepNow } from '../api/sleep'
 import { SportMark } from '../blocks/sport-mark'
 import { StackedList } from '../blocks/stacked-list'
 import { Stats } from '../blocks/stats'
@@ -25,6 +25,7 @@ import {
 } from './homeCardsText'
 import { WorkoutRow } from './HomeLists'
 import { SaveProblem } from './Problem'
+import { Remark } from './SleepRemark'
 
 const SMALL = 'text-xs/5 text-zinc-500 dark:text-zinc-400'
 const NOT_KNOWN = 'This card isn’t known any more. Reload the page.'
@@ -69,12 +70,21 @@ function WeightCardView({ card }: { card: HomeWeightCard }) {
   )
 }
 
-/** Last night, or the last one there is: said which. */
-function SleepCardView({ last, now, today }: { last: SleepLast; now: SleepNow; today: Day }) {
+/** Last night, or the last one there is: said which, and first what was unusual in it. When it isn't last night, which one
+ * it is stands above that line, which would read as if it were about last night. */
+function SleepCardView({ last, now, today }: { last: SleepLatest; now: SleepNow; today: Day }) {
+  const isLastNight = last.day.day === today
+  const which = (
+    <Text className={isLastNight ? 'mt-2' : 'mt-1'} data-sleep-situation={now.situation}>
+      {sleepCardText(last, now, today)} <TextLink href="/sleep">Sleep</TextLink>
+    </Text>
+  )
   return (
     <>
+      {!isLastNight && which}
+      <Remark remark={last.remark} className={isLastNight ? 'mt-1' : 'mt-2'} />
       <Stats className="mt-3" data-card-numbers="" stats={sleepStats(last)} />
-      <Text className="mt-2" data-sleep-situation={now.situation}>{sleepCardText(last, now, today)} <TextLink href="/sleep">Sleep</TextLink></Text>
+      {isLastNight && which}
     </>
   )
 }

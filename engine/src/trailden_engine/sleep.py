@@ -17,7 +17,8 @@ place he slept at (the caller attaches the zone), so a day and a time are what h
   never jumps at midnight.
 
 The rule of "usual" holds for any numbers of a night (``usual_numbers``): the breathing machine's nights
-(``readers.resmed``) are compared with it too.
+(``readers.resmed``) are compared with it too. What is unusual in a night: ``unusual``, which compares with
+the same nights.
 
 Nothing here says that a number is good or bad.
 """
@@ -241,18 +242,24 @@ def usual(nights: Sequence[Sleep], day: date) -> dict[str, Usual]:
 def usual_numbers[N](nights: Sequence[tuple[date, N]], numbers: Mapping[str, Callable[[N], float | None]],
                      day: date) -> dict[str, Usual]:
     """The same for nights of any source: (the day it belongs to, the night), and how to read each number."""
-    since = day - timedelta(days=USUAL_WITHIN_DAYS)
-    before = [night for when, night in nights if since <= when < day]
     out = {}
     for name, number in numbers.items():
-        found: list[float] = []
-        for night in reversed(before):
-            value = number(night)
-            if value is not None:
-                found.append(value)
-                if len(found) == USUAL_NIGHTS:
-                    break
+        found = last_before(nights, number, day)
         if len(found) >= USUAL_AT_LEAST:
             low, middle, high = quantiles(found, n=4, method="inclusive")
             out[name] = Usual(low, middle, high, len(found))
     return out
+
+
+def last_before[N](nights: Sequence[tuple[date, N]], number: Callable[[N], float | None], day: date
+                   ) -> list[float]:
+    """The values a night of ``day`` is compared with, newest first: of the last ``USUAL_NIGHTS`` nights
+    before it that have the number, none older than ``USUAL_WITHIN_DAYS`` days. ``nights``: oldest first."""
+    since = day - timedelta(days=USUAL_WITHIN_DAYS)
+    found: list[float] = []
+    for when, night in reversed(nights):
+        if when < since or len(found) == USUAL_NIGHTS:
+            break
+        if when < day and (value := number(night)) is not None:
+            found.append(value)
+    return found

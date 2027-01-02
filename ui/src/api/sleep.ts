@@ -12,6 +12,8 @@ import type { components } from './openapi'
 export type Sleep = components['schemas']['Sleep']
 export type SleepNow = components['schemas']['SleepNow']
 export type SleepLast = components['schemas']['SleepLast']
+export type SleepLatest = components['schemas']['SleepLatest']
+export type SleepRemark = components['schemas']['SleepRemark']
 export type SleepNight = components['schemas']['SleepNight']
 export type SleepBeside = components['schemas']['SleepBeside']
 export type SleepUsual = components['schemas']['SleepUsual']

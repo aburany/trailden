@@ -45,7 +45,7 @@ from trailden_web.api.schemas_home import (
     HomeWeek,
     HomeWeightCard,
 )
-from trailden_web.api.sleep import last_of, now_of
+from trailden_web.api.sleep import latest_of, now_of
 from trailden_web.api.weight import change_of
 from trailden_web.api.workout import unit_of
 from trailden_web.api.workouts import workout_of
@@ -135,7 +135,7 @@ def _cards(found: home_cards.Cards) -> HomeCards:
                 twelve_weeks=change_of(one.twelve_weeks))))
         elif isinstance(one, home_cards.SleepCard):
             cards.append(HomeCard(key=HomeCardKey.SLEEP, sport=None, weight=None,
-                                  sleep=last_of(one.of.night, one.of.usual)))
+                                  sleep=latest_of(one.of.night, one.of.usual, one.of.remark)))
         else:
             cards.append(HomeCard(key=HomeCardKey(one.sport), weight=None, sleep=None, sport=HomeSportCard(
                 sport=Sport(one.sport), measure=HomeMeasure(one.measure),

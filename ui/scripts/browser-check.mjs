@@ -1855,6 +1855,7 @@ async function sleepPage(page, size, screens) {
   await card.waitFor()
   await shotHere(page, screens, size, 'home-sleep-shown')
   fixture('home-cards', 'sleep')
+  await unusualNight(page, size, screens, card)
   await noLastNight(page, size, screens, { wanted, shows, card })
   // A night that can't be opened: said here, on Home and in Settings.
   fixture('night-spoil')
@@ -1875,7 +1876,8 @@ async function sleepPage(page, size, screens) {
     const day = { ...found.last.day, night: { ...found.last.day.night, parts: 2 },
       naps: [{ start: `${wanted.last_day}T14:05:00+01:00`, end: `${wanted.last_day}T14:50:00+01:00`, asleep_s: 2400, nap: true }] }
     await route.fulfill({ response: answer, json: { ...found, asleep_s: found.asleep_s.map((one, i) => i < 362 ? null : one ?? 25_000),
-      months: [{ month: first(0).slice(0, 7), days: 3 }], last: { day, usual: Object.fromEntries(Object.keys(found.last.usual).map((key) => [key, null])) } } })
+      months: [{ month: first(0).slice(0, 7), days: 3 }], last: { day, usual: Object.fromEntries(Object.keys(found.last.usual).map((key) => [key, null])),
+        remark: { nights: 2, nights_needed: 20, far: null, hard_days: 0 } } } })
   })
   await page.route('**/api/v1/sleep/month?*', async (route) => {
     const answer = await route.fetch()
@@ -1906,6 +1908,70 @@ async function sleepPage(page, size, screens) {
   }
   fixture('withings', 'off')
   notes.push(`${size}: sleep: the last night, ${month[0]} nights and their loads drawn, ${wanted.months.length} months; last night asked for once by the open page and in by itself, on Home too`)
+}
+
+/** The line on what was unusual, on Sleep and on Home's card: a night far off after two hard days, one right in the middle,
+ * and one with too few before it. The numbers it names are the ones that stand beside the night's. */
+async function unusualNight(page, size, screens, card) {
+  const plain = (text) => text.replaceAll('\u00a0', ' ').trim()
+  const line = async (place, what) => {
+    await place.locator('[data-remark]').waitFor()
+    if ((await place.locator('[data-remark]').count()) !== 1) throw new Error(`more than one line on what was unusual, ${what}`)
+    return plain(await place.locator('[data-remark]').innerText())
+  }
+  const both = async (name, wanted) => {
+    await go(page, '/sleep')
+    const said = await line(page.locator('[data-last-night]'), name)
+    if (!wanted.test(said)) throw new Error(`the line of a night that is ${name}: "${said}"`)
+    await noSidewaysScroll(page, `the sleep page, ${name}`)
+    await shotHere(page, screens, size, `sleep-line-${name}`)
+    const beside = plain(await page.locator('[data-compared="large"]').first().innerText())
+    const heart = plain(await page.locator('[data-fact="heart_rate"]').innerText())
+    await page.locator(`[data-night] a`).first().click()
+    await seen(page, '[data-night-view]', 'a night\'s own view')
+    if ((await page.locator('[data-remark]').count()) !== 0) throw new Error('a night\'s own view has the line')
+    await go(page, '/')
+    const home = await line(card, `${name}, on Home`)
+    if (home !== said) throw new Error(`Home says "${home}", the page "${said}"`)
+    await card.scrollIntoViewIfNeeded()
+    await noSidewaysScroll(page, `Home, ${name}`)
+    await shotHere(page, screens, size, `home-line-${name}`)
+    return { said, beside, heart }
+  }
+  for (const [how, wanted] of [['odd', /^Unusual for you: slept 1 h 20 min less, heart rate 6 higher\.( Two hard days before it\.| A hard day before it\.)?$/], ['ordinary', /^Nothing unusual for you\.$/]]) {
+    const before = fixture('night-as', how).trim().split('\n').at(-1)
+    try {
+      const { remark } = facts('sleep-facts')
+      const { said, beside, heart } = await both(how, wanted)
+      const hard = said.includes('Two hard days') ? 2 : said.includes('A hard day') ? 1 : 0
+      if (hard !== remark.hard_days || (how === 'odd' && hard === 0)) throw new Error(`"${said}" after ${remark.hard_days} hard days`)
+      if (how === 'odd' && !(beside === '1 h 20 min less than usual' && heart.includes('6 more than usual'))) throw new Error(`beside the numbers: "${beside}", "${heart}"`)
+      if (how === 'ordinary' && beside !== 'as usual') throw new Error(`an ordinary night is "${beside}"`)
+    } finally {
+      fixture('night-as-before', before)
+    }
+  }
+  fixture('nights-few', '12')
+  try {
+    const { remark } = facts('sleep-facts')
+    if (remark.far !== null || remark.nights < 10 || remark.nights > 14) throw new Error(`${remark.nights} nights left`)
+    await both('few', new RegExp(`^There are ${remark.nights} nights to compare this one with\\. From 20 on, this line says what was unusual for you\\.$`))
+  } finally {
+    fixture('nights-back')
+  }
+  notes.push(`${size}: the line on what was unusual: 80 minutes less and 6 beats more after hard days, nothing, and too few nights, the same on Sleep and on Home`)
+}
+
+/** Home's card says which night it shows: under the numbers when it is last night, else above the line on what was unusual,
+ * which would read as if it were about last night. */
+async function whichNight(card, isLastNight) {
+  const says = card.locator('[data-sleep-situation]')
+  if ((await says.count()) !== 1) throw new Error(`${await says.count()} texts on Home's card say which night it is`)
+  const text = (await says.innerText()).trim()
+  if (!(isLastNight ? /^Last night\./ : /^The night to .*\d/).test(text)) throw new Error(`Home's card says of its night: "${text}"`)
+  const [which, line, numbers] = [await says.boundingBox(), await card.locator('[data-remark]').boundingBox(), await card.locator('[data-card-numbers]').boundingBox()]
+  const order = isLastNight ? [line, numbers, which] : [which, line, numbers]
+  if (!order.every((box, n) => n === 0 || box.y >= order[n - 1].y + order[n - 1].height)) throw new Error(`"${text}" stands in the wrong place on Home's card`)
 }
 
 /** Last night isn't there: in his morning the open page asks for it, once, and it comes in by itself; at any other time, and
@@ -1968,6 +2034,7 @@ async function noLastNight(page, size, screens, { wanted, shows, card }) {
         await page.waitForTimeout(1_500)
         if (looked !== 1 || (await page.locator('[role="alert"]').count()) !== 0) throw new Error(`asked ${looked} times after a failure`)
         if (loads.length > 1) throw new Error('a call that failed loaded the page again')
+        if (path === '/') await whichNight(card, false)
         if (path === '/') await card.scrollIntoViewIfNeeded()
         await (path === '/' ? shotHere : shot)(page, screens, size, path === '/' ? 'home-sleep-waiting' : 'sleep-waiting')
         refused = false
@@ -1980,6 +2047,7 @@ async function noLastNight(page, size, screens, { wanted, shows, card }) {
         else await page.locator(`[data-last-night="${wanted.last_day}"]`).waitFor({ timeout: 15_000 })
         if (path !== '/') await shows(wanted.last_day)
         if (looked !== 2) throw new Error(`asked ${looked} times`)
+        if (path === '/') await whichNight(card, true)
         if (path === '/') await shotHere(page, screens, size, 'home-sleep')
       } finally {
         await page.unroute(asks)
