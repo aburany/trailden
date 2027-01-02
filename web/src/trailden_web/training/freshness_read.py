@@ -19,6 +19,9 @@ The four states a page needs:
   ``trailden.recompute`` job, ``lost_jobs.working``: after an update every workout lacks its line for minutes,
   and the pages must say they are updating), and **outdated** otherwise (the next update makes it). The same
   test (``recompute_alive``) tells a workout's own route apart: ``pending`` or ``missing`` (``display_read``).
+- **The squares of the explored areas** (``explored``): **pending while a job is on its way to them**
+  (``filling_alive``), so every page is asked again once they are there. Without one they are not counted
+  here: the look of every hour saves the job, and the page that shows them says it itself.
 - **stalled**: pending, but nothing is working on it. Either **no job of this athlete** waits or runs (a job
   that failed leaves its mark and no waiting job; ``job_failed`` says when one of theirs failed; a job at
   ``doing`` whose worker is gone runs no more: ``lost_jobs.working``), or **the
@@ -41,14 +44,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from django.db.models import Exists, QuerySet, Subquery
+from django.db.models import BooleanField, Case, Exists, QuerySet, Subquery, Value, When
 from procrastinate.contrib.django.models import ProcrastinateJob
 
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web import lost_jobs
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
 from trailden_web.report import WORKER_STALE_MINUTES
-from trailden_web.training import fitness, records, routes
+from trailden_web.training import explored, fitness, records, routes
 from trailden_web.training.codes import RawFileStatus
 from trailden_web.training.models import (
     Achievement,
@@ -72,6 +75,9 @@ FAILED = "failed"
 RECOMPUTE_TASK = "trailden.recompute"
 # The job that reads his old files once more (``jobs.READ_TASK``; the same test).
 READ_TASK = "trailden.read_old_files"
+
+# The job that works out the squares of stored lines (``jobs.FILL_TASK``; the same test).
+FILL_TASK = "trailden.fill_squares"
 
 
 @dataclass(frozen=True)
@@ -109,6 +115,13 @@ def reading_alive(athlete_id: int) -> QuerySet[ProcrastinateJob]:
                                            task_name__in=(RECOMPUTE_TASK, READ_TASK))
 
 
+def filling_alive(athlete_id: int) -> QuerySet[ProcrastinateJob]:
+    """This athlete's jobs that wait or run and work out the squares of stored lines (``explored.fill``): that
+    job itself, or a recompute, which saves it at its end."""
+    return ProcrastinateJob.objects.filter(lost_jobs.working(), args__athlete_id=athlete_id,
+                                           task_name__in=(RECOMPUTE_TASK, FILL_TASK))
+
+
 def worker_silent(seen_at: datetime | None, now: datetime) -> bool:
     """The status page's rule (``status._worker_minutes_ago`` and ``report``): whole minutes since the
     heartbeat, more than ``WORKER_STALE_MINUTES`` is silent; never seen is silent."""
@@ -144,13 +157,17 @@ def freshness(athlete: Athlete | int, *, now: datetime) -> AthleteFreshness:
         # the route lines: a missing or stale row, and whether a recompute of this athlete waits or runs
         Exists(Activity.objects.of(athlete_id).filter(routes.stale_route())),
         Exists(recompute_alive(athlete_id)),
+        # the squares of the explored areas: whether a job is on its way to some, and only then whether there
+        # are any (it looks at every row's squares: some ms)
+        Case(When(Exists(filling_alive(athlete_id)), then=Exists(explored.unfilled(athlete_id))),
+             default=Value(False), output_field=BooleanField()),
         Subquery(WorkerHeartbeat.objects.filter(name=WORKER_HEARTBEAT).values("seen_at")[:1])).first()
     if found is None:
         return AthleteFreshness(pending=False, outdated=False, stalled=False, why=())  # no such athlete
     *flags, seen_at = found
     marks, outdated_parts, (alive, failed) = flags[:4], flags[4:8], flags[8:10]
     stale_routes, recomputing = bool(flags[10]), bool(flags[11])
-    pending = any(bool(flag) for flag in marks) or (stale_routes and recomputing)
+    pending = any(bool(flag) for flag in marks) or (stale_routes and recomputing) or bool(flags[12])
     outdated = any(bool(flag) for flag in outdated_parts) or (stale_routes and not recomputing)
     silent = worker_silent(seen_at, now)
     why: list[str] = []

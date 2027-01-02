@@ -172,7 +172,7 @@ describe('the switch "Leave out of records" (swim records fix, part 2)', () => {
 describe('the switch "Not training"', () => {
   const SET: NotTrainingAnswer = { workout_id: ID, not_training: true, pending: true }
   const PAGE = {
-    records_choice: 'left_out', records_pending: false, load_method: 'heart_rate', load_confidence: 'high',
+    records_choice: 'left_out', records_pending: false, load_method: 'heart_rate', load_confidence: 'high', new_squares: 5,
     workout: { id: ID, has_file: true, not_training: false, load_points: 71, distance_m: 9000 },
   } as unknown as WorkoutDetail
 
@@ -182,7 +182,7 @@ describe('the switch "Not training"', () => {
     client.setQueryData([WORKOUT, ID], PAGE)
     afterNotTraining(client, SET)
     expect(client.getQueryData<WorkoutDetail>([WORKOUT, ID])).toEqual({
-      ...PAGE, records_pending: true, load_method: null, load_confidence: null,
+      ...PAGE, records_pending: true, load_method: null, load_confidence: null, new_squares: null,
       workout: { ...PAGE.workout, not_training: true, load_points: null },
     })
     expect(client.getQueryData(FRESHNESS)).toEqual({ pending: true, stalled: false, why: [], outdated: false, changed: 'a' })

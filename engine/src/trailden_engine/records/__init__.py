@@ -46,6 +46,7 @@ from trailden_engine.records.milestones import (
     MEASURE_CLIMB,
     MEASURE_DISTANCE,
     MEASURE_MOVING_TIME,
+    MEASURE_SQUARES,
     MEASURE_WORKOUTS,
     BestPeriod,
     Bests,
@@ -68,7 +69,8 @@ from trailden_engine.records.totals import (
 __all__ = [
     "DEFAULT_DISTANCES", "DEFAULT_DURATION_CHANNELS", "EFFORT_LONGEST_DISTANCE", "EFFORT_LONGEST_TIME",
     "EFFORT_MOST_CLIMB", "KIND_DISTANCE", "KIND_DURATION", "MEASURE_CLIMB", "MEASURE_DISTANCE",
-    "MEASURE_MOVING_TIME", "MEASURE_WORKOUTS", "NO_STREAK", "PERIOD_ALL", "PERIOD_MONTH", "PERIOD_WEEK",
+    "MEASURE_MOVING_TIME", "MEASURE_SQUARES", "MEASURE_WORKOUTS", "NO_STREAK", "PERIOD_ALL", "PERIOD_MONTH",
+    "PERIOD_WEEK",
     "PERIOD_YEAR", "ActivityEfforts", "BestPeriod", "Bests", "Eddington", "Effort", "EffortSettings",
     "HistoryItem", "MilestoneLadder", "MilestoneStep", "Milestones", "PeriodTotal", "RecordEntry",
     "RecordSettings", "SportMilestones", "Streak", "StreakSettings", "Streaks", "distance_code",

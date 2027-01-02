@@ -606,6 +606,11 @@ READERS: dict[str, str] = {
     "training/display_read._outdoor_lines": ALL + "the heatmap: where he has been",
     "training/display_read._flags": ALL + "the heatmap's missing lines",
     "training/display_read._flags_of_days": ALL + "the heatmap's missing lines",
+    "training/explored_read._counted": RULE,  # the squares he has been in, for every page
+    "training/explored_read.ladder": "the days of the workouts that ``_counted`` gave it",
+    "training/explored_read._without_line": ROWS + "which have no line yet",
+    "training/explored.unfilled": ROWS + "the squares of a stored line, before anything counts them",
+    "training/explored.fill": ROWS + "written here",
     "training/records_read.records_check": ALL + "the entries it lists; it skips the marked ones itself",
     "training/records_read._left_out": ALL + "the ones he left out, never a marked one",
     "training/records_read.records_since": ALL + "the efforts of stored records, which hold none of them",

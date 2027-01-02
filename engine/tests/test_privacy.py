@@ -30,10 +30,13 @@ from trailden_engine import cli, same_route
 from trailden_engine.display import (
     ActivityChart,
     ActivityRoute,
+    RouteLine,
     RouteSegment,
     RouteSettings,
     chart_of,
     route_of,
+    squares_along,
+    unpacked,
 )
 from trailden_engine.display.simplify import simplify
 from trailden_engine.errors import EngineError, ErrorCode
@@ -309,6 +312,10 @@ def test_route_and_chart_errors_never_carry_a_position(monkeypatch: pytest.Monke
             {**segment, "lon": segment["lon"][:1]}]}}),
         lambda: ActivityRoute.from_dict({"lat": 47.123456, "lon": 19.654321}),
         lambda: ActivityChart.from_dict({**chart_of(activity).to_dict(), "elapsed_s": [47.123456, "19.65"]}),
+        lambda: RouteLine.from_dict({"tolerance_m": 3.0, "segments": [47.123456, "19.654321"]}),
+        lambda: squares_along([147.123456], [19.654321]),
+        lambda: squares_along(place, np.array([19.654321])),
+        lambda: unpacked(b"47.123456"),
     ]
 
     def failing(*args: object, **kwargs: object) -> None:
@@ -324,6 +331,8 @@ def test_route_and_chart_errors_never_carry_a_position(monkeypatch: pytest.Monke
         for text in (str(error), repr(error), json.dumps(error.report())):
             assert_clean(text)
     for target, call in (("trailden_engine.display.route.simplify", lambda: route_of(activity)),
+                         ("trailden_engine.display.explored._on_grid",
+                          lambda: squares_along([47.123456], [19.654321])),
                          ("trailden_engine.display.route.haversine_steps", lambda: route_of(activity)),
                          ("trailden_engine.display.chart.cleaned_distance", lambda: chart_of(activity))):
         with monkeypatch.context() as patch:
@@ -336,7 +345,7 @@ def test_route_and_chart_errors_never_carry_a_position(monkeypatch: pytest.Monke
         assert error.cause_type == "ValueError"  # the class name, never the message
         for text in (str(error), repr(error), json.dumps(error.report())):
             assert_clean(text)
-    assert failures == len(calls) + 3
+    assert failures == len(calls) + 4
 
 
 def test_comparing_routes_prints_and_says_no_position(monkeypatch: pytest.MonkeyPatch) -> None:

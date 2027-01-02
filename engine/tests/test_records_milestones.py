@@ -27,7 +27,16 @@ from trailden_engine.records import (
     milestones_of,
     totals_of,
 )
-from trailden_engine.records.milestones import EVEREST, LADDERS, goal_name, ladders_of
+from trailden_engine.records.milestones import (
+    EVEREST,
+    LADDERS,
+    MEASURE_SQUARES,
+    SQUARE_GOALS,
+    goal_name,
+    ladders_of,
+    squares_ladder,
+    steps_before,
+)
 from trailden_engine.version import ENGINE_VERSION
 
 BUDAPEST = ZoneInfo("Europe/Budapest")
@@ -345,3 +354,28 @@ def test_what_is_not_a_history_is_refused() -> None:
     refused(lambda: replace(ride.bests, measure="climb"))  # type: ignore[type-var]
     refused(lambda: Milestones.from_dict({}))
     refused(lambda: Milestones.from_dict({**found.to_dict(), "today": "20 June"}))
+
+
+# ================================================================ explored squares
+
+
+def test_the_squares_steps_are_reached_by_the_workout_that_was_first_in_the_last_one() -> None:
+    days = [date(2026, 1, 5) + timedelta(days=n) for n in range(5)]
+    found = squares_ladder([(60, days[0], 11), (0, days[1], 12), (40, days[2], 13), (899, days[3], 14),
+                            (1, days[4], 15)])
+    assert steps(found) == [(100, days[2], 13), (250, days[3], 14), (500, days[3], 14), (1000, days[4], 15)]
+    assert (found.measure, found.total) == (MEASURE_SQUARES, 1000.0)
+    assert (found.next_goal, found.missing) == (None, None)  # never "so many to go"
+    assert MilestoneLadder.from_dict(json.loads(json.dumps(found.to_dict(), allow_nan=False))) == found
+    for few in ([], [(99, days[0], 1)]):
+        assert squares_ladder(few).steps == ()
+    refused(lambda: squares_ladder([(-1, days[0], 1)]))
+
+
+def test_how_far_up_a_ladder_a_step_is() -> None:
+    """Only the squares are measured by another ladder (the workouts'): 100 squares as far up as 100
+    workouts."""
+    for scope, ladders in LADDERS.items():
+        for measure, goals in ladders.items():
+            assert [steps_before(scope, measure, goal) for goal in goals] == list(range(len(goals)))
+    assert [steps_before("all", MEASURE_SQUARES, goal) for goal in SQUARE_GOALS] == [3, 4, 5, 6, 7, 8]

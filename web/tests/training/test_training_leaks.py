@@ -40,6 +40,7 @@ from django.core.management import call_command
 from django.db import connection, transaction
 from training_helpers import run_jobs, store_all
 
+from trailden_engine.display import columns_and_rows, unpacked
 from trailden_engine.errors import EngineError
 from trailden_engine.testing.synth import Leg, Scenario, pool_lengths, to_fit, to_gpx, to_tcx
 from trailden_engine.version import ENGINE_VERSION
@@ -49,6 +50,7 @@ from trailden_web.training import (
     days,
     display_read,
     entered,
+    explored_read,
     files,
     fitness,
     home_cards,
@@ -160,7 +162,23 @@ def route_markers(athlete: Athlete) -> list[str]:
             for segment in (line or {}).get("segments", ()):
                 values |= set(segment["lat"]) | set(segment["lon"])
     forms = {repr(v) for v in values} | {f"{v:.4f}" for v in values}
-    return sorted(form for form in forms if len(form) >= 7)
+    return sorted(form for form in forms if len(form) >= 7) + square_markers(athlete)
+
+
+def square_markers(athlete: Athlete) -> list[str]:
+    """The squares of the explored areas, as they could be printed: the stored bytes (and as hexadecimal), a
+    square's own number, and its column beside its row. A column alone is four digits: anything."""
+    found = set()
+    rows = ActivityRoute.objects.of(athlete).filter(squares__isnull=False)
+    for stored in rows.values_list("squares", flat=True):
+        squares = unpacked(bytes(stored))
+        columns, rows = (one.tolist() for one in columns_and_rows(squares))
+        found |= {str(one) for one in squares.tolist()}
+        found |= {f"{c}{between}{r}" for c, r in zip(columns, rows, strict=True)
+                  for between in (", ", ",", "/", " ")}
+        if stored:
+            found |= {bytes(stored).hex(), repr(bytes(stored))[2:-1]}
+    return sorted(found)
 
 
 def reader_texts(athlete: Athlete) -> tuple[list[str], int]:
@@ -184,6 +202,10 @@ def reader_texts(athlete: Athlete) -> tuple[list[str], int]:
         if found is not None and found.route is not None and found.route.detail is not None:
             texts += [repr(found.route.detail), repr(found.route.detail.segments)]
             held += str(found.route.to_dict()).count("11.11")
+    areas = explored_read.explored(athlete)
+    texts += [repr(areas), str(areas), repr(areas.squares), repr(areas.visits),
+              repr(explored_read.ladder(athlete))]
+    held += len(areas.squares)
     return texts, held
 
 

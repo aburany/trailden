@@ -20,6 +20,7 @@ import { Suspense, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useFreshnessAnswer } from '../api/freshness'
+import { heatmapHref } from '../api/heatmap'
 import { useSetNotTraining, useSetRecordsChoice, useWorkout, useWorkoutRoute, workoutId, type WorkoutDetail, type WorkoutRoute } from '../api/workout'
 import { EmptyState } from '../blocks/empty-state'
 import { Fold, HowItWorks } from '../blocks/fold'
@@ -29,7 +30,8 @@ import { Button } from '../catalyst/button'
 import { Description, Label } from '../catalyst/fieldset'
 import { Heading, Subheading } from '../catalyst/heading'
 import { Switch, SwitchField } from '../catalyst/switch'
-import { Text } from '../catalyst/text'
+import { Text, TextLink } from '../catalyst/text'
+import { newSquaresText } from '../explored'
 import { NONE, duration, formatDay, km, metres, points, speed, wallClock } from '../format/units'
 import { BackLink } from '../layout/BackLink'
 import { useTitle } from '../layout/titles'
@@ -149,8 +151,8 @@ function NotTrainingSection({ found }: { found: WorkoutDetail }) {
       <SwitchField>
         <Label>{NOT_TRAINING}</Label>
         <Description>
-          For a boat trip, a drive or a watch left running: it then counts for no load, fitness, record, streak or
-          total. It stays in your lists and on the heatmap.
+          For a boat trip, a drive or a watch left running: it then counts for no load, fitness, record, streak,
+          total or explored square. It stays in your lists and among the heatmap&apos;s lines.
         </Description>
         <Switch checked={save.isPending ? save.variables : stored} aria-busy={save.isPending} data-not-training-switch=""
           onChange={(on: boolean) => { if (!save.isPending) save.mutate(on) }} />
@@ -208,7 +210,8 @@ function RecordsChoiceSection({ found }: { found: WorkoutDetail }) {
   )
 }
 
-function MapSection({ route, hover }: { route: WorkoutRoute | undefined; hover: number | null }) {
+function MapSection({ route, found, hover }: { route: WorkoutRoute | undefined; found: WorkoutDetail; hover: number | null }) {
+  const squares = newSquaresText(found.new_squares)
   if (route === undefined || route.state === 'none') return null // no map at all without a line
   if (route.state === 'pending') {
     return (
@@ -235,6 +238,12 @@ function MapSection({ route, hover }: { route: WorkoutRoute | undefined; hover: 
           : ''}
         {route.outdated ? ' Made by an older version of the app: the next update makes it again.' : ''}
       </Text>
+      {squares !== null && (
+        <Text className="mt-1" data-new-squares={found.new_squares ?? ''}>
+          {squares} on your{' '}
+          <TextLink href={heatmapHref({ year: Number(found.workout.day.slice(0, 4)), sport: null, show: 'explored' })}>explored map</TextLink>.
+        </Text>
+      )}
       <div className="mt-3">
         <Suspense fallback={<div className={`${ROUTE_BOX} bg-zinc-50 dark:bg-white/5`} data-map="loading" />}>
           <RouteMap route={route} hover={hover} />
@@ -366,7 +375,7 @@ export default function Workout() {
       <Records found={found} />
       <NotTrainingSection key={w.id} found={found} />
       <RecordsChoiceSection found={found} />
-      <MapSection route={route.data} hover={hover} />
+      <MapSection route={route.data} found={detail.data} hover={hover} />
       {!w.pending && w.has_file && (
         <section className="mt-10" aria-labelledby="charts-heading">
           <Subheading id="charts-heading">Charts</Subheading>

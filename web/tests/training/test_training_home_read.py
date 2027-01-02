@@ -352,4 +352,4 @@ def test_home_asks_the_same_few_queries_for_a_long_history(athlete: Athlete) -> 
 # streaks and the milestones, the freshness reads, the Garmin sync, whether files are left for the page
 # Progress, his nights, and six for the cards. The API test (``test_api_home``) pins the most there can be:
 # with fitness rows to continue to today, with swims, and with all files read for it.
-QUERIES = 31
+QUERIES = 32

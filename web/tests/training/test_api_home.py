@@ -352,7 +352,7 @@ def test_the_queries_of_the_whole_answer(api: ApiClient, owner: Athlete, planted
 # One more pair when he left workouts out of the records (their days and the home zone). The cards ask seven:
 # which he has, what he said, the newest workout of each sport, two years of workouts, his weights (two), the
 # nights. With a night one more: the loads of the days before it, for the line on what was unusual.
-QUERIES = 36
+QUERIES = 37
 
 
 def test_the_endpoint_is_in_the_contract() -> None:

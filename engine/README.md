@@ -2013,6 +2013,31 @@ line, a report or a test failure message:
   them. The tests here assert on seconds, counts, metres and yes/no
   (`tests/display_helpers.py`); breaking 25 of them on purpose showed no coordinate.
 
+### Explored squares (every rule **our choice**)
+
+`display/explored.py` says which squares of the map a workout was in. Plain Python and numpy, tested in
+`tests/test_display_explored.py`; no result prints a square.
+
+- **The grid** is the web map's own at zoom 14 (`GRID_VERSION` `"z14-1"`): 16,384 squares round the earth, each 2.4 km
+  wide at the equator, 1.7 km in the Alps, 1.2 km in Oslo. A square is a column and a row.
+- **From the stored line alone** (`squares_of(line)`, the 3 m line of `RouteLine`): no file is read. The training
+  segments count, a `cut` one never does (a car, a lift), and nothing joins two segments (a gap is not a way).
+- **Every square the line crosses counts** (`squares_along(lat, lon)`), however short the way through, also between
+  two far-apart points of a straight road. A point on an edge belongs to the square east or south of it, and a line
+  through a corner adds nothing beside it. The line may cross the date line. Past 85.05 degrees north or south the
+  web map has no grid: no square there, and no error.
+- **Kept** as four bytes a square, sorted, each once (`packed`). Bytes that can't be squares are refused (`unpacked`).
+- **The largest block** (`largest_block`): the biggest area as many squares high as wide with every square visited; its
+  side. One across the date line counts as the two parts it has on the map.
+- **The visits** (`visits_of`): of each square its first and newest workout and how many passed, from the workouts
+  given in the order of time. For a year the caller asks once with every workout and once with the year's.
+- **Milestones** (`squares_ladder`, steps in `SQUARE_GOALS`: 100, 250, 500, 1,000, 2,500, 5,000): reached by the workout whose new
+  squares brought the count there. Not a part of `milestones_of`, which has no lines; and no "next".
+- **A wrong GPS fix** adds next to nothing, so there is no filter: `route_of` throws a jump away. Measured on made-up
+  recordings: one stray fix adds no square; 40 seconds somewhere else add one; a fix just within reach after half a
+  minute of silence adds 0.2 squares on average for a run, 0.6 for a ride, 1.6 for "Other", whose top speed is
+  70 m/s.
+
 ### For the storage part
 
 - **What to store per workout:** `route_of(...).to_dict()`, with `engine_version` and `settings_version`
@@ -2564,7 +2589,9 @@ Douglas-Peucker and against the distance of every left-out point; a 10-hour line
 slow). `tests/test_display_route.py`
 is the route line: the same shapes as activities, everything that breaks a line (a pause, a gap, a jump, a
 car, a lift), the date line through the engine's own resampler, the three file formats, and the walk
-against a plain one on 600 random recordings. `tests/test_display_chart.py` is the thinning: exact means on
+against a plain one on 600 random recordings. `tests/test_display_explored.py` is the squares: edges, corners, the
+date line, the poles, a cut segment and a gap, and random lines and blocks against plain rules of their own.
+`tests/test_display_chart.py` is the thinning: exact means on
 made-up arrays, the bucket edges, pauses, a car, a window. None of them names a position, an activity or a
 stored dict inside an `assert` (`tests/display_helpers.py` says why).
 `trailden_engine.testing.synth` builds the made-up files

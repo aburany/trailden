@@ -181,8 +181,8 @@ def test_the_queries_dont_grow_with_the_history(api: ApiClient, owner: Athlete,
         return counts[0], counts[1], counts[2]
 
     first = counted()
-    assert first[1:] == (3, 2)  # the rows, the home zone; and the freshness
-    assert first[0] == 4  # with the login's
+    assert first[1:] == (4, 3)  # the rows, the home zone, the explored squares; and the freshness
+    assert first[0] == 5  # with the login's
     plant_workouts(owner, date(2024, 1, 1), winter(), now=NOW)
     assert counted() == first
 

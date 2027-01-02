@@ -61,6 +61,8 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``heatmap-lastyear EMAIL``: the two oldest outdoor workouts with a line moved back 52 weeks (into the
   year before; nothing else of them changes), so the year filter has a second year. Prints their ids and
   that year. ``heatmap-restore EMAIL ID ID`` moves them forward again.
+- ``explored-pending EMAIL``: the lines without their squares, as the release before the explored areas left them,
+  and the job that fills them waiting (``work`` runs it).
 - ``heatmap-years EMAIL`` (heatmap round 2): the outdoor workouts with a line spread over three years, every
   third moved back 52 weeks and every third 104 (nothing else of them changes): "All years" then holds several
   years of the made-up routes around home, curvy loops whose detail line has more points than the light one.
@@ -497,6 +499,12 @@ def unroute(athlete: Athlete, activity_id: int) -> None:
     clear(athlete)
     ActivityRoute.objects.of(athlete).filter(activity_id=activity_id).delete()
     jobs.recompute_stale.defer(athlete_id=athlete.pk, everything=False)
+
+
+def explored_pending(athlete: Athlete) -> None:
+    clear(athlete)
+    ActivityRoute.objects.of(athlete).update(squares=None, squares_grid="", squares_line=None)
+    jobs.fill_squares.defer(athlete_id=athlete.pk)
 
 
 def work(athlete: Athlete) -> None:
@@ -1021,6 +1029,8 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(heatmap_lastyear(athlete)))
     elif mode == "heatmap-restore":
         heatmap_restore(athlete, [int(value) for value in rest])
+    elif mode == "explored-pending":
+        explored_pending(athlete)
     elif mode == "heatmap-years":
         print(json.dumps(heatmap_years(athlete)))
     elif mode == "heatmap-years-restore":

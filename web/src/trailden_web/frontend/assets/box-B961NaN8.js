@@ -1,1 +1,0 @@
-var e=`min-h-[28rem] w-full grow rounded-lg sm:min-h-[36rem]`,t=`mt-3 h-[4.125rem] flex-none`,n=`h-72 w-full rounded-lg sm:h-[max(24rem,42svh)]`;export{t as n,n as r,e as t};

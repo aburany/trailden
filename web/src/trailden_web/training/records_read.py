@@ -9,8 +9,8 @@
   athlete's local today.
 - ``totals(athlete, period, first, last, scope="all")``: the totals of the weeks, months or years from the
   one holding ``first`` to the one holding ``last``, for all sports or one (``sport:<family>``).
-- ``milestones(athlete, now=None)``: the round numbers reached (workouts, distance, climbing, moving time),
-  the Eddington numbers, and each sport's best month and year.
+- ``milestones(athlete, now=None)``: the round numbers reached (workouts, distance, climbing, moving time,
+  explored squares), the Eddington numbers, and each sport's best month and year.
 - ``milestones_since(athlete, since)``: the steps reached on ``since`` or later, most telling first (Home).
 - ``records_since(athlete, since)``: today's all-time records set on ``since`` or later, each with the record
   it took the place of (Home).
@@ -28,7 +28,9 @@ moving time, climbing), never its jsonb:
 - totals carry the load points, which change without any stage-A write (a threshold recompute, an RPE edit).
   Read here, the points are always the stored load's (``picked_points``), with nothing to keep up to date;
 - a milestone's day moves when an older workout comes in, is edited or is taken out: read here, it is always
-  the one today's history gives.
+  the one today's history gives;
+- the explored squares' steps come from the squares stored beside the lines (``explored_read.ladder``), with
+  all sports together only, and not at all while those are being worked out.
 Ten years of a workout a day are read in tens of milliseconds (web README, "Best efforts, records, streaks
 and totals").
 
@@ -47,7 +49,7 @@ next update's recompute works them out again). Nothing here writes, and nothing 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
@@ -68,6 +70,7 @@ from trailden_engine.records import (
     MEASURE_CLIMB,
     MEASURE_DISTANCE,
     MEASURE_MOVING_TIME,
+    MEASURE_SQUARES,
     MEASURE_WORKOUTS,
     PERIOD_ALL,
     PERIOD_MONTH,
@@ -90,10 +93,10 @@ from trailden_engine.records import (
 )
 from trailden_engine.records.history import YEAR_PREFIX
 from trailden_engine.records.items import month_of, week_of, year_of
-from trailden_engine.records.milestones import goal_name, ladders_of
+from trailden_engine.records.milestones import goal_name, steps_before
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
-from trailden_web.training import days, records
+from trailden_web.training import days, explored_read, records
 from trailden_web.training.codes import RECORDS_AS_THEY_ARE, RECORDS_LEFT_OUT, RawFileStatus
 from trailden_web.training.models import (
     Achievement,
@@ -826,15 +829,23 @@ class MilestonesNow:
 
 def _milestones(athlete_id: int, now: datetime | None, items: Sequence[HistoryItem] | None = None,
                 home: tzinfo | None = None) -> Milestones:
-    return milestones_of(counted_items(athlete_id) if items is None else items,
-                         days.home_zone_of(athlete_id) if home is None else home,
-                         timezone.now() if now is None else now)
+    """The engine's milestones, and the explored squares' steps with all sports together (once he has
+    reached one)."""
+    zone = days.home_zone_of(athlete_id) if home is None else home
+    found = milestones_of(counted_items(athlete_id) if items is None else items, zone,
+                          timezone.now() if now is None else now)
+    squares = explored_read.ladder(athlete_id, home=zone)
+    if squares is None or not squares.steps:
+        return found
+    return replace(found, sports=tuple(
+        replace(one, ladders=(*one.ladders, squares)) if one.scope == SCOPE_ALL else one
+        for one in found.sports))
 
 
 def milestones(athlete: Athlete | int, *, now: datetime | None = None) -> MilestonesNow:
     """The milestones, the Eddington numbers and the best months and years, from every stored stage-A row (the
-    engine's ``milestones_of``); this month and this year are ``now``'s, the athlete's local ones. Two queries
-    and the freshness', whatever the history."""
+    engine's ``milestones_of``); this month and this year are ``now``'s, the athlete's local ones. Two
+    queries, the explored squares' two at most and the freshness', whatever the history."""
     athlete_id = _athlete_id(athlete)
     return MilestonesNow(_milestones(athlete_id, now), freshness(athlete_id))
 
@@ -844,7 +855,7 @@ class ReachedStep:
     """A step reached: what of, how far, when, and by which workout."""
 
     scope: str  # "all" or "sport:<family>"
-    measure: str  # "workouts", "distance", "climb" or "moving_time"
+    measure: str  # "workouts", "distance", "climb", "moving_time" or "squares"
     step: MilestoneStep  # its goal (a count, metres or seconds), its local day, its workout (``ref``)
     name: str | None  # a step with a name: "everest"
 
@@ -854,19 +865,20 @@ class ReachedStep:
 
 
 # Of two steps equally far up, the one that says more.
-_TELLING = (MEASURE_DISTANCE, MEASURE_CLIMB, MEASURE_WORKOUTS, MEASURE_MOVING_TIME)
+_TELLING = (MEASURE_DISTANCE, MEASURE_CLIMB, MEASURE_WORKOUTS, MEASURE_MOVING_TIME, MEASURE_SQUARES)
 
 
 def milestones_since(athlete: Athlete | int, since: date, *, items: Sequence[HistoryItem] | None = None,
                      home: tzinfo | None = None) -> tuple[ReachedStep, ...]:
-    """The steps reached on the local day ``since`` or later, **most telling first** (our choice): a step with
-    a name (Everest), then the further up its ladder the better (the 1,000th swim before the first 100 km),
-    then distance, climbing, workouts and time in that order, then the newest. Two queries whatever the
-    history, none when the caller has his ``counted_items`` and his home zone. A workout that came in late
-    counts with its own day, not with the day it came in."""
+    """The steps reached on the local day ``since`` or later, **most telling first** (our choice): a step
+    with a name (Everest), then the further up its ladder the better (the 1,000th swim before the first 100
+    km), then distance, climbing, workouts, time and explored squares in that order, then the newest. Two
+    queries whatever the history, none when the caller has his ``counted_items`` and his home zone, and
+    two at most for the squares. A workout that came in late counts with its own day, not with the day it
+    came in."""
     found = _milestones(_athlete_id(athlete), None, items, home)  # "now": only for this month and year
     order = [one.scope for one in found.sports]
-    reached = [(ladders_of(one.scope)[ladder.measure].index(step.goal),
+    reached = [(steps_before(one.scope, ladder.measure, step.goal),
                 ReachedStep(one.scope, ladder.measure, step, goal_name(ladder.measure, step.goal)))
                for one in found.sports for ladder in one.ladders for step in ladder.steps
                if step.day >= since]

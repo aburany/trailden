@@ -85,6 +85,7 @@ from trailden_web.core.models import Athlete
 from trailden_web.training import (
     activities_read,
     display_read,
+    explored_read,
     files,
     freshness_read,
     locks,
@@ -255,7 +256,8 @@ def _page(who: Athlete, workout_id: int) -> WorkoutDetail:
         avg_heart_rate=heart_rate, avg_power=power, load_method=found.load_method,
         load_confidence=found.load_confidence, outdated=found.outdated,
         records=[_badge(record) for record in entries.records],
-        records_pending=entries.freshness.pending, records_outdated=entries.freshness.outdated)
+        records_pending=entries.freshness.pending, records_outdated=entries.freshness.outdated,
+        new_squares=explored_read.new_squares(who, workout_id) if found.has_gps else None)
 
 
 def _first_mean(series: EngineSeries | None) -> float | None:

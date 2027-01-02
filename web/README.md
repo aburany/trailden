@@ -527,7 +527,7 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/workouts?offset=&limit=&year=&sport=&name=` (`workouts`) | one page of the list, newest first: `items` (each a `Workout`, below), `offset`, `limit`, `next_offset` (null on the last page), and (page fixes, S5) `year` (the year asked for; null: every year), `total` (the workouts listed on all the pages) and `years` (every year with workouts, newest first, whatever year was asked for). `activities_read.page` as it is. `year` 1900 to 9998: the workouts whose local day is in it. `offset` 0 to 1,000,000, `limit` 1 to 200 (default 50); anything else is a 422 on that query field. **`sport`** (one of the sport families; the one shown, so his own correction counts) and **`name`** (at most 100 characters) list only those; the answer gives both back, and `sports`, every sport with workouts. A name is found when each word of `name` is in his own name for the workout or in its source's, in any order, no matter the case or the accents (`names.holds_words`); a workout without a name isn't found by the sport's name the page shows. The words are compared in Python (two queries for all the names, 13 ms with five years of workouts), and never logged |
 | `GET /api/v1/calendar?month=YYYY-MM` (`calendar`) | a month as six weeks, built by the server: `month` (the month answered), `today` (the athlete's), `prev` and `next` (`"2026-10"`; null past 1900 and 9998), `weeks` (six: `start`, its Monday; `days`, Monday to Sunday, each `day`, `in_month` and its `workouts`; `totals`). Without `month`: the month of the athlete's today. A month that isn't one: 422 `string_pattern_mismatch`; a year outside 1900 to 9998: 422 `month_refused` |
 | `GET /api/v1/freshness` (`freshness`) | whether what the pages show is up to date: `pending`, `stalled`, `why` (codes), `outdated` and `changed` (below) |
-| `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `records_choice` (his word on its records: `none`, `fine` or `left_out`; swim records fix, part 2), `as_recorded` (the file's own summary), `source_name` (the title it came with, "" without one: what an empty name of his gives), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated` |
+| `GET /api/v1/workouts/{workout_id}` (`workout`) | one workout's page (step 7b, below): `workout` (the `Workout` above), `edit` (`name`, `sport_override`, `rpe`), `records_choice` (his word on its records: `none`, `fine` or `left_out`; swim records fix, part 2), `as_recorded` (the file's own summary), `source_name` (the title it came with, "" without one: what an empty name of his gives), `avg_heart_rate` and `avg_power`, `load_method` and `load_confidence`, `outdated`, `records` (its badges at the time) with `records_pending` and `records_outdated`, `new_squares` (the squares no workout before it went through; null while some of the history's squares are still being worked out, or for a workout that doesn't count or whose line is missing or can't be read) |
 | `GET /api/v1/workouts/{workout_id}/route` (`workout_route`) | the line for its map: `state` (`route`, `none`, `pending`, `missing`: below), `outdated`, `indoor` (null without a row), `box` (`south`, `west`, `north`, `east`; null without a line) and `segments` (each `kind`, `route` or `cut`; `coordinates`, longitude first; `seconds`, each point's second after the first) |
 | `PUT /api/v1/workouts/{workout_id}/edit` (`set_workout_edit`) | the edit form, whole (step 7b, below): takes `{"name": "...", "sport_override": "run" or null, "rpe": 7.5 or null}`; answers the workout's page as `GET` does (worked out again when the sport or the RPE changed). `name` at most 300 characters, one line: no control character (Cc), line or paragraph separator (Zl, Zp) or bidi control, anywhere (`string_pattern_mismatch`); stored without white space at its ends, `""` when nothing in it shows; `sport_override` from `Sport`; `rpe` a JSON number (strict: not `true`, not `"7"`, `float_type`) above 0, at most 10, finite; nothing else (an unknown field is refused). A refusal is a 422 on the field, nothing stored; a sport the engine can't work the load out for: 422 `edit_refused`; the athlete's lock not free within a few seconds: 409 `busy`; streams gone or broken: 409 `streams_missing` or `streams_unreadable`; its file's row gone: 409 `no_source`; any other storage failure: 500 (logged with its code) |
 | `PUT /api/v1/workouts/{workout_id}/records-choice` (`set_workout_records_choice`) | the switch (swim records fix, part 2, below): takes `{"choice": "none" \| "fine" \| "left_out"}`, nothing else; answers `workout_id`, `records_choice` and `records_pending` (the records job waits), never the workout's page (that reads the streams; the switch never does). Another athlete's workout, or none: 404; "fine" or "left_out" for a workout without a file (it has no records): 409 `no_records`, nothing stored; the athlete's lock not free within a few seconds: 409 `busy`; anything else: 422 |
@@ -537,11 +537,12 @@ argument. A test sets it with the `clock_at` fixture.
 | `GET /api/v1/records?sport=&year=` (`records`) | each sport's records (step 7c, below): `sport` (null: every sport with records), `year` (null: all-time), `sports` (each `sport` and its `efforts`: `effort`, the engine's code, and `entries`, today's best three: `rank_now`, `rank_at_time`, `value` with its `unit`, `day`, `workout_id`, `new`), `index` (every sport with records and the `years` it has records of), `pending`, `outdated`. `sport` from `Sport` (422 `enum` otherwise); `year` 1900 to 9998 |
 | `GET /api/v1/records/new?limit=` (`records_new`) | the entries announced as new and found in the last 7 days, newest first: `since`, `records` (each `sport`, `effort`, `year`, `rank_at_time`, `rank_now`, `value`, `unit`, `day`, `workout_id`, `found_at`), `pending`, `outdated`. `limit` 1 to 50 (default 50) |
 | `GET /api/v1/records/check` (`records_check`) | the check of the records (swim records fix, part 2, below): `sports` (the sports checked: `swim`), `suspects` (the workouts whose all-time records or places look wrong, newest first: each `workout_id`, `sport`, `day`, `reasons` (codes: `watch_distance`, `far_ahead`: its records' together) and `records`: every all-time record it holds, and its 2nd and 3rd places that have a reason: `effort`, `place` (1: the record), `value`, `unit`, `race_clock_s`, `next_value` and `next_race_clock_s` (the record's: the all-time 2nd's), `reasons` (its own; empty: it looks right)), `left_out` (the workouts left out of the records, any sport, newest first: `workout_id`, `sport`, `day`), `pending`, `outdated` |
-| `GET /api/v1/records/milestones` (`records_milestones`) | what the training adds up to (below): `today`, `sports` (all sports together, `sport` null, then each sport with a workout: `ladders` (`measure`: `workouts`, `distance`, `climb` or `moving_time`; `total`; `steps`, lowest first: `goal`, `name` (`everest` or null), `day`, `workout_id`; `next`: `goal`, `name`, `missing`, or null), `eddington` (`number`, `unit_m`, `days_missing`; null for a sport without one), `best` (`measure`, and `month`, `year`, `this_month`, `this_year`, each `first_day` and `value`; null for all sports)), `pending`, `outdated`. Metres, seconds or a count. No parameter |
+| `GET /api/v1/records/milestones` (`records_milestones`) | what the training adds up to (below): `today`, `sports` (all sports together, `sport` null, then each sport with a workout: `ladders` (`measure`: `workouts`, `distance`, `climb`, `moving_time`, or `squares`, which only all sports together have, once 100 are reached, with `next` null; `total`; `steps`, lowest first: `goal`, `name` (`everest` or null), `day`, `workout_id`; `next`: `goal`, `name`, `missing`, or null), `eddington` (`number`, `unit_m`, `days_missing`; null for a sport without one), `best` (`measure`, and `month`, `year`, `this_month`, `this_year`, each `first_day` and `value`; null for all sports)), `pending`, `outdated`. Metres, seconds or a count. No parameter |
 | `GET /api/v1/streaks` (`streaks`) | the streaks for the athlete's today: `today`, `days_current`, `days_longest`, `weeks_current`, `weeks_longest` (each `length`, `first_day`, `last_day`), `today_counts`, `this_week_counts`, `pending`, `outdated` |
 | `GET /api/v1/totals?period=&count=&scope=&skip=` (`totals`) | the last `count` weeks, months or years up to the athlete's today, and the one after it when a workout is dated there already (a trip east), oldest first, **every one listed** (one without a workout as zeros): `period`, `scope`, `today`, `totals` (each `first_day`, `workouts`, `distance_m`, `moving_s`, `climb_m`, `load_points`, `without_points`), `pending`, `outdated`. `period` one of `week`, `month`, `year` (required); `count` 1 to 1000 (default 12); `scope` `all` (default) or `sport:<family>`; `skip` 0 to 10,000 (default 0): the `count` periods that end so many before today's (page fixes, S5: the page's "Earlier") |
 | `GET /api/v1/heatmap?year=&sport=` (`heatmap`) | one year's light (25 m) lines of the outdoor workouts anywhere in the world, or every year's without a year (step 7c and heatmap round 2, below; `display_read.heatmap`), oldest first: `year` (null: every year), `sport` (null: every sport), `lines` (each `workout_id`, `sport`, `segments`: lists of `[longitude, latitude]` to 5 decimals, the training segments only, never a cut one), `points`, `capped`, and `pending`, `missing`, `outdated` of that year (of the whole history without one). `year` 1900 to 9998 (local days; optional); `sport` a `Sport`. No box: a position never goes into a URL (a box sent anyway is ignored, as every query parameter an operation doesn't name) |
 | `POST /api/v1/heatmap/detail` (`heatmap_detail`) | the detailed (3 m) lines of a zoomed-in map's box (heatmap round 2, below; `display_read.heatmap_detail`): takes `{"south": .., "west": .., "north": .., "east": .., "year": 2026 or null, "sport": "run" or null}` (degrees: latitudes -90 to 90, longitudes -360 to 360, JSON numbers only; `year` 1900 to 9998, null: every year; nothing else); answers `year`, `sport`, `box` (the box asked grown by a quarter of its size on every side: what the lines are clipped to), `lines` (as the GET's, each clipped to `box`: the pieces that meet it, every point a stored one), `points`, `capped` (the newest kept). A box spanning more than 0.2 of a degree either way: 422 `box_too_large`; south above north or west above east: 422 `box_refused` (on `north` or `east`); codes only, never a value sent |
+| `GET /api/v1/explored?year=&sport=` (`explored`) | the squares of the map the outdoor training went through (below, "Explored squares"; `explored_read.explored`): `year`, `sport` (null: every one), `squares` (columns of equal length, a square each: `column`, `row` on the zoom-14 grid, `workouts`, `in_year`, `first` and `newest`, each a place in `visits`), `visits` (`workout_id`, `day`), `total`, `new` (null without a year), `block` (the side of the largest full one), `sports` (every sport with squares, whatever was asked), `capped`, `pending`, `missing`. `year` 1900 to 9998, `sport` a `Sport`; no box, and a tap asks for nothing |
 | `GET /api/v1/workouts/{workout_id}/chart?max_points=&first_s=&last_s=` (`workout_chart`) | its thinned streams (`display_read.chart`, for phase B's charts): `chart` (`seconds`, the window `first_s` to `last_s`, `bucket_s`, `elapsed_s`, `distance_m`, `distance_total_m`, `channels` with `mean`, `low`, `high` each) or null with `problem` (`streams_missing` ...). `max_points` 1 to 2000 (default 1000), `first_s` 0 to 1,209,600, `last_s` 1 to 1,209,601 (14 days, the longest workout the engine reads); a window that holds no second of the workout: 422 `window_refused` on the bound at fault (`last_s` not after `first_s` or after the workout's end; `first_s` at or after its end) |
 
 Privacy: a zone, a date or a name sent to the API comes back in no error and reaches no log (`test_api.py`; the
@@ -794,6 +795,35 @@ tests plant them). Through `display_read.heatmap` (the light lines, asked for th
   these same two answers (`ui/README.md`, "The heatmap": how it counts, the scale, the legend). No call, no stored line and
   no number of the server's changed for it.
 
+**Explored squares** (`api/explored.py`, `training/explored.py`, `training/explored_read.py`; the rules are in
+`engine/README.md`, "Explored squares"; tests in `tests/training/test_training_explored.py`).
+
+- **Stored with the line:** `ActivityRoute.squares` (four bytes a square), `squares_grid` (the grid they are of) and
+  `squares_line` (the `computed_at` of the line they are of). `store_route` writes them in the same save. Squares count only
+  when both are right and the bytes can be squares (`explored.fresh`, in SQL); others are still to be filled, and are made
+  again: the release before this one writes a line without touching them, and a stored value can be damaged.
+- **Filled from the stored lines:** the update's recompute saves the job `trailden.fill_squares`, and `progress_look`
+  saves it again when some are left. 50 lines a step, **no file is read**: 3 seconds for 2,600 workouts. The command
+  `recompute` fills them itself and prints how many.
+- **Everything else is worked out on read**, from the squares of every outdoor workout that is training (`is_training`):
+  an edit, a deletion or a "Not training" changes it at once. "New" in a year is a square
+  no workout was in before that year; with a sport, no workout of that sport: a square once walked in can be new for the rides.
+- **A map holds at most 20,000 squares** (`SQUARES_MAX`): past that the newest visited stay, `capped` says so, and the
+  numbers count them all.
+- **`pending`:** some squares are still to be made from a stored line (the job waits or runs, or the look of the next hour
+  saves it), or a workout has no line yet and a recompute is on its way. The map shows what there is, a workout says nothing
+  of new squares and there is no squares milestone: an older workout could still take them.
+- **`missing`:** a workout has no line and no recompute is on its way (the next update makes it), or its stored line can't
+  be read (`squares` is null beside the right grid and line; the job doesn't try it again, a line written anew does).
+  It may stay so, so it holds up neither the new squares nor the milestone; the page says some workouts aren't counted.
+- **Queries:** the call 3 (4 with the login's); the workout page 2 more; the milestones 1 more, 2 once a step is reached; Home
+  the same. The heatmap's lines and a workout's route: none more.
+- **Measured** on ten made-up years (2,600 outdoor workouts in 13,000 different squares; in brackets 5,200 workouts in 24,000):
+  every year's map 35 ms (62), one year 33 (61), a workout's new squares 8 to 12 (15 to 22), the milestones 17 (30). About 3 ms
+  (6) of each is the look for damaged squares. So nothing is kept a second time.
+- **Positions.** A square is a place: none is in an address, a log, an error, a job's arguments or a `repr` (the leak test
+  looks for the plain and the packed form). Only the year and the sport are asked for.
+
 **A pool swim's two clocks** (the swim records fix, part 1; `engine/README.md`, "Best efforts by distance").
 A pool swim with lengths has its distance efforts on swim time (the effort's value: the rests at the wall left
 out) with the race clock next to it (`race_s` in the stored jsonb: the rests in). The records carry it:
@@ -822,8 +852,8 @@ real pass). Through `records_read` only; "now" and "today" from the one clock. S
 - **The streaks** (`streaks`): `streaks` for the clock's now.
 - **The milestones** (`records_milestones`; tests in `tests/training/test_training_milestones.py`): `milestones` for the
   clock's now, every sport's at once: they come from the same rows, so the page's sport picker asks nothing. Measured on
-  five made-up years (1,825 workouts): 28 ms and 10 KB, the reader alone 25 ms; 4 queries with the login's, whatever the
-  history.
+  five made-up years (1,825 workouts): 28 ms and 10 KB, the reader alone 25 ms, before the explored squares' 17 ms; 5 queries with the login's, 6 once squares
+  have a step, whatever the history.
 - **The totals** (`totals`): **the last `count` periods up to today, every one listed**, the empty ones as
   zeros (`last_periods`): the server says which weeks, months or years there are, so the page does no day
   arithmetic (our choice over a range of days, as the form chart takes: a period's count is what a page
@@ -1203,6 +1233,7 @@ so. A job's arguments are integer ids only: Procrastinate logs them.
 | `trailden.recompute_records(athlete_id)` | after a best-efforts row was written or removed, a day moved, or a setting or the engine version changed: the athlete's records, from every stored best-efforts row. At most one waits per athlete, and it runs after the other jobs (see "Best efforts, records, streaks and totals") |
 | `trailden.progress_look()` | every hour: are the answers of the page "Progress" of this Monday and of these workouts? And are old files left to read? Then it saves the next job (see "Progress") |
 | `trailden.read_old_files(athlete_id)` | the two one-time reads of the files of older releases: a minute, then it saves itself again and what waits comes first. At most one waits per athlete, and every other job goes before it (see "Progress") |
+| `trailden.fill_squares(athlete_id)` | the explored squares of stored lines that have none yet (or damaged ones, or another grid's): from the lines, for about a minute, then it saves itself again when it got somewhere and some are left. No file is read. Saved by the update's recompute and by `progress_look`; at most one waits per athlete, and it goes before the old files' reads only |
 | `trailden.recompute(athlete_id, everything)` | rows of another engine version (or all) |
 
 Only the file itself can be refused: the engine's verdict, our stored copy gone or changed
@@ -1575,9 +1606,10 @@ record settings; the next update works them out again):
   an activity have no total (a page shows them as zero).
 - `milestones(athlete, now=None)`: the engine's `Milestones`: the round numbers reached, the Eddington numbers, each
   sport's best month and year.
+  All sports together also get the explored squares' ladder (`explored_read.ladder`) once its first step is reached.
 - `milestones_since(athlete, since)`: the steps reached on the local day `since` or later (`ReachedStep`: scope, measure,
   step, name), **most telling first** (our choice): one with a name, then the further up its ladder, then distance,
-  climbing, workouts, time, then the newest. For Home. Two queries.
+  climbing, workouts, time, explored squares, then the newest. For Home. Three queries, four once squares have a step.
 - For the records page (step 7c): `records_by_family(athlete, year=None)` (every family's records in one
   query, each what `family_records` gives: a test holds them equal), `record_years(athlete)` (which families
   have entries, and of which years: one query), `is_new(record, now)` (the rule of `new_entries` for one entry:
@@ -1587,14 +1619,14 @@ record settings; the next update works them out again):
 **"Not training"** (a motorboat trip, a drive, a watch left running; tests in
 `tests/training/test_training_not_training.py`, the merge's in `test_training_merge.py`, the sync's in
 `test_training_garmin_sync.py`). He marks such a workout on its page. It stays in the list, the calendar, on its page and
-on the heatmap, and counts for no load, fitness, record, streak, total or threshold suggestion:
+among the heatmap's lines, and counts for no load, fitness, record, streak, total, explored square or threshold suggestion:
 
 - **Stored** in his edit, `ActivityEdit.not_training` (migration 0018; the database's default is false, so the release
   before this one can still write an edit row). As with every edit: the form and his word on the records leave it, and
   the merge never deletes a row that carries it.
 - **One rule**, `models.is_training("activity__")`, asked by whatever makes a number: `fitness.counted_loads` (so
   `load_rows`), `records.ranked_rows`, `records_read`'s streaks, totals, milestones and check, `thresholds.stored_curves` and
-  `_span`, `thresholds_read`, `activities_read.first_day`. Read through those, or ask the rule yourself.
+  `_span`, `thresholds_read`, `activities_read.first_day`, `explored_read`. Read through those, or ask the rule yourself.
 - **A new reader can't forget it**: `test_every_reader_of_workouts_was_looked_at` lists every function that reads
   workouts, with what it does about the marked ones, and fails for one that isn't in the list. Another test compares
   every page's numbers with those of the same history without the workout.
@@ -3014,7 +3046,8 @@ download function is replaced by one that fails the test. Keys and tokens are ma
   step 7.0, with their query counts.
 - `training/test_training_routes.py` and `training/test_training_display_read.py` (the route-line step): the
   route lines stored, kept up to date and read (one workout's route, the heatmap, the chart), with their query
-  counts. `training/test_training_heatmap_detail.py` and `training/test_api_heatmap_detail.py` (heatmap round 2):
+  counts. `training/test_training_explored.py`: the explored squares, stored, filled, read and called, and the migration
+  there and back. `training/test_training_heatmap_detail.py` and `training/test_api_heatmap_detail.py` (heatmap round 2):
   the heatmap's detailed lines, read and called.
 - Step 7a: `test_api_workouts.py` (the three endpoints: what they hold, the bounds of what they take, each week's
   totals equal to the sum of the workouts the same answer lists, query counts), `training/test_training_calendar_read.py`

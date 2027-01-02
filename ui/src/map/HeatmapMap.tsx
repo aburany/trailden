@@ -46,7 +46,7 @@ import {
   DETAIL_ZOOM, askedBox, covers, detailFeatures, firstView, lightFeatures, type Box, type LineProps,
 } from './heatmap'
 import { legendGradient, legendOf, topOf } from './heatScale'
-import { followSize, newMap } from './setup'
+import { firstName, followSize, newMap } from './setup'
 
 const LINE_COLOUR = '#e11d48' // rose-600: the plain lines
 const LAYER = 'heatmap-lines'
@@ -129,11 +129,7 @@ function plainLines(map: MapLibreMap, features: FeatureCollection<LineString, Li
 
 /** The paler map and the counted lines on it, under the map's names. Nothing when they are there already. */
 function countedLines(map: MapLibreMap, layer: HeatLayer): void {
-  // The names are the symbols on top of everything else (an earlier one, the one-way arrows, lies among the roads).
-  const layers = map.getStyle().layers
-  let first = layers.length
-  while (first > 0 && layers[first - 1].type === 'symbol') first -= 1
-  const names = layers[first]?.id
+  const names = firstName(map)
   if (map.getLayer(VEIL) === undefined) {
     map.addLayer({ id: VEIL, type: 'background', paint: { 'background-color': '#ffffff', 'background-opacity': VEIL_OPACITY } }, names)
   }

@@ -270,7 +270,8 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   folded shut. Then the Eddington number with the sentence that says what it is, and the best month and year next to
   this one. **A sport with few workouts shows little** (`shownOf`): a measure without a step isn't there, an Eddington
   number of 0 or 1 neither, and without any step it is one line ("3 workouts so far; the first step is 10."). A
-  sport without workouts has nothing. No forecast, no praise, no badge.
+  sport without workouts has nothing. No forecast, no praise, no badge. "Explored squares" is a row of all sports
+  together, from 100 on, without a next step.
   **"6 workouts to check"** (swim records fix, part 2; `GET records/check`, `useRecordsCheck`), over the records, shut:
   a line that opens to the
   all-time swim record holders that look wrong, a line each: a link to its workout, its reasons as badges in his
@@ -287,11 +288,25 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   (`api/workout.ts`, `useSetRecordsChoice`): its answer sets the frame's freshness to pending when the records job
   waits (as an edit's save), and the check, the records, what is new and the workout are asked for again; when
   the job is done, the frame asks every page's data again, and the next holder shows.
+- **The heatmap's two views**, "Lines" (next entry) and **"Explored"**: the squares of the map the outdoor training went
+  through (`GET explored`, `api/explored.ts`; the numbers are the server's, the words `src/explored.ts`'s, tested). The switch is in
+  the address (`&show=explored`) beside the year and the sport, which stay when it is used; only the view shown is asked for.
+  - **The map** (`src/map/ExploredMap.tsx`, lazy; the grid's sums in `src/map/squares.ts`, pure, tested): one light violet with
+    a thin edge over the app's own map, names above it, light and dark alike, since the map itself is light in both. It
+    starts where most passes are, by the rule of the lines; the line over it says how many squares are far from there.
+  - **A square clicked, tapped, or picked with Enter** says its first and newest visit, each a link, and how many workouts
+    passed; with a sport chosen it says "Only Ride" first, since all of it is that sport's. The answer holds all of it: a tap
+    asks for nothing. **The keyboard:** the map takes the focus and shows a cross in its
+    middle; the arrow keys move the map, Enter picks the square under the cross, Escape or "Close" shuts the words.
+  - **While squares are being worked out** (`pending`) the line says "so far" and calls none new, and the page asks again by
+    itself: every half minute with a year, every five minutes with all years, and as soon as the job is done (the frame's
+    freshness). A square tapped then, or while some workouts can't be counted (`missing`), says "so far" too.
+  - A workout's page says "5 new squares on your explored map.", over its route, only when there are any.
 - **The heatmap** (step 7c, phase C; a lazy route), `src/pages/Heatmap.tsx` (`/heatmap`): one year's (or every year's) light lines
   of the outdoor workouts on a map (`src/map/HeatmapMap.tsx`, lazy too: MapLibre's chunk), a place's colour saying
   how many workouts pass there (heatmap round 3, below). Only training segments of outdoor workouts are drawn: never a car
   drive or a lift cut out of a workout, never an indoor workout (the server sends no others). A year and a sport
-  from two pickers; **the address holds the year and the sport and nothing else** (`/heatmap?year=2026&sport=run`;
+  from two pickers; **the address holds the year, the sport and which of the two views, and nothing else** (`/heatmap?year=2026&sport=run`;
   no map hash, no view, no box: `api/heatmap.ts`, `viewOf`, tested), nothing goes into browser storage, and the
   page asks the server for a year only (`GET /api/v1/heatmap?year=`: the whole world, never a box; the sport is a
   filter of the year's lines in the page). Without a year in the address, that of the last workout with a line (`last_line_day` of `me`: after New Year the last workout is often an indoor one). **The
@@ -706,6 +721,16 @@ them apart without breaking the step. It fails when:
 - "All years" from the picker isn't in the address as `year=all`, the map isn't given every year's lines, or the
   page doesn't say "N workouts in all years" (heatmap round 2);
 - any policy violation, or any request but the app and the tile host.
+
+The explored squares, at both sizes (step `explored`; screenshots `explored`, `explored-all-years`, `explored-ride`,
+`explored-square`, `explored-keyboard`, `explored-pending`, `explored-workout`, and of a made-up long history
+`explored-many-light`, `-dark`, `explored-many-square-light`, `-dark`, `explored-home-light`, `-dark`, `explored-notes`,
+`explored-so-far-square`; of one sport's `explored-ride-square`). It
+fails when the map or the line over it isn't the answer's; a square clicked (tapped) says something no square of the
+answer has, or a bare place says anybody was there; a tap asks the server; the keyboard alone doesn't come to a square and
+its links; a call asks for more than a year and a sport, or the address holds more than those and the view; squares
+still to come (`explored-pending`) are said to be none, over the map or in a square tapped, or don't appear by themselves; or a workout's line, the squares'
+milestone on Home, or a note is missing.
 
 Heatmap round 2 adds, at both sizes (screenshots `heatmap-all-years`, `heatmap-detail`, `heatmap-detail-panned`,
 `heatmap-detail-zoomed-out`, `heatmap-detail-street`): the **north arrow** on a workout's map and on the heatmap (`northArrow`: there,

@@ -18,6 +18,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { ApiError, request } from './client'
+import { EXPLORED } from './explored'
 import { FRESHNESS, POLL_STALLED_MS, ask, useFreshnessAnswer, type Freshness } from './freshness'
 import { RECORDS, RECORDS_CHECK, RECORDS_NEW } from './records'
 import { CALENDAR, WORKOUTS } from './workouts'
@@ -128,14 +129,14 @@ export function afterSave(client: QueryClient, id: number, found: WorkoutDetail)
   }
 }
 
-/** After a save answered or failed: what it may have changed is asked again (its line, its streams, the list and
- * the calendar may change with the sport; the freshness answer), and the page itself: an error after the
+/** After a save answered or failed: what it may have changed is asked again (its line, its streams, the list,
+ * the calendar and the explored squares may change with the sport; the freshness answer), and the page itself: an error after the
  * server stored the edit (a 500 while it made its answer, or no answer at all) still shows the stored edit
  * (review of 7b, S6). Nothing when the server said no (a 4xx: nothing was stored). Never awaited: the dialog
  * closes as soon as the save answers. */
 export function afterSettled(client: QueryClient, id: number, error: unknown): void {
   if (error instanceof ApiError && error.status < 500) return
-  for (const queryKey of [FRESHNESS, [WORKOUT, id], [WORKOUT_ROUTE, id], [WORKOUT_CHART, id], [WORKOUTS], [CALENDAR]]) {
+  for (const queryKey of [FRESHNESS, [WORKOUT, id], [WORKOUT_ROUTE, id], [WORKOUT_CHART, id], [WORKOUTS], [CALENDAR], [EXPLORED]]) {
     void client.invalidateQueries({ queryKey })
   }
 }
@@ -220,6 +221,7 @@ export function afterNotTraining(client: QueryClient, answer: NotTrainingAnswer)
     workout: { ...held.workout, not_training: answer.not_training, load_points: null },
     load_method: null,
     load_confidence: null,
+    new_squares: null,
     records_pending: held.records_pending || (answer.pending && held.workout.has_file),
   })
   if (answer.pending) {

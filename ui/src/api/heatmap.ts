@@ -4,8 +4,8 @@
 // The answer holds positions (where the athlete trains): it goes to the map and nowhere else. The page asks for
 // the whole world (no box: no position ever goes into an address, not even an API call's) and a year, or no year
 // for every year (heatmap round 2); the sport is chosen on the page, among the lines. The page's own address says
-// the year (`all` for every year) and the sport (`/heatmap?year=2026&sport=run`), never a place or a view of the
-// map. The detailed lines of a zoomed-in view are another call (`POST heatmap/detail`, below), its box in the body.
+// the year (`all` for every year), the sport and what is shown (`/heatmap?year=2026&sport=run&show=explored`; the
+// explored squares are api/explored.ts's), never a place or a view of the map. The detailed lines of a zoomed-in view are another call (`POST heatmap/detail`, below), its box in the body.
 //
 // While some workout's line of the year is `pending` (a recompute of the athlete waits or runs) the page asks
 // again every half minute, as a poll (a background call: an unreachable server never reloads the page for it);
@@ -39,10 +39,13 @@ function isSport(text: string): text is Sport {
 
 /** A year the page shows: one year, or every year. */
 export type HeatmapYear = number | typeof ALL_YEARS
-export type HeatmapView = { year: HeatmapYear | null; sport: Sport | null }
+/** What the map shows: the lines, or the squares he has been in. */
+export type HeatmapShow = 'lines' | 'explored'
+export type HeatmapView = { year: HeatmapYear | null; sport: Sport | null; show: HeatmapShow }
 
-/** The view the address asks for: a year the server takes, or every year (`all`; else none: the page's default)
- * and a sport the sport module names (else all). Nothing else is read from the address. */
+/** The view the address asks for: a year the server takes, or every year (`all`; else none: the page's default),
+ * a sport the sport module names (else all), and the lines unless it says `explored`. Nothing else is read from the
+ * address. */
 export function viewOf(params: URLSearchParams): HeatmapView {
   const year = params.get('year')
   const sport = params.get('sport')
@@ -50,14 +53,16 @@ export function viewOf(params: URLSearchParams): HeatmapView {
   return {
     year: year === ALL_YEARS ? ALL_YEARS : asYear !== null && asYear >= YEAR_MIN && asYear <= YEAR_MAX ? asYear : null,
     sport: sport !== null && isSport(sport) ? sport : null,
+    show: params.get('show') === 'explored' ? 'explored' : 'lines',
   }
 }
 
-/** The page's address for a year (or every year) and a sport (absolute; none of them left out when null). */
+/** The page's address for a view (absolute; a year or a sport that is null, and the lines, are left out). */
 export function heatmapHref(view: HeatmapView): string {
   const query = new URLSearchParams()
   if (view.year !== null) query.set('year', String(view.year))
   if (view.sport !== null) query.set('sport', view.sport)
+  if (view.show !== 'lines') query.set('show', view.show)
   const text = query.toString()
   return text === '' ? '/heatmap' : `/heatmap?${text}`
 }
@@ -99,6 +104,7 @@ export function heatmapQuery(year: HeatmapYear | null) {
   }
 }
 
+/** The lines of `year`; null: nothing is asked (no year known yet, or the page shows the squares). */
 export function useHeatmap(year: HeatmapYear | null) {
   return useQuery({
     ...heatmapQuery(year),

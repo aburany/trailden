@@ -54,17 +54,21 @@ const KM_PER_DEGREE = 111.2
 const TURN = 360
 
 type Bounds = [[number, number], [number, number]]
-type Placed = { line: HeatmapLine; lon: number; lat: number }
+/** Something on the map: its box, the box's middle, and how much it weighs when the view is chosen (a line: 1). */
+export type Place = { lon: number; lat: number; bounds: Bounds; weight: number }
+export type FirstView = { bounds: Bounds | null; away: number; most: boolean }
 
-function middle(line: HeatmapLine): [number, number] | null {
-  const bounds = linesBounds([line])
-  return bounds === null ? null : [(bounds[0][0] + bounds[1][0]) / 2, (bounds[0][1] + bounds[1][1]) / 2]
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b)
-  const half = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 1 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2
+/** The value with half of the weight on either side; halfway between two when the weight is split evenly. */
+function median(values: [value: number, weight: number][]): number {
+  const sorted = [...values].sort(([a], [b]) => a - b)
+  const half = sorted.reduce((sum, [, weight]) => sum + weight, 0) / 2
+  let sum = 0
+  for (let i = 0; i < sorted.length; i += 1) {
+    sum += sorted[i][1]
+    if (sum > half) return sorted[i][0]
+    if (sum === half && i + 1 < sorted.length) return (sorted[i][0] + sorted[i + 1][0]) / 2
+  }
+  return sorted[sorted.length - 1][0]
 }
 
 /** `lon` moved by whole turns into [from, from + 360): exactly itself when it is there already. */
@@ -89,14 +93,12 @@ function cutOf(lons: number[]): number {
   return cut
 }
 
-/** The bounds of `placed`, each line moved by whole turns (`shift` of its middle's longitude), then the box
+/** The bounds of `placed`, each moved by whole turns (`shift` of its middle's longitude), then the box
  * moved by whole turns so its west side is from -180 up to 180: a view across the date line runs past 180 on its
  * east side, as MapLibre fits it. */
-function boundsOf(placed: Placed[], shift: (lon: number) => number): Bounds | null {
+function boundsOf(placed: Place[], shift: (lon: number) => number): Bounds | null {
   let found: Bounds | null = null
-  for (const { line, lon: at } of placed) {
-    const own = linesBounds([line])
-    if (own === null) continue
+  for (const { bounds: own, lon: at } of placed) {
     const moved = shift(at)
     const west = own[0][0] + moved
     const east = own[1][0] + moved
@@ -110,41 +112,45 @@ function boundsOf(placed: Placed[], shift: (lon: number) => number): Bounds | nu
   return moved === 0 ? found : [[found[0][0] + moved, found[0][1]], [found[1][0] + moved, found[1][1]]]
 }
 
-/** The first view of `lines` (of `sport` only, when given), and what the page may say of it (review of 7c, C5):
- * - `most`: the lines whose middle is within `NEAR_KM` of the middle of them all (the median of their middles,
- *   the longitudes taken where no group of lines is cut, the date line too) are more than half of them: the
+/** The first view of `places`, and what the page may say of it (review of 7c, C5):
+ * - `most`: those whose middle is within `NEAR_KM` of the middle of them all (the median of their middles, the
+ *   longitudes taken where no group of them is cut, the date line too) hold more than half of the weight: the
  *   view fits them, and `away` says how many are left outside it (a trip far away doesn't shrink home to a
  *   dot; a zoom out shows them);
- * - otherwise no place holds most of them (two places far apart, as many lines in each): the view fits every
- *   line, `most` is false and `away` 0, and the page doesn't say where most of them are.
- * Null bounds: no line. Never the whole world while there are lines. */
-export function firstView(lines: HeatmapLine[], sport: Sport | null = null): {
-  bounds: Bounds | null
-  away: number
-  most: boolean
-} {
-  const placed: Placed[] = []
-  for (const line of lines) {
-    if (sport !== null && line.sport !== sport) continue
-    const at = middle(line)
-    if (at !== null) placed.push({ line, lon: at[0], lat: at[1] })
-  }
-  if (placed.length === 0) return { bounds: null, away: 0, most: false }
-  const cut = cutOf(placed.map((one) => one.lon))
-  const lon = into(median(placed.map((one) => into(one.lon, cut))), -180)
-  const lat = median(placed.map((one) => one.lat))
+ * - otherwise no place holds most of them (two places far apart, as many lines in each): the view fits them
+ *   all, `most` is false and `away` 0, and the page doesn't say where most of them are.
+ * Null bounds: nothing to show. Never the whole world while there is something. */
+export function viewOfPlaces(places: Place[]): FirstView {
+  if (places.length === 0) return { bounds: null, away: 0, most: false }
+  const cut = cutOf(places.map((one) => one.lon))
+  const lon = into(median(places.map((one) => [into(one.lon, cut), one.weight])), -180)
+  const lat = median(places.map((one) => [one.lat, one.weight]))
   const scale = Math.cos((lat * Math.PI) / 180)
-  const near = placed.filter((one) => {
+  const near = places.filter((one) => {
     const across = into(one.lon - lon, -180) // the shorter way round
     return Math.hypot(across * scale, one.lat - lat) * KM_PER_DEGREE <= NEAR_KM
   })
-  if (near.length * 2 > placed.length) {
-    // Each near line within half a turn of the middle.
+  const weigh = (some: Place[]) => some.reduce((sum, one) => sum + one.weight, 0)
+  if (weigh(near) * 2 > weigh(places)) {
+    // Each near one within half a turn of the middle.
     const bounds = boundsOf(near, (at) => Math.round((lon - at) / TURN) * TURN)
-    return { bounds, away: placed.length - near.length, most: true }
+    return { bounds, away: places.length - near.length, most: true }
   }
-  // Every line where the cut puts it: the widest gap left out of the view.
-  return { bounds: boundsOf(placed, (at) => -Math.floor((at - cut) / TURN) * TURN), away: 0, most: false }
+  // Every one where the cut puts it: the widest gap left out of the view.
+  return { bounds: boundsOf(places, (at) => -Math.floor((at - cut) / TURN) * TURN), away: 0, most: false }
+}
+
+/** The first view of `lines` (of `sport` only, when given): `viewOfPlaces`, each line as heavy as any other. */
+export function firstView(lines: HeatmapLine[], sport: Sport | null = null): FirstView {
+  const places: Place[] = []
+  for (const line of lines) {
+    if (sport !== null && line.sport !== sport) continue
+    const bounds = linesBounds([line])
+    if (bounds !== null) {
+      places.push({ lon: (bounds[0][0] + bounds[1][0]) / 2, lat: (bounds[0][1] + bounds[1][1]) / 2, bounds, weight: 1 })
+    }
+  }
+  return viewOfPlaces(places)
 }
 
 /** The sports of `lines`, in the sport module's order. */

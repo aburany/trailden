@@ -15,6 +15,8 @@ row again anyway). Nothing else changes a line: no threshold, no home zone, no o
 recompute (``recompute.stale_raw_files``) reads a stale or missing one's file again, so the update's
 ``recompute --defer`` fills in the rows of the workouts stored before this step.
 
+The map's squares the line was in are written with it, in the same row (``explored``).
+
 When the engine refuses the route of one activity (it never should), the activity keeps its other rows and has
 no route row, and every version recompute tries again (as the best efforts: a bug in the map must not lose a
 workout). The log line names the activity's id and the code, never a position.
@@ -40,6 +42,7 @@ from trailden_engine.errors import EngineError
 from trailden_engine.load import PreparedActivity
 from trailden_engine.model import Activity as EngineActivity
 from trailden_engine.version import ENGINE_VERSION
+from trailden_web.training import explored
 from trailden_web.training.models import Activity, ActivityRoute, with_file
 
 LOGGER = logging.getLogger("trailden_web.training")
@@ -110,4 +113,5 @@ def store_route(activity: Activity, engine: EngineActivity, prepared: PreparedAc
         ActivityRoute.objects.of(activity.athlete_id).filter(activity=activity).delete()
         return
     ActivityRoute.objects.update_or_create(athlete_id=activity.athlete_id, activity=activity,
-                                           defaults={**route_columns(found), "computed_at": now})
+                                           defaults={**route_columns(found), "computed_at": now,
+                                                     **explored.columns(found.detail, now)})

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { HeatmapLine } from '../api/heatmap'
 import {
   DETAIL_SPAN_MAX, NEAR_KM, askedBox, covers, detailFeatures, firstView, heatmapFeatures, lightFeatures,
-  linesBounds, sportsOf, type Box,
+  linesBounds, sportsOf, viewOfPlaces, type Box,
 } from './heatmap'
 
 const lines: HeatmapLine[] = [
@@ -50,6 +50,16 @@ describe('the first view', () => {
     expect(firstView(year)).toEqual({ bounds: [[-30, 10], [-28.98, 10.51]], away: 1, most: true })
     expect(firstView(year, 'ride')).toEqual({ bounds: [[-29, 10.5], [-28.98, 10.51]], away: 0, most: true })
     expect(firstView([])).toEqual({ bounds: null, away: 0, most: false })
+  })
+  it('is where the most weight is, not the most places', () => {
+    const place = (lon: number, lat: number, weight: number) => ({ lon, lat, weight, bounds: [[lon - 0.01, lat - 0.01], [lon + 0.01, lat + 0.01]] as [[number, number], [number, number]] })
+    const tour = [1, 2, 3, 4, 5].map((n) => place(-40 + n / 10, 30, 1))
+    const home = [place(-30, 10, 40), place(-30.5, 10, 1)]
+    const found = viewOfPlaces([...tour, ...home])
+    expect(found.bounds).toEqual([[-30.51, 9.99], [-29.99, 10.01]])
+    expect([found.away, found.most]).toEqual([5, true])
+    // As many lines on either side: halfway between them, as before.
+    expect(viewOfPlaces([place(-30, 10, 2), place(-29, 10, 2)]).most).toBe(true)
   })
   // Review of 7c, C5: an even split between two places far apart put the median between them, near no line: the
   // view was the world while the page said "starts where most of them are".

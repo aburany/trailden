@@ -88,6 +88,13 @@
 // after the graphics context was lost and given back; and the plain lines when the graphics card can't count. The map
 // takes the height of a big window, with its legend in view; over it a low window's and a phone's page still scrolls.
 //
+// The explored squares (the heatmap's "Explored"): the switch in the address, beside the year and the sport; the line over the
+// map as the answer has it; a violet place clicked (tapped) says who was there first and last, as the answer has it, and a
+// bare one that nobody was; the same with the keyboard alone; one sport and every year; squares still being worked out
+// said, and coming by themselves; a year without any; a workout's own line with its link; a long made-up history for the
+// words and the pictures, light and dark, with more squares than one map shows; the milestone on Records and Home. Every call for them
+// asks for a year and a sport and nothing else, and no call is made for a tap or for the lines that aren't shown.
+//
 // Page fixes (after his look at the pages): what an empty name and rating give in the edit form, a run's cadence in
 // steps, no distance axis on a ride of 0 m; the list by year with its first and last page, the calendar's month and
 // year choices, the totals paged back to the first workout's week; a left-out run listed when its sport is chosen; and
@@ -3329,6 +3336,7 @@ const MANY_YEARS = (() => {
         { measure: 'workouts', total: 1732, next: next(2500, 768),
           steps: [step(10, '2015-05-02'), step(25, '2015-06-20'), step(50, '2015-09-12'), step(100, '2016-03-05'), step(250, '2017-04-22'), step(500, '2018-12-01'), step(1000, '2021-08-14')] },
         { measure: 'moving_time', total: 6_480_000, next: next(9_000_000, 2_520_000), steps: [step(3_600_000, '2020-02-29'), step(3_600_000 * 1.5, '2024-02-29')] },
+        { measure: 'squares', total: 1204, next: null, steps: [step(100, '2016-04-02'), step(250, '2018-07-14'), step(500, '2021-05-22'), step(1000, '2026-12-27')] },
       ] },
       { sport: 'ride', eddington: { number: 71, unit_m: 1000, days_missing: 14 },
         best: best('distance', ['2019-07-01', 1_204_300], ['2019-01-01', 5_812_900], 0, 1_020_400), ladders: [
@@ -3632,14 +3640,14 @@ function sameIds(drawn, ids, what) {
   }
 }
 
-/** The page's address holds the year and the sport at most (no hash: MapLibre's is off), and nothing the browser
+/** The page's address holds the year, the sport and what is shown at most (no hash: MapLibre's is off), and nothing the browser
  * keeps for the page (its stores, the history entry) holds a number like a position (four decimals or more).
  * What is found is counted, never printed. */
 async function noPositionKept(page, what) {
   const url = new URL(page.url())
   const keys = [...url.searchParams.keys()]
-  if (url.pathname !== '/heatmap' || url.hash !== '' || keys.some((key) => !['year', 'sport'].includes(key))) {
-    throw new Error(`${what}: the address holds more than the year and the sport (${keys.join(', ')}${url.hash ? ', a hash' : ''})`)
+  if (url.pathname !== '/heatmap' || url.hash !== '' || keys.some((key) => !['year', 'sport', 'show'].includes(key))) {
+    throw new Error(`${what}: the address holds more than the year, the sport and what is shown (${keys.join(', ')}${url.hash ? ', a hash' : ''})`)
   }
   const kept = await page.evaluate(() => {
     const entries = [JSON.stringify(window.history.state)]
@@ -4097,6 +4105,270 @@ async function heatmapPage(page, size, screens) {
     notes.push(`${size}: ${calls.length} calls for the heatmap, each asking for a year (or none: every year) and nothing else`)
   } finally {
     page.off('request', asked)
+  }
+}
+
+// A made-up long history of explored squares round a place at sea: a full block, a wider patch with holes, a ride out
+// and back, and a trip.
+const MANY_SQUARES = (() => {
+  const [c, r] = [7300, 6100]
+  const found = new Map()
+  const add = (x, y, workouts) => found.set(`${x}:${y}`, [c + x, r + y, workouts])
+  for (let x = -9; x <= 9; x += 1) for (let y = -8; y <= 8; y += 1) if ((x * 7 + y * 13) % 5 !== 0 && Math.abs(x) + Math.abs(y) < 14) add(x, y, 2)
+  for (let x = -3; x <= 3; x += 1) for (let y = -3; y <= 3; y += 1) add(x, y, 1206 - 90 * (Math.abs(x) + Math.abs(y)))
+  for (let n = 0; n < 60; n += 1) add(9 + n, Math.round(4 * Math.sin(n / 7)), 1)
+  for (let n = 0; n < 14; n += 1) add(700 + n, 260 + (n % 3), 1)
+  const squares = [...found.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  return {
+    year: 2026, sport: null, total: squares.length, new: 38, block: 7, sports: ['ride', 'run', 'walk_hike'],
+    capped: false, pending: false, missing: false,
+    squares: {
+      column: squares.map(([x]) => x), row: squares.map(([, y]) => y), workouts: squares.map(([, , n]) => n),
+      in_year: squares.map(([, , n]) => Math.ceil(n / 9)), first: squares.map(() => 0), newest: squares.map(([, , n]) => (n === 1 ? 0 : 1)),
+    },
+    visits: [{ workout_id: 1, day: '2017-05-03' }, { workout_id: 2, day: '2026-12-27' }],
+  }
+})()
+
+/** The explored map, drawn for `drawnFor` ("<year>:<sport or all>"): how many squares it drew, and the line over it. */
+async function exploredDrawn(page, drawnFor, what) {
+  const selector = `[data-heatmap-show="explored"] [data-map="ready"][data-drawn-for="${drawnFor}"]`
+  await seen(page, selector, what, { timeout: 60_000 })
+  return { squares: Number(await page.locator(selector).getAttribute('data-squares')),
+    said: (await page.locator('[data-explored]').getAttribute('data-explored')).split(':') }
+}
+
+/** A place on the explored map in the middle of some violet (`violet`), or with none near it, away from its corners.
+ * Pixels and colours, never a place of the world. */
+async function exploredPixel(page, violet) {
+  const map = page.locator('[data-heatmap-show="explored"] [data-map="ready"]')
+  await map.scrollIntoViewIfNeeded()
+  const box = await map.boundingBox()
+  const image = pngPixels(await map.screenshot())
+  const scale = image.width / box.width
+  const isViolet = (x, y) => {
+    const i = (y * image.width + x) * image.channels
+    return image.pixels[i + 2] - image.pixels[i + 1] > 30 && image.pixels[i] - image.pixels[i + 1] > 5
+  }
+  const near = Math.round(3 * scale)
+  const [edgeX, top, bottom] = [Math.round(20 * scale), Math.round(190 * scale), Math.round(60 * scale)]
+  for (let y = top; y < image.height - bottom; y += 3) {
+    for (let x = edgeX; x < image.width - edgeX; x += 3) {
+      if ([[0, 0], [near, 0], [-near, 0], [0, near], [0, -near], [near, near], [-near, -near]].every(([dx, dy]) => isViolet(x + dx, y + dy) === violet)) {
+        return { x: box.x + x / scale, y: box.y + y / scale }
+      }
+    }
+  }
+  throw new Error(`no ${violet ? 'violet' : 'bare'} place on the explored map`)
+}
+
+async function press(page, size, at) {
+  if (size === 'phone') await page.touchscreen.tap(at.x, at.y)
+  else await page.mouse.click(at.x, at.y)
+}
+
+/** The words of the square picked are those of a square of `answer`. */
+async function squareSaid(page, answer, what) {
+  const open = answer.pending || answer.missing ? ' so far' : ''
+  const top = answer.sport === null ? '' : `Only ${{ ride: 'Ride' }[answer.sport]} `
+  const words = page.locator('[data-square="visited"]')
+  await words.waitFor({ timeout: 10_000 })
+  const [workouts, inYear] = (await page.locator('[data-picked]').getAttribute('data-picked')).split('/').map(Number)
+  const links = await words.locator('a').evaluateAll((found) => found.map((a) => Number(a.getAttribute('href').split('/').at(-1))))
+  const text = (await words.innerText()).replace(/\s+/g, ' ')
+  const { squares, visits } = answer
+  const fits = squares.column.filter((_, i) => squares.workouts[i] === workouts && squares.in_year[i] === inYear
+    && visits[squares.first[i]].workout_id === links[0] && visits[squares.newest[i]].workout_id === links.at(-1)).length
+  if (!(fits > 0)) throw new Error(`${what}: no square of the answer has ${workouts} workouts, ${inYear} in the year, and these links`)
+  if (!text.startsWith(`${top}First visit${open}: `) || (links.length === 2) !== text.includes(`Newest visit${open}: `)
+    || !text.includes(`${workouts.toLocaleString('en-GB')} workout${workouts === 1 ? '' : 's'} passed here${open}`)) throw new Error(`${what}: a square reads "${text}"`)
+  return links
+}
+
+/** The heatmap's "Explored" (see the top of this file). */
+async function exploredPage(page, size, screens) {
+  fixture('clear')
+  const spread = JSON.parse(fixture('heatmap-years').trim().split('\n').at(-1))
+  const calls = []
+  const asked = (request) => {
+    const url = new URL(request.url())
+    if (/^\/api\/v1\/(explored|heatmap)/.test(url.pathname)) calls.push(url.pathname + url.search)
+  }
+  const answerOf = (search) => page.evaluate(async (query) => (await fetch(`/api/v1/explored${query}`)).json(), search)
+  try {
+    await go(page, '/heatmap')
+    await seen(page, '[data-heatmap-show="lines"] [data-map="ready"]', 'the lines')
+    const year = (await page.locator('[data-heatmap-page]').getAttribute('data-heatmap-page')).split(':')[0]
+    await page.waitForTimeout(500)
+    calls.length = 0
+    page.on('request', asked)
+    await page.locator('[data-choice="explored"]').click()
+    await page.waitForURL(/\/heatmap\?show=explored$/)
+    const first = await exploredDrawn(page, `${year}:all`, 'the squares of the last year')
+    await page.waitForTimeout(300)
+    if (calls.join() !== `/api/v1/explored?year=${year}`) throw new Error(`the squares were asked for with ${calls.join(', ')}`)
+    const answer = await answerOf(`?year=${year}`)
+    if (first.squares !== answer.total || first.said.join(':') !== `${answer.total}:${answer.new}:${answer.block}`) throw new Error('the map and its line are not the answer\'s')
+    const line = await page.locator('[data-explored]').innerText()
+    if (!line.includes(`Largest block: ${answer.block} x ${answer.block}.`)) throw new Error(`the line over the map reads "${line}"`)
+    await noPositionKept(page, 'the squares')
+    await noSidewaysScroll(page, 'the explored map')
+    await shot(page, screens, size, 'explored')
+
+    // A tap on a square, and on a place without one. Neither asks for anything.
+    calls.length = 0
+    await press(page, size, await exploredPixel(page, true))
+    await squareSaid(page, answer, 'a square tapped')
+    await shotHere(page, screens, size, 'explored-square')
+    await page.locator('[data-square-close]').click()
+    await page.locator('[data-square]').waitFor({ state: 'detached' })
+    await press(page, size, await exploredPixel(page, false))
+    await page.locator('[data-square="none"]').waitFor()
+    const nobody = await page.locator('[data-square]').innerText()
+    if (nobody.trim() !== `No workout was in this square in ${year}.`) throw new Error(`a bare square reads "${nobody}"`)
+    await page.keyboard.press('Escape')
+    await page.locator('[data-square]').waitFor({ state: 'detached' })
+    if (calls.length > 0) throw new Error('a tap asked the server for something')
+    await noPositionKept(page, 'a square tapped')
+
+    // The keyboard alone: from the sport to the map, Enter on its middle, the words' link next in the order.
+    if (size === 'desktop') {
+      await page.locator('select[name="sport"]').focus()
+      await page.keyboard.press('Tab')
+      await page.locator('[data-map-cross]').waitFor()
+      for (let n = 0; n < 12 && (await page.locator('[data-square="visited"]').count()) === 0; n += 1) {
+        await page.keyboard.press('Enter')
+        await page.locator('[data-square]').waitFor()
+        if ((await page.locator('[data-square="visited"]').count()) === 0) await page.keyboard.press(['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowRight', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowLeft'][n % 8])
+        await page.waitForTimeout(600)
+      }
+      const links = await squareSaid(page, answer, 'a square picked by the keyboard')
+      await shotHere(page, screens, size, 'explored-keyboard')
+      let reached = ''
+      for (let n = 0; n < 8 && reached !== `/workouts/${links[0]}`; n += 1) {
+        await page.keyboard.press('Tab')
+        reached = await page.evaluate(() => document.activeElement?.getAttribute('href') ?? '')
+      }
+      if (reached !== `/workouts/${links[0]}`) throw new Error('the keyboard doesn\'t come to the first visit\'s link')
+      await page.keyboard.press('Enter')
+      await workoutSettled(page, links[0])
+      await page.goBack()
+      await exploredDrawn(page, `${year}:all`, 'the squares again, back from a workout')
+    }
+
+    // Every year, then one sport: its own numbers, in the address too.
+    await page.locator('select[name="year"]').selectOption('all')
+    await page.waitForURL(/\/heatmap\?year=all&show=explored$/)
+    const every = await exploredDrawn(page, 'all:all', 'every year')
+    if (!(every.squares >= first.squares) || every.said[1] !== '') throw new Error('every year has fewer squares than one, or new ones')
+    await shot(page, screens, size, 'explored-all-years')
+    await page.locator('select[name="sport"]').selectOption('ride')
+    await page.waitForURL(/\/heatmap\?year=all&sport=ride&show=explored$/)
+    const rides = await exploredDrawn(page, 'all:ride', 'the rides\' squares')
+    if (rides.squares !== (await answerOf('?sport=ride')).total) throw new Error('the rides\' squares are not the answer\'s')
+    if (!(await page.locator('[data-explored]').innerText()).startsWith('Only Ride: ')) throw new Error('the line doesn\'t name the sport')
+    await noPositionKept(page, 'one sport\'s squares')
+    await shot(page, screens, size, 'explored-ride')
+    await press(page, size, await exploredPixel(page, true))
+    await squareSaid(page, await answerOf('?sport=ride'), 'a square of the rides')
+    await shotHere(page, screens, size, 'explored-ride-square')
+    await page.locator('[data-square-close]').click()
+    await page.locator('[data-square]').waitFor({ state: 'detached' })
+    await page.locator('[data-all-sports]').click()
+    await page.waitForURL(/\/heatmap\?year=all&show=explored$/)
+    // The switch back keeps the year.
+    await page.locator('[data-choice="lines"]').click()
+    await page.waitForURL(/\/heatmap\?year=all$/)
+    await heatmapDrawn(page, 'all:all', 'the lines again')
+
+    // A year without any, and the squares still being worked out: said, and there by themselves.
+    await go(page, '/heatmap?year=1990&show=explored')
+    await exploredDrawn(page, '1990:all', 'a year without a square')
+    if ((await page.locator('[data-explored]').innerText()).trim() !== 'No squares in 1990.') throw new Error('an empty year isn\'t said')
+    fixture('explored-pending')
+    await go(page, '/heatmap?year=all&show=explored')
+    await exploredDrawn(page, 'all:all', 'the map while the squares are worked out')
+    await seen(page, '[data-heatmap-state="pending"]', 'the squares said to be coming')
+    await press(page, size, await exploredPixel(page, false))
+    await page.locator('[data-square="none"]').waitFor()
+    const open = (await page.locator('[data-square]').innerText()).trim()
+    if (open !== 'No workout found in this square so far.') throw new Error(`a square still to come reads "${open}"`)
+    await page.locator('[data-square-close]').click()
+    if ((await page.locator('[data-explored]').innerText()).trim() !== 'No squares so far.') throw new Error('squares still to come are said to be none')
+    await shot(page, screens, size, 'explored-pending')
+    fixture('work')
+    await seen(page, `[data-explored^="${every.squares}:"]`, 'the squares to come by themselves', { timeout: 60_000 })
+    await seen(page, '[data-heatmap-state="pending"]', 'the notice to go', { state: 'detached' })
+
+    const wrong = calls.filter((call) => !/^\/api\/v1\/(explored(\?(year=\d{4}|sport=\w+|year=\d{4}&sport=\w+))?|heatmap(\?year=\d{4})?)$/.test(call)).length
+    if (wrong > 0) throw new Error(`${wrong} calls asked for more than a year and a sport`)
+
+    // A workout that was first somewhere: its own line, and the way to the map.
+    const newest = await answerOf('')
+    const firstId = newest.visits[newest.squares.first[0]].workout_id
+    await go(page, `/workouts/${firstId}`)
+    await workoutSettled(page, firstId)
+    const own = page.locator('[data-new-squares]')
+    await own.waitFor()
+    if (!/^[\d,]+ new squares? on your explored map\.$/.test((await own.innerText()).trim())) throw new Error(`a workout's line reads "${await own.innerText()}"`)
+    await shot(page, screens, size, 'explored-workout')
+    await own.locator('a').click()
+    await page.waitForURL(/\/heatmap\?year=\d{4}&show=explored$/)
+    await seen(page, '[data-heatmap-show="explored"] [data-map="ready"]', 'the explored map of the workout\'s year')
+  } finally {
+    page.off('request', asked)
+    fixture('heatmap-years-restore', spread.back1.join(','), spread.back2.join(','))
+    fixture('clear')
+  }
+  await exploredMany(page, size, screens)
+}
+
+/** The made-up long history: the words with large numbers, the pictures, and more squares than one map shows. */
+async function exploredMany(page, size, screens) {
+  const isExplored = (url) => url.pathname === '/api/v1/explored'
+  let found = MANY_SQUARES
+  const made = (route) => route.fulfill({ json: found })
+  const reached = { sport: null, measure: 'squares', goal: 500, name: null, day: '2026-12-27', workout_id: extras.run }
+  const withSquares = async (route) => {
+    const answer = await route.fetch()
+    const json = await answer.json()
+    await route.fulfill({ response: answer, json: { ...json, milestones: [...json.milestones.slice(0, 2), reached] } })
+  }
+  await page.route(isExplored, made)
+  await page.route('**/api/v1/home', withSquares)
+  try {
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await go(page, '/heatmap?year=2026&show=explored')
+      await exploredDrawn(page, '2026:all', `the long history, ${scheme}`)
+      const line = (await page.locator('[data-explored]').innerText()).replace(/\s+/g, ' ')
+      if (!line.startsWith(`${found.total} squares, 38 of them new in 2026. Largest block: 7 x 7. The map starts where you pass most: 14 squares are far from there`)) throw new Error(`the long history reads "${line}"`)
+      await shot(page, screens, size, `explored-many-${scheme}`)
+      await press(page, size, await exploredPixel(page, true))
+      await squareSaid(page, found, 'a square of the long history')
+      await noSidewaysScroll(page, 'a square of the long history')
+      await shotHere(page, screens, size, `explored-many-square-${scheme}`)
+      await go(page, '/')
+      await seen(page, '[data-home-milestone="all:squares:500"]', 'the milestone on Home')
+      const words = (await page.locator('[data-home-milestone="all:squares:500"]').innerText()).trim()
+      if (!words.startsWith('All sports: 500 squares explored, ')) throw new Error(`the milestone on Home reads "${words}"`)
+      if (screens) await page.locator('[data-home="milestones"]').screenshot({ path: join(screens, `${size}-explored-home-${scheme}.png`) })
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    found = { ...MANY_SQUARES, year: null, new: null, total: 21_412, capped: true, missing: true }
+    await go(page, '/heatmap?year=all&show=explored')
+    await exploredDrawn(page, 'all:all', 'more squares than one map shows')
+    for (const state of ['capped', 'missing']) await seen(page, `[data-heatmap-state="${state}"]`, `the squares said to be ${state}`)
+    await unfold(page, '[data-heatmap-page]')
+    await noSidewaysScroll(page, 'the explored map with every note')
+    await shot(page, screens, size, 'explored-notes')
+    await press(page, size, await exploredPixel(page, true))
+    await squareSaid(page, found, 'a square while some workouts are missing')
+    await shotHere(page, screens, size, 'explored-so-far-square')
+  } finally {
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.unroute(isExplored, made)
+    await page.unroute('**/api/v1/home', withSquares)
   }
 }
 
@@ -5084,6 +5356,7 @@ async function walk(browser, base, size, screens) {
   await step('totals back', () => totalsBack(page, size, screens))
   await step('totals without a day', () => totalsWithoutADay(page))
   await step('heatmap', () => heatmapPage(page, size, screens))
+  await step('explored', () => exploredPage(page, size, screens))
   await step('heatmap detail', () => heatmapDetail(page, size, screens))
   await step('calendar', async () => {
     const today = todayInBudapest()
@@ -5526,6 +5799,10 @@ async function noWorkouts(browser, base, screens) {
       await page.locator('[data-empty="heatmap"]').waitFor()
       if ((await page.locator('[data-map]').count()) !== 0) throw new Error('the heatmap without workouts shows a map')
       await shot(page, screens, size, 'heatmap-empty')
+      await go(page, '/heatmap?show=explored')
+      await page.locator('[data-empty="heatmap"]').waitFor()
+      if ((await page.locator('[data-map]').count()) !== 0) throw new Error('the explored map without workouts shows a map')
+      await noSidewaysScroll(page, 'the explored map without workouts')
       await go(page, '/progress')
       await page.locator('[data-empty="progress"]').waitFor()
       if ((await page.locator('[data-chart]').count()) !== 0) throw new Error('a progress chart without a workout')

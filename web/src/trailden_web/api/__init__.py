@@ -4,6 +4,7 @@ never the ORM: a test reads this package's code to check.
 """
 
 from trailden_web.api import (
+    explored,
     fitness,
     freshness,
     garmin_sync,
@@ -29,4 +30,4 @@ api = make_api("api-1", [("", me.router), ("", workouts.router), ("", workout.ro
                            ("", heatmap.router), ("", thresholds.router), ("", garmin_sync.router),
                            ("", home.router), ("", weight.router), ("", withings.router),
                            ("", progress.router), ("", sleep.router),
-                           ("", health.router)])
+                           ("", health.router), ("", explored.router)])

@@ -37,3 +37,12 @@ export function followSize(map: MapLibreMap, container: HTMLElement): () => void
   sized.observe(container)
   return () => sized.disconnect()
 }
+
+/** The lowest of the map's names: what a page lays over the map goes under it, so the names stay readable. (The names
+ * are the symbols on top of everything else; an earlier one, the one-way arrows, lies among the roads.) */
+export function firstName(map: MapLibreMap): string | undefined {
+  const layers = map.getStyle().layers
+  let first = layers.length
+  while (first > 0 && layers[first - 1].type === 'symbol') first -= 1
+  return layers[first]?.id
+}

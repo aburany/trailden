@@ -19,7 +19,7 @@ describe('a step', () => {
     expect(goalText('climb', 10_000, null)).toBe('10,000 m')
     expect(goalText('climb', 8849, 'everest')).toBe('8,849 m, the height of Everest')
     expect(goalText('moving_time', 250 * 3600, null)).toBe('250 h')
-    expect(Object.values(MEASURES)).toEqual(['Workouts', 'Distance', 'Climb', 'Moving time'])
+    expect(Object.values(MEASURES)).toEqual(['Workouts', 'Distance', 'Climb', 'Moving time', 'Explored squares'])
   })
 
   it('is something done on Home', () => {
@@ -29,6 +29,10 @@ describe('a step', () => {
     expect(reachedText('moving_time', 250 * 3600, null)).toBe('250 h of moving time')
   })
 
+  it('is a count of squares', () => {
+    expect(goalText('squares', 2500, null)).toBe('2,500')
+    expect(reachedText('squares', 500, null)).toBe('500 squares explored')
+  })
   it('says what is missing to the next one, never nothing', () => {
     expect(missingText('workouts', 1768)).toBe('1,768')
     expect(missingText('distance', 1_312_345)).toBe('1,312.4 km')

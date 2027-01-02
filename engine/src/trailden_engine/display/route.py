@@ -223,6 +223,12 @@ class RouteLine:
         return {"tolerance_m": float(self.tolerance_m), "segments": [s.to_dict() for s in self.segments]}
 
     @staticmethod
+    @guard_from_dict(Stage.ROUTE)
+    def from_dict(data: Mapping[str, Any]) -> RouteLine:
+        """One stored line alone (``ActivityRoute.from_dict`` reads the whole route)."""
+        return RouteLine._from(data)
+
+    @staticmethod
     def _from(data: Mapping[str, Any]) -> RouteLine:
         return RouteLine(tolerance_m=req_float(data["tolerance_m"]),
                          segments=tuple(RouteSegment._from(raw) for raw in data["segments"]))

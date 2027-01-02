@@ -337,6 +337,9 @@ class WorkoutDetail(Schema):
     records: list[RecordBadge]  # all-time first, then its year; by effort
     records_pending: bool  # the records job waits: the badges may change
     records_outdated: bool  # entries of another version: the next update works them out again
+    # In how many squares of the map (``Explored``) he was for the first time with this workout. None: it has
+    # none that count, or not known yet.
+    new_squares: int | None
 
 
 class RouteState(StrEnum):
@@ -723,6 +726,7 @@ class MilestoneMeasure(StrEnum):
     DISTANCE = "distance"  # metres
     CLIMB = "climb"  # metres
     MOVING_TIME = "moving_time"  # seconds
+    SQUARES = "squares"  # a count of the map's squares; only with all sports together, and never a ``next``
 
 
 class MilestoneName(StrEnum):
@@ -747,7 +751,8 @@ class NextMilestone(Schema):
 
 
 class MilestoneLadder(Schema):
-    """One measure's sum so far, the steps reached (lowest first) and the next one (null: none left)."""
+    """One measure's sum so far, the steps reached (lowest first) and the next one (null: none left, or none
+    told)."""
 
     measure: MilestoneMeasure
     total: float
@@ -893,6 +898,40 @@ class Heatmap(Schema):
     pending: bool  # a workout's line isn't worked out yet, and a recompute waits or runs: ask again soon
     missing: bool  # a workout's line isn't worked out, and nothing will make it before the next update
     outdated: bool  # a line of another engine version or other settings: drawn as it is
+
+
+class ExploredSquares(Schema):
+    """Squares of the web map at zoom 14, as columns of equal length: the first value of each is the first
+    square's. Positions, as the heatmap's lines."""
+
+    column: list[int]
+    row: list[int]
+    workouts: list[int]  # how many passed, in all years
+    in_year: list[int]  # and in the year asked for (the same number without one)
+    first: list[int]  # the first visit ever: its place in ``Explored.visits``
+    newest: list[int]  # the newest
+
+
+class ExploredVisit(Schema):
+    workout_id: int
+    day: date  # its local day
+
+
+class Explored(Schema):
+    """The squares he was in in a year, or ever (``explored_read.explored``). With a sport everything is of
+    that sport alone, also what is new."""
+
+    year: int | None  # None: every year
+    sport: Sport | None  # None: every sport
+    squares: ExploredSquares
+    visits: list[ExploredVisit]  # the workouts the squares name
+    total: int  # how many squares, those left out of ``squares`` too
+    new: int | None  # of them, those he was in in no year before; None: every year
+    block: int  # the side of the largest block: 7 for 7 x 7 squares, all visited
+    sports: list[Sport]  # the sports with a square in the year, whatever sport was asked for
+    capped: bool  # more squares than one answer holds: those not visited for longest are left out
+    pending: bool  # some workouts aren't in it yet: a job makes their squares or their line; ask again
+    missing: bool  # some aren't in it: no line, and nothing makes it now, or one that can't be read
 
 
 # --- thresholds --------------------------------------------------------------------------------------------

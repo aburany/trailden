@@ -112,7 +112,7 @@ def test_a_workout_its_numbers_its_file_and_its_records(api: ApiClient, owner: A
     found = body(api.get(f"workouts/{second.pk}"))
     assert set(found) == {"workout", "edit", "records_choice", "as_recorded", "avg_heart_rate", "avg_power",
                           "load_method", "load_confidence", "outdated", "records", "records_pending",
-                          "records_outdated", "source_name"}
+                          "records_outdated", "source_name", "new_squares"}
     # The workout as the list shows it (the 7a shape, the cleaned numbers).
     listed = activities_read.detail(owner, second.pk)
     assert listed is not None
@@ -259,8 +259,8 @@ def test_the_queries_of_a_workouts_page(api: ApiClient, owner: Athlete) -> None:
     api.get("me")
     count, _ = queries(lambda: body(api.get(f"workouts/{activity.pk}")))
     # The login's athlete; the workout with its rows and the home zone; its records and their freshness; the
-    # chart reader's activity (and the streams file).
-    assert count == 6
+    # chart reader's activity (and the streams file); its squares, and those of every workout before it.
+    assert count == 8
     count, _ = queries(lambda: body(api.get(f"workouts/{activity.pk}/route")))
     assert count == 2
     count, _ = queries(lambda: body(api.get(f"workouts/{activity.pk}/chart")))

@@ -609,7 +609,13 @@ class ActivityRoute(models.Model):
 
     **It holds positions**: where the athlete trains. They never go into a log line, an error, a job's
     arguments or a report; the row prints as its id. Longitudes are continuous along a workout: one that
-    crosses the date line has values past ±180, and so can its box (no range check on them)."""
+    crosses the date line has values past ±180, and so can its box (no range check on them).
+
+    **The map's squares its detail line was in** (``squares``: the engine's ``packed``, four bytes each;
+    empty: none) are written with the line and are positions too. They say which grid they are of
+    (``squares_grid``) and which line they were made from (``squares_line``: that line's ``computed_at``),
+    and count only when both are this row's (``explored.fresh``): a release without these columns may write
+    a new line beside them. None with a grid: the line could not be read."""
 
     athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
     activity = models.OneToOneField(Activity, on_delete=models.CASCADE, related_name="route")
@@ -628,6 +634,9 @@ class ActivityRoute(models.Model):
     engine_version = models.CharField(max_length=32)
     settings_version = models.CharField(max_length=32)  # ``RouteSettings.version()``
     computed_at = models.DateTimeField(default=timezone.now)
+    squares = models.BinaryField(null=True, blank=True)
+    squares_grid = models.CharField(max_length=16, blank=True, default="", db_default="")  # ``GRID_VERSION``
+    squares_line = models.DateTimeField(null=True, blank=True)
 
     objects = ScopedQuerySet.as_manager()
 

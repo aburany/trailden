@@ -886,6 +886,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/explored": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Explored
+         * @description The squares of the map the outdoor workouts of ``year`` (local days; None: every year) were in, of one
+         *     ``sport`` or all, how many of them were new that year, and the largest block.
+         */
+        get: operations["explored"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1194,6 +1215,8 @@ export interface components {
             records_pending: boolean;
             /** Records Outdated */
             records_outdated: boolean;
+            /** New Squares */
+            new_squares: number | null;
         };
         /**
          * WorkoutEdit
@@ -1815,7 +1838,8 @@ export interface components {
         };
         /**
          * MilestoneLadder
-         * @description One measure's sum so far, the steps reached (lowest first) and the next one (null: none left).
+         * @description One measure's sum so far, the steps reached (lowest first) and the next one (null: none left, or none
+         *     told).
          */
         MilestoneLadder: {
             measure: components["schemas"]["MilestoneMeasure"];
@@ -1830,7 +1854,7 @@ export interface components {
          * @description What a milestone counts, and so the unit of its numbers.
          * @enum {string}
          */
-        MilestoneMeasure: "workouts" | "distance" | "climb" | "moving_time";
+        MilestoneMeasure: "workouts" | "distance" | "climb" | "moving_time" | "squares";
         /**
          * MilestoneName
          * @description The steps that have a name.
@@ -3661,6 +3685,62 @@ export interface components {
             stopped_month?: number | null;
             /** Smoke At Home */
             smoke_at_home: boolean;
+        };
+        /**
+         * Explored
+         * @description The squares he was in in a year, or ever (``explored_read.explored``). With a sport everything is of
+         *     that sport alone, also what is new.
+         */
+        Explored: {
+            /** Year */
+            year: number | null;
+            sport: components["schemas"]["Sport"] | null;
+            squares: components["schemas"]["ExploredSquares"];
+            /** Visits */
+            visits: components["schemas"]["ExploredVisit"][];
+            /** Total */
+            total: number;
+            /** New */
+            new: number | null;
+            /** Block */
+            block: number;
+            /** Sports */
+            sports: components["schemas"]["Sport"][];
+            /** Capped */
+            capped: boolean;
+            /** Pending */
+            pending: boolean;
+            /** Missing */
+            missing: boolean;
+        };
+        /**
+         * ExploredSquares
+         * @description Squares of the web map at zoom 14, as columns of equal length: the first value of each is the first
+         *     square's. Positions, as the heatmap's lines.
+         */
+        ExploredSquares: {
+            /** Column */
+            column: number[];
+            /** Row */
+            row: number[];
+            /** Workouts */
+            workouts: number[];
+            /** In Year */
+            in_year: number[];
+            /** First */
+            first: number[];
+            /** Newest */
+            newest: number[];
+        };
+        /** ExploredVisit */
+        ExploredVisit: {
+            /** Workout Id */
+            workout_id: number;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
         };
     };
     responses: never;
@@ -6077,6 +6157,56 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    explored: {
+        parameters: {
+            query?: {
+                year?: number | null;
+                sport?: components["schemas"]["Sport"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Explored"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

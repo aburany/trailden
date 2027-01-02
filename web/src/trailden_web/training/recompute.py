@@ -55,6 +55,9 @@ so no page's numbers are out of date meanwhile. So is what the page "Progress" n
 (``progress.refresh``). In the worker that is a job of its own, in goes of a minute (``old_files``); the
 command does it in one piece.
 
+**The squares of the explored areas** (``explored``) come from the stored lines: a line without them is
+never a reason to read its file again. In the worker that is a job of its own too.
+
 Every load row these write or remove marks the athlete's fitness rows as stale from its day (``fitness``).
 """
 
@@ -75,6 +78,7 @@ from trailden_engine.errors import EngineError, ErrorCode
 from trailden_engine.version import ENGINE_VERSION
 from trailden_web.core.models import Athlete
 from trailden_web.training import (
+    explored,
     files,
     fitness,
     history,
@@ -115,6 +119,7 @@ class Counts:
     errors: dict[str, int] = field(default_factory=dict)
     watch_values: int = 0  # files read once more for what the watch wrote into them
     progress: int = 0  # files read once more for the page "Progress"
+    squares: int = 0  # stored lines whose squares were worked out (``explored``)
     left: int = 0  # files still to be read once more, for either
 
     def add_error(self, code: str) -> None:
@@ -125,6 +130,7 @@ class Counts:
         errors = ", ".join(f"{code}={n}" for code, n in sorted(self.errors.items())) or "none"
         looked = "".join(f" {name}={count}" for name, count in (("watch_values", self.watch_values),
                                                                 ("progress", self.progress),
+                                                                ("squares", self.squares),
                                                                 ("left", self.left)) if count)
         return (f"activities={self.activities} retried={self.retried} failed={self.failed} errors={errors}"
                 f"{looked}")
@@ -369,9 +375,10 @@ def old_files_due(athlete_id: int) -> bool:
 
 def recompute_stale(athlete_id: int, *, everything: bool = False, old: bool = True) -> Counts:
     """Read again the raw files of stale activities, and retry failed or waiting files. ``old``: also the
-    files to be read once more (``read_old_files``), all in one piece; the worker's job leaves them to a job
-    of their own. Each file in a transaction of its own. Then the workouts without a file whose rows are
-    stale (``stale_entered``): their rows again from their stored values, each in a transaction of its own."""
+    files to be read once more (``read_old_files``) and the squares of stored lines (``explored.fill``), all
+    in one piece; the worker's job leaves them to jobs of their own. Each file in a transaction of its own.
+    Then the workouts without a file whose rows are stale (``stale_entered``): their rows again from their
+    stored values, each in a transaction of its own."""
     counts = Counts()
     for raw_file_id in stale_raw_files(athlete_id, everything=everything):
         had_activity = ActivitySource.objects.of(athlete_id).filter(raw_file_id=raw_file_id).exists()
@@ -408,6 +415,8 @@ def recompute_stale(athlete_id: int, *, everything: bool = False, old: bool = Tr
     # ``everything``. The activities read again above marked them already.
     fitness.mark_if_outdated(athlete_id, everything=everything)
     records.mark_if_outdated(athlete_id, everything=everything)
+    if old:
+        counts.squares = explored.fill(athlete_id)  # the worker has a job of its own for it
     if old:  # last: it changes no number of another page, and takes a while the first time
         looked = read_old_files(athlete_id)
         counts.progress, counts.watch_values, counts.left = looked.progress, looked.watch_values, looked.left

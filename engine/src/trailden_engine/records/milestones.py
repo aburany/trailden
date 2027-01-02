@@ -12,6 +12,10 @@ here is one of ``totals_of`` (a test holds them equal).
   Everest. **A step is reached by the workout that brings the sum to it**, in the order of the start instants
   (two that start together: by ``ref``), on that workout's own local day. A workout added, edited or taken out
   later moves the day a step was reached: it is a fact of today's history, not a log.
+- **Explored squares** (``squares_ladder``): the map's squares he has been in
+  (``trailden_engine.display.explored``), of all sports together. The same rule, but its steps are given
+  apart, since no stage-A result knows them, and there is no "next" for it: it is a fact, not a goal (Ákos,
+  2 January 2027).
 - **What comes next:** the lowest step not reached, and how much is missing. No forecast of when.
 - **The Eddington number:** the largest E such that at least E days have at least E units each, a unit being a
   kilometre (rides, runs, walks and hikes) or 100 m (swims). A day is the sum of the sport's workouts on it.
@@ -58,7 +62,9 @@ MEASURE_WORKOUTS = "workouts"  # a count
 MEASURE_DISTANCE = "distance"  # metres
 MEASURE_CLIMB = "climb"  # metres
 MEASURE_MOVING_TIME = "moving_time"  # seconds
-MEASURES: tuple[str, ...] = (MEASURE_WORKOUTS, MEASURE_DISTANCE, MEASURE_CLIMB, MEASURE_MOVING_TIME)
+MEASURE_SQUARES = "squares"  # a count of the map's squares
+MEASURES: tuple[str, ...] = (MEASURE_WORKOUTS, MEASURE_DISTANCE, MEASURE_CLIMB, MEASURE_MOVING_TIME,
+                             MEASURE_SQUARES)
 
 KM = 1000
 HOUR = 3600
@@ -76,6 +82,7 @@ def _rounds(first: int, last: int, unit: int = 1) -> tuple[int, ...]:
 
 _WORKOUTS = _rounds(10, 100_000)
 _CLIMB = tuple(sorted((*_rounds(1000, 10_000_000), EVEREST_M)))
+SQUARE_GOALS = (100, 250, 500, 1000, 2500, 5000)  # of all sports together only
 
 
 def _distance(first_km: int) -> tuple[int, ...]:
@@ -109,6 +116,13 @@ def ladders_of(scope: str) -> dict[str, tuple[int, ...]]:
     """The ladders of a scope: the measures it is followed by, each with its steps, lowest first."""
     expect(scope in _SCOPES, Stage.RECORDS)
     return LADDERS.get(scope, _DEFAULT_LADDERS)
+
+
+def steps_before(scope: str, measure: str, goal: int) -> int:
+    """How many round numbers of its ladder are below ``goal``: how far up it is. The ladder of the squares
+    starts at 100, as far up as 100 workouts are."""
+    goals = _WORKOUTS if measure == MEASURE_SQUARES else ladders_of(scope)[measure]
+    return bisect_left(goals, goal)
 
 
 def goal_name(measure: str, goal: int) -> str | None:
@@ -350,6 +364,18 @@ def _ladder(measure: str, goals: Sequence[int], history: Sequence[Dated]) -> Mil
     return MilestoneLadder(measure, total, tuple(steps), None, None)
 
 
+@guard(Stage.RECORDS)
+def squares_ladder(new: Sequence[tuple[int, date, int]]) -> MilestoneLadder:
+    """The steps of the explored squares: for each workout, in the order of time, how many squares it was the
+    first in, its local day and its ``ref``. Never a next step."""
+    expect(all(is_whole(count) and count >= 0 for count, _, _ in new), Stage.RECORDS)
+    running = list(accumulate(count for count, _, _ in new))
+    total = running[-1] if running else 0
+    return MilestoneLadder(MEASURE_SQUARES, float(total), tuple(
+        MilestoneStep(goal, *new[bisect_left(running, goal)][1:]) for goal in SQUARE_GOALS if goal <= total),
+        None, None)
+
+
 def _sums(measure: str, history: Sequence[Dated], first: Any) -> dict[date, float]:
     """The sum of each period (``first``: a day's own first day of it) that holds a workout."""
     parts: dict[date, list[float]] = {}
@@ -417,7 +443,9 @@ __all__ = [
     "MEASURE_CLIMB",
     "MEASURE_DISTANCE",
     "MEASURE_MOVING_TIME",
+    "MEASURE_SQUARES",
     "MEASURE_WORKOUTS",
+    "SQUARE_GOALS",
     "BestPeriod",
     "Bests",
     "Eddington",
@@ -428,4 +456,6 @@ __all__ = [
     "goal_name",
     "ladders_of",
     "milestones_of",
+    "squares_ladder",
+    "steps_before",
 ]

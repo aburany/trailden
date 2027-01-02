@@ -3238,6 +3238,93 @@
           "health"
         ]
       }
+    },
+    "/api/v1/explored": {
+      "get": {
+        "operationId": "explored",
+        "summary": "Explored",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "year",
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9998,
+                  "minimum": 1900,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Year"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "sport",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sport"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Explored"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The squares of the map the outdoor workouts of ``year`` (local days; None: every year) were in, of one\n``sport`` or all, how many of them were new that year, and the largest block.",
+        "tags": [
+          "heatmap"
+        ]
+      }
     }
   },
   "components": {
@@ -4164,6 +4251,17 @@
           "records_outdated": {
             "title": "Records Outdated",
             "type": "boolean"
+          },
+          "new_squares": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Squares"
           }
         },
         "required": [
@@ -4179,7 +4277,8 @@
           "outdated",
           "records",
           "records_pending",
-          "records_outdated"
+          "records_outdated",
+          "new_squares"
         ],
         "title": "WorkoutDetail",
         "type": "object"
@@ -6043,7 +6142,7 @@
         "type": "object"
       },
       "MilestoneLadder": {
-        "description": "One measure's sum so far, the steps reached (lowest first) and the next one (null: none left).",
+        "description": "One measure's sum so far, the steps reached (lowest first) and the next one (null: none left, or none\ntold).",
         "properties": {
           "measure": {
             "$ref": "#/components/schemas/MilestoneMeasure"
@@ -6085,7 +6184,8 @@
           "workouts",
           "distance",
           "climb",
-          "moving_time"
+          "moving_time",
+          "squares"
         ],
         "title": "MilestoneMeasure",
         "type": "string"
@@ -11707,6 +11807,171 @@
           "smoke_at_home"
         ],
         "title": "SmokingIn",
+        "type": "object"
+      },
+      "Explored": {
+        "description": "The squares he was in in a year, or ever (``explored_read.explored``). With a sport everything is of\nthat sport alone, also what is new.",
+        "properties": {
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "sport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "squares": {
+            "$ref": "#/components/schemas/ExploredSquares"
+          },
+          "visits": {
+            "items": {
+              "$ref": "#/components/schemas/ExploredVisit"
+            },
+            "title": "Visits",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "new": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New"
+          },
+          "block": {
+            "title": "Block",
+            "type": "integer"
+          },
+          "sports": {
+            "items": {
+              "$ref": "#/components/schemas/Sport"
+            },
+            "title": "Sports",
+            "type": "array"
+          },
+          "capped": {
+            "title": "Capped",
+            "type": "boolean"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "missing": {
+            "title": "Missing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "sport",
+          "squares",
+          "visits",
+          "total",
+          "new",
+          "block",
+          "sports",
+          "capped",
+          "pending",
+          "missing"
+        ],
+        "title": "Explored",
+        "type": "object"
+      },
+      "ExploredSquares": {
+        "description": "Squares of the web map at zoom 14, as columns of equal length: the first value of each is the first\nsquare's. Positions, as the heatmap's lines.",
+        "properties": {
+          "column": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Column",
+            "type": "array"
+          },
+          "row": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Row",
+            "type": "array"
+          },
+          "workouts": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Workouts",
+            "type": "array"
+          },
+          "in_year": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "In Year",
+            "type": "array"
+          },
+          "first": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "First",
+            "type": "array"
+          },
+          "newest": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Newest",
+            "type": "array"
+          }
+        },
+        "required": [
+          "column",
+          "row",
+          "workouts",
+          "in_year",
+          "first",
+          "newest"
+        ],
+        "title": "ExploredSquares",
+        "type": "object"
+      },
+      "ExploredVisit": {
+        "properties": {
+          "workout_id": {
+            "title": "Workout Id",
+            "type": "integer"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workout_id",
+          "day"
+        ],
+        "title": "ExploredVisit",
         "type": "object"
       }
     }
