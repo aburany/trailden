@@ -414,6 +414,10 @@ No `npm install` without a reason: packages are pinned (`.npmrc`: two weeks old 
   a wide screen. The line is HTML: a row for the time in bed (paler until he fell asleep), one for the mask, one for each kind of event there was, over the same hours. A mark is as long as the event and never under 2 pixels.
   Events are all one colour. Seconds and hours come from the server (`line`); nothing here works out a time. A phone names at most six hours. To him it is a page of its own: a step to it lands at the top
   (`layout/trail.ts`), Back leaves the list where it was, and the tab has its own title.
+- **The health page** (`src/pages/Health.tsx`, `/health`; the words in `healthText.ts`, pure and tested; the forms in `HealthForm.tsx`): the heart health score and Fitness next to each other, never added up, then the score's eight
+  parts: the value, where it comes from, what is missing, its points as a bar (one colour for all: nothing judges), and the points a year ago (not a word of it while none of the eight is known from then). No total while a part is missing. The server rounds and gives the points; the page
+  works out one thing, how much Fitness changed, from the two numbers as it shows them. A form for each of the six kinds: a measured number is never filled in from the last one, what stays the same is (the unit, the ticks, the
+  answers). A food question without an answer is named, never taken for a "no". The recipe with every limit is in "How this works". A value that can't be read any more is never "missing".
 - **The progress page** (batch 6; `src/pages/Progress.tsx`, `/progress`): per sport, his most trained one first, one sentence, the level over
   time with its range (`chart/ProgressChart.tsx`), what the numbers can't see (always shown, never folded), and the comparisons with a year, three
   and five years ago, each with its range and, folded, what it rests on, with links to workouts. **The sentences are the server's**; `progressText.ts`
@@ -893,6 +897,14 @@ put back by the fixture (`night-away`, `night-back`). It fails when:
 - the line on what was unusual (`night-as`, `nights-few`; screenshots `sleep-line-*`, `home-line-*`) isn't the server's, differs between Sleep and Home or from the differences beside the numbers, or stands on a night's own view: for a
   night 80 minutes shorter with 6 beats more after hard days, for one right in the middle, and for one with too few nights before it; or Home's card, while last night isn't here, doesn't say
   which night it shows above the line.
+
+The page "Health" (step `health`; screenshots `health*`). Everything is typed in through the forms. It fails when:
+
+- the points of a part, the total or the number of parts are not the reader's (`health-facts`), or a total shows with seven parts;
+- a word, 300 cm or a lower number over the upper one isn't refused at its field, or a save that doesn't get through loses the text;
+- a question without an answer isn't named, the last answers aren't in the form, or the last reading is;
+- a value that is removed still counts; values a year old don't ask for a new one (`health-old`), or one of two years counts;
+- values that can't be opened (`health-spoil`) aren't said row by row, or without a key on the server something can be typed in.
 
 A night's own view, and the machine's part of the page (step `night`; screenshots `night*`, `sleep-list`, `sleep-machine*`). The days are the reader's (`night-facts`); the fixture marks a night as not whole
 (`night-whole`) and gives all nights of the mat or of the machine to another athlete and back (`mat-aside`, `machine-aside`, `nights-back`). It fails when:

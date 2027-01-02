@@ -1,12 +1,16 @@
-"""The scale's weights and the mat's nights as they are stored: sealed (``trailden_connectors.sealing`` says
-how), with the server's key.
+"""The scale's weights, the mat's nights and what he types in on the page "Health" as they are stored: sealed
+(``trailden_connectors.sealing`` says how), with the server's key.
 
 **The key** is ``TRAILDEN_ENCRYPTION_KEY``, made once by ``ops/bootstrap.sh`` and kept beside the app's other
-secrets: in no dump, no log and no report. Without it nothing of Withings' is stored, fetched or read, and
-everything else goes on. Losing it loses nothing for good: he connects again, and the history comes again.
+secrets: in no dump, no log and no report. Without it nothing of these is stored, fetched or read, and
+everything else goes on.
+
+**Losing it.** The weights and the nights come again: he connects Withings again. **What he typed in on the
+page "Health" is lost for good**, and he has to type it again. So he keeps a copy of the key
+(``ops/README.md``, "Keep a copy of the key").
 
 **In the clear** are only the weights he typed in, and what the rows are matched and cut out by
-(``ScaleWeight``, ``MatNight``).
+(``ScaleWeight``, ``MatNight``, ``HealthEntry``).
 
 ``move_clear`` takes the scale's weights an older release left in ``BodyMeasurement`` (up to v0.7.0 they
 were stored there) and seals them. The migration runs it, and so does the worker every five minutes: for a
@@ -19,7 +23,7 @@ import logging
 import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -31,7 +35,7 @@ from trailden_connectors.withings import MAX_KG, MIN_KG, Night
 from trailden_engine.sleep import Measured
 from trailden_web import clock
 from trailden_web.training import models
-from trailden_web.training.codes import WeightSource
+from trailden_web.training.codes import HealthKind, WeightSource
 
 LOGGER = logging.getLogger("trailden_web.training")
 
@@ -97,6 +101,21 @@ def open_night(with_: Sealer, athlete_id: int, number: int, sealed: bytes) -> Ni
                                for name, value in zip(_NUMBERS, tenths, strict=True)}
     return Night(number, datetime.fromtimestamp(start, UTC), datetime.fromtimestamp(end, UTC),
                  zone.rstrip(b"\0").decode("ascii") or None, changed, Measured(**numbers))
+
+
+def _health_place(athlete_id: int, kind: HealthKind, day: date, number: int) -> Place:
+    return "training_healthentry", athlete_id, kind.value, day.isoformat(), number
+
+
+def seal_health(with_: Sealer, athlete_id: int, kind: HealthKind, day: date, number: int,
+                plain: bytes) -> bytes:
+    """``plain``: as ``health_values`` lays it out, every one of a kind as long as the next."""
+    return with_.seal(_health_place(athlete_id, kind, day, number), plain)
+
+
+def open_health(with_: Sealer, athlete_id: int, kind: HealthKind, day: date, number: int, sealed: bytes
+                ) -> bytes:
+    return with_.open(_health_place(athlete_id, kind, day, number), sealed)
 
 
 # --- what an older release left in the clear ---------------------------------------------------------------

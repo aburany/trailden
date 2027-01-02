@@ -173,7 +173,7 @@ the header twice (review 3, A6); the other paths answer 403 before any `Host` ch
 | `TRAILDEN_RESULT_DIR`          | The folder only root can write, where `ops/` leaves its small result files (`update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`, and the backup manifest `backups`). The app only reads them | `/var/lib/trailden-state` |
 | `TRAILDEN_RELEASE_FILE`        | One line with the release tag, written by `ops/bootstrap.sh`          | `<TRAILDEN_RESULT_DIR>/release` |
 | `TRAILDEN_STATE_DIR`           | The app's own folder: where the update buttons write their request (`update-request`), the only file the app writes there for `ops/`, and where the Withings login is kept (`withings-login-<athlete>.json`; see "Weight from Withings") | `/var/lib/training` |
-| `TRAILDEN_ENCRYPTION_KEY` | Encrypts what comes from Withings (32 characters or more, made by `ops/bootstrap.sh`; see "Weight from Withings"). Without it, or with one too short, the app starts and does everything else, and stores and reads nothing of Withings' | not set |
+| `TRAILDEN_ENCRYPTION_KEY` | Encrypts what comes from Withings and what he types in on the page "Health" (32 characters or more, made by `ops/bootstrap.sh`; see "Weight from Withings"). Without it, or with one too short, the app starts and does everything else, and stores and reads nothing of these. Losing it loses the values of "Health" for good: he keeps a copy (`ops/README.md`, "Keep a copy of the key") | not set |
 | `WITHINGS_CLIENT_ID`, `WITHINGS_CLIENT_SECRET` | The developer app at Withings, typed in with `ops/set-secret.sh withings`. Without both, "Connect Withings" isn't offered | not set |
 
 The backups are read from `TRAILDEN_DATA_DIR/backups` (counted only, by exact file name, and only the dumps that the manifest in
@@ -253,7 +253,7 @@ server-rendered HTML, no JavaScript. The link back to Home is on top. It shows:
 | Backups kept (only when that is a problem) | how many dumps are in `TRAILDEN_DATA_DIR/backups` and in the manifest (only names of exactly the shape `backup.sh` writes are counted; none is shown). None is a problem |
 | Last restore test | `3 d ago (ok)`. `never` is not a problem (the first one runs on the first of the month); a failed one, or one older than 45 days, is |
 | Weights from Withings | `off`, `never` or `12 min ago (ok)`. No good fetch for a day while connected is a problem. What a fetch counted is in Settings only: the report is pasted into a chat |
-| Key for what Withings sends (only when it is missing) | `missing`: nothing of Withings' can be stored or read |
+| Key for Withings and Health (only when it is missing) | `missing`: nothing that Withings sends or that he types in on "Health" can be stored or read |
 
 The last column says `ok` or `check`, and nothing beside a value that is `unknown`: nobody could read it. The package's
 version is in the report only.
@@ -2504,6 +2504,36 @@ Five years of nights (1,840 times in bed, dev box): `GET sleep` 47 ms, a month 8
 
 **Tests:** `engine/tests/test_sleep.py` and `test_unusual.py`, `connectors/tests/test_withings_sleep.py`, and in `tests/training/` `test_withings_nights.py` (both readings of the 7 days, pages, corrections, deletions, refusals, a fetch cut off, the
 clock changes, what v0.7.2 leaves) and `test_api_sleep.py` (every situation, queries, planted values in logs, errors and a dump, the migration both ways). The made-up Withings has a mat too (`fake_withings.py`, `Bed`).
+
+### Health: the heart health score
+
+The page "Health": a score from 0 to 100 out of eight parts, now and 365 days before, and next to it the number of the page Fitness. The two are never added up. The recipe is the American Heart
+Association's "Life's Essential 8" (`trailden_engine/heart_score.py`, whose text has the sources and every limit). Here: `training/health_values.py` (the shapes he can type in, what is refused, and their layout before they
+are sealed), `training/health.py` (the store), `training/health_page.py` (the page), `api/health.py`.
+
+- **No total unless all eight parts are there.** What is missing is said for each part, and it is never nought points.
+- **The points follow the value as shown:** the server rounds once (halves up), takes the points from that and sends that. Cholesterol in mmol/l is turned into mg/dl (times 38.67) and not rounded before it is
+  compared, so 3.36 is still under 130; HbA1c in mmol/mol has whole limits of its own (39, 48, 53, 64, 75, 86).
+- **Activity**: the moving time of every workout that counts, the mean of the last twelve full weeks. Under 8 known weeks there is no value. **A week is known** when it isn't before his first workout (nor the week of it,
+  unless that was a Monday), and something reached past its end: a complete run of the Garmin sync on a later day, or a workout of its Sunday or later. An unknown week is named and left out, and so is one with
+  a workout that waits for the worker. Not seen: a gap between the end of an old import and the day the sync first looked back to; it counts as weeks without training.
+- **Sleep**: the mean time asleep of the mat's nights of the last 84 days, 20 at least. **Weight**: the smoothed weight of the newest day that has one, 90 days old at most, and the height.
+- **What he types in** (`HealthEntry`: height, blood pressure, cholesterol, HbA1c, smoking, 16 questions on food): a row each, with the day it was measured; a new one never takes the place of an older one. The newest up to the
+  day asked about counts, for 24 months (from 12 on the page asks for a newer one); of two for one day the one typed in later. The newest height counts for every day, also a year ago. The same value for the same day is stored once, so
+  a Save pressed twice does no harm.
+- **Encrypted** as the weights are (above, "The encryption"), with the kind, the day and a random number of the row bound in, and every value of a kind as long as the next. In the clear: the kind, the day, when it was
+  typed in. **There is no other copy**: with the key lost he types them in again. One that can't be opened is there and says so (`readable` false, state `unreadable`); no older one stands in for it.
+- **Nothing of it is in a log, a refusal, the status report or any command**, not even how many there are (`test_no_value_is_in_a_dump_a_log_a_refusal_or_a_report`).
+
+| | |
+|---|---|
+| `GET health` | `today`, `can_store` (false: no key), `now` and `year_ago` (each `day`, `total` or null, `parts_there`, `activity`, `sleep`, `weight` and the five `typed`, with their `points` and states), `entries` (all he typed in), `fitness` (`today`, `four_weeks_ago`, `building_up`, `pending`, `outdated`) |
+| `POST health/entries` | the `day` and exactly one of `height`, `blood_pressure`, `cholesterol`, `blood_sugar`, `smoking`, `food`. 422 with the field: `value_out_of_range`, `value_not_whole`, `lower_not_under_upper`, `hdl_not_under_total`, `total_and_hdl_or_non_hdl`, `stopped_refused`, `answers_refused`, `day_refused` (after today, before 1970); 409 `no_storage_key` |
+| `DELETE health/entries/{entry_id}` | one removed, for good. 404 when he has none such |
+
+Migration 0025 adds the one table, so v0.9.2 runs on the newer database. Going back to 0024 deletes what he typed in, and no fetch brings it back.
+
+**Tests:** `engine/tests/test_heart_score.py` (every limit on both sides, through the rounding) and `tests/training/test_api_health.py`.
 
 ### Progress: "am I getting better?" (batch 6)
 

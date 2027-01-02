@@ -56,9 +56,9 @@ def secret_key(env: Mapping[str, str]) -> str:
 
 
 def encryption_key(env: Mapping[str, str]) -> str | None:
-    """What seals the data from Withings (``training.sealing``). None: not set, or not fit to be one. Unlike a
-    missing secret key it stops nothing: the app then stores and reads nothing of Withings', and the status
-    page says that the key is missing."""
+    """What seals the data from Withings and what he types in on "Health" (``training.sealing``). None: not
+    set, or not fit to be one. Unlike a missing secret key it stops nothing: the app then stores and reads
+    nothing of these, and the status page says that the key is missing."""
     value = env.get("TRAILDEN_ENCRYPTION_KEY", "").strip()
     fit = len(value) >= MIN_SECRET_KEY_CHARS and value.isascii() and value != THROWAWAY_ENCRYPTION_KEY
     return value if fit else None

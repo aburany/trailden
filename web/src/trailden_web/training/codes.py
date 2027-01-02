@@ -95,6 +95,17 @@ class WeightSource(StrEnum):
     TYPED = "typed"  # typed in on the page "Weight": his own word
 
 
+class HealthKind(StrEnum):
+    """What he types in on the page "Health" (``HealthEntry.kind``)."""
+
+    HEIGHT = "height"
+    BLOOD_PRESSURE = "blood_pressure"
+    CHOLESTEROL = "cholesterol"
+    BLOOD_SUGAR = "blood_sugar"
+    SMOKING = "smoking"
+    FOOD = "food"
+
+
 # How the last fetch of his weights ended (``WithingsLink.result``): our words, then the connector's codes.
 WITHINGS_NOTHING_YET = ""
 WITHINGS_OK = "ok"

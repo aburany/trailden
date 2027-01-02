@@ -6,6 +6,7 @@ import {
   CalendarDaysIcon,
   ChartBarIcon,
   Cog6ToothIcon,
+  HeartIcon,
   HomeIcon,
   MapIcon,
   MoonIcon,
@@ -46,6 +47,7 @@ const ICONS: Record<string, typeof HomeIcon> = {
   '/progress': ArrowTrendingUpIcon,
   '/weight': ScaleIcon,
   '/sleep': MoonIcon,
+  '/health': HeartIcon,
   '/thresholds': AdjustmentsHorizontalIcon,
   '/settings': Cog6ToothIcon,
 }

@@ -5,7 +5,7 @@ does the rest (``garmin_sync``)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 
 from django.db import IntegrityError, transaction
@@ -198,6 +198,11 @@ def failing(athlete_id: int, now: datetime) -> bool:
     (Home's note). One query."""
     row = GarminSync.objects.of(athlete_id).filter(enabled=True).first()
     return row is not None and _is_failing(row, now)
+
+
+def synced_to(athlete_id: int) -> date | None:
+    """The day of the last complete run, also when it is off now; None: there was none. One query."""
+    return GarminSync.objects.of(athlete_id).values_list("synced_to", flat=True).first()
 
 
 def switched_on() -> int | None:

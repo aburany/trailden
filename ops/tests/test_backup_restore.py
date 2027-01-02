@@ -641,6 +641,37 @@ def test_well_shaped_names_and_counts_are_still_compared_and_shown(
     assert state_file(box.state / "restore-test-result")["mismatched_tables"] == "made_up_2"
 
 
+# How many of these there are is nobody's business: it must not end up in something he pastes.
+PRIVATE_TABLES = {f"training_{one}" for one in ("healthentry", "machinenight", "matnight", "scaleweight")}
+
+
+def test_a_table_of_weights_nights_or_health_only_differs_without_its_name_or_a_number(
+    box: Sandbox, cluster: PrivateCluster
+) -> None:
+    sealed = cluster.sql("training", "SELECT table_name FROM information_schema.columns WHERE table_schema = "
+                                     "'public' AND column_name = 'sealed' ORDER BY 1").split()
+    assert sealed
+    assert set(sealed) <= PRIVATE_TABLES  # a new one of these belongs in the script's list (and here)
+    assert box.run("backup.sh").returncode == 0
+    for name in PRIVATE_TABLES:
+        cluster.sql("training", f"DROP TABLE {name} CASCADE")
+        make_table_as_the_app(cluster, name)
+        cluster.sql("training", f"INSERT INTO {name} SELECT generate_series(1, 54321)")
+    make_table_as_the_app(cluster, "made_up_2")
+    result = box.run("restore-test.sh")
+    assert result.returncode == 1
+    assert re.search(r"FAILED: 5 of [0-9]+ tables differ", result.stdout), result.stdout
+    assert "  4 tables of weights, nights or health: the two differ (no name, no number)" in result.stdout
+    assert "table made_up_2: restored none rows, live 0 rows" in result.stdout
+    stored = (box.state / "restore-test-result").read_text()
+    values = state_file(box.state / "restore-test-result")
+    assert (values["outcome"], values["mismatched"]) == ("count_mismatch", "5")
+    assert values["mismatched_tables"] == "made_up_2" + ",private_table" * 4
+    for said in (result.stdout, result.stderr, stored):
+        assert "54321" not in said
+        assert not [name for name in PRIVATE_TABLES if name in said], said
+
+
 def test_different_applied_migrations_are_a_mismatch_even_when_the_rest_matches(
     box: Sandbox, cluster: PrivateCluster
 ) -> None:

@@ -126,6 +126,9 @@
 // The sleep page (session 2.8): the last night, its stages, the chart and the months as the reader has them; each state without
 // last night; the open page (and Home) asking for it once, quiet when that call fails, and the night coming in by itself; a
 // night that can't be opened, and all of them; the first nights; its card and the suggestion of it.
+// The page "Health": its two numbers and its eight parts, each with its points, as the reader has them; every value typed in
+// through its form (refused at its field, and kept when a save doesn't get through), no total until the eighth part is there; an
+// unanswered question named; one removed; values a year old; values that can't be read any more, and a server without a key.
 // A night's own view: from the list and back to where it was; the mat's night and the machine's on one line, each time the
 // mask was on a bar, an event wide enough to see, no two hours over each other; the mat alone, the machine alone, a night
 // that isn't whole, a day with neither and an address that is no day; and the page of someone who has only one of them.
@@ -1602,6 +1605,190 @@ async function weightPage(page, size, screens) {
       await page.unroute('**/api/v1/weight')
     }
   }
+}
+
+/** The page "Health": everything typed in through its forms. */
+async function healthPage(page, size, screens) {
+  const wanted = () => facts('health-facts')
+  const typed = (kind) => page.locator(`[data-type="${kind}"]`)
+  const form = (kind) => page.locator(`[data-form="health-${kind}"]`)
+  const shows = async (what) => {
+    const found = wanted()
+    for (const [part, points] of Object.entries(found.points)) {
+      await page.locator(`[data-part="${part}"][data-points="${points ?? ''}"]`).waitFor({ timeout: 10_000 }).catch(() => {
+        throw new Error(`${what}: the part ${part} doesn't have ${points} points`)
+      })
+      const said = await page.locator(`[data-part="${part}"]`).innerText()
+      if (!said.includes(points === null ? 'No points yet' : `${points} of 100`)) throw new Error(`${what}: ${part} says "${said}"`)
+      // nothing at all known of a year ago: not a word of it
+      if (said.includes('A year ago') !== (found.year_ago[1] > 0)) throw new Error(`${what}: ${found.year_ago[1]} parts a year ago, and ${part} says "${said}"`)
+    }
+    const score = page.locator('[data-score]')
+    const said = (await score.innerText()).replace(/\s+/g, ' ')
+    const right = found.total === null ? `${found.parts} of 8 parts ${found.parts === 1 ? 'is' : 'are'} there. The total shows when all eight are.` : `${found.total} of 100`
+    if (!said.includes(right)) throw new Error(`${what}: the score says "${said}", not "${right}"`)
+    if (/a year ago/i.test(said) !== (found.year_ago[1] > 0)) throw new Error(`${what}: ${found.year_ago[1]} parts a year ago, and the score says "${said}"`)
+    return found
+  }
+  const fill = async (kind, name, text) => form(kind).locator(`input[name="${name}"]`).fill(text)
+  const save = (kind) => form(kind).locator('[data-health-save]').click()
+  const open = async (kind) => { await typed(kind).click(); await form(kind).waitFor() }
+  const done = (kind) => form(kind).waitFor({ state: 'detached' })
+  const shotOf = async (name) => { await noSidewaysScroll(page, name); await shot(page, screens, size, name) }
+
+  fixture('health-gone')
+  await go(page, '/')
+  await seen(page, '[data-home="week"]', 'home')
+  await navigateInApp(page, '/health')
+  await seen(page, '[data-health-page]', 'the page')
+  const first = await shows('nothing typed in')
+  if (first.total !== null || first.nights < 20 || first.weeks < 8) throw new Error(`the made-up athlete: ${JSON.stringify(first)}`)
+  await shotOf('health-empty')
+
+  // The height: a word, a height nobody has, no answer, then stored.
+  await open('height')
+  await fill('height', 'centimetres', 'tall')
+  await save('height')
+  await seen(page, '[data-refused="centimetres"]', 'a word refused')
+  await fill('height', 'centimetres', '300')
+  expected = [{ status: 422, path: '/api/v1/health/entries' }]
+  try {
+    await save('height')
+    await form('height').getByText('A height from 100 to 250 cm.').waitFor()
+  } finally {
+    await page.waitForTimeout(300)
+    expected = []
+  }
+  await shotHere(page, screens, size, 'health-form-refused')
+  await fill('height', 'centimetres', '181,5')
+  for (const how of Object.keys(FAILURES)) {
+    await saveThatFails(page, how, () => save('height'), async () => (await form('height').locator('input[name="centimetres"]').inputValue()) === '181,5', 'the height')
+  }
+  await save('height')
+  await done('height')
+  if ((await shows('the height')).entries !== 1) throw new Error('the height is not stored once')
+  await page.locator('[data-part="weight"] [data-line]').filter({ hasText: 'a height of 181.5 cm' }).waitFor()
+
+  // Blood pressure, cholesterol in both ways, blood sugar.
+  await open('blood_pressure')
+  await fill('blood_pressure', 'upper', '82')
+  await fill('blood_pressure', 'lower', '124')
+  expected = [{ status: 422, path: '/api/v1/health/entries' }]
+  try {
+    await save('blood_pressure')
+    await form('blood_pressure').getByText('The lower number has to be under the upper one.').waitFor()
+  } finally {
+    await page.waitForTimeout(300)
+    expected = []
+  }
+  await fill('blood_pressure', 'upper', '124')
+  await fill('blood_pressure', 'lower', '78')
+  await save('blood_pressure')
+  await done('blood_pressure')
+  await open('cholesterol')
+  await fill('cholesterol', 'total', '5,2')
+  await shotHere(page, screens, size, 'health-form-cholesterol')
+  await save('cholesterol')
+  await seen(page, '[data-refused="hdl"]', 'the HDL asked for')
+  await fill('cholesterol', 'hdl', '1,4')
+  // A refusal of something that isn't on the form is said too.
+  const refuses = (route) => route.request().method() !== 'POST' ? route.fallback() : route.fulfill({
+    status: 422, json: { code: 'validation_failed', detail: [{ loc: ['body', 'payload', 'cholesterol', 'treated'], type: 'bool_type', msg: '' }] } })
+  await page.route('**/api/v1/health/entries', refuses)
+  expected = [{ status: 422, path: '/api/v1/health/entries' }]
+  try {
+    await save('cholesterol')
+    await form('cholesterol').locator('[data-problem-code="validation_failed"]').getByText('This can’t be stored.').waitFor({ timeout: 10_000 })
+    await shotHere(page, screens, size, 'health-form-unsaid')
+  } finally {
+    await page.waitForTimeout(300)
+    expected = []
+    await page.unroute('**/api/v1/health/entries', refuses)
+  }
+  await save('cholesterol')
+  await done('cholesterol')
+  await open('blood_sugar')
+  await form('blood_sugar').locator('[data-choice="unit-mmol_mol"]').click()
+  await fill('blood_sugar', 'value', '36')
+  await save('blood_sugar')
+  await done('blood_sugar')
+  // Smoking: the month comes with "I stopped".
+  await open('smoking')
+  await save('smoking')
+  await seen(page, '[data-refused="smoking"]', 'no answer said')
+  await form('smoking').locator('[data-choice="smoking-stopped"]').click()
+  await form('smoking').locator('select[name="stopped_month"]').selectOption('6')
+  await fill('smoking', 'stopped_year', '2012')
+  await shotHere(page, screens, size, 'health-form-smoking')
+  await save('smoking')
+  await done('smoking')
+  const seven = await shows('seven parts')
+  if (seven.parts !== 7 || seven.total !== null) throw new Error(`not seven parts: ${JSON.stringify(seven)}`)
+  await shotOf('health-seven')
+
+  // The sixteen questions: two without an answer are named, and no answer is no "no".
+  await open('food')
+  await shotHere(page, screens, size, 'health-form-food')
+  for (let n = 1; n <= 16; n += 1) {
+    if (n !== 3 && n !== 12) await form('food').locator(`[data-answer="${n}-${n % 4 === 0 ? 'no' : 'yes'}"]`).click()
+  }
+  await save('food')
+  await form('food').getByText('Not answered yet: 3 and 12.').waitFor()
+  await form('food').locator('[data-alcohol-note]').scrollIntoViewIfNeeded()
+  await shotHere(page, screens, size, 'health-form-food-open')
+  for (const n of [3, 12]) await form('food').locator(`[data-answer="${n}-yes"]`).click()
+  await save('food')
+  await done('food')
+  const all = await shows('all eight')
+  if (all.total === null || all.points.food !== 80 || all.entries !== 6) throw new Error(`not all eight: ${JSON.stringify(all)}`)
+  await shotOf('health')
+  await page.locator('[data-how] summary').click()
+  await shotOf('health-how')
+  // The form has the last answers, and no number of the last reading.
+  await open('food')
+  if ((await form('food').locator('[data-answer="4-no"][data-checked]').count()) !== 1) throw new Error('the last answers are not in the form')
+  await page.keyboard.press('Escape')
+  await done('food')
+  await open('blood_pressure')
+  if ((await form('blood_pressure').locator('input[name="upper"]').inputValue()) !== '') throw new Error('an old reading is in the form')
+  await page.keyboard.press('Escape')
+  await done('blood_pressure')
+
+  // One removed: a part is missing again, and with it the total.
+  await page.locator('[data-typed-kind="food"] [data-remove]').click()
+  await shotHere(page, screens, size, 'health-remove')
+  await page.locator('[data-remove-confirm]').click()
+  await page.locator('[data-typed-kind="food"]').waitFor({ state: 'detached' })
+  if ((await shows('one removed')).parts !== 7) throw new Error('the food is still there')
+
+  // Values of a year ago and more, then none that can be read, then no key.
+  fixture('health-gone')
+  fixture('health-old')
+  await go(page, '/health')
+  await shows('old values')
+  await page.locator('[data-part="blood_pressure"] [data-ask]').filter({ hasText: 'so it no longer counts' }).waitFor()
+  await page.locator('[data-part="food"] [data-ask]').filter({ hasText: 'A year old or more.' }).waitFor()
+  await shotOf('health-old')
+  fixture('health-spoil')
+  await go(page, '/health')
+  await seen(page, '[data-health-unreadable]', 'the values that can\'t be read')
+  const asks = await page.locator('[data-part] [data-ask]').filter({ hasText: 'It can’t be read any more: type it in again.' }).count()
+  if (asks !== 5) throw new Error(`${asks} rows say that they can't be read, not 5`)
+  await shotOf('health-unreadable')
+  const held = async (route) => {
+    const answer = await route.fetch()
+    await route.fulfill({ json: { ...await answer.json(), can_store: false } })
+  }
+  await page.route('**/api/v1/health', held)
+  try {
+    await go(page, '/health')
+    await seen(page, '[data-no-key]', 'the missing key said')
+    if ((await page.locator('[data-type], [data-remove]').count()) !== 0) throw new Error('something can be typed in or removed without a key')
+    await shotOf('health-no-key')
+  } finally {
+    await page.unroute('**/api/v1/health', held)
+  }
+  fixture('health-gone')
 }
 
 const SLEEP_CHART = '[data-of="mat"][data-chart="ready"]'
@@ -5032,6 +5219,7 @@ async function walk(browser, base, size, screens) {
   await step('weight', () => weightPage(page, size, screens))
   await step('sleep', () => sleepPage(page, size, screens))
   await step('night', () => nightView(page, size, screens))
+  await step('health', () => healthPage(page, size, screens))
   await step('withings', () => withingsSection(page, size, screens))
   for (const name of PLACEHOLDERS) {
     await step(name, async () => {

@@ -835,6 +835,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Health */
+        get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Type Health */
+        post: operations["type_health"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/entries/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Health */
+        delete: operations["remove_health"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3325,6 +3376,292 @@ export interface components {
              */
             end: string;
         };
+        /**
+         * CholesterolUnit
+         * @enum {string}
+         */
+        CholesterolUnit: "mmol_l" | "mg_dl";
+        /** Health */
+        Health: {
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            /** Can Store */
+            can_store: boolean;
+            now: components["schemas"]["HealthSide"];
+            year_ago: components["schemas"]["HealthSide"];
+            /** Entries */
+            entries: components["schemas"]["HealthEntry"][];
+            fitness: components["schemas"]["HealthFitness"];
+        };
+        /** HealthActivity */
+        HealthActivity: {
+            /** Points */
+            points: number | null;
+            /** Minutes */
+            minutes: number | null;
+            /** Weeks */
+            weeks: number;
+            /**
+             * First
+             * Format: date
+             */
+            first: string;
+            /**
+             * Last
+             * Format: date
+             */
+            last: string;
+            /** Unknown */
+            unknown: string[];
+            /** Waiting */
+            waiting: string[];
+        };
+        /** HealthBloodPressure */
+        HealthBloodPressure: {
+            /** Upper */
+            upper: number;
+            /** Lower */
+            lower: number;
+            /** Treated */
+            treated: boolean;
+        };
+        /** HealthBloodSugar */
+        HealthBloodSugar: {
+            unit: components["schemas"]["SugarUnit"];
+            /** Value */
+            value: number;
+            /** Shown */
+            shown: number;
+            /** Diabetes */
+            diabetes: boolean;
+        };
+        /** HealthCholesterol */
+        HealthCholesterol: {
+            unit: components["schemas"]["CholesterolUnit"];
+            /** Total */
+            total: number | null;
+            /** Hdl */
+            hdl: number | null;
+            /** Non Hdl */
+            non_hdl: number;
+            /** Treated */
+            treated: boolean;
+        };
+        /**
+         * HealthEntry
+         * @description One value he typed in. Of the six only the one of its ``kind`` is there; none: it can't be read.
+         */
+        HealthEntry: {
+            /** Id */
+            id: number;
+            kind: components["schemas"]["HealthKind"];
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Readable */
+            readable: boolean;
+            height?: components["schemas"]["HealthHeight"] | null;
+            blood_pressure?: components["schemas"]["HealthBloodPressure"] | null;
+            cholesterol?: components["schemas"]["HealthCholesterol"] | null;
+            blood_sugar?: components["schemas"]["HealthBloodSugar"] | null;
+            smoking?: components["schemas"]["HealthSmoking"] | null;
+            food?: components["schemas"]["HealthFood"] | null;
+        };
+        /**
+         * HealthFitness
+         * @description The number of the page Fitness, every sport together.
+         */
+        HealthFitness: {
+            /** Today */
+            today: number | null;
+            /** Four Weeks Ago */
+            four_weeks_ago: number | null;
+            /** Building Up */
+            building_up: boolean;
+            /** Pending */
+            pending: boolean;
+            /** Outdated */
+            outdated: boolean;
+        };
+        /** HealthFood */
+        HealthFood: {
+            /** Answers */
+            answers: boolean[];
+        };
+        /** HealthHeight */
+        HealthHeight: {
+            /** Centimetres */
+            centimetres: number;
+        };
+        /**
+         * HealthKind
+         * @description What he types in on the page "Health" (``HealthEntry.kind``).
+         * @enum {string}
+         */
+        HealthKind: "height" | "blood_pressure" | "cholesterol" | "blood_sugar" | "smoking" | "food";
+        /**
+         * HealthSide
+         * @description The eight parts as they were on ``day``.
+         */
+        HealthSide: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Total */
+            total: number | null;
+            /** Parts There */
+            parts_there: number;
+            activity: components["schemas"]["HealthActivity"];
+            sleep: components["schemas"]["HealthSleep"];
+            weight: components["schemas"]["HealthWeight"];
+            /** Typed */
+            typed: components["schemas"]["HealthTyped"][];
+        };
+        /** HealthSleep */
+        HealthSleep: {
+            /** Points */
+            points: number | null;
+            /** Minutes */
+            minutes: number | null;
+            /** Nights */
+            nights: number;
+            /** Unreadable */
+            unreadable: number;
+        };
+        /** HealthSmoking */
+        HealthSmoking: {
+            smoking: components["schemas"]["Smoking"];
+            /** Stopped Year */
+            stopped_year: number | null;
+            /** Stopped Month */
+            stopped_month: number | null;
+            /** Smoke At Home */
+            smoke_at_home: boolean;
+        };
+        /** HealthTyped */
+        HealthTyped: {
+            part: components["schemas"]["Part"];
+            state: components["schemas"]["TypedState"];
+            /** Points */
+            points: number | null;
+            /** Entry */
+            entry: number | null;
+        };
+        /** HealthWeight */
+        HealthWeight: {
+            state: components["schemas"]["WeightState"];
+            /** Points */
+            points: number | null;
+            /** Bmi */
+            bmi: number | null;
+            /** Kilograms */
+            kilograms: number | null;
+            /** Day */
+            day: string | null;
+            /** Height */
+            height: number | null;
+            /** Unreadable */
+            unreadable: number;
+        };
+        /**
+         * Part
+         * @description In the order the page shows them.
+         * @enum {string}
+         */
+        Part: "activity" | "sleep" | "weight" | "blood_pressure" | "cholesterol" | "blood_sugar" | "smoking" | "food";
+        /**
+         * Smoking
+         * @enum {string}
+         */
+        Smoking: "never" | "stopped" | "vapes" | "smokes";
+        /**
+         * SugarUnit
+         * @enum {string}
+         */
+        SugarUnit: "percent" | "mmol_mol";
+        /**
+         * TypedState
+         * @enum {string}
+         */
+        TypedState: "there" | "ask_again" | "too_old" | "unreadable" | "missing";
+        /**
+         * WeightState
+         * @enum {string}
+         */
+        WeightState: "there" | "no_weight" | "no_height" | "height_unreadable";
+        /** BloodPressureIn */
+        BloodPressureIn: {
+            /** Upper */
+            upper: number;
+            /** Lower */
+            lower: number;
+            /** Treated */
+            treated: boolean;
+        };
+        /** BloodSugarIn */
+        BloodSugarIn: {
+            unit: components["schemas"]["SugarUnit"];
+            /** Value */
+            value: number;
+            /** Diabetes */
+            diabetes: boolean;
+        };
+        /**
+         * CholesterolIn
+         * @description The total and the HDL, or the non-HDL alone.
+         */
+        CholesterolIn: {
+            unit: components["schemas"]["CholesterolUnit"];
+            /** Total */
+            total?: number | null;
+            /** Hdl */
+            hdl?: number | null;
+            /** Non Hdl */
+            non_hdl?: number | null;
+            /** Treated */
+            treated: boolean;
+        };
+        /** FoodIn */
+        FoodIn: {
+            /** Answers */
+            answers: boolean[];
+        };
+        /**
+         * HealthEntryIn
+         * @description Exactly one of the six.
+         */
+        HealthEntryIn: {
+            /** Day */
+            day: string;
+            height?: components["schemas"]["HeightIn"] | null;
+            blood_pressure?: components["schemas"]["BloodPressureIn"] | null;
+            cholesterol?: components["schemas"]["CholesterolIn"] | null;
+            blood_sugar?: components["schemas"]["BloodSugarIn"] | null;
+            smoking?: components["schemas"]["SmokingIn"] | null;
+            food?: components["schemas"]["FoodIn"] | null;
+        };
+        /** HeightIn */
+        HeightIn: {
+            /** Centimetres */
+            centimetres: number;
+        };
+        /** SmokingIn */
+        SmokingIn: {
+            smoking: components["schemas"]["Smoking"];
+            /** Stopped Year */
+            stopped_year?: number | null;
+            /** Stopped Month */
+            stopped_month?: number | null;
+            /** Smoke At Home */
+            smoke_at_home: boolean;
+        };
     };
     responses: never;
     parameters: never;
@@ -5593,6 +5930,153 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    type_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HealthEntryIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    remove_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -6,6 +6,7 @@ import { useEffect, useRef } from 'react'
 import { ApiError, request } from './client'
 import { ask } from './freshness'
 import type { components } from './openapi'
+import { HEALTH } from './health'
 import { SLEEP } from './sleep'
 import { WEIGHT } from './weight'
 
@@ -29,7 +30,7 @@ export const withingsQuery = {
 
 /** What Withings brought is asked for again. */
 function measuredAgain(client: QueryClient): void {
-  for (const key of [WEIGHT, SLEEP]) void client.invalidateQueries({ queryKey: [key] })
+  for (const key of [WEIGHT, SLEEP, HEALTH]) void client.invalidateQueries({ queryKey: [key] })
 }
 
 export function useWithings() {

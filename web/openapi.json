@@ -3062,6 +3062,182 @@
           "sleep"
         ]
       }
+    },
+    "/api/v1/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Health ",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/api/v1/health/entries": {
+      "post": {
+        "operationId": "type_health",
+        "summary": "Type Health",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "health"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HealthEntryIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/v1/health/entries/{entry_id}": {
+      "delete": {
+        "operationId": "remove_health",
+        "summary": "Remove Health",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "schema": {
+              "title": "Entry Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "health"
+        ]
+      }
     }
   },
   "components": {
@@ -10588,6 +10764,949 @@
           "end"
         ],
         "title": "SleepSpan",
+        "type": "object"
+      },
+      "CholesterolUnit": {
+        "enum": [
+          "mmol_l",
+          "mg_dl"
+        ],
+        "title": "CholesterolUnit",
+        "type": "string"
+      },
+      "Health": {
+        "properties": {
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "can_store": {
+            "title": "Can Store",
+            "type": "boolean"
+          },
+          "now": {
+            "$ref": "#/components/schemas/HealthSide"
+          },
+          "year_ago": {
+            "$ref": "#/components/schemas/HealthSide"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/HealthEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "fitness": {
+            "$ref": "#/components/schemas/HealthFitness"
+          }
+        },
+        "required": [
+          "today",
+          "can_store",
+          "now",
+          "year_ago",
+          "entries",
+          "fitness"
+        ],
+        "title": "Health",
+        "type": "object"
+      },
+      "HealthActivity": {
+        "properties": {
+          "points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points"
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          },
+          "weeks": {
+            "title": "Weeks",
+            "type": "integer"
+          },
+          "first": {
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "last": {
+            "format": "date",
+            "title": "Last",
+            "type": "string"
+          },
+          "unknown": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Unknown",
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Waiting",
+            "type": "array"
+          }
+        },
+        "required": [
+          "points",
+          "minutes",
+          "weeks",
+          "first",
+          "last",
+          "unknown",
+          "waiting"
+        ],
+        "title": "HealthActivity",
+        "type": "object"
+      },
+      "HealthBloodPressure": {
+        "properties": {
+          "upper": {
+            "title": "Upper",
+            "type": "integer"
+          },
+          "lower": {
+            "title": "Lower",
+            "type": "integer"
+          },
+          "treated": {
+            "title": "Treated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "upper",
+          "lower",
+          "treated"
+        ],
+        "title": "HealthBloodPressure",
+        "type": "object"
+      },
+      "HealthBloodSugar": {
+        "properties": {
+          "unit": {
+            "$ref": "#/components/schemas/SugarUnit"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "shown": {
+            "title": "Shown",
+            "type": "number"
+          },
+          "diabetes": {
+            "title": "Diabetes",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "unit",
+          "value",
+          "shown",
+          "diabetes"
+        ],
+        "title": "HealthBloodSugar",
+        "type": "object"
+      },
+      "HealthCholesterol": {
+        "properties": {
+          "unit": {
+            "$ref": "#/components/schemas/CholesterolUnit"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "hdl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hdl"
+          },
+          "non_hdl": {
+            "title": "Non Hdl",
+            "type": "number"
+          },
+          "treated": {
+            "title": "Treated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "unit",
+          "total",
+          "hdl",
+          "non_hdl",
+          "treated"
+        ],
+        "title": "HealthCholesterol",
+        "type": "object"
+      },
+      "HealthEntry": {
+        "description": "One value he typed in. Of the six only the one of its ``kind`` is there; none: it can't be read.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/HealthKind"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "readable": {
+            "title": "Readable",
+            "type": "boolean"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthHeight"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blood_pressure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthBloodPressure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cholesterol": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthCholesterol"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blood_sugar": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthBloodSugar"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "smoking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthSmoking"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "food": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthFood"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "day",
+          "readable"
+        ],
+        "title": "HealthEntry",
+        "type": "object"
+      },
+      "HealthFitness": {
+        "description": "The number of the page Fitness, every sport together.",
+        "properties": {
+          "today": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Today"
+          },
+          "four_weeks_ago": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Four Weeks Ago"
+          },
+          "building_up": {
+            "title": "Building Up",
+            "type": "boolean"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "today",
+          "four_weeks_ago",
+          "building_up",
+          "pending",
+          "outdated"
+        ],
+        "title": "HealthFitness",
+        "type": "object"
+      },
+      "HealthFood": {
+        "properties": {
+          "answers": {
+            "items": {
+              "type": "boolean"
+            },
+            "title": "Answers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "HealthFood",
+        "type": "object"
+      },
+      "HealthHeight": {
+        "properties": {
+          "centimetres": {
+            "title": "Centimetres",
+            "type": "number"
+          }
+        },
+        "required": [
+          "centimetres"
+        ],
+        "title": "HealthHeight",
+        "type": "object"
+      },
+      "HealthKind": {
+        "description": "What he types in on the page \"Health\" (``HealthEntry.kind``).",
+        "enum": [
+          "height",
+          "blood_pressure",
+          "cholesterol",
+          "blood_sugar",
+          "smoking",
+          "food"
+        ],
+        "title": "HealthKind",
+        "type": "string"
+      },
+      "HealthSide": {
+        "description": "The eight parts as they were on ``day``.",
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "parts_there": {
+            "title": "Parts There",
+            "type": "integer"
+          },
+          "activity": {
+            "$ref": "#/components/schemas/HealthActivity"
+          },
+          "sleep": {
+            "$ref": "#/components/schemas/HealthSleep"
+          },
+          "weight": {
+            "$ref": "#/components/schemas/HealthWeight"
+          },
+          "typed": {
+            "items": {
+              "$ref": "#/components/schemas/HealthTyped"
+            },
+            "title": "Typed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day",
+          "total",
+          "parts_there",
+          "activity",
+          "sleep",
+          "weight",
+          "typed"
+        ],
+        "title": "HealthSide",
+        "type": "object"
+      },
+      "HealthSleep": {
+        "properties": {
+          "points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points"
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          },
+          "nights": {
+            "title": "Nights",
+            "type": "integer"
+          },
+          "unreadable": {
+            "title": "Unreadable",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "points",
+          "minutes",
+          "nights",
+          "unreadable"
+        ],
+        "title": "HealthSleep",
+        "type": "object"
+      },
+      "HealthSmoking": {
+        "properties": {
+          "smoking": {
+            "$ref": "#/components/schemas/Smoking"
+          },
+          "stopped_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped Year"
+          },
+          "stopped_month": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped Month"
+          },
+          "smoke_at_home": {
+            "title": "Smoke At Home",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "smoking",
+          "stopped_year",
+          "stopped_month",
+          "smoke_at_home"
+        ],
+        "title": "HealthSmoking",
+        "type": "object"
+      },
+      "HealthTyped": {
+        "properties": {
+          "part": {
+            "$ref": "#/components/schemas/Part"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TypedState"
+          },
+          "points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points"
+          },
+          "entry": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry"
+          }
+        },
+        "required": [
+          "part",
+          "state",
+          "points",
+          "entry"
+        ],
+        "title": "HealthTyped",
+        "type": "object"
+      },
+      "HealthWeight": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/WeightState"
+          },
+          "points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points"
+          },
+          "bmi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bmi"
+          },
+          "kilograms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kilograms"
+          },
+          "day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "unreadable": {
+            "title": "Unreadable",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "points",
+          "bmi",
+          "kilograms",
+          "day",
+          "height",
+          "unreadable"
+        ],
+        "title": "HealthWeight",
+        "type": "object"
+      },
+      "Part": {
+        "description": "In the order the page shows them.",
+        "enum": [
+          "activity",
+          "sleep",
+          "weight",
+          "blood_pressure",
+          "cholesterol",
+          "blood_sugar",
+          "smoking",
+          "food"
+        ],
+        "title": "Part",
+        "type": "string"
+      },
+      "Smoking": {
+        "enum": [
+          "never",
+          "stopped",
+          "vapes",
+          "smokes"
+        ],
+        "title": "Smoking",
+        "type": "string"
+      },
+      "SugarUnit": {
+        "enum": [
+          "percent",
+          "mmol_mol"
+        ],
+        "title": "SugarUnit",
+        "type": "string"
+      },
+      "TypedState": {
+        "enum": [
+          "there",
+          "ask_again",
+          "too_old",
+          "unreadable",
+          "missing"
+        ],
+        "title": "TypedState",
+        "type": "string"
+      },
+      "WeightState": {
+        "enum": [
+          "there",
+          "no_weight",
+          "no_height",
+          "height_unreadable"
+        ],
+        "title": "WeightState",
+        "type": "string"
+      },
+      "BloodPressureIn": {
+        "additionalProperties": false,
+        "properties": {
+          "upper": {
+            "title": "Upper",
+            "type": "integer"
+          },
+          "lower": {
+            "title": "Lower",
+            "type": "integer"
+          },
+          "treated": {
+            "title": "Treated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "upper",
+          "lower",
+          "treated"
+        ],
+        "title": "BloodPressureIn",
+        "type": "object"
+      },
+      "BloodSugarIn": {
+        "additionalProperties": false,
+        "properties": {
+          "unit": {
+            "$ref": "#/components/schemas/SugarUnit"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "diabetes": {
+            "title": "Diabetes",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "unit",
+          "value",
+          "diabetes"
+        ],
+        "title": "BloodSugarIn",
+        "type": "object"
+      },
+      "CholesterolIn": {
+        "additionalProperties": false,
+        "description": "The total and the HDL, or the non-HDL alone.",
+        "properties": {
+          "unit": {
+            "$ref": "#/components/schemas/CholesterolUnit"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "hdl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hdl"
+          },
+          "non_hdl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Non Hdl"
+          },
+          "treated": {
+            "title": "Treated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "unit",
+          "treated"
+        ],
+        "title": "CholesterolIn",
+        "type": "object"
+      },
+      "FoodIn": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "items": {
+              "type": "boolean"
+            },
+            "maxItems": 16,
+            "title": "Answers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "FoodIn",
+        "type": "object"
+      },
+      "HealthEntryIn": {
+        "additionalProperties": false,
+        "description": "Exactly one of the six.",
+        "properties": {
+          "day": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "title": "Day",
+            "type": "string"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HeightIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blood_pressure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BloodPressureIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cholesterol": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CholesterolIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blood_sugar": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BloodSugarIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "smoking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SmokingIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "food": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FoodIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "day"
+        ],
+        "title": "HealthEntryIn",
+        "type": "object"
+      },
+      "HeightIn": {
+        "additionalProperties": false,
+        "properties": {
+          "centimetres": {
+            "title": "Centimetres",
+            "type": "number"
+          }
+        },
+        "required": [
+          "centimetres"
+        ],
+        "title": "HeightIn",
+        "type": "object"
+      },
+      "SmokingIn": {
+        "additionalProperties": false,
+        "properties": {
+          "smoking": {
+            "$ref": "#/components/schemas/Smoking"
+          },
+          "stopped_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped Year"
+          },
+          "stopped_month": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped Month"
+          },
+          "smoke_at_home": {
+            "title": "Smoke At Home",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "smoking",
+          "smoke_at_home"
+        ],
+        "title": "SmokingIn",
         "type": "object"
       }
     }

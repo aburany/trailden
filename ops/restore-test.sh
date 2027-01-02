@@ -6,7 +6,8 @@
 # The dump is restored into a scratch database, trailden_restore_test, that is dropped again whatever happens. Then
 # every table's row count is compared with the live database, and the lists of applied migrations are compared. The
 # live app is never touched. Only table names and numbers are looked at, printed or stored: no row contents. A table
-# whose name isn't plain (a-z, 0-9, _) counts as one that differs and is shown only as "odd_name".
+# whose name isn't plain (a-z, 0-9, _) counts as one that differs and is shown only as "odd_name". Of the tables with
+# weights, nights and health values (private, below) only that the two differ is said, without the name or a number.
 # Only a dump that backup.sh made is tested: it has to be in the manifest with the recorded sha256 (see lib.sh). Dump-like
 # files in the folder that are not are left alone and counted (unlisted_files). The dump is loaded, and the tables
 # are counted, as the app user, never as PostgreSQL's superuser: what is in a dump or a restored database is the app's.
@@ -54,6 +55,10 @@ LISTED=""
 
 # busy NAME: 0 for the tables that change every minute (see the top of the file).
 busy() { [[ $1 == procrastinate_* || $1 == core_workerheartbeat ]]; }
+
+# private NAME: 0 for the tables whose number of rows is nobody's business: what Withings sent, the machine's nights, what
+# he typed in on the page "Health". What is printed here gets pasted.
+private() { [[ $1 =~ ^training_(healthentry|machinenight|matnight|scaleweight)$ ]]; }
 
 # record OUTCOME TABLES MISMATCHED NAMES MIGRATIONS
 record() {
@@ -142,7 +147,7 @@ note_count() {
 
 main() {
     local newest dump live scratch name line tables=0 bad=0 migrations=same names="" listed unlisted odd i
-    local live_migrations scratch_migrations status odd_live=0 odd_scratch=0
+    local live_migrations scratch_migrations status hidden=0 odd_live=0 odd_scratch=0
     local -A live_rows=() scratch_rows=() seen=() seen_on=() odd_names=()
     local -a mismatches=()
     BACKUP_LOG=$(choose_log "$BACKUP_LOG")
@@ -216,7 +221,7 @@ main() {
         tables=$((tables + 1))
         if [[ ${live_rows[$name]:-missing} != "${scratch_rows[$name]:-missing}" ]]; then
             bad=$((bad + 1))
-            mismatches+=("$name")
+            if private "$name"; then hidden=$((hidden + 1)); else mismatches+=("$name"); fi
         fi
     done < <(printf '%s\n' "${!seen[@]}" | LC_ALL=C sort)
     # A table whose line could not be read can't be compared: each one counts as a table that differs, "odd_name".
@@ -244,6 +249,10 @@ main() {
         names+=${names:+,}$name
         count=$((count + 1))
     done
+    for ((i = 0; i < hidden && count < MAX_NAMES; i++)); do
+        names+=${names:+,}private_table
+        count=$((count + 1))
+    done
     for ((i = 0; i < odd && count < MAX_NAMES; i++)); do
         names+=${names:+,}odd_name
         count=$((count + 1))
@@ -259,6 +268,11 @@ main() {
         [[ $name =~ ^[a-z0-9_]{1,63}$ ]] || continue
         printf '  table %s: restored %s rows, live %s rows\n' "$name" "${scratch_rows[$name]:-none}" "${live_rows[$name]:-none}"
     done
+    if ((hidden == 1)); then
+        echo "  1 table of weights, nights or health: the two differ (no name, no number)"
+    elif ((hidden > 1)); then
+        echo "  $hidden tables of weights, nights or health: the two differ (no name, no number)"
+    fi
     if ((odd == 1)); then
         echo "  1 table with a name that is not plain (a-z, 0-9, _): not shown"
     elif ((odd > 1)); then

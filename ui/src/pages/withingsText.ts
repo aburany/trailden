@@ -112,7 +112,7 @@ export function unreadableText(found: Withings): string | null {
   // Not believed: the next fetch changes nothing either, and that result says what to do.
   const next = !found.connected || mustReconnect(found) ? ' Connect Withings again and they are fetched again.'
     : found.result === 'list_not_believed' || found.nights_result === 'nights_not_believed' ? '' : ' The next fetch puts that right.'
-  return `${which} can’t be read any more: the server’s encryption key or the stored values have changed.${next} What you typed in yourself is not affected.`
+  return `${which} can’t be read any more: the server’s encryption key or the stored values have changed.${next} The weights you typed in yourself are not affected.`
 }
 
 /** What the last fetch did, in a few short sentences. A time in bed counts as a night here, a nap too. */

@@ -45,6 +45,7 @@ from trailden_web.training.codes import (
     TIER_ALONE,
     BatchStatus,
     ConnectionKind,
+    HealthKind,
     RawFileStatus,
     SyncItemStatus,
     SyncResult,
@@ -1132,6 +1133,36 @@ class MatNight(models.Model):
 
     def __str__(self) -> str:
         return f"MatNight {self.pk}"
+
+
+class HealthEntry(models.Model):
+    """One value he typed in on the page "Health", **encrypted** (``training.sealing``). ``sealed`` opens only
+    as this athlete's, of this kind and day and with this ``number``, with the server's key.
+
+    In the clear are what it is (``kind``), the ``day`` it was measured and when it was typed in, because the
+    rows are chosen by them, and ``number``, a random one. A new value never takes the place of an older one.
+
+    **No other copy of it exists**: a weight or a night of Withings' can be fetched again, this can't. With
+    the key lost he has to type it again."""
+
+    athlete = models.ForeignKey(Athlete, on_delete=models.PROTECT, related_name="+")
+    kind = models.CharField(max_length=16, choices=choices(tuple(k.value for k in HealthKind)))
+    day = models.DateField()
+    number = models.BigIntegerField()
+    sealed = models.BinaryField()
+    created_at = models.DateTimeField(default=timezone.now)
+
+    objects = ScopedQuerySet.as_manager()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 (Django reads this list; it is never changed)
+            models.UniqueConstraint(fields=["athlete", "number"], name="training_health_one_per_number"),
+            models.CheckConstraint(condition=Q(kind__in=[k.value for k in HealthKind]),
+                                   name="training_health_kind_known"),
+        ]
+
+    def __str__(self) -> str:
+        return f"HealthEntry {self.pk}"  # never what it is, nor its day
 
 
 def mask_on_s(use_s: int, whole: bool, machine_use_min: int | None) -> int:

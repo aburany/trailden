@@ -492,6 +492,27 @@ def test_the_encryption_key_step_refuses_a_short_key_and_does_not_replace_it(tmp
     assert (tmp_path / "secrets.env").read_text() == text
 
 
+def test_the_guides_check_of_his_copy_of_the_key(tmp_path: Path) -> None:
+    """ops/README.md, "Keep a copy of the key": the command as it stands there, on a made-up file."""
+    found = re.findall(r"^ +(read -rs copy;.*)$", (OPS / "README.md").read_text(), re.MULTILINE)
+    assert len(found) == 1
+    secrets = tmp_path / "secrets.env"
+    command = found[0].replace("/etc/training/secrets.env", str(secrets))
+    line = f"TRAILDEN_ENCRYPTION_KEY='{'made-up-' * 8}'"
+
+    def says(pasted: str) -> str:
+        done = subprocess.run(["bash", "-c", command], input=pasted + "\n", capture_output=True,  # noqa: S603, S607
+                              text=True, check=False)
+        assert "made-up" not in done.stdout + done.stderr
+        return done.stdout.strip()
+    secrets.write_text(f"TRAILDEN_SECRET_KEY='another'\n{line}\n")
+    assert says(line) == "the copy is right"
+    for wrong in ("", line[:-2], line + "x", "*", "TRAILDEN_SECRET_KEY='another'"):
+        assert says(wrong) == "the copy is NOT right", wrong
+    secrets.write_text("TRAILDEN_SECRET_KEY='another'\n")  # no key there at all
+    assert says("") == "the copy is NOT right"
+
+
 def test_the_app_config_step(tmp_path: Path) -> None:
     assert re.fullmatch(r"app config \(new\):\s+ok\n", step("step_app_config", tmp_path).stdout)
     assert re.fullmatch(r"app config:\s+ok\n", step("step_app_config", tmp_path).stdout)

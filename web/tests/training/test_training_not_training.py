@@ -592,9 +592,11 @@ READERS: dict[str, str] = {
     "training/home_read.home": MARKED + "the latest; its week, squares, usual week and cards leave them out",
     "training/home_read._record_workouts": ALL + "the workouts of stored records, which hold none of them",
     "api/workouts.workouts": MARKED + "the list",
+    "training/health_page._activity": "leaves them out itself, by the mark each has",  # test_api_health
     "training/activities_read._rows": MARKED + "the reader of every list; the load is None",
     "training/activities_read._years": ALL + "the years the list can be asked for",
     "training/activities_read.overview": ALL + "how long the list is, its first and last day",
+    "training/activities_read.last_day": ALL + "Health: up to which day the app knows of training",
     "training/activities_read.page": ALL + "the list, its sports and its search by name",
     "training/activities_read.detail": ONE + "the load is None",
     "training/changes_read.seen": ALL + "only whether a row changed: a page then asks again",

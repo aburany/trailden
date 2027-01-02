@@ -52,11 +52,11 @@ describe('the words of the Withings part', () => {
     expect([unreadableText(FOUND), mustReconnect(FOUND)]).toEqual([null, false])
     const one = { ...FOUND, unreadable: 1 }
     expect(unreadableText(one)).toContain('1 weight from Withings can’t be read any more')
-    expect(unreadableText(one)).toContain('have changed. The next fetch puts that right. What')
-    for (const not of [{ result: 'list_not_believed' }, { nights_result: 'nights_not_believed' }]) expect(unreadableText({ ...one, ...not })).toContain('have changed. What')
+    expect(unreadableText(one)).toContain('have changed. The next fetch puts that right. The weights')
+    for (const not of [{ result: 'list_not_believed' }, { nights_result: 'nights_not_believed' }]) expect(unreadableText({ ...one, ...not })).toContain('have changed. The weights')
     expect(mustReconnect(one)).toBe(false)
     const all = { ...FOUND, unreadable: 2 }
-    expect(unreadableText(all)).toMatch(/^Everything from Withings \(2 weights\) can’t .* Connect Withings again and they are fetched again\. What you typed in/)
+    expect(unreadableText(all)).toMatch(/^Everything from Withings \(2 weights\) can’t .* Connect Withings again and they are fetched again\. The weights you typed in/)
     expect(mustReconnect(all)).toBe(true)
     // The nights count with the weights: some of all of it, or all of it.
     const nights = { ...all, nights: 30 }

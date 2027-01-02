@@ -13,7 +13,7 @@ import Settings from './pages/Settings'
 
 // The pages of step 7 come from chunks of their own, so the entry chunk (every page loads it) stays small; the
 // list, the calendar, a workout's page, the form chart, the records page, the heatmap, the thresholds, the weight, the
-// sleep and the blocks they use load with them. MapLibre loads only with a map (the workout page's for a workout with a line, the
+// sleep, the health and the blocks they use load with them. MapLibre loads only with a map (the workout page's for a workout with a line, the
 // heatmap's; one chunk for both), ECharts only with a chart (the workout page's, the form chart's, the weight's and the
 // sleep's, one chunk for all): the list loads neither.
 const Workouts = lazyPage(() => import('./pages/Workouts'))
@@ -26,6 +26,7 @@ const Thresholds = lazyPage(() => import('./pages/Thresholds'))
 const Progress = lazyPage(() => import('./pages/Progress'))
 const Weight = lazyPage(() => import('./pages/Weight'))
 const Sleep = lazyPage(() => import('./pages/Sleep'))
+const Health = lazyPage(() => import('./pages/Health'))
 
 const HELD_MS = 30 * 60_000 // back from a workout after a while, the list is still there as he left it
 const queries = new QueryClient({
@@ -61,6 +62,7 @@ const children: RouteObject[] = [
   { path: 'progress', element: <Progress /> },
   { path: 'weight', element: <Weight /> },
   { path: 'sleep', element: <Sleep /> },
+  { path: 'health', element: <Health /> },
   ...PAGES.filter((page) => page.step).map((page) => ({ path: page.path.slice(1), element: <Placeholder page={page} /> })),
   { path: '*', element: <NotFound /> },
 ]
@@ -85,7 +87,7 @@ router.subscribe(({ location, historyAction }) => {
 // Once the first page has its answers, the other pages' files load quietly, so they open at once, also offline; the maps
 // and the charts load with their pages. After a failure: once more when the browser is back online.
 const QUIET_AFTER_MS = 2_000
-const AHEAD = [Workouts, Workout, Calendar, Fitness, Progress, Records, Heatmap, Weight, Sleep, Thresholds]
+const AHEAD = [Workouts, Workout, Calendar, Fitness, Progress, Records, Heatmap, Weight, Sleep, Health, Thresholds]
 function loadAhead(): void {
   if (queries.isFetching() > 0) window.setTimeout(loadAhead, QUIET_AFTER_MS)
   else void loadQuietly(AHEAD)

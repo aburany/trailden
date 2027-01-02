@@ -596,7 +596,7 @@ def page_rows(status: Status, home: tzinfo) -> tuple[Row, ...]:
         ("last_backup", "Last backup"), ("backups_kept", "Backups kept"),
         ("last_restore_test", "Last restore test"), ("garmin_sync", "Garmin sync"),
         ("garmin_last_run", "Garmin sync, last run"), ("withings", "Weights from Withings"),
-        ("encryption_key", "Key for what Withings sends"),
+        ("encryption_key", "Key for Withings and Health"),
         ("progress_answers", "Answers of the page Progress"),
     )
     rows = {key: Row(label, fields[key], not (bad.get(key, set()) & found)) for key, label in labels}

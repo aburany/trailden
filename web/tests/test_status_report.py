@@ -235,9 +235,9 @@ def test_the_page_rows_follow_the_report() -> None:
     assert rows["Tunnel (web address)"].good is True
     assert rows["Weights from Withings"].value == "12 min ago (ok)"
     assert len(rows) == 16  # the first 10, two of the backups and of the Garmin sync, Withings, Progress
-    assert "Key for what Withings sends" not in rows  # only when it is missing
+    assert "Key for Withings and Health" not in rows  # only when it is missing
     keyless = {row.label: row for row in page_rows(healthy(encryption_key=False), UTC)}
-    found = keyless["Key for what Withings sends"]
+    found = keyless["Key for Withings and Health"]
     assert (found.value, found.word) == ("missing", "check")
     assert rows["Answers of the page Progress"].word == "ok"
     late = {row.label: row for row in page_rows(healthy(progress=ProgressReading(30, failing=True)), UTC)}

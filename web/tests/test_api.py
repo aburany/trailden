@@ -39,6 +39,7 @@ FOREIGN = "https://evil.example"
 SAMPLE_PATH_VALUES = {
     "item_id": "4242",  # the probe API's items/{int:item_id} (api_probe_urls.py)
     "workout_id": "4242",  # workouts/{int:workout_id} (step 7b): no such workout, so a 404 from the operation
+    "entry_id": "4242",  # health/entries/{int:entry_id}: no such value, so a 404
     "key": "swim",  # home/cards/{key}, home/suggestions/{key}/not-now
 }
 # A sample value for every **required query** parameter, by operation (a name can mean different things in
@@ -161,7 +162,8 @@ def test_the_walk_finds_the_operations_of_the_api() -> None:
                      (API + "withings/connect", "post"), (API + "withings/run", "post"),
                      (API + "withings/disconnect", "post"),
                      (API + "sleep", "get"), (API + "sleep/month", "get"), (API + "sleep/night", "get"),
-                     (API + "sleep/look", "post")}
+                     (API + "sleep/look", "post"), (API + "health", "get"),
+                     (API + "health/entries", "post"), (API + "health/entries/{entry_id}", "delete")}
 
 
 def test_the_walk_fills_every_path_parameter_and_fails_without_a_sample() -> None:

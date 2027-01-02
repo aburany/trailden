@@ -134,8 +134,9 @@ export function WithingsSection() {
           {!found.has_storage_key && (
             <p role="status" className={AMBER} data-withings-no-storage-key="">
               What comes from Withings is stored encrypted, and the server’s encryption key is missing. Until it is there, the
-              app fetches nothing and can’t show the weights and nights it has. On the NAS, ops/bootstrap.sh makes one; then
-              connect Withings again. What you typed in yourself is not affected.
+              app fetches nothing and can’t show the weights and nights it has. If you kept a copy of the key, put it back first:
+              “Lost or changed key” in the app’s operations guide says how. If not, ops/bootstrap.sh on the server makes a new one; then connect
+              Withings again. The weights you typed in yourself are not affected.
             </p>
           )}
           {unread !== null && <p role="status" className={AMBER} data-withings-unreadable={found.unreadable + found.unreadable_nights}>{unread}</p>}

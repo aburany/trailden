@@ -87,6 +87,9 @@ up Django and points ``trailden_web.status.SYSTEMCTL`` nowhere first), never on 
 - ``weight-facts EMAIL`` (session 1.9): what the page "Weight" must show, as JSON: today, the last weight and its
   day, the days typed in, the days and the pieces of the line in all, and the two changes (made-up values).
   ``weight-gone EMAIL``: the weights typed in for today taken away (a step that failed may have left one).
+- ``health-facts EMAIL``: what the page "Health" must show, as JSON: today, both totals, the points and how many values he
+  typed in. ``health-gone EMAIL``: all of those taken away. ``health-old EMAIL``: one of each for a year ago, of two years ago
+  and of thirteen months ago. ``health-spoil EMAIL``: none of them opens any more, and with a second call as it was.
 - ``scale-spoil EMAIL COUNT``: the first weights of the scale (0: all of them, and all nights) can't be opened any more,
   as if their stored bytes or the server's key had changed; the same call again puts them right. ``night-spoil EMAIL``:
   the same with the oldest night.
@@ -129,7 +132,9 @@ from django.db.models import Count
 from django.utils import timezone
 
 from trailden_connectors.withings import Night
+from trailden_engine.heart_score import CholesterolUnit, Smoking, SugarUnit
 from trailden_engine.testing.synth import Leg, Scenario, pool_lengths, to_fit, to_gpx, to_tcx
+from trailden_web import clock
 from trailden_web.core.models import WORKER_HEARTBEAT, Athlete, WorkerHeartbeat
 from trailden_web.training import (
     activities_read,
@@ -138,6 +143,9 @@ from trailden_web.training import (
     display_read,
     entered,
     fitness,
+    health,
+    health_page,
+    health_values,
     jobs,
     locks,
     madeup,
@@ -169,6 +177,7 @@ from trailden_web.training.models import (
     FitnessRecomputeMark,
     GarminSync,
     GarminSyncItem,
+    HealthEntry,
     HomeCard,
     HomeSnooze,
     LoadRecomputeMark,
@@ -766,6 +775,25 @@ def weight_facts(athlete: Athlete) -> dict[str, object]:
                         for one in (found.four_weeks, found.a_year)]}
 
 
+def health_facts(athlete: Athlete) -> dict[str, object]:
+    found = health_page.read(athlete, now=clock.now())
+    return {"today": found.today.isoformat(), "total": found.now.total, "parts": found.now.parts_there,
+            "points": {part.value: points for part, points in found.now.points.items()},
+            "year_ago": [found.year_ago.total, found.year_ago.parts_there], "entries": len(found.entries),
+            "nights": found.now.sleep.nights, "weeks": found.now.activity.weeks}
+
+
+def health_old(athlete: Athlete) -> None:
+    today = health_page.read(athlete, now=clock.now()).today
+    for days_ago, value in (
+            (760, health_values.blood_pressure(131, 84, True)),
+            (400, health_values.cholesterol(CholesterolUnit.MG_DL, None, None, 151, False)),
+            (380, health_values.blood_sugar(SugarUnit.MMOL_MOL, 37, False)),
+            (370, health_values.smoking(Smoking.NEVER, None, None, True, today)),
+            (366, health_values.food([n % 3 != 0 for n in range(16)]))):
+        health.type_in(athlete, today - timedelta(days=days_ago), value)
+
+
 def own_name(athlete: Athlete, activity_id: int, name: str) -> None:
     if not processing.edit_workout(athlete.pk, activity_id, name=name, sport_override="", rpe=None):
         raise SystemExit("no such workout")
@@ -928,7 +956,7 @@ def scale_spoil(athlete: Athlete, count: int) -> None:
     _spoil(rows[:count] if count else [*rows, *MatNight.objects.of(athlete)])
 
 
-def _spoil(rows: Iterable[ScaleWeight | MatNight]) -> None:
+def _spoil(rows: Iterable[ScaleWeight | MatNight | HealthEntry]) -> None:
     for row in rows:
         sealed = bytes(row.sealed)
         row.sealed = sealed[:-1] + bytes([sealed[-1] ^ 1])
@@ -1017,6 +1045,14 @@ def main(mode: str, email: str, *rest: str) -> None:
         print(json.dumps(weight_facts(athlete)))
     elif mode == "weight-gone":
         weight.remove_typed(athlete, weight.read(athlete).today)
+    elif mode == "health-facts":
+        print(json.dumps(health_facts(athlete)))
+    elif mode == "health-gone":
+        HealthEntry.objects.of(athlete).delete()
+    elif mode == "health-old":
+        health_old(athlete)
+    elif mode == "health-spoil":
+        _spoil(HealthEntry.objects.of(athlete))
     elif mode == "scale-spoil":
         scale_spoil(athlete, int(rest[0]))
     elif mode == "sleep-facts":

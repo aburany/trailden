@@ -11,6 +11,7 @@
 - ``latest(athlete, count, home=...)``: the newest workouts, in the list's order, and nothing else (Home).
 - ``latest_of_each_sport(athlete, home=...)``: the newest workout that counts of each sport (Home's cards).
 - ``first_day(athlete, home=...)``: the local day of the first workout that counts, and nothing else (Home).
+- ``last_day(athlete, home=...)``: the local day of the newest workout, whether it counts or not (Health).
 - ``detail(athlete, activity_id)``: one workout, with what its file said as an extra, and whether its rows are
   out of date (step 7b: the version recompute's own rule).
 
@@ -519,3 +520,12 @@ def first_day(athlete: Athlete | int, *, home: tzinfo) -> date | None:
     near = (activities.annotate(first=Subquery(first)).filter(start_time__lte=F("first") + MARGIN)
             .values_list("start_time", "utc_offset_min"))
     return min((local_day(start, offset, home) for start, offset in near), default=None)
+
+
+def last_day(athlete: Athlete | int, *, home: tzinfo) -> date | None:
+    """The local day of the newest workout there is, training or not, in one query; None: none yet."""
+    activities = Activity.objects.of(_athlete_id(athlete))
+    last = activities.order_by("-start_time").values("start_time")[:1]
+    near = (activities.annotate(last=Subquery(last)).filter(start_time__gte=F("last") - MARGIN)
+            .values_list("start_time", "utc_offset_min"))
+    return max((local_day(start, offset, home) for start, offset in near), default=None)

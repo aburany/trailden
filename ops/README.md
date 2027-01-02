@@ -32,7 +32,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `/usr/local/bin/uv` | uv, pinned version, checked against its sha256 before use | root |
 | `/etc/training/deploy_key` | the container's read-only GitHub deploy key | root, 600 |
 | `/etc/training/known_hosts` | GitHub's published host key | root |
-| `/etc/training/secrets.env` | secrets, as `NAME='value'` lines (the Garmin key, the app's secret key, the key that encrypts what Withings sends, the Withings client id and secret). In no dump | root, 600 |
+| `/etc/training/secrets.env` | secrets, as `NAME='value'` lines (the Garmin key, the app's secret key, the key that encrypts what Withings sends and what you type in on the page "Health", the Withings client id and secret). In no dump | root, 600 |
 | `/etc/training/app.env` | settings that are not secret, as `NAME='value'` lines (the allowed host names; the three Cloudflare Access values, written by `set-config.sh access`) | root, 600 |
 | `/etc/training/tunnel-token` | the Cloudflare tunnel token and nothing else: no `NAME=`, no quotes, no line end. Not in `secrets.env`, so the web app never sees it | root, 600 |
 | `/etc/training/tunnel-token.sha256` | the sha256 of the token file the tunnel was last started with, so a changed token restarts it. Never printed | root, 600 |
@@ -85,7 +85,7 @@ and a re-run changes only what is missing or different.
 | state | makes `/var/lib/trailden-state` if it is missing (root, 755; one that is there is refused if it is a link, not root's own, or writable by anybody else) and removes the files older releases left in the app's home (`release`, `update-available`, `update-check`, `update-result`, `backup-result`, `restore-test-result`), by name, with `rm -f`: never read, never followed |
 | updates | points git at the read-only deploy key, with `BatchMode=yes` (git never waits for a question; set on every run, so an existing install gets it) |
 | secret key | if `TRAILDEN_SECRET_KEY` isn't in `secrets.env`, makes one (64 URL-safe characters from Python's `secrets`) and stores it. Never printed, never on a command line. A key that is there but shorter than 32 characters is not replaced: the step fails and says so |
-| encryption key | the same for `TRAILDEN_ENCRYPTION_KEY`, which encrypts what comes from Withings. Before `migrate`, which encrypts what an older release stored. A key made now also makes the `services` step start the app again |
+| encryption key | the same for `TRAILDEN_ENCRYPTION_KEY`, which encrypts what comes from Withings and what you type in on the page "Health" (keep a copy: see "Keep a copy of the key"). Before `migrate`, which encrypts what an older release stored. A key made now also makes the `services` step start the app again |
 | app config | creates `app.env` with `TRAILDEN_ALLOWED_HOSTS` if the file is missing. An existing file is never rewritten (only its mode is put right) |
 | release | writes the checkout's exact git tag (or `unknown`) to `/var/lib/trailden-state/release` |
 | migrate | `ops/manage.sh migrate --noinput` (the app's tables and Procrastinate's). It runs as the unit `trailden-migrate.service`, so it can be found and stopped by name (see "If an update fails", point 4) |
@@ -453,12 +453,35 @@ Withings' terms (10.1, 10.2) ask for it, for the data and the login.
 |---|---|
 | Encrypted | each weight of the scale, each night of the mat (its times and all its numbers), and the login's file. Changed, or moved to another day's row, it doesn't open |
 | Readable | when each of those weighings was, on which date each night ended, and Withings' number for each (the app finds and orders the rows by them); how many a fetch brought; a hash of Withings' number for you |
+| Encrypted, not Withings' | what you type in on the page "Health". Readable of it: which of the six it is (height, blood pressure, cholesterol, blood sugar, smoking, food) and its day |
 | Readable, not Withings' | the weights you typed in yourself. They never need the key |
 
 - **The key** is `TRAILDEN_ENCRYPTION_KEY` in `/etc/training/secrets.env`. `ops/bootstrap.sh` makes it once, so every update does if it is missing.
   It is never printed, and in no dump. The status report says only `encryption_key: there` or `missing`.
-- **Lost or changed key:** nothing breaks. Weight, Sleep, Home and Settings say what can't be read. Connect Withings again in
-  Settings: everything is fetched again and stored with the new key. So the key needs no backup.
+- **Keep a copy of the key.** What comes from Withings can be fetched again. What you typed in on "Health" can't: without the key you type it
+  in again. Never put it into the chat with an AI, a mail, or git: with the key and a dump, anybody can read those values.
+  1. In the container, as root (`ssh truenas`, then `sudo incus exec training -- bash`), this shows one line, `TRAILDEN_ENCRYPTION_KEY=` and the
+     key. Put the whole line into your password manager:
+
+     ```
+     grep '^TRAILDEN_ENCRYPTION_KEY=' /etc/training/secrets.env
+     ```
+  2. Check the copy. Copy the line from your password manager, run this, paste, and press Enter (nothing shows while you paste). It says
+     `the copy is right`, or `the copy is NOT right`: then do step 1 again.
+
+     ```
+     read -rs copy; [[ -n $copy && $copy == "$(grep '^TRAILDEN_ENCRYPTION_KEY=' /etc/training/secrets.env)" ]] && echo 'the copy is right' || echo 'the copy is NOT right'; unset copy
+     ```
+  3. `clear` takes the key off your screen.
+- **Lost or changed key:** nothing breaks. Weight, Sleep, Health, Home and Settings say what can't be read.
+  - **You have the copy:** put it back before you type anything in on "Health". In the container, as root: `nano /etc/training/secrets.env` (if
+    there is no nano: `vi /etc/training/secrets.env`, `i` to type, then Esc, `:wq` and Enter to save), replace the line that begins with
+    `TRAILDEN_ENCRYPTION_KEY=` (or add it, if it is missing) with the one from your password manager, save, then
+    `systemctl restart trailden-web trailden-worker`. Use the editor: a command line would stay in the shell's history. "Health" shows your
+    values again. What was typed in or fetched with the other key in between can't be read then, and a value like that hides the older one of its
+    kind. Remove it on "Health" ("Typed in by you"), and the older one counts again; or type it in again. Connect Withings again if Settings says so.
+  - **You don't:** connect Withings again in Settings (everything is fetched again and stored with the new key), and type in the values on
+    "Health" again. The old rows stay there, marked, until you remove them.
 - **Older dumps** (made up to v0.7.0) hold the scale's weights in the clear until they are rotated away: the nightly ones after 14 days, but the
   newest of each month stays for 12 months; the ones before an update after five more updates; the ones before an import after three more, and
   the very first of those is never deleted. They are in `/srv/training/data/backups`; copies and snapshots you made of that folder are yours to
@@ -474,6 +497,7 @@ Withings' terms (10.1, 10.2) ask for it, for the data and the login.
   itself within five minutes; connect again. A newer one goes on as it was.
 - **Going back to a release from before the weights** (an update that is rolled back by hand): the older app runs on the newer database and
   leaves the weights alone. Only a restore of an older dump loses what was typed in since; the scale's weights are fetched again.
+- **Going back to v0.9.2** (before the page "Health"): it runs on the newer database and leaves what you typed in there alone. The next update shows it again.
 - **Going back to v0.7.2** (before the sleep): it runs on the newer database, goes on with the weights and leaves the nights alone. The next update goes on where it was. If you disconnect in
   between and choose to delete, the nights go within five minutes of that next update.
 - **Going back to v0.7.0** (before the encryption): it runs on the newer database and shows the weights you typed in. It can't read the encrypted
@@ -494,7 +518,7 @@ reads as `never`; anything else that is wrong reads as `unknown`. Nothing of a f
 | `/var/lib/trailden-state/update-check` | `time`, `outcome` = `ok`, `fetch_failed` or `no_tags`, `step` = `none`, `fetch` or `tag_moved` | `update.sh --check` |
 | `/var/lib/trailden-state/update-result` | `time`, `from`, `to`, `outcome`, `step`, `restored` | `update.sh` |
 | `/var/lib/trailden-state/backup-result` | `time`, `outcome` = `ok`, `dump_failed` or `write_failed`, `kind` = `nightly`, `pre-update` or `pre-import`, `size_mb`, `kept` (dumps in the manifest), `unlisted_files` (dump-shaped files in the folder that the manifest does not list) | `backup.sh` |
-| `/var/lib/trailden-state/restore-test-result` | `time`, `outcome` = `ok`, `count_mismatch`, `restore_failed`, `no_backup` or `no_space`, `tables`, `mismatched`, `mismatched_tables` (names, comma separated), `migrations` = `same`, `differ` or `unknown`, `unlisted_files` | `restore-test.sh` |
+| `/var/lib/trailden-state/restore-test-result` | `time`, `outcome` = `ok`, `count_mismatch`, `restore_failed`, `no_backup` or `no_space`, `tables`, `mismatched`, `mismatched_tables` (names, comma separated; `odd_name` and `private_table` stand for names that are not written), `migrations` = `same`, `differ` or `unknown`, `unlisted_files` | `restore-test.sh` |
 | `/var/lib/trailden-state/backups` | the manifest (not read for its words: the status page counts the dumps it lists that are in the folder) | `backup.sh` |
 
 `update-result`'s `outcome` is one of `running`, `updated`, `updated_with_warning`, `current`, `refused`, `rolled_back`,
@@ -746,7 +770,8 @@ applied migrations. The tables that change every minute are left out: `procrasti
 not one: the live database is counted minutes after the dump. Fine today (only those two tables change on their own);
 it will start to happen once a nightly job writes while the test runs (about 05:00 on the 1st), and then that table has
 to be added to that list (`busy` in `ops/restore-test.sh`). The counts are asked for as the app user too. The result is `ok`, `count_mismatch` (with the table names
-and numbers, never row contents), `restore_failed`, `no_backup` (no dump in the manifest, whatever else is in the folder) or
+and numbers, never row contents; of the weights from Withings, the nights of the mat and the machine, and what you typed in on "Health" only that the
+two differ: no name, no number, and `private_table` in the result file), `restore_failed`, `no_backup` (no dump in the manifest, whatever else is in the folder) or
 `no_space`. Table names are the app's, so only a name made of `a-z`, `0-9` and `_` is ever shown: a table with any other name
 counts as one that differs, is named `odd_name`, and nothing of its name or count is printed.
 After that (also after a test that failed) it reads **every** dump the manifest lists, the newest first, and prints one
@@ -1600,7 +1625,8 @@ The container is gone or its disk is broken, but the NAS dataset `/srv/training/
    person has to: `--unlisted` can't be combined with `--yes`), stops the web app, the worker and the tunnel,
    replaces the database with the dump, runs `migrate` (the dump may be older than the code), starts everything again and
    checks the web app answers.
-5. Type the secrets again: `ops/set-secret.sh garmin`, `ops/set-secret.sh tunnel`, then `ops/bootstrap.sh`. If you use Withings:
+5. **The encryption key:** step 2 made a new one. Put your copy back now ("Lost or changed key", above), or what you typed in on the page
+   "Health" can't be read. Then type the secrets again: `ops/set-secret.sh garmin`, `ops/set-secret.sh tunnel`, then `ops/bootstrap.sh`. If you use Withings:
    `ops/set-secret.sh withings`, `ops/manage.sh withings_check`, then Settings, "Connect again".
 6. The Access settings again: `ops/set-config.sh access`. If you made a new tunnel, the route in the Cloudflare dashboard
    has to point at it (see "Web address").

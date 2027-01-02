@@ -268,7 +268,7 @@ step_secret_key() {
     esac
 }
 
-# What Withings sends is stored encrypted with this one (web/README.md). Before "migrate", which encrypts what an older
+# What Withings sends, and what he types in on the page "Health", is stored encrypted with this one (web/README.md). Before "migrate", which encrypts what an older
 # release stored. A services step that follows must start the app again, so that it knows a key made now, also when this
 # run stops before it gets there: hence the forgotten "deployed" mark.
 step_encryption_key() {
@@ -277,7 +277,7 @@ step_encryption_key() {
     case $status in
         0) ok "encryption key" ;;
         10) rm -f "$DEPLOYED" || true; log "encryption key made"; ok "encryption key (new)" ;;
-        1) failed "encryption key" "TRAILDEN_ENCRYPTION_KEY in $SECRETS is shorter than 32 characters. Remove that line and run again."; return 1 ;;
+        1) failed "encryption key" "TRAILDEN_ENCRYPTION_KEY in $SECRETS is shorter than 32 characters. Put your copy of it back (ops/README.md, \"Lost or changed key\"), or remove that line if you have none, and run again."; return 1 ;;
         *) failed "encryption key" "could not make or store one"; return 1 ;;
     esac
 }
