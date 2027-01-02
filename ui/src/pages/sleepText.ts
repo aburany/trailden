@@ -173,6 +173,13 @@ export function monthOf(months: Sleep['months'], asked: string | null): { month:
   return { month: months[at]?.month ?? null, earlier: months[at + 1]?.month ?? null, later: at > 0 ? months[at - 1].month : null }
 }
 
+/** The months that have a night, by year, both newest first as they come: the choices of the picker. */
+export function monthsByYear(months: Sleep['months']): { year: string; months: string[] }[] {
+  const years = new Map<string, string[]>()
+  for (const { month } of months) years.set(month.slice(0, 4), [...(years.get(month.slice(0, 4)) ?? []), month])
+  return [...years].map(([year, of]) => ({ year, months: of }))
+}
+
 /** "24 nights, 6 h 58 min asleep on average": of a month's list. */
 export function monthText({ days }: Pick<SleepMonthDays, 'days'>): string | null {
   const nights = days.flatMap(({ night }) => night === null ? [] : [night.asleep_s])

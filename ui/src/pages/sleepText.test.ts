@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SleepLast, SleepNight, SleepNow, SleepUsuals } from '../api/sleep'
 import { sleepCardText, sleepStats, suggestionText } from './homeCardsText'
 import {
-  barText, besideText, comparedText, hours, mainFacts, minutesOf, monthOf, monthText, moreFacts, nightLine, noUsualText, rangeKey, shown,
+  barText, besideText, comparedText, hours, mainFacts, minutesOf, monthOf, monthText, monthsByYear, moreFacts, nightLine, noUsualText, rangeKey, shown,
   situationText, stages, usuallyText,
 } from './sleepText'
 
@@ -84,6 +84,8 @@ describe('the list', () => {
     expect(monthOf(months, '2026-10')).toEqual({ month: '2026-10', earlier: '2026-09', later: '2026-12' })
     expect(monthOf(months, '2026-11').month).toBe('2026-12')
     expect(monthOf([], '2026-11')).toEqual({ month: null, earlier: null, later: null })
+    expect(monthsByYear([{ month: '2027-01', days: 1 }, ...months, { month: '2024-12', days: 2 }])).toEqual([
+      { year: '2027', months: ['2027-01'] }, { year: '2026', months: ['2026-12', '2026-10', '2026-09'] }, { year: '2024', months: ['2024-12'] }])
   })
 
   it('says a night, a nap and the month in a line', () => {

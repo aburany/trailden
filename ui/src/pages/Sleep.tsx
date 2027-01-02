@@ -5,7 +5,7 @@
 // less, later and earlier, never good or bad: no score, no goal, no advice and no colour that judges.
 import { MoonIcon } from '@heroicons/react/20/solid'
 import { Suspense, useMemo } from 'react'
-import { useSearchParams } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { useLook, useSleep, useSleepMonth, type Sleep as SleepData, type SleepLast, type SleepNight } from '../api/sleep'
 import { ButtonGroup } from '../blocks/button-group'
 import { EmptyState } from '../blocks/empty-state'
@@ -13,6 +13,7 @@ import { HowItWorks } from '../blocks/fold'
 import { StackedList, StackedListItem, StackedListLink } from '../blocks/stacked-list'
 import { Button } from '../catalyst/button'
 import { Heading, Subheading } from '../catalyst/heading'
+import { Select } from '../catalyst/select'
 import { Text, TextLink } from '../catalyst/text'
 import { daysFromTo, formatDay, formatMonth, type Day } from '../format/units'
 import { useTitle } from '../layout/titles'
@@ -22,7 +23,7 @@ import { NightAsked, SleepNightPage } from './SleepNight'
 import { AMBER, MatNumbers, PLAIN, SMALL, STRONG, Settings } from './SleepParts'
 import { eventsText, machineLine, machineMonthText, machinePlots, machineShown } from './nightText'
 import {
-  RANGES, besideText, fromTo, hours, monthOf, monthText, nightLine, nightName, rangeKey, shown, situationText, sleepPlots, type Plots,
+  RANGES, besideText, fromTo, hours, monthOf, monthText, monthsByYear, nightLine, nightName, rangeKey, shown, situationText, sleepPlots, type Plots,
 } from './sleepText'
 
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
@@ -97,7 +98,10 @@ function Chart({ data, empty }: { data: Plots; empty: string }) {
   )
 }
 
+/** The nights of one month: any that has one from the list, or the one before or after. The list shows the month asked for at
+ * once, the nights once they are there. */
 function Months({ page, asked, range }: { page: SleepData; asked: string | null; range: string }) {
+  const navigate = useNavigate()
   const { month, earlier, later } = monthOf(page.months, asked)
   const query = useSleepMonth(month)
   const found = query.data
@@ -107,8 +111,17 @@ function Months({ page, asked, range }: { page: SleepData; asked: string | null;
   return (
     <section className="mt-12 max-w-3xl" aria-labelledby="nights-heading" data-month={found?.month ?? 'loading'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Subheading id="nights-heading">{formatMonth(found?.month ?? month)}</Subheading>
-        <div className="flex gap-x-2">
+        <Subheading id="nights-heading">Night by night</Subheading>
+        <div className="flex flex-wrap gap-2">
+          <div className="w-44 shrink-0">
+            <Select name="month" aria-label="Month" value={month} onChange={(event) => void navigate(href(event.target.value))}>
+              {monthsByYear(page.months).map(({ year, months }) => (
+                <optgroup key={year} label={year}>
+                  {months.map((one) => <option key={one} value={one}>{formatMonth(one)}</option>)}
+                </optgroup>
+              ))}
+            </Select>
+          </div>
           {earlier !== null ? <Button outline href={href(earlier)} data-earlier={earlier}>Earlier</Button> : <Button outline disabled>Earlier</Button>}
           {later !== null ? <Button outline href={href(later)} data-later={later}>Later</Button> : <Button outline disabled>Later</Button>}
         </div>
