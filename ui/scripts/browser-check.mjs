@@ -3708,6 +3708,8 @@ async function heatmapPage(page, size, screens) {
   const runYear = yearOf(extras.run)
   if (carYear === undefined || runYear === undefined) throw new Error('the car drive or the run has no line on the heatmap')
   const busy = of(year).length > 0 ? year : carYear
+  // The colours need places passed often: in January the default year has one line or two (2 Jan 2027).
+  const fullest = lineYears.reduce((most, y) => (of(y).length > of(most).length ? y : most), year)
   const sport = of(busy, 'ride').length > 0 ? 'ride' : facts.years[busy][String(of(busy)[0])]
   const atYear = (y, chosen = null) => `/heatmap${y === year ? '' : `?year=${y}`}${chosen === null ? '' : `${y === year ? '?' : '&'}sport=${chosen}`}`
   const trip = new Set(facts.trip)
@@ -3759,7 +3761,11 @@ async function heatmapPage(page, size, screens) {
       await noPositionKept(page, 'a pan')
       if (new URL(page.url()).search !== '') throw new Error('a pan changed the address')
     }
-    await heatmapColours(page, size, size === 'desktop' ? 'the heatmap, panned' : 'the heatmap', 8)
+    if (fullest !== year) {
+      await go(page, atYear(fullest))
+      await heatmapDrawn(page, `${fullest}:all`, 'the year with the most lines')
+    }
+    await heatmapColours(page, size, size === 'desktop' && fullest === year ? 'the heatmap, panned' : `the heatmap of ${fullest}`, 8)
     await heatmapLost(page, size, 8)
     await heatmapNear(page, size, screens)
     if (size === 'desktop') await heatmapPlain(page, size, screens, `${year}:all`)
