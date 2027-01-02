@@ -21,6 +21,7 @@ from trailden_engine.readers.resmed import (
     CardNight,
     EventKind,
     NightEvent,
+    overlap,
 )
 
 HOURS_STEPS = (1.0, 5.0)  # minutes
@@ -93,8 +94,7 @@ def check(nights: Sequence[CardNight]) -> CardChecks:
         out.outside_noon_to_noon += any(
             not timedelta(0) <= start - night.clock.noon < timedelta(minutes=DAY_MIN)
             for start in night.clock.recordings)
-        out.overlapping_uses += any(one.start_s + one.length_s > two.start_s + 60
-                                    for one, two in pairwise(night.uses))
+        out.overlapping_uses += overlap((use.start_s, use.length_s) for use in night.uses)
         out.events_outside_the_uses += night.has_events_outside
         out.event_files.add(0.0, _furthest(night.clock.uses, night.clock.event_files), START_STEPS)
         starts, ends = _overlaps(night.events)

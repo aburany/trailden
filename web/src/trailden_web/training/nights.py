@@ -8,6 +8,8 @@ card while it goes on, and he copies the card when he likes, also an older copy 
 - one it has is replaced only when the card knows at least as much of it in every way and more in one: use,
   each kind of event, the machine's own numbers, being whole;
 - or when the stored one isn't whole and the card's is (``_mends``);
+- or when both know the same, and the stored one's recordings lie over each other and the card's don't: its
+  times were read wrong then (``resmed``: a clock that was not put forward yet);
 - else it stays as it is, also when both know the same: then not a byte is written;
 - a night that is no longer on the card stays.
 
@@ -23,7 +25,7 @@ from datetime import date
 from django.db import transaction
 from django.utils import timezone
 
-from trailden_engine.readers.resmed import COUNTED_KINDS, CardNight, EventKind
+from trailden_engine.readers.resmed import COUNTED_KINDS, CardNight, EventKind, overlap
 from trailden_web.core.models import Athlete
 from trailden_web.training import locks
 from trailden_web.training.models import MachineNight, mask_on_s
@@ -82,6 +84,12 @@ def _mends(old: MachineNight, row: MachineNight) -> bool:
             and (row.machine_use_min or 0) >= (old.machine_use_min or 0))
 
 
+def _untangles(old: MachineNight, row: MachineNight) -> bool:
+    """Recordings that lay over each other no longer do."""
+    was, now = (overlap((start, length) for start, length in one.uses) for one in (old, row))
+    return was and not now
+
+
 def decide(athlete: Athlete, nights: Sequence[CardNight]) -> Decision:
     """What the card's nights would do to the stored ones. Two queries; writes nothing."""
     out = Decision()
@@ -95,7 +103,7 @@ def decide(athlete: Athlete, nights: Sequence[CardNight]) -> Decision:
             continue
         pairs = list(zip(_known(old), _known(row), strict=True))
         more, less = any(b > a for a, b in pairs), any(b < a for a, b in pairs)
-        if (more and not less) or _mends(old, row):
+        if (more and not less) or _mends(old, row) or (not less and _untangles(old, row)):
             for name in VALUES:
                 setattr(old, name, getattr(row, name))
             old.updated_at = timezone.now()

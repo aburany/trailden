@@ -245,6 +245,29 @@ def test_a_night_is_not_replaced_when_anything_would_be_lost(
 
 
 @pytest.mark.django_db
+def test_a_night_whose_times_were_read_wrong_is_put_right_by_the_same_card(
+        put: Callable[..., Path], athlete: Athlete) -> None:
+    """The machine's clock was not put forward yet, and the app, before it knew of that, stored the second use
+    an hour early: over the first one. The same card knows no more of the night, and its times are right."""
+    change = MadeNight(date(2031, 3, 29), (MadeUse(datetime(2031, 3, 29, 23, 0), 300), MadeUse(
+        datetime(2031, 3, 30, 4, 10), 180, (MadeEvent("Central apnea", 600, 12),))))
+    folder = put(change, FIRST)
+    run(folder, REAL)
+    right, other = values(athlete)
+    assert right["uses"] == [[0, 300 * 60], [310 * 60, 180 * 60]]
+    wrong = {"uses": [[0, 300 * 60], [250 * 60, 180 * 60]],
+             "events": {"central_apnea": [[250 * 60 + 600, 12]]}}
+    MachineNight.objects.of(athlete).filter(day=date(2031, 3, 30)).update(**wrong)
+    assert stored(run(folder, REAL)) == [0, 1, 1, 0, 0, 0]
+    assert values(athlete) == [right, other]
+    assert stored(run(folder, REAL)) == [0, 0, 2, 0, 0, 0]
+
+    # A card that knows less of it puts nothing right.
+    MachineNight.objects.of(athlete).filter(day=date(2031, 3, 30)).update(**wrong)
+    assert stored(run(put(MadeNight(change.evening, change.uses[:1])), REAL)) == [0, 0, 0, 1, 0, 1]
+
+
+@pytest.mark.django_db
 def test_a_damaged_night_comes_in_and_a_good_copy_replaces_it(
         put: Callable[..., Path], athlete: Athlete) -> None:
     def cut(files: Files) -> None:

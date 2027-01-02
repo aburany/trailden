@@ -35,7 +35,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from django.db.models import Max, Min
 
 from trailden_engine import sleep as engine
-from trailden_engine.readers.resmed import COUNTED_KINDS, EventKind, event_start_s
+from trailden_engine.readers.resmed import COUNTED_KINDS, EventKind, event_start_s, overlap
 from trailden_engine.sleep import USUAL_WITHIN_DAYS, SleepDay, Usual
 from trailden_web.core.models import Athlete
 from trailden_web.training import days, nights, sleep
@@ -204,7 +204,8 @@ def _together(row: MachineNight, night: engine.Sleep | None, rows: Sequence[Mach
         {kind: (len(row.events.get(kind.value, ())), NUMBERS[kind.value](row)) for kind in EventKind},
         events, [(one.astimezone(zone), other.astimezone(zone))
                  for (one, other), on in zip(uses, on_line, strict=True) if not on],
-        _overlap(uses), row.day == until and max(over for _, over in uses) < evening,
+        overlap((start, length) for start, length in row.uses),
+        row.day == until and max(over for _, over in uses) < evening,
         at(min(one for one, _ in drawn)) - at(stays[0][0]) if both else None,
         at(max(other for _, other in stays)) - at(max(other for _, other in drawn)) if both else None)
 
@@ -212,16 +213,6 @@ def _together(row: MachineNight, night: engine.Sleep | None, rows: Sequence[Mach
 def _nearest(uses: Sequence[Sequence[int]], start_s: int, ended_s: int) -> int:
     """Which use an event belongs to."""
     return min(range(len(uses)), key=lambda n: max(0, uses[n][0] - ended_s, start_s - sum(uses[n])))
-
-
-def _overlap(uses: Sequence[tuple[datetime, datetime]]) -> bool:
-    """More than a minute of two uses at once."""
-    until = uses[0][0]
-    for start, end in sorted(uses):
-        if until - start > timedelta(minutes=1):
-            return True
-        until = max(until, end)
-    return False
 
 
 def is_counted(kind: EventKind) -> bool:

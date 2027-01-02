@@ -20,7 +20,8 @@ up**. The folder decides what belongs together, never the gap between two uses:
 and from there everything is counted in seconds that really passed (the records in a file, a note's seconds
 after the file's start), so a clock change in the night adds no hour of use and loses none. In the hour that
 comes twice in autumn, a start is the first of the two moments, unless the use before it was still going on
-then.
+then. In the night of the change to summer time the machine's clock may still be an hour behind: when the
+recordings lie over each other by ``home``'s clock, and don't by a clock that was not put forward, it was.
 
 **The time the machine writes for an event is its end** (his card's dry run, 31 Dec 2026: read as starts, more
 than five times as many events overlapped). It is kept as it was written; ``event_start_s`` is the one place
@@ -43,7 +44,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from enum import StrEnum
 from pathlib import Path
 
@@ -67,6 +68,7 @@ _MAX_IN_A_DAY = 100  # numbers of one signal in one day of the summary (MaskOn h
 _SAME_USE_S = 30  # files of one recording start within this of each other
 EVENT_FILE_NEAR_S = 300  # a recording has an event file that starts within this of its own start
 OUTSIDE_S = 120  # an event so far from every use happened in a use we don't have
+OVERLAP_S = 60  # two uses may lie over each other by this much: a recording counts in whole minutes
 NOON_MIN = 12 * 60
 DAY_MIN = 24 * 60
 
@@ -464,6 +466,33 @@ def _recording(files: dict[str, _File]) -> tuple[datetime, float | None, bool]:
 
 def _moments(starts: list[tuple[datetime, float]], home: tzinfo) -> list[tuple[datetime, datetime, float]]:
     """(the clock's start, the moment in UTC, seconds) of each, in the clock's order."""
+    found = _by_the_clock_of(home, starts)
+    if _at_once(found):
+        before = starts[0][0].replace(tzinfo=home, fold=0).utcoffset()  # the zone's as the night began
+        not_put_forward = found if before is None else _by_the_clock_of(timezone(before), starts)
+        if not _at_once(not_put_forward):
+            return not_put_forward
+    return found
+
+
+def _at_once(timed: list[tuple[datetime, datetime, float]]) -> bool:
+    """More than a minute of two recordings at once: that can't be."""
+    used = [(moment, seconds) for _, moment, seconds in timed if round(seconds) > 0]
+    return overlap([((moment - used[0][0]).total_seconds(), seconds) for moment, seconds in used])
+
+
+def overlap(uses: Iterable[tuple[float, float]]) -> bool:
+    """More than a minute of two uses at once. Each use: when it starts and how long it is, in seconds."""
+    until: float | None = None
+    for start, length in sorted(uses):
+        if until is not None and until - start > OVERLAP_S:
+            return True
+        until = start + length if until is None else max(until, start + length)
+    return False
+
+
+def _by_the_clock_of(home: tzinfo, starts: list[tuple[datetime, float]]
+                     ) -> list[tuple[datetime, datetime, float]]:
     out: list[tuple[datetime, datetime, float]] = []
     busy_until: datetime | None = None
     for start, seconds in starts:

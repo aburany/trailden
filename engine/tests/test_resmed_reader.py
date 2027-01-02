@@ -201,6 +201,30 @@ def test_a_start_in_the_hour_that_comes_twice_is_the_first_when_both_are_possibl
     assert uses(night)[1] == (200 * 60, 240 * 60)
 
 
+def test_a_clock_that_was_not_put_forward_yet(tmp_path: Path) -> None:
+    """30 March 2031: the mask came off at 5:00, and by the machine's clock it was on again at 4:10. That
+    clock still showed winter time: it was 5:10. So it did for the use after that, and for their events."""
+    night = only(read(tmp_path, MadeNight(date(2031, 3, 29), (
+        MadeUse(datetime(2031, 3, 29, 23, 0), 300, (MadeEvent("Hypopnea", 4 * 3600, 15),)),
+        MadeUse(datetime(2031, 3, 30, 4, 10), 60, (MadeEvent("Apnea", 600, 12),)),
+        MadeUse(datetime(2031, 3, 30, 5, 30), 90)))))
+    assert night.began_at == datetime(2031, 3, 29, 22, 0, tzinfo=UTC)
+    assert uses(night) == [(0, 300 * 60), (310 * 60, 60 * 60), (390 * 60, 90 * 60)]
+    assert events(night) == [("hypopnea", 4 * 3600, 15), ("apnea", 310 * 60 + 600, 12)]
+    assert night.whole
+
+
+@pytest.mark.parametrize(("evening", "between_h"), [
+    (datetime(2031, 3, 29, 23, 0), 4.5), (datetime(2031, 7, 15, 23, 0), 5.5),
+    (datetime(2031, 10, 25, 23, 0), 6.5)])
+def test_recordings_over_each_other_by_either_clock_stay_as_written(
+        tmp_path: Path, evening: datetime, between_h: float) -> None:
+    """From 23:00 for eight hours, and again from 4:30: an hour more or less doesn't explain it."""
+    night = only(read(tmp_path, MadeNight(evening.date(), (
+        MadeUse(evening, 480), MadeUse(evening + timedelta(hours=5.5), 60)))))
+    assert uses(night) == [(0, 480 * 60), (round(between_h * 3600), 60 * 60)]
+
+
 def test_a_start_in_the_hour_that_does_not_exist(tmp_path: Path) -> None:
     """The machine's clock was not put forward yet: 2:30 is 2:30 of winter time."""
     night = only(read(tmp_path, MadeNight(date(2031, 3, 29), (MadeUse(datetime(2031, 3, 30, 2, 30), 60),))))
