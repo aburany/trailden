@@ -16,6 +16,7 @@ import contextlib
 import gzip
 import io
 import json
+import math
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -25,7 +26,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from trailden_engine import cli
+from trailden_engine import cli, same_route
 from trailden_engine.display import (
     ActivityChart,
     ActivityRoute,
@@ -336,3 +337,37 @@ def test_route_and_chart_errors_never_carry_a_position(monkeypatch: pytest.Monke
         for text in (str(error), repr(error), json.dumps(error.report())):
             assert_clean(text)
     assert failures == len(calls) + 3
+
+
+def test_comparing_routes_prints_and_says_no_position(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``trailden_engine.same_route``: a line made ready to be compared holds the place as metres from the
+    middle of the Earth. Neither those nor its length are in what it prints or in an error; what the grouping
+    answers with are places in the list that was given."""
+    shape = same_route.shape_of(route_of(planted_activity()))
+    assert shape is not None
+    where = shape.points[len(shape) // 2]
+    held = [f"{value:.0f}" for value in where] + [f"{shape.metres:.0f}", f"{shape.across_m:.0f}",
+                                                  shape.content.hex()[:12]]
+    spot = math.degrees(math.atan2(where[2], math.hypot(where[0], where[1])))
+    holds_the_place = abs(spot - 47.123456) < 0.02
+    assert holds_the_place
+    for shown in (repr(shape), str(shape), f"{shape}", repr([shape]), repr({"line": shape})):
+        assert_clean(shown)
+        assert [marker for marker in held if marker in shown] == []
+        assert "points=" in shown
+    assert same_route.routes_done_again([shape] * 3) == [(0, 1, 2)]
+
+    def failing(*args: object, **kwargs: object) -> None:
+        raise ValueError(f"no such cube: {where}, 47.123456, 19.654321")
+
+    for name, call in (("haversine_steps", lambda: same_route.shape_of(route_of(planted_activity()))),
+                       ("_near", lambda: same_route.likeness(shape, shape)),
+                       ("_cube_of", lambda: same_route.routes_done_again([shape] * 3))):
+        with monkeypatch.context() as patch:
+            patch.setattr(same_route, name, failing)
+            with pytest.raises(EngineError) as caught:
+                call()
+        assert (caught.value.code, caught.value.cause_type) == (ErrorCode.INTERNAL, "ValueError")
+        for text in (str(caught.value), repr(caught.value), json.dumps(caught.value.report())):
+            assert_clean(text)
+            assert [marker for marker in held if marker in text] == []

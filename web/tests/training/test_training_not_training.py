@@ -584,6 +584,7 @@ READERS: dict[str, str] = {
     "training/progress_read.progress": RULE,  # whether there is a workout to wait for
     "training/progress_read._workouts": RULE,  # the workouts a comparison rests on
     "training/progress_check.check": ALL + "counts, the marked ones apart",
+    "training/route_check.read": RULE,  # the routes done again; it counts the marked ones apart
     "training/progress.store": ROWS + "written here",
     "training/progress._write": ROWS + "written here",
     "training/progress._bring_up": ROWS + "when its curves were made",

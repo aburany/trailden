@@ -2606,6 +2606,25 @@ shares and fixed words: safe to paste. It writes nothing. For him: `ops/README.m
 knowing the new columns. Only the pool swims read since
 have streams files with five columns, which it refuses to read; its own `recompute --all` writes them anew.
 
+### Routes done again: the count
+
+**`trailden-web route_check`** (`training/route_check.py`) counts the routes done 2, 3, 5 and 10 times or more, per sport
+and for three rules. The rule is the engine's (`engine/README.md`, "The same route again"). It exists to decide whether a page
+is worth building, so there is **no table, no API and no page**. For him: `ops/README.md`, "Counting your repeated routes".
+
+- **What is in it:** outdoor workouts with a stored line, of the sport he gave them (else the file's): run, ride, walk and hike. Not
+  "Not training" (`is_training()`), not an e-bike ride (by its file or by Strava's list, as on Progress; counted apart), not "Other" (counted apart).
+- **It reads only.** One transaction, read-only in the database itself when it is the outermost one, over before the comparing
+  starts: no write, no lock, no job, no file. The same number of queries for any number of workouts (a test).
+- **What is owed** is the route readers' own rule: no line and a recompute waits or runs (on their way), no line and none
+  (missing), a line of another version or another sport (`routes.outdated_route`; it is still compared).
+- **Private:** counts and fixed words. A line that can't be read is counted and logged by its exception's class name only;
+  any other failure is `route_check: failed: internal_error (cause <class>)`. `test_training_route_check.py` looks
+  for every stored position, for days, lengths and names in what it prints and logs, and prints the same life at
+  another time: the same text.
+- **Cost:** 3,000 lines (1,500 runs, 1,000 rides of 30 to 100 km, 500 hikes): 50 to 60 s and 300 MB on the dev box, all six counts of
+  three sports. The NAS is about four times slower (an estimate, as for Progress): perhaps four minutes.
+
 ### Nights with the ResMed machine
 
 `trailden-web import_card FOLDER (--dry-run | --import-for-real) [--number N] [--athlete-id N]` reads an unpacked card (on the

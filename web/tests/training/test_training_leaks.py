@@ -249,6 +249,8 @@ def test_no_planted_marker_reaches_a_log(athlete: Athlete, caplog: pytest.LogCap
         keys = record_markers(athlete)
         places = route_markers(athlete)
         shown, held = reader_texts(athlete)
+        call_command("route_check", stdout=out)  # it compares those very lines, and prints counts
+        assert "Runs: 3 with a line" in out.getvalue()
         call_command("recompute", "--all", stdout=out)
         call_command("sweep_files", "--minutes", "0", stdout=out)
         # A stored file lost from the disk, and imported again.

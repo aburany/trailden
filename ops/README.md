@@ -19,7 +19,7 @@ pastes what they print. Every line they print is safe to paste: no secrets, noth
 | `garmin-check.sh` | Does the key work, and does Garmin send the full FIT file? Counts and yes/no only. |
 | `inventory.sh` | Unpacks one of your export ZIPs (Strava, Garmin, or a ZIP of the ResMed card) from the inbox and says what is in it, with no personal value: names are masked, values never shown. Without an argument it lists the inbox. See "Describing an export". |
 | `import.sh` | Imports your export ZIPs (Strava's and Garmin's). `strava N --dry-run`, `garmin N --dry-run` and `both --strava N --garmin M --dry-run` are **dry runs**: they write nothing and print counts and fixed codes only (safe to paste). `both --strava N --garmin M --import-for-real` is **the real import of both exports together** (a backup of the database first, then the import, a wait for the worker and the merge's check). One export alone is never imported for real. `card N --dry-run` and `card N --import-for-real` do the same for the ZIP of the ResMed card. Without an argument it lists the inbox. See "Importing an export" and "The nights of the ResMed card". |
-| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"), `ops/manage.sh progress_check` checks the page Progress on your data (see "Checking the progress answers"). No terminal, so not for commands that ask questions. |
+| `manage.sh <command>` | Runs a `trailden-web` command as the app user with the app's settings, for example `ops/manage.sh status-report` (the report to paste into the chat) or `ops/manage.sh migrate --noinput`. `ops/manage.sh merge_audit` prints the merge's check again (see "The real import of both exports"). `ops/manage.sh swim_check` counts what your swims' files hold (see "Checking the swims"), `ops/manage.sh progress_check` checks the page Progress on your data (see "Checking the progress answers"). `ops/manage.sh route_check` counts the routes you do again (see "Counting your repeated routes"). No terminal, so not for commands that ask questions. |
 | `systemd/` | The service files: `trailden-web.service`, `trailden-worker.service` and `trailden-tunnel.service`, and for updates and backups `trailden-update.path`, `trailden-update.service`, `trailden-update-check.timer` and `.service`, `trailden-backup.timer` and `.service`, `trailden-restore-test.timer` and `.service`. `bootstrap.sh` installs them. |
 | `keys/cloudflare-main.gpg` | The key that signs Cloudflare's package repository. The NAS copies it from here and never downloads it (see "The signing key" below). |
 
@@ -1610,6 +1610,46 @@ that is 47. So after this update every file is read once more in the background,
 `ops/manage.sh progress_check` again. The command `climb_check` was only for finding this rule and is gone.
 
 **Back to an older release**: it reads every file once more by its own rule. Nothing is lost.
+
+## Counting your repeated routes
+
+One command counts how often you do the same route again. The counts decide whether the app gets a page for it: **about
+five routes you have done five times or more are enough, one or two are not.**
+
+**First, two things in the app.** Without them the counts are too low, or boats are in them:
+
+1. On the page Workouts choose the sport "Other". Open each ride and hike in that list, press "Edit", and choose its sport
+   ("Ride", "Walk or hike").
+2. Open each boat trip there and switch on "Not training".
+
+Then run this once and paste all of it into the chat:
+
+    ops/manage.sh route_check
+
+It **changes nothing** and takes well under a minute for some 900 workouts (our guess from the dev box; a few minutes with
+thousands). It prints counts only: no place, no
+name, no day, no length. It says what is still under "Other"; do step 1 for the rest and run it again if that isn't 0.
+
+**What is counted:** outdoor runs, rides, hikes and walks with a line on the map. A trail run counts as a run, a walk as a hike.
+Not open water, not e-bike rides, nothing marked "Not training", and no line shorter than 1 km or that stays within about 400 m.
+
+**How to read it.** Each sport has a table: how many routes you did at least 2, 3, 5 and 10 times, and how many workouts are on the
+routes done 3 times or more. A route done 10 times is in all four columns. The same way round counts; the other way
+round is another route. There are three rules, because nobody knows yet how exact your watch is where you train:
+
+| Rule | The same route when |
+|---|---|
+| tight | 95 % of each line is within 40 m of the other |
+| middle | 85 % within 50 m: a short detour is fine. **This is the one to go by** |
+| loose | 85 % within 80 m: a road beside yours counts as yours |
+
+If the three say much the same, the count is solid. **Tight a good deal lower, middle and loose alike: that is normal.** Tight is so
+strict that one favourite falls into two; go by middle. If only "loose" finds routes, they are neighbours, not
+repeats. "Loops joined" also counts a loop you began at another place on it; the plain line doesn't. If that line is
+much higher, you often start the same loop elsewhere, and a page has to handle that.
+
+"Lines the app still owes" should be 0, 0 and 0. "On their way": wait and run it again. Anything else: `ops/manage.sh recompute`,
+wait until the status page shows nothing waiting, then run it again.
 
 ## After a disaster
 

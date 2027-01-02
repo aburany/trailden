@@ -33,7 +33,8 @@ out by the engine and the file's own totals kept next to them. Plain Python: no 
   also from `structure` and the command line.
 - **Positions live in one result.** The route line (`trailden_engine.display`) is the only result that
   holds positions. It prints as counts, its errors carry none, and `to_dict()` is the one door they leave
-  through: to the database and the page, never to a log.
+  through: to the database and the page, never to a log. The one other holder is
+  `same_route.RouteShape`, made from that line to compare it: it prints as a count of points.
 - **Files are untrusted.** Size limits before and during gzip unpacking; XML through defusedxml (no DTDs,
   entities or external references); nothing is ever run from a file. Work that grows with a file's length
   is bounded (the route simplifier has a budget).
@@ -2442,6 +2443,93 @@ The back-test tells all of these without a value.
   decides whether a sport gets words, ten years take seconds on a small server. `line(..., as_years=True)` is told against
   the same day as the points of the years, so the two are one line, also in a pause.
 
+## The same route again
+
+`same_route.py` says whether two stored route lines are the same route, and puts many lines into routes done again. It has no
+settings version and stores nothing: nothing in the app rests on it yet but a count (`web/README.md`, "Routes done again: the count").
+
+### The rule
+
+- **Two lines are the same route when nearly all of each lies near the other, in the order it was done.** Each line (its training
+  segments, never a car or a lift) becomes points 20 m apart; at most 500 of them, evenly spread, are looked for on the
+  other line. What counts is the largest number that can each be given a near point there without ever going back. Both
+  lines must reach the share.
+- That one number covers the direction, a detour, a loop done twice and a short route inside a long one. **There and back on one road is its
+  own reverse**, so it stays the same route.
+- **A loop begun elsewhere** is asked for apart: one line begun anew where the other begins. `Likeness` has a word of its own
+  for it, and grouping joins it only with `anywhere=True`.
+- **The lengths** differ by at most `1 - share + 5 %` of the longer line.
+- **Not compared:** under 1 km, nowhere further than 400 m across (a track, a walk round the block), over 500 km.
+- **Sports:** run, ride, walk and hike, each for itself. A trail run is a run and a walk is a hike, as everywhere in the app. Not open
+  water: a watch's position is too rough there.
+- **Routes:** the line with the most others close to it is the middle one; all that are the same as **it** are the route. Then again
+  with the lines left. No chains: every member is held to the middle line, none to another member. The order of the list
+  changes nothing (the lines are sorted by their own content).
+
+| Rule | Distance | Share | Lengths | Why |
+|---|---|---|---|---|
+| `TIGHT` | 40 m | 95 % | 10 % | the strictest that still finds 95 % of plain repeats in every kind of place; 30 m finds 74 %, 25 m 42 % |
+| `MIDDLE` | 50 m | 85 % | 20 % | no mistake in the 15 cases with a right answer, and the one of those that lies nearest to the plan's idea |
+| `LOOSE` | 80 m | 85 % | 20 % | the furthest measured that takes at most 5 % of anything that is not the same; a share of 80 % takes half of the routes with a fifth elsewhere |
+
+The plan's first idea, 40 m and 90 %, was not kept: it misses 5 % of the repeats with a detour of 5 %, and with a worse watch 14 % of
+plain repeats in the weakest place.
+
+### How right is it? Made-up routes
+
+`engine/scripts/route_lives.py` (`pairs`, `table`, `life`, `speed`) measures it on made-up ways with a watch's mistakes
+(`testing/outings.py`): a slow drift, an offset per outing, jitter, and in town now and then a stretch thrown 30 to 60 m off; open
+land, town, forest and valley. Each goes through the real `route_of`. How the numbers would be chosen was written down before the first
+figure. 5,040 pairs, 240 per case; **% taken for the same route**:
+
+| Case | 40 m / 90 % (the first idea) | tight | middle | loose |
+|---|---|---|---|---|
+| done again; there and back again | 100 | 98 | 100 | 100 |
+| a detour of 2 % | 100 | 70 | 100 | 100 |
+| a detour of 5 % | 95 | 4 | 100 | 100 |
+| begun 300 m later | 100 | 76 | 100 | 100 |
+| the watch off for 3 % | 100 | 93 | 100 | 100 |
+| the other way round; backwards | 0 | 0 | 0 | 0 |
+| a loop twice against once; half of it | 0 | 0 | 0 | 0 |
+| a road 100 m beside; round other blocks | 0 | 0 | 0 | 0 |
+| half the way shared; 50 to 80 % of the streets; a fifth elsewhere | 0 | 0 | 0 | 0 |
+| **either is fair:** a detour of 10 % | 10 | 0 | 97 | 99 |
+| a road 30 m beside | 23 | 5 | 98 | 100 |
+| a road 60 m beside | 0 | 0 | 0 | 98 |
+| four fifths of it | 0 | 0 | 0 | 0 |
+| five laps against six | 0 | 0 | 10 | 30 |
+| a loop begun elsewhere | 0 | 0 | 0 | 0 |
+| the same, loops joined | 100 | 98 | 100 | 100 |
+
+With 1.5 times the noise and new random numbers (2,520 pairs) the misses and false hits, in per cent summed over the 15 cases with a right
+answer: middle 1.7, loose 0, the first idea 67.5, tight 292: with such a watch
+tight finds only 58 % of plain repeats in the weakest place (middle 99 %).
+
+**Made-up lives** (16, half of them with 1.5 times the noise): 64 runs on 10 favourite routes among 300 different ones on the same
+streets from one door. True: 10 routes done twice or more, 7 three times, 4 five times, 2 ten times. Middle and loose find exactly that in
+all 16, with no wrong run in any route. Tight finds 9.2, 6.0, 3.5 and 1.8 on average: it splits favourites.
+
+**These are our own made-up watches.** They show that the rule does what it says, not how his watch behaves. So the count prints
+all three rules: when they agree, the numbers don't matter.
+
+### Speed
+
+On the dev box: 3,000 runs round one home 6 to 8 s a rule, one route done 1,000 times 3 s. Cubes of the globe say
+first which lines can't be the same at all (they never lose a pair: a test). Making a stored line ready takes a few
+milliseconds. Long rides cost more (a pair of 100 km about 15 ms).
+
+### Known limits
+
+- A road up to some 50 m beside yours all along is the same route to `MIDDLE` (both banks of a narrow river, two sides of a
+  wide street).
+- A detour of a tenth of the way is still the same route, and the time of that day is not quite comparable.
+- Laps: five laps and six are sometimes one route (they differ by a sixth in length).
+- Two lines of one route can differ from each other by more than either differs from the middle one.
+- A route that changed slowly over the years (a path moved) is split where it no longer fits its middle line.
+- Where a loop begun elsewhere begins on the other one is taken from its first point that is near it. A way there that crosses the
+  loop early can make the two not meet: loops joined can then count too few, never too many.
+- A new workout can move the middle line, and with it a doubtful member. Whoever stores groups must settle that first.
+
 ## Tests
 
 ```
@@ -2485,6 +2573,9 @@ radius, so `tests/test_reference_values.py` checks distance, time zones and posi
 hand-written files and outside constants instead. Its points run due north unless a scenario asks for a
 `course` (a loop or an out-and-back scaled to the workout's distance): only the web app's made-up athlete
 does, so every test here builds the same files as before.
+`tests/test_same_route.py` is the rule for the same route again: which likeness is which, laps, the limits of size, the date line
+and a pole, lines in any order, no chain, and that the cubes never lose a pair the rule would take (the made-up
+ways are `testing/outings.py`).
 `tests/test_progress_*.py` are the progress answers: markers worked out by hand from steady workouts,
 histories with a typed-in truth, the answer for a day with and without the years after it, breaks, pools and
 strokes, the back-test (it must also say no), what prints and fails without a value, and a small watch over the
